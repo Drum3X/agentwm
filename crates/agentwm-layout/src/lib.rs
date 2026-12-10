@@ -6,6 +6,7 @@
 //! Taken from kwm-layout (github.com/Drum3X/kwm, 645c13d).
 
 pub mod dwindle;
+mod floating;
 mod geometry;
 pub mod master;
 pub mod monocle;

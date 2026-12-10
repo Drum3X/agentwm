@@ -36,3 +36,12 @@ Artık çalışma alanı sayısı sabit değil: her ekranın kendi listesi var, 
 1. Bir pencere açıkken Mod+Page_Down'a birkaç kez bas: bir kez boş alana geçiyor, sonra duruyor mu?
 2. O boş alanda bir pencere aç, sonra yine Mod+Page_Down: yeni bir boş alan açılıyor mu?
 3. Bu ikinci alandaki pencereyi Mod+Q ile kapat ve Mod+Page_Up ile geri dön; sonra Mod+Page_Down'a bas. Kapanan pencerenin boş alanı kaybolduğu için doğrudan sondaki boş alana gelmen gerekiyor. Bu davranış (niri'deki gibi) sana doğal geliyor mu, yoksa sabit sayıda alan mı isterdin?
+
+### 1.3 `floating` düzeni
+
+Yeni altıncı düzen: çalışma alanındaki bütün pencereler kayan oluyor, istediğin yere taşıyıp boyutlandırabiliyorsun (klasik masaüstü gibi). Kısayolu Mod+O; Mod+N ile düzenler arasında dolaşırken de geliyor.
+
+1. Birkaç pencere açıkken Mod+O'ya bas: pencereler oldukları yerde kalıp kayan hâle geçiyor mu?
+2. Mod+sol tıkla sürükleyip taşı, Mod+sağ tıkla köşeden boyutlandır. Sonra Mod+Enter ile iki Konsole daha aç: ilki kendi boyutunda ortada, ikincisi biraz sağ alta kaymış açılıyor mu?
+3. Mod+S ile scrolling'e dön, sonra tekrar Mod+O: pencereler senin bıraktığın yerlere dönüyor mu?
+4. Kate'te Dosya > Aç penceresi açıkken düzen değiştir: diyalog her düzende kayan kalmalı.

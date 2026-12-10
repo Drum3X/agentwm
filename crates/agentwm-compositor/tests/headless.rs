@@ -498,6 +498,36 @@ fn workspaces_come_and_go_and_keep_their_windows_and_layouts() {
 }
 
 #[test]
+fn the_floating_layout_lets_every_window_float() {
+    let agentwm = Agentwm::start("floating-layout", "[animations]\nenabled = false\n");
+    agentwm.spawn_client("red", "ff0000");
+    agentwm.expect_geometry("red", (8, 8, 628, 704));
+    agentwm.spawn_client("green", "00ff00");
+    agentwm.expect_geometry("green", (644, 8, 628, 704));
+
+    // The windows float where they were tiled.
+    agentwm.action("set-layout floating");
+    agentwm.expect_geometry("green", (644, 8, 628, 704));
+    assert!(agentwm.window("red").floating && agentwm.window("green").focused);
+
+    // New windows open at the size their program picks, centred, then in a cascade.
+    agentwm.spawn_client("blue", "0000ff");
+    agentwm.expect_geometry("blue", (490, 260, 300, 200));
+    agentwm.spawn_client("red2", "ff0000");
+    agentwm.expect_geometry("red2", (530, 300, 300, 200));
+    agentwm.wait_for_pixels(&[((500, 270), BLUE), ((700, 400), RED), ((900, 100), GREEN)]);
+    agentwm.action("toggle-floating");
+    assert!(agentwm.window("red2").floating, "nothing to tile here");
+
+    // Back to tiling, every window takes part again; the view follows the focused one.
+    agentwm.action("set-layout scrolling");
+    agentwm.expect_geometry("red2", (644, 8, 628, 704));
+    agentwm.expect_geometry("blue", (8, 8, 628, 704));
+    let windows = [agentwm.window("blue"), agentwm.window("red2")];
+    assert!(windows.iter().all(|w| !w.floating), "{windows:?}");
+}
+
+#[test]
 fn floating_windows_rules_and_mouse() {
     const META: u32 = 125;
     const BTN_LEFT: u32 = 272;

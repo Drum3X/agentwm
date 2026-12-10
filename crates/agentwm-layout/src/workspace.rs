@@ -3,12 +3,16 @@
 //! strip) stay together, so there the order is kept as far as the groups allow. A layout
 //! left behind keeps its own state (column widths, master ratio) and gets it back when the
 //! workspace returns to it.
+//!
+//! The floating layout puts every window of the workspace on the floating layer; leaving it
+//! sends those windows back to tiling, while windows that floated on their own (dialogs)
+//! keep floating.
 
 use std::{collections::HashMap, fmt, str::FromStr};
 
 use crate::{
     Command, Direction, Dwindle, Layout, Master, Monocle, Placement, Rect, Scrolling, Settings,
-    Strip, WindowId,
+    Strip, WindowId, floating::Floating,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -18,15 +22,17 @@ pub enum LayoutKind {
     Master,
     Dwindle,
     Monocle,
+    Floating,
 }
 
 impl LayoutKind {
-    pub const ALL: [LayoutKind; 5] = [
+    pub const ALL: [LayoutKind; 6] = [
         LayoutKind::Scrolling,
         LayoutKind::Strip,
         LayoutKind::Master,
         LayoutKind::Dwindle,
         LayoutKind::Monocle,
+        LayoutKind::Floating,
     ];
 
     pub fn name(self) -> &'static str {
@@ -36,6 +42,7 @@ impl LayoutKind {
             LayoutKind::Master => "master",
             LayoutKind::Dwindle => "dwindle",
             LayoutKind::Monocle => "monocle",
+            LayoutKind::Floating => "floating",
         }
     }
 
@@ -46,6 +53,7 @@ impl LayoutKind {
             LayoutKind::Master => Box::new(Master::new(settings)),
             LayoutKind::Dwindle => Box::new(Dwindle::new(settings)),
             LayoutKind::Monocle => Box::new(Monocle::new(settings)),
+            LayoutKind::Floating => Box::new(Floating),
         }
     }
 }
@@ -80,6 +88,8 @@ pub struct Workspace {
     floating_focus: bool,
     /// Where a window floated last time, so toggling brings it back there.
     float_memory: HashMap<WindowId, Floater>,
+    /// Floating windows that float because the layout is floating, in the order they came.
+    free: Vec<WindowId>,
     last_area: Option<Rect>,
     last_tiled: HashMap<WindowId, Rect>,
     undo: Vec<Snapshot>,
@@ -110,6 +120,7 @@ struct Snapshot {
     floating: Vec<Floater>,
     floating_focus: bool,
     float_memory: HashMap<WindowId, Floater>,
+    free: Vec<WindowId>,
 }
 
 /// A floating window. Position and size are relative to the working area; a size of zero means
@@ -142,6 +153,7 @@ impl Workspace {
             floating: Vec::new(),
             floating_focus: false,
             float_memory: HashMap::new(),
+            free: Vec::new(),
             last_area: None,
             last_tiled: HashMap::new(),
             undo: Vec::new(),
@@ -158,8 +170,21 @@ impl Workspace {
         if kind == self.kind {
             return false;
         }
-        let order = self.active.windows();
-        let focus = self.active.focused();
+        let focus = self.focused();
+        let tiled_focus = self.active.focused();
+        let leaving_floating = self.kind == LayoutKind::Floating;
+        let order = if leaving_floating {
+            let free = std::mem::take(&mut self.free);
+            for id in &free {
+                if let Some(i) = self.floating.iter().position(|f| f.id == *id) {
+                    let f = self.floating.remove(i);
+                    self.float_memory.insert(*id, f);
+                }
+            }
+            free
+        } else {
+            self.active.windows()
+        };
         let mut next = match self.saved.iter().position(|(k, _)| *k == kind) {
             Some(i) => self.saved.swap_remove(i).1,
             None => kind.build(self.settings.clone()),
@@ -180,14 +205,59 @@ impl Workspace {
                 last = Some(*id);
             }
         }
-        next.reorder(&order);
-        if let Some(id) = focus {
+        // The order of the windows on the floating layer is their stacking, not an
+        // arrangement the tiled layout should take over.
+        if !leaving_floating {
+            next.reorder(&order);
+        }
+        if let Some(id) = tiled_focus {
             next.focus_window(id);
         }
         let prev = std::mem::replace(&mut self.active, next);
         self.saved.push((self.kind, prev));
         self.kind = kind;
+        if kind == LayoutKind::Floating {
+            let below: Vec<Floater> = order.iter().map(|id| self.float_from(*id)).collect();
+            self.floating.splice(0..0, below);
+            self.free = order;
+        }
+        if self.floating.is_empty() {
+            self.floating_focus = false;
+        }
+        if let Some(id) = focus {
+            self.focus_window(id);
+        }
         true
+    }
+
+    /// Where a tiled window goes when the layout becomes floating: where it floated last
+    /// time, else where it was tiled if that was fully on screen, else centred.
+    fn float_from(&mut self, id: WindowId) -> Floater {
+        if let Some(f) = self.float_memory.remove(&id) {
+            return f;
+        }
+        let area = self.last_area;
+        match (self.last_tiled.get(&id), area) {
+            (Some(r), Some(a))
+                if r.x >= a.x
+                    && r.y >= a.y
+                    && r.right() <= a.right()
+                    && r.bottom() <= a.bottom() =>
+            {
+                Floater {
+                    id,
+                    pos: Some((r.x - a.x, r.y - a.y)),
+                    w: r.w,
+                    h: r.h,
+                }
+            }
+            (r, _) => Floater {
+                id,
+                pos: None,
+                w: r.map_or(0.0, |r| r.w),
+                h: r.map_or(0.0, |r| r.h),
+            },
+        }
     }
 
     fn cycle_layout(&mut self, step: isize) -> bool {
@@ -209,6 +279,7 @@ impl Workspace {
             floating: self.floating.clone(),
             floating_focus: self.floating_focus,
             float_memory: self.float_memory.clone(),
+            free: self.free.clone(),
         }
     }
 
@@ -220,6 +291,7 @@ impl Workspace {
         let live = self.windows();
         let focus = self.focused();
         let live_floating = std::mem::take(&mut self.floating);
+        let live_free = std::mem::take(&mut self.free);
         self.kind = s.kind;
         self.active = s.active;
         self.saved = s.saved;
@@ -230,6 +302,7 @@ impl Workspace {
             .into_iter()
             .filter(|f| live.contains(&f.id))
             .collect();
+        self.free = s.free.into_iter().filter(|id| live.contains(id)).collect();
         for id in self.active.windows() {
             if !live.contains(&id) || self.is_floating(id) {
                 self.active.remove_window(id);
@@ -239,9 +312,16 @@ impl Workspace {
             if self.is_floating(id) || self.active.windows().contains(&id) {
                 continue;
             }
+            let free_now = live_free.contains(&id);
             match live_floating.iter().find(|f| f.id == id) {
-                Some(f) => self.floating.push(*f),
-                None => self.active.add_window(id),
+                Some(f) if !free_now || self.kind == LayoutKind::Floating => {
+                    self.floating.push(*f);
+                    if free_now {
+                        self.free.push(id);
+                    }
+                }
+                _ if self.kind == LayoutKind::Floating => self.add_window(id),
+                _ => self.active.add_window(id),
             }
         }
         if self.floating.is_empty() {
@@ -358,6 +438,10 @@ impl Workspace {
             if self.floating.is_empty() {
                 self.floating_focus = false;
             }
+            if let Some(j) = self.free.iter().position(|w| *w == id) {
+                self.free.remove(j);
+                return Some(Taken::Tiled);
+            }
             return Some(Taken::Floating(f));
         }
         self.active.remove_window(id).then_some(Taken::Tiled)
@@ -374,7 +458,7 @@ impl Workspace {
     }
 
     fn toggle_floating(&mut self) -> bool {
-        let Some(id) = self.focused() else {
+        let Some(id) = self.focused().filter(|_| self.kind != LayoutKind::Floating) else {
             return false;
         };
         match self.take(id) {
@@ -497,6 +581,19 @@ impl Workspace {
 
 impl Layout for Workspace {
     fn add_window(&mut self, id: WindowId) {
+        if self.kind == LayoutKind::Floating {
+            self.free.push(id);
+            self.put(
+                id,
+                Taken::Floating(Floater {
+                    id,
+                    pos: None,
+                    w: 0.0,
+                    h: 0.0,
+                }),
+            );
+            return;
+        }
         self.active.add_window(id);
         self.floating_focus = false;
     }
@@ -567,7 +664,25 @@ impl Layout for Workspace {
         self.last_tiled = out.iter().map(|p| (p.id, p.rect)).collect();
         for i in 0..self.floating.len() {
             let f = self.floating[i];
-            let rect = self.floating_rect(&f, area);
+            let mut rect = self.floating_rect(&f, area);
+            if f.pos.is_none() && self.free.contains(&f.id) {
+                // New windows of the floating layout open in a cascade, not on top of each other.
+                let taken = |r: Rect| {
+                    self.floating.iter().any(|o| {
+                        o.id != f.id
+                            && o.pos.is_some_and(|(x, y)| {
+                                (area.x + x - r.x).abs() < 1.0 && (area.y + y - r.y).abs() < 1.0
+                            })
+                    })
+                };
+                for _ in 0..10 {
+                    if !taken(rect) {
+                        break;
+                    }
+                    rect.x += FLOAT_STEP;
+                    rect.y += FLOAT_STEP;
+                }
+            }
             if f.pos.is_none() && f.w > 0.0 {
                 self.floating[i].pos = Some((rect.x - area.x, rect.y - area.y));
             }
@@ -667,6 +782,60 @@ mod tests {
     }
 
     #[test]
+    fn the_floating_layout_floats_every_window_where_it_was() {
+        let area = Rect::new(0.0, 0.0, 1200.0, 800.0);
+        let at = |p: &[Placement], id: u64| p.iter().find(|p| p.id == WindowId(id)).unwrap().rect;
+        let mut w = ws(2);
+        w.add_floating(WindowId(9), 200.0, 100.0);
+        w.focus_window(WindowId(1));
+        let tiled = w.arrange(area);
+        assert!(w.apply(Command::SetLayout(LayoutKind::Floating)));
+        let floated = w.arrange(area);
+        assert_eq!(at(&floated, 1), at(&tiled, 1));
+        assert_eq!(at(&floated, 2), at(&tiled, 2));
+        assert!(w.is_floating(WindowId(1)) && w.is_floating(WindowId(2)));
+        assert_eq!(w.focused(), Some(WindowId(1)));
+        assert!(!w.apply(Command::ToggleFloating));
+
+        // New windows float at the size their client picks, in a cascade.
+        w.add_window(WindowId(3));
+        w.add_window(WindowId(4));
+        assert!(w.is_floating(WindowId(3)));
+        assert_eq!(w.focused(), Some(WindowId(4)));
+        w.set_floating_size(WindowId(3), 400.0, 300.0);
+        w.set_floating_size(WindowId(4), 400.0, 300.0);
+        let p = w.arrange(area);
+        assert_eq!(at(&p, 3), Rect::new(400.0, 250.0, 400.0, 300.0));
+        assert_eq!(at(&p, 4), Rect::new(440.0, 290.0, 400.0, 300.0));
+        assert!(w.apply(Command::Move(Direction::Left)));
+
+        // Back to tiling: the layout's windows tile, the dialog keeps floating.
+        assert!(w.apply(Command::SetLayout(LayoutKind::Master)));
+        assert!(!w.is_floating(WindowId(1)) && !w.is_floating(WindowId(4)));
+        assert!(w.is_floating(WindowId(9)));
+        assert_eq!(w.focused(), Some(WindowId(4)));
+        assert!(w.arrange(area).iter().all(|p| p.visible));
+
+        // Coming back puts them where they floated; undo goes back to tiling.
+        assert!(w.apply(Command::SetLayout(LayoutKind::Floating)));
+        assert_eq!(
+            at(&w.arrange(area), 4),
+            Rect::new(400.0, 290.0, 400.0, 300.0)
+        );
+        assert!(w.apply(Command::Undo));
+        assert_eq!(w.kind(), LayoutKind::Master);
+        assert!(!w.is_floating(WindowId(4)) && w.is_floating(WindowId(9)));
+
+        // A window taken to another workspace leaves as a tiled one.
+        assert!(w.apply(Command::Redo));
+        assert_eq!(w.take(WindowId(3)), Some(Taken::Tiled));
+        assert_eq!(
+            w.take(WindowId(9)).map(|t| matches!(t, Taken::Floating(_))),
+            Some(true)
+        );
+    }
+
+    #[test]
     fn floating_toggles_and_keeps_its_place() {
         let area = Rect::new(0.0, 0.0, 1000.0, 600.0);
         let mut w = ws(2);
@@ -724,6 +893,13 @@ mod tests {
             let mut w = ws(3);
             w.set_layout(kind);
             let before = w.arrange(area);
+            if kind == LayoutKind::Floating {
+                assert!(
+                    !w.swap_windows(WindowId(1), WindowId(3)),
+                    "windows float freely"
+                );
+                continue;
+            }
             let at =
                 |p: &[Placement], id: u64| p.iter().find(|p| p.id == WindowId(id)).unwrap().rect;
             assert!(w.swap_windows(WindowId(1), WindowId(3)), "{kind}");
@@ -843,7 +1019,7 @@ mod tests {
     fn cycle_wraps_around() {
         let mut w = ws(1);
         assert!(w.apply(Command::CycleLayout(-1)));
-        assert_eq!(w.kind(), LayoutKind::Monocle);
+        assert_eq!(w.kind(), LayoutKind::Floating);
         assert!(w.apply(Command::CycleLayout(1)));
         assert_eq!(w.kind(), LayoutKind::Scrolling);
         assert_eq!("master".parse::<LayoutKind>(), Ok(LayoutKind::Master));
@@ -860,6 +1036,8 @@ mod tests {
         Focus(usize),
         Swap(usize, usize),
         EndResize,
+        /// Clients that were left to pick their size have picked one.
+        Sized,
         Cmd(Command),
     }
 
@@ -875,7 +1053,8 @@ mod tests {
             Just(LayoutKind::Strip),
             Just(LayoutKind::Master),
             Just(LayoutKind::Dwindle),
-            Just(LayoutKind::Monocle)
+            Just(LayoutKind::Monocle),
+            Just(LayoutKind::Floating)
         ];
         let cmd = prop_oneof![
             dir.clone().prop_map(Command::Focus),
@@ -890,6 +1069,8 @@ mod tests {
             (-1isize..2).prop_map(Command::CycleLayout),
             Just(Command::Undo),
             Just(Command::Redo),
+            Just(Command::ToggleFloating),
+            Just(Command::SwitchFocusFloating),
             (-300.0f64..300.0, -300.0f64..300.0).prop_map(|(dx, dy)| Command::Resize {
                 dx,
                 dy,
@@ -902,6 +1083,7 @@ mod tests {
             1 => any::<usize>().prop_map(Op::Focus),
             1 => (any::<usize>(), any::<usize>()).prop_map(|(a, b)| Op::Swap(a, b)),
             1 => Just(Op::EndResize),
+            1 => Just(Op::Sized),
             6 => cmd.prop_map(Op::Cmd),
         ]
     }
@@ -915,6 +1097,7 @@ mod tests {
             let mut next = 1;
             for op in ops {
                 let before = ws.windows();
+                let kind_before = ws.kind();
                 match op.clone() {
                     Op::Add => {
                         ws.add_window(WindowId(next));
@@ -929,11 +1112,18 @@ mod tests {
                         prop_assert!(ws.focus_window(live[i % live.len()]));
                     }
                     Op::EndResize => ws.end_resize(),
+                    Op::Sized => {
+                        let waiting: Vec<_> = ws.floating().iter().filter(|f| f.w <= 0.0).map(|f| f.id).collect();
+                        for id in waiting {
+                            prop_assert!(ws.set_floating_size(id, 300.0, 200.0));
+                        }
+                    }
                     Op::Swap(i, j) if !live.is_empty() => {
                         let (a, b) = (live[i % live.len()], live[j % live.len()]);
                         let order = ws.windows();
+                        let tiled = !ws.is_floating(a) && !ws.is_floating(b);
                         let swapped = ws.swap_windows(a, b);
-                        prop_assert_eq!(swapped, a != b);
+                        prop_assert_eq!(swapped, a != b && tiled);
                         if swapped {
                             prop_assert_eq!(ws.focused(), Some(a));
                             let want: Vec<_> = order.iter().map(|w| if *w == a { b } else if *w == b { a } else { *w }).collect();
@@ -953,7 +1143,15 @@ mod tests {
                 prop_assert_eq!(got, want);
                 prop_assert_eq!(ws.focused().is_some(), !live.is_empty());
 
-                let shown: Vec<_> = placements.iter().filter(|p| p.visible).collect();
+                if ws.kind() == LayoutKind::Floating {
+                    prop_assert!(live.iter().all(|id| ws.is_floating(*id)), "a window is tiled in the floating layout");
+                } else {
+                    prop_assert!(ws.free.is_empty());
+                }
+                prop_assert!(ws.free.iter().all(|id| ws.is_floating(*id)));
+
+                // Floating windows may overlap and wait for their client to pick a size.
+                let shown: Vec<_> = placements.iter().filter(|p| p.visible && !ws.is_floating(p.id)).collect();
                 for (i, a) in shown.iter().enumerate() {
                     // Dwindle lets windows get thinner than a pixel rather than overlap.
                     let min = if ws.kind() == LayoutKind::Dwindle { 0.0 } else { 1.0 };
@@ -966,8 +1164,10 @@ mod tests {
                 }
                 // Columns and rows keep windows that share one together, so there the order can
                 // differ.
+                // On the floating layer the order is the stacking, which focus changes.
                 if let Op::Cmd(Command::SetLayout(_) | Command::CycleLayout(_)) = op
-                    && !matches!(ws.kind(), LayoutKind::Scrolling | LayoutKind::Strip)
+                    && !matches!(ws.kind(), LayoutKind::Scrolling | LayoutKind::Strip | LayoutKind::Floating)
+                    && kind_before != LayoutKind::Floating
                 {
                     prop_assert_eq!(ws.windows(), before.clone(), "order changed on switching to {}", ws.kind());
                 }

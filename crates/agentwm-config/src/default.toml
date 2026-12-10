@@ -34,7 +34,8 @@ gap = 8
 outer_gap = 8
 preset_widths = [0.33333, 0.5, 0.66667]
 default_width = 0.5
-# Layout of a new workspace: "scrolling", "strip", "master", "dwindle" or "monocle".
+# Layout of a new workspace: "scrolling", "strip", "master", "dwindle", "monocle" or
+# "floating" (every window floats, moved and resized freely).
 default = "scrolling"
 # Master layout: share of the width for the master area, and how many windows it holds.
 master_ratio = 0.55
@@ -180,6 +181,7 @@ spring = { stiffness = 1000, damping_ratio = 1.0 }
 "Mod+V" = "set-layout strip"
 "Mod+M" = "set-layout monocle"
 "Mod+W" = "set-layout dwindle"
+"Mod+O" = "set-layout floating"
 "Mod+P" = "promote"
 "Mod+I" = "master-count +1"
 "Mod+D" = "master-count -1"
