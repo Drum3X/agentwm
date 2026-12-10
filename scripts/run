@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Builds agentwm incrementally in the dev shell and starts it; arguments go to agentwm.
+# Usage: scripts/run [agentwm arguments...], e.g. scripts/run --config docs/ic-ice.toml
+#
+# agentwm itself runs in the caller's environment, not the dev shell's, so programs started inside
+# it get the user's own SHELL, PATH and libraries. Like the Nix package, the binary finds its
+# libraries through an rpath added to a copy of it, and is told where the dev shell's
+# xwayland-satellite is (for X11 programs).
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+satellite=$(nix develop "$repo" --quiet -c sh -c '
+  set -e
+  cargo build --quiet --manifest-path "$0/Cargo.toml" --bin agentwm >&2
+  mkdir -p "$0/target/run"
+  if [ "$0/target/debug/agentwm" -nt "$0/target/run/agentwm" ]; then
+    cp "$0/target/debug/agentwm" "$0/target/run/agentwm.new"
+    patchelf --add-rpath "$LD_LIBRARY_PATH" "$0/target/run/agentwm.new"
+    mv "$0/target/run/agentwm.new" "$0/target/run/agentwm"
+  fi
+  command -v xwayland-satellite || true
+' "$repo")
+if [ -n "$satellite" ] && [ -z "${AGENTWM_XWAYLAND_SATELLITE:-}" ]; then
+  export AGENTWM_XWAYLAND_SATELLITE="$satellite"
+fi
+exec "$repo/target/run/agentwm" "$@"

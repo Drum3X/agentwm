@@ -8,3 +8,23 @@ Bu aşamada çalışan bir program yok; testler (62) ajan tarafından çalışt�
 
 1. [docs/research/README.md](research/README.md) tablosunu oku. Her satırdaki "plana etkisi" sana mantıklı geliyor mu?
 2. [docs/ROADMAP.md](ROADMAP.md) içinde Aşama 1'in parçalarına bak (1.1-1.5). Sıra ya da kapsam değişecekse söyle.
+
+## Aşama 1
+
+Otomatik testler ajan tarafından çalıştırılıyor ve her parçada sonucu yazılıyor. Aşağıdakiler yalnızca elle kullanarak ve gözle bakarak anlaşılacak şeyler.
+
+agentwm'i Plasma'nın içinde bir pencere olarak açmak için (ilk açılış derleme yüzünden birkaç dakika sürebilir):
+
+```bash
+scripts/run --config docs/ic-ice.toml
+```
+
+İç içe çalışırken Mod tuşu Alt. `docs/ic-ice.toml`, Alt+Shift dil değiştirmeye gittiği için Mod+Shift'li kısayolları Mod+Ctrl'e taşıyor: taşıma Mod+Ctrl+H/J/K/L, pencereyi başka çalışma alanına gönderme Mod+Ctrl+sayı, çıkış Mod+Ctrl+Q.
+
+### 1.1 Compositor'ın taşınması
+
+1. Mod+Enter ile Konsole aç; içinden `kate` ve `dolphin` başlat. Üçü de açılıyor, yazı yazılabiliyor, menüler doğru yerde çıkıyor mu?
+2. Layout'ları sırayla dene: Mod+S (scrolling), Mod+T (master), Mod+V (strip), Mod+M (monocle), Mod+W (dwindle). Geçişler ve pencere açılıp kapanma animasyonları göze düzgün geliyor mu?
+3. Mod+G ile bir pencereyi kayan yap, Mod+sol tıkla sürükle, Mod+sağ tıkla köşeden boyutlandır. Elde rahat mı?
+4. Mod+Z ile son düzen değişikliğini geri al, Mod+Ctrl+Z ile yinele.
+5. Pencerede KDE'ye özgü bir eksiklik fark edersen (başlık çubuğu, dosya seçme penceresi, sürükle-bırak) yaz.

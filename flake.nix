@@ -34,9 +34,81 @@
           pipewire
           dbus
         ];
+
+      agentwmFor =
+        pkgs:
+        let
+          craneLib = crane.mkLib pkgs;
+          libPath = pkgs.lib.makeLibraryPath (runtimeLibs pkgs);
+          common = {
+            pname = "agentwm";
+            version = "0.0.1";
+            # Only what the Rust build reads, so edits to docs or scripts do not rebuild.
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./Cargo.toml
+                ./Cargo.lock
+                ./crates
+                ./docs/ic-ice.toml
+              ];
+            };
+            strictDeps = true;
+            nativeBuildInputs = with pkgs; [
+              pkg-config
+              rustPlatform.bindgenHook
+            ];
+            buildInputs = runtimeLibs pkgs;
+          };
+          # Dependencies are built once and reused until Cargo.lock changes.
+          cargoArtifacts = craneLib.buildDepsOnly common;
+        in
+        craneLib.buildPackage (
+          common
+          // {
+            inherit cargoArtifacts;
+            # Tests run with `cargo test` and in CI; the package only builds.
+            doCheck = false;
+            cargoExtraArgs = "--locked --bin agentwm";
+            # X11 programs: agentwm starts this xwayland-satellite when the first one opens.
+            AGENTWM_XWAYLAND_SATELLITE = "${pkgs.xwayland-satellite}/bin/xwayland-satellite";
+            postFixup = ''
+              patchelf --add-rpath ${libPath} $out/bin/agentwm
+            '';
+            meta = {
+              description = "Tiling Wayland compositor that agents can use through MCP";
+              license = pkgs.lib.licenses.gpl3Plus;
+              mainProgram = "agentwm";
+            };
+          }
+        );
     in
     {
-      # The package and the NixOS module come back with the compositor (stage 1).
+      packages = forAll (pkgs: {
+        default = agentwmFor pkgs;
+      });
+
+      # The login screen session comes in stage 5; for now this only installs the program.
+      nixosModules.default =
+        {
+          config,
+          lib,
+          pkgs,
+          ...
+        }:
+        {
+          options.programs.agentwm = {
+            enable = lib.mkEnableOption "the agentwm compositor";
+            package = lib.mkOption {
+              type = lib.types.package;
+              default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+              description = "The agentwm package.";
+            };
+          };
+          config = lib.mkIf config.programs.agentwm.enable {
+            environment.systemPackages = [ config.programs.agentwm.package ];
+          };
+        };
 
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
