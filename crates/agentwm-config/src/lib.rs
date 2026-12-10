@@ -718,11 +718,14 @@ mod tests {
         let c = Config::default();
         assert_eq!(c.agents.names, ["claude"]);
         assert_eq!(c.agents.screen, (1280, 800));
+        assert_eq!(c.agents.layout, agentwm_layout::LayoutKind::Monocle);
         let c =
             Config::parse("[agents]\nnames = [\"claude\", \"codex-2\"]\nscreen = \"1920x1080\"")
                 .unwrap();
         assert_eq!(c.agents.names, ["claude", "codex-2"]);
         assert_eq!(c.agents.screen, (1920, 1080));
+        let c = Config::parse("[agents]\nlayout = \"dwindle\"").unwrap();
+        assert_eq!(c.agents.layout, agentwm_layout::LayoutKind::Dwindle);
         assert!(
             Config::parse("[agents]\nnames = []")
                 .unwrap()
@@ -740,6 +743,7 @@ mod tests {
             "[agents]\nscreen = \"big\"",
             "[agents]\nscreen = \"100x100\"",
             "[agents]\nsize = \"1280x800\"",
+            "[agents]\nlayout = \"tabs\"",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }

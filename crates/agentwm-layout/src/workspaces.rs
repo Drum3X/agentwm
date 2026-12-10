@@ -68,6 +68,8 @@ pub struct Workspaces {
     next_id: u64,
     default: LayoutKind,
     layouts: Vec<LayoutKind>,
+    /// Starting layout of every workspace on an agent screen.
+    agent_layout: LayoutKind,
     settings: Settings,
 }
 
@@ -88,14 +90,19 @@ impl Workspaces {
             next_id: 1,
             default,
             layouts,
+            agent_layout: default,
             settings,
         };
         w.tidy();
         w
     }
 
-    fn make(&mut self, index: usize) -> Entry {
-        let kind = self.layouts.get(index).copied().unwrap_or(self.default);
+    fn make(&mut self, index: usize, agent: bool) -> Entry {
+        let kind = if agent {
+            self.agent_layout
+        } else {
+            self.layouts.get(index).copied().unwrap_or(self.default)
+        };
         let id = WorkspaceId(self.next_id);
         self.next_id += 1;
         Entry {
@@ -212,6 +219,11 @@ impl Workspaces {
         self.layouts = layouts;
     }
 
+    /// Starting layout of workspaces made on agent screens from now on.
+    pub fn set_agent_layout(&mut self, kind: LayoutKind) {
+        self.agent_layout = kind;
+    }
+
     /// Takes workspace `i` out of screen `s`, keeping the same workspace shown when it stays.
     fn take_entry(&mut self, s: usize, i: usize) -> Entry {
         let screen = &mut self.screens[s];
@@ -248,7 +260,7 @@ impl Workspaces {
                 .is_some_and(|e| e.ws.windows().is_empty());
             if !last_empty {
                 let index = self.screens[s].list.len();
-                let entry = self.make(index);
+                let entry = self.make(index, self.screens[s].agent);
                 self.screens[s].list.push(entry);
             }
             let screen = &mut self.screens[s];
@@ -520,7 +532,7 @@ impl Workspaces {
         let i = match index {
             None => screen.active,
             Some(i) if i > last && last == screen.active => {
-                let entry = self.make(last + 1);
+                let entry = self.make(last + 1, self.screens[s].agent);
                 self.screens[s].list.push(entry);
                 last + 1
             }
@@ -929,6 +941,25 @@ mod tests {
     }
 
     const AGENT: &str = "AGENT-a";
+
+    #[test]
+    fn agent_screens_start_their_workspaces_with_their_own_layout() {
+        let mut w = Workspaces::new(
+            LayoutKind::Scrolling,
+            vec![LayoutKind::Master],
+            Settings::default(),
+        );
+        w.set_agent_layout(LayoutKind::Monocle);
+        w.set_screens(&["eDP-1"]);
+        w.add_agent_screen(AGENT);
+        assert_eq!(w.get(0, "eDP-1").unwrap().kind(), LayoutKind::Master);
+        assert_eq!(w.get(0, AGENT).unwrap().kind(), LayoutKind::Monocle);
+        assert!(w.add_window_on(AGENT, Some(1), WindowId(1), None));
+        assert_eq!(w.get(1, AGENT).unwrap().kind(), LayoutKind::Monocle);
+        assert_eq!(w.get(2, AGENT).unwrap().kind(), LayoutKind::Monocle);
+        w.add_window(WindowId(2));
+        assert_eq!(w.get(1, "eDP-1").unwrap().kind(), LayoutKind::Scrolling);
+    }
 
     #[test]
     fn an_agent_screen_never_takes_the_users_focus() {

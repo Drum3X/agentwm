@@ -230,11 +230,12 @@ impl State {
 
         let ipc_path = crate::ipc::init(&loop_handle, &socket_name)?;
 
-        let workspaces = Workspaces::new(
+        let mut workspaces = Workspaces::new(
             config.default_layout,
             config.workspaces.layouts.clone(),
             config.layout.clone(),
         );
+        workspaces.set_agent_layout(config.agents.layout);
         let mut state = Self {
             start_time: Instant::now(),
             socket_name,
@@ -392,6 +393,7 @@ impl State {
         self.workspaces.set_settings(config.layout.clone());
         self.workspaces
             .set_defaults(config.default_layout, config.workspaces.layouts.clone());
+        self.workspaces.set_agent_layout(config.agents.layout);
         if config.keyboard != self.config.keyboard {
             self.apply_keyboard(&config.keyboard);
         }
@@ -713,11 +715,12 @@ impl State {
     }
 
     pub fn after_dispatch(&mut self) {
+        // First, so a menu's grab has ended by the time relayout gives keyboard focus out.
+        self.popups.cleanup();
         if self.needs_relayout {
             self.relayout();
         }
         self.space.refresh();
-        self.popups.cleanup();
         if let Err(e) = self.display_handle.flush_clients() {
             tracing::warn!("flushing clients failed: {e}");
         }

@@ -327,6 +327,12 @@ impl State {
 
     /// Input on an agent's seat, from the agent or from the user who took its screen over.
     pub fn seat_input(&mut self, name: &str, event: SeatEvent) -> Result<(), String> {
+        if matches!(
+            event,
+            SeatEvent::Key { .. } | SeatEvent::Text { .. } | SeatEvent::Keys { .. }
+        ) {
+            self.update_agent_focus();
+        }
         let agent = self.agent(name)?;
         let seat = agent.seat.clone();
         let screen = agent.output.name();
@@ -539,7 +545,9 @@ impl State {
             .collect();
         for (seat, surface) in targets {
             let keyboard = seat.get_keyboard().expect("agent seats have a keyboard");
-            if !keyboard.is_grabbed() && keyboard.current_focus() != surface {
+            // An open menu's grab ignores this; one that has ended would otherwise give the next
+            // key to the menu's window instead of a dialog that opened since.
+            if keyboard.current_focus() != surface {
                 keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
             }
         }

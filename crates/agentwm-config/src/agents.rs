@@ -3,11 +3,13 @@ use serde::Deserialize;
 use crate::Error;
 
 /// Agents that can use agentwm; read only when agentwm starts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Agents {
     pub names: Vec<String>,
     /// Size of each agent's screen in logical pixels.
     pub screen: (i32, i32),
+    /// Starting layout of the workspaces on agents' screens.
+    pub layout: agentwm_layout::LayoutKind,
 }
 
 #[derive(Deserialize, Default)]
@@ -15,6 +17,7 @@ pub struct Agents {
 pub(crate) struct RawAgents {
     names: Option<Vec<String>>,
     screen: Option<String>,
+    layout: Option<String>,
 }
 
 pub(crate) fn merge(base: RawAgents, user: RawAgents) -> Result<Agents, Error> {
@@ -45,8 +48,15 @@ pub(crate) fn merge(base: RawAgents, user: RawAgents) -> Result<Agents, Error> {
                 "agents.screen: {screen:?} should be WIDTHxHEIGHT, e.g. \"1280x800\""
             ))
         })?;
+    let layout = user
+        .layout
+        .or(base.layout)
+        .unwrap_or_default()
+        .parse()
+        .map_err(|e| Error(format!("agents.layout: {e}")))?;
     Ok(Agents {
         names,
         screen: size,
+        layout,
     })
 }

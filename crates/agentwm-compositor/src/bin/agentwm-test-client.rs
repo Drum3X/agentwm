@@ -1,7 +1,7 @@
 //! A Wayland window filled with one colour, redrawn at whatever size the compositor asks for.
 //! Usage: agentwm-test-client [--app-id ID] [--title TITLE] [--color RRGGBB] [--popup RRGGBB]
 //!   [--fixed WxH] [--fixed-late WxH] [--refuse WxH] [--ignore-close]
-//!   [--maximized] [--log-input PATH]
+//!   [--maximized] [--log-input PATH] [--menu RRGGBB]
 //! `--fixed WxH` asks for exactly that size (equal minimum and maximum), like a fixed-size dialog.
 //! `--fixed-late WxH` does so only once it got its first configure, as GTK 4 does.
 //! `--refuse WxH` always draws that size, whatever it is asked for, and says nothing about it.
@@ -10,6 +10,10 @@
 //! `--maximized` asks to be maximized before the first commit, as Firefox does.
 //! `--log-input` binds every seat there is at start and writes a line per pointer and keyboard
 //! event to PATH, starting with the seat's name, and a line for each seat and screen it sees.
+//! `--menu` (with `--log-input`) works like an app menu: a click on the window opens a 200x100
+//! popup of that colour that grabs the seat; a click on the popup opens a dialog (a child window
+//! titled "dialog", whose key lines end with " dialog") and closes the popup once the dialog
+//! is drawn.
 //!
 //! Taken from kwm-compositor (github.com/Drum3X/kwm, 645c13d).
 
@@ -54,6 +58,9 @@ struct App {
     xdg: XdgShell,
     popup_color: Option<u32>,
     popup: Option<Popup>,
+    menu_color: Option<u32>,
+    menu: Option<Popup>,
+    dialog: Option<Window>,
     fixed: Option<(u32, u32)>,
     fixed_late: Option<(u32, u32)>,
     refuse: Option<(u32, u32)>,
@@ -67,6 +74,7 @@ fn main() {
     let mut title = "agentwm test client".to_string();
     let mut color = 0xff_80_80_80u32;
     let mut popup_color = None;
+    let mut menu_color = None;
     let mut fixed: Option<(u32, u32)> = None;
     let mut fixed_late = None;
     let mut refuse = None;
@@ -89,6 +97,7 @@ fn main() {
             "--title" => title = value,
             "--color" => color = parse_color(&value),
             "--popup" => popup_color = Some(parse_color(&value)),
+            "--menu" => menu_color = Some(parse_color(&value)),
             "--log-input" => log_input = Some(value),
             "--fixed" => fixed = Some(parse_size(&value)),
             "--fixed-late" => fixed_late = Some(parse_size(&value)),
@@ -133,6 +142,9 @@ fn main() {
         xdg,
         popup_color,
         popup: None,
+        menu_color,
+        menu: None,
+        dialog: None,
         fixed,
         fixed_late,
         refuse,
@@ -213,10 +225,72 @@ impl App {
         popup.wl_surface().commit();
         self.popup = Some(popup);
     }
+
+    /// The menu: a popup at 10,10 in the window that grabs `seat`, as app menus do.
+    fn open_menu(&mut self, qh: &QueueHandle<Self>, seat: &wl_seat::WlSeat, serial: u32) {
+        let positioner = XdgPositioner::new(&self.xdg).expect("positioner");
+        positioner.set_size(200, 100);
+        positioner.set_anchor_rect(10, 10, 1, 1);
+        positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+        positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+        let menu = Popup::new(
+            self.window.xdg_surface(),
+            &positioner,
+            qh,
+            &self.compositor,
+            &self.xdg,
+        )
+        .expect("menu");
+        menu.xdg_popup().grab(seat, serial);
+        menu.wl_surface().commit();
+        self.menu = Some(menu);
+    }
+
+    fn clicked(
+        &mut self,
+        qh: &QueueHandle<Self>,
+        seat: &wl_seat::WlSeat,
+        serial: u32,
+        surface: &WlSurface,
+    ) {
+        if self.menu_color.is_none() {
+            return;
+        }
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.wl_surface() == surface)
+        {
+            let dialog = self.xdg.create_window(
+                self.compositor.create_surface(qh),
+                WindowDecorations::RequestServer,
+                qh,
+            );
+            dialog.set_title("dialog");
+            dialog.set_parent(Some(&self.window));
+            dialog.commit();
+            self.dialog = Some(dialog);
+        } else if surface == self.window.wl_surface()
+            && self.menu.is_none()
+            && self.dialog.is_none()
+        {
+            self.open_menu(qh, seat, serial);
+        }
+    }
+
+    fn is_dialog(&self, surface: Option<&WlSurface>) -> bool {
+        self.dialog
+            .as_ref()
+            .is_some_and(|d| Some(d.wl_surface()) == surface)
+    }
 }
 
 impl WindowHandler for App {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
+        if self.is_dialog(Some(window.wl_surface())) {
+            self.dialog = None;
+            return;
+        }
         self.exit = !self.ignore_close;
     }
 
@@ -224,10 +298,24 @@ impl WindowHandler for App {
         &mut self,
         _: &Connection,
         qh: &QueueHandle<Self>,
-        _: &Window,
+        window: &Window,
         configure: WindowConfigure,
         _: u32,
     ) {
+        if self.is_dialog(Some(window.wl_surface())) {
+            let w = configure.new_size.0.map_or(300, |v| v.get());
+            let h = configure.new_size.1.map_or(150, |v| v.get());
+            let surface = window.wl_surface().clone();
+            let color = self.menu_color.unwrap_or(self.color);
+            self.fill(&surface, w, h, color);
+            // The menu closes only once the dialog is on screen, as Qt's do.
+            surface.frame(
+                qh,
+                smithay_client_toolkit::compositor::FrameCallbackData(surface.clone()),
+            );
+            window.commit();
+            return;
+        }
         if let Some(size) = self.fixed_late.take() {
             self.window.set_min_size(Some(size));
             self.window.set_max_size(Some(size));
@@ -253,14 +341,30 @@ impl PopupHandler for App {
         popup: &Popup,
         config: PopupConfigure,
     ) {
-        let color = self.popup_color.unwrap_or(self.color);
         let surface = popup.wl_surface().clone();
+        let color = if self
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.wl_surface() == &surface)
+        {
+            self.menu_color.unwrap_or(self.color)
+        } else {
+            self.popup_color.unwrap_or(self.color)
+        };
         self.fill(&surface, config.width as u32, config.height as u32, color);
         surface.commit();
     }
 
-    fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Popup) {
-        self.popup = None;
+    fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.wl_surface() == popup.wl_surface())
+        {
+            self.menu = None;
+        } else {
+            self.popup = None;
+        }
     }
 }
 
@@ -281,7 +385,17 @@ impl CompositorHandler for App {
         _: wl_output::Transform,
     ) {
     }
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
+    fn frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+        if self.is_dialog(Some(surface)) {
+            self.menu = None;
+        }
+    }
     fn surface_enter(
         &mut self,
         _: &Connection,
@@ -337,13 +451,19 @@ impl App {
     }
 }
 
-/// A seat's name, shared with its pointer and keyboard, which only learn it later.
+/// A seat's name, shared with its pointer and keyboard, which only learn it later, and the
+/// surfaces they are on.
 #[derive(Default, Clone)]
-struct SeatName(Arc<Mutex<String>>);
+struct SeatName {
+    name: Arc<Mutex<String>>,
+    seat: Arc<Mutex<Option<wl_seat::WlSeat>>>,
+    pointer_on: Arc<Mutex<Option<WlSurface>>>,
+    keyboard_on: Arc<Mutex<Option<WlSurface>>>,
+}
 
 impl SeatName {
     fn get(&self) -> String {
-        self.0.lock().unwrap().clone()
+        self.name.lock().unwrap().clone()
     }
 }
 
@@ -356,10 +476,11 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_seat::WlSeat, App> for Seat
         _: &Connection,
         qh: &QueueHandle<App>,
     ) {
+        *self.seat.lock().unwrap() = Some(seat.clone());
         match event {
             wl_seat::Event::Name { name } => {
                 app.log(format_args!("seat {name}"));
-                *self.0.lock().unwrap() = name;
+                *self.name.lock().unwrap() = name;
             }
             wl_seat::Event::Capabilities { capabilities } => {
                 let caps = wl_seat::Capability::from_bits_truncate(capabilities.into());
@@ -382,15 +503,17 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_pointer::WlPointer, App> fo
         _: &wl_pointer::WlPointer,
         event: wl_pointer::Event,
         _: &Connection,
-        _: &QueueHandle<App>,
+        qh: &QueueHandle<App>,
     ) {
         let seat = self.get();
         match event {
             wl_pointer::Event::Enter {
+                surface,
                 surface_x,
                 surface_y,
                 ..
             } => {
+                *self.pointer_on.lock().unwrap() = Some(surface);
                 app.log(format_args!("{seat} enter"));
                 app.log(format_args!("{seat} motion {surface_x:.0} {surface_y:.0}"));
             }
@@ -400,10 +523,20 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_pointer::WlPointer, App> fo
                 ..
             } => app.log(format_args!("{seat} motion {surface_x:.0} {surface_y:.0}")),
             wl_pointer::Event::Leave { .. } => app.log(format_args!("{seat} leave")),
-            wl_pointer::Event::Button { button, state, .. } => {
+            wl_pointer::Event::Button {
+                serial,
+                button,
+                state,
+                ..
+            } => {
                 let pressed =
                     state == wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed);
-                app.log(format_args!("{seat} button {button} {pressed}"))
+                app.log(format_args!("{seat} button {button} {pressed}"));
+                let on = self.pointer_on.lock().unwrap().clone();
+                let wl_seat = self.seat.lock().unwrap().clone();
+                if let (true, Some(surface), Some(wl_seat)) = (pressed, on, wl_seat) {
+                    app.clicked(qh, &wl_seat, serial, &surface);
+                }
             }
             wl_pointer::Event::Axis { axis, value, .. } => {
                 app.log(format_args!("{seat} axis {axis:?} {value}"))
@@ -424,11 +557,25 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, App> 
     ) {
         let seat = self.get();
         match event {
-            wl_keyboard::Event::Enter { .. } => app.log(format_args!("{seat} focus")),
+            wl_keyboard::Event::Enter { surface, .. } => {
+                let suffix = if app.is_dialog(Some(&surface)) {
+                    " dialog"
+                } else {
+                    ""
+                };
+                *self.keyboard_on.lock().unwrap() = Some(surface);
+                app.log(format_args!("{seat} focus{suffix}"))
+            }
             wl_keyboard::Event::Leave { .. } => app.log(format_args!("{seat} unfocus")),
             wl_keyboard::Event::Key { key, state, .. } => {
                 let pressed = state == wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed);
-                app.log(format_args!("{seat} key {key} {pressed}"))
+                let on = self.keyboard_on.lock().unwrap().clone();
+                let suffix = if app.is_dialog(on.as_ref()) {
+                    " dialog"
+                } else {
+                    ""
+                };
+                app.log(format_args!("{seat} key {key} {pressed}{suffix}"))
             }
             _ => {}
         }

@@ -22,4 +22,6 @@ satellite=$(nix develop "$repo" --quiet -c sh -c '
 if [ -n "$satellite" ] && [ -z "${AGENTWM_XWAYLAND_SATELLITE:-}" ]; then
   export AGENTWM_XWAYLAND_SATELLITE="$satellite"
 fi
+# Programs opened inside (Konsole) find `agentwm msg` here.
+export PATH="$repo/target/run:$PATH"
 exec "$repo/target/run/agentwm" "$@"

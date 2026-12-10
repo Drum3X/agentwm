@@ -2077,7 +2077,7 @@ fn the_user_watches_an_agent_and_can_take_its_screen_over() {
     let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 3);
     let agentwm = Agentwm::start(
         "preview",
-        "[animations]\nenabled = false\n[input.keyboard]\nlayout = \"us\"\n",
+        "[animations]\nenabled = false\n[input.keyboard]\nlayout = \"us\"\n[agents]\nlayout = \"scrolling\"\n",
     );
     let log = |app: &str| agentwm.dir.join(format!("{app}.log"));
     let read = |app: &str| std::fs::read_to_string(log(app)).unwrap_or_default();
@@ -2202,4 +2202,85 @@ fn the_user_watches_an_agent_and_can_take_its_screen_over() {
     let shot = agentwm.screenshot();
     assert!(close(shot.rgb(950, 580), CLEAR), "{:?}", shot.rgb(950, 580));
     assert!(!near(shot.rgb(879, 580), ORANGE));
+}
+
+#[test]
+fn a_dialog_opened_from_an_agents_menu_gets_the_agents_keys() {
+    let agentwm = Agentwm::start(
+        "agent-menu",
+        "[animations]\nenabled = false\n[input.keyboard]\nlayout = \"us\"\n",
+    );
+    let send = |event: SeatEvent| {
+        let reply = agentwm.send(Request::AgentInput {
+            agent: "claude".into(),
+            event,
+        });
+        assert_eq!(reply, Reply::Ok);
+    };
+    let log = agentwm.dir.join("menu.log");
+    let read = || std::fs::read_to_string(&log).unwrap_or_default();
+    let wait_line = |line: &str| {
+        wait_for(Duration::from_secs(5), || {
+            read().lines().any(|l| l == line).then_some(())
+        })
+        .unwrap_or_else(|| panic!("never got {line:?}; got:\n{}", read()));
+    };
+    let click = |x: f64, y: f64| {
+        send(SeatEvent::Motion { x, y });
+        for pressed in [true, false] {
+            send(SeatEvent::Button {
+                button: 272,
+                pressed,
+            });
+        }
+    };
+    let command = [
+        CLIENT,
+        "--app-id",
+        "menu",
+        "--color",
+        "00ff00",
+        "--menu",
+        "0000ff",
+        "--log-input",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .chain([log.display().to_string()])
+    .collect();
+    let reply = agentwm.send(Request::Launch {
+        agent: "claude".into(),
+        command,
+    });
+    assert!(matches!(reply, Reply::Launched { .. }), "{reply:?}");
+    agentwm.wait_for_window("menu");
+    let Reply::Outputs { outputs } = agentwm.send(Request::Outputs) else {
+        panic!("no outputs");
+    };
+    let screen = outputs.iter().find(|o| o.agent.is_some()).unwrap();
+    let window = agentwm.window("menu");
+    let (x, y) = ((window.x - screen.x) as f64, (window.y - screen.y) as f64);
+
+    // The menu grabs the agent's seat; picking its entry closes it and opens a dialog, as
+    // Dolphin's "Create New > Folder" does. The agent's next keys must reach the dialog, not
+    // the window the menu belonged to.
+    click(x + 100.0, y + 200.0);
+    wait_line("agent-claude button 272 false");
+    click(x + 60.0, y + 60.0);
+    wait_for(Duration::from_secs(5), || {
+        agentwm
+            .windows()
+            .iter()
+            .any(|w| w.title.as_deref() == Some("dialog"))
+            .then_some(())
+    })
+    .expect("the dialog never opened");
+    wait_line("agent-claude focus dialog");
+    send(SeatEvent::Text { text: "a".into() });
+    wait_line("agent-claude key 30 true dialog");
+    assert!(
+        !read().lines().any(|l| l == "agent-claude key 30 true"),
+        "{}",
+        read()
+    );
 }

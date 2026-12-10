@@ -71,6 +71,9 @@ off = false
 names = ["claude"]
 # Size of each agent's screen.
 screen = "1280x800"
+# Starting layout of the workspaces on an agent's screen. With monocle each program fills the
+# screen, which agents find easier to read and click than half-width columns.
+layout = "monocle"
 
 [workspaces]
 # Every screen has its own workspaces, made and removed as needed: the last one is always

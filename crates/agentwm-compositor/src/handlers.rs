@@ -190,6 +190,12 @@ impl XdgShellHandler for State {
         }
     }
 
+    fn popup_destroyed(&mut self, _surface: PopupSurface) {
+        // A closed menu's grab stays until focus changes; relayout moves it on, e.g. to a dialog
+        // the menu opened, which would otherwise lose the next keys to the menu's window.
+        self.needs_relayout = true;
+    }
+
     fn reposition_request(
         &mut self,
         surface: PopupSurface,
