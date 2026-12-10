@@ -129,6 +129,9 @@ spring = { stiffness = 1000, damping_ratio = 1.0 }
 "Mod+Return" = "spawn konsole"
 "Mod+Q" = "close-window"
 "Mod+Shift+E" = "quit"
+# Stops every agent at once: their input is cut and whatever they ask is refused. Press again
+# to let them go on. Only your own keyboard can do that.
+"Mod+Escape" = "stop-agents"
 
 "Mod+H" = "focus-left"
 "Mod+L" = "focus-right"

@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+agentwm-agent.workspace = true
 agentwm-ipc.workspace = true
 rmcp = { version = "3.13", default-features = false, features = ["server", "macros", "transport-io", "schemars", "base64"] }
 schemars = "1"

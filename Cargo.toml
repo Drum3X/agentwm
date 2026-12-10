@@ -12,6 +12,7 @@ rust-version = "1.85"
 agentwm-layout = { path = "crates/agentwm-layout" }
 agentwm-anim = { path = "crates/agentwm-anim" }
 agentwm-config = { path = "crates/agentwm-config" }
+agentwm-agent = { path = "crates/agentwm-agent" }
 agentwm-ipc = { path = "crates/agentwm-ipc" }
 agentwm-mcp = { path = "crates/agentwm-mcp" }
 

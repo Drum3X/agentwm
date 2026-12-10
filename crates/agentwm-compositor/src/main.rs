@@ -105,6 +105,13 @@ enum MsgCmd {
     Workspaces,
     /// Agents with their screen, seat, Wayland socket, X11 display and D-Bus session.
     Agents,
+    /// What an agent did lately, oldest first.
+    AgentLog {
+        agent: String,
+        /// How many entries.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
     /// Start a program on an agent's screen.
     Launch {
         agent: String,
@@ -157,6 +164,7 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
         MsgCmd::Outputs => Request::Outputs,
         MsgCmd::Workspaces => Request::Workspaces,
         MsgCmd::Agents => Request::Agents,
+        MsgCmd::AgentLog { agent, limit } => Request::AgentLog { agent, limit },
         MsgCmd::Launch { agent, command } => Request::Launch { agent, command },
         MsgCmd::Action { action } => Request::Action {
             action: action.join(" "),
@@ -237,7 +245,7 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
         Reply::Agents { agents } => {
             for a in agents {
                 println!(
-                    "{} {} {}x{} seat {} socket {} display {} dbus {}",
+                    "{} {} {}x{} seat {} socket {} display {} dbus {}{}",
                     a.name,
                     a.output,
                     a.width,
@@ -246,10 +254,28 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
                     a.socket,
                     a.display.as_deref().unwrap_or("-"),
                     a.dbus.as_deref().unwrap_or("-"),
+                    if a.stopped { " (stopped)" } else { "" },
                 );
             }
         }
         Reply::Launched { pid } => println!("{pid}"),
+        Reply::AgentLog { entries } => {
+            for e in entries {
+                println!(
+                    "{} {} {}{}{} -> {}",
+                    local_time(e.time_ms),
+                    if e.ok { "ok  " } else { "FAIL" },
+                    e.tool,
+                    e.window.map(|w| format!(" window {w}")).unwrap_or_default(),
+                    if e.detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {}", e.detail)
+                    },
+                    e.result.replace('\n', " "),
+                );
+            }
+        }
         Reply::Error { message } => bail!(message),
     }
     Ok(())
@@ -427,4 +453,16 @@ fn check_config(path: Option<PathBuf>) -> anyhow::Result<()> {
     agentwm_config::Config::load(&path)?;
     println!("{} is valid", path.display());
     Ok(())
+}
+
+/// `HH:MM:SS` in local time.
+fn local_time(unix_ms: u64) -> String {
+    let secs = (unix_ms / 1000) as libc::time_t;
+    // SAFETY: localtime_r only writes the struct it is given.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&secs, &mut tm);
+        tm
+    };
+    format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
 }

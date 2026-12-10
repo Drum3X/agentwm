@@ -73,3 +73,12 @@ Yalnızca istersen, iç içe agentwm'deki bir Konsole'dan:
 `agentwm mcp --agent claude` artık çalışan bir MCP sunucusu. Claude Code buna bağlanınca ajan kendi ekranında program başlatıp (`launch`), pencereleri listeleyip, ekran görüntüsü alıp, tıklayıp, sürükleyip, kaydırıp, Türkçe karakterler dahil yazı yazıp (`type_text`), kısayollara basıp (`key`, örneğin `ctrl+s`), pencere kapatıp, düzen eylemleri çalıştırıp, pencere açılmasını ve ekranın durulmasını bekleyebiliyor; `notify_user` ile sana kısa bir mesaj gösterebiliyor. Senin pencerelerini ne görüyor ne kapatabiliyor ne de onlara tıklayabiliyor. Yazı senin klavye düzenine göre gidiyor: `İ`, `ğ`, `@` doğru tuşlara çevriliyor.
 
 Bütün araçlar otomatik testte gerçek `agentwm mcp` süreciyle MCP konuşularak denendi. Ajanın ekranını izleyemediğin için (önizleme 2.5'te geliyor) Claude Code ile elle deneme 2.5'ten sonra, aşama sonundaki kabul denemesiyle birlikte yapılacak; şimdilik elle denenecek bir şey yok.
+
+### 2.4 Durdurma tuşu ve işlem kaydı
+
+`Mod+Escape` artık bütün ajanları anında durduruyor: ajanın basılı tuttuğu tuş ve fare düğmeleri bırakılıyor, beklemekte olan işleri hemen hata veriyor ve tekrar basana kadar istediği hiçbir şey yapılmıyor. Ajan kendi klavyesinden `Mod+Escape` gönderirse bu yalnızca kendi penceresine giden sıradan bir tuş oluyor; `agentwm msg action stop-agents` ise yalnızca durdurabiliyor, devam ettiremiyor. Yani ajanları yeniden başlatabilen tek şey senin kendi klavyen. Ajanın her MCP çağrısı (araç, pencere, kısaltılmış girdi, sonuç, zaman) kaydediliyor; kayıt `~/.local/state/agentwm/agents/claude.jsonl` dosyasında duruyor (yalnızca sen okuyabiliyorsun), `agentwm msg agent-log claude` son kayıtları gösteriyor.
+
+Bütün bunlar otomatik testte denendi. Elle bakılacak tek şey bildirim:
+
+1. İç içe agentwm'de `Mod+Escape`'e bas (iç içe çalışırken Mod, Alt tuşu): ekranda "Agents stopped. Press the stop key again to let them go on." yazısı çıkıyor mu? Tekrar basınca "Agents may go on." çıkıyor mu?
+2. Bu tuş sana uygun mu, yoksa başka bir tuş mu istersin? (Plasma içinde iç içe çalışırken Plasma bu tuşu kendine alırsa yazı hiç çıkmaz; öyle olursa söyle.)

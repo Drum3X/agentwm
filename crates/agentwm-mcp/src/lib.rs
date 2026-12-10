@@ -86,7 +86,10 @@ otherwise relative to your screen. A screenshot says how its pixels map to those
 Type text with type_text (any character of the keyboard layout, Turkish included) and press \
 shortcuts with key (`ctrl+s`, `alt+F4`, `ctrl+a Delete`). After an action that changes the \
 screen, wait_for_idle before the next screenshot. Windows on your screen are tiled; wm_action \
-changes the layout (`set-layout monocle` gives the focused window the whole screen).";
+changes the layout (`set-layout monocle` gives the focused window the whole screen).
+
+The user can stop you at any moment with a key; then every call fails saying so. Do not retry: \
+tell the user where you are and wait for them. Everything you do is logged for the user.";
 
 #[derive(Clone)]
 pub struct Server {
@@ -697,6 +700,13 @@ impl Server {
                     self.agent
                 )
             })?;
+        if me.stopped {
+            return Err(
+                "the user stopped you with the stop key; nothing you ask is done until they \
+                 press it again"
+                    .into(),
+            );
+        }
         let Reply::Outputs { outputs } = self.call(Request::Outputs).await? else {
             return Err("unexpected reply from agentwm".into());
         };
@@ -763,5 +773,39 @@ impl ServerHandler for Server {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("agentwm", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        let tool = request.name.to_string();
+        let args = request.arguments.clone();
+        let context = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        let response = self.tool_router.call(context).await;
+        let (ok, result) = match &response {
+            Ok(rmcp::model::CallToolResponse::Complete(r)) => (
+                r.is_error != Some(true),
+                r.content
+                    .iter()
+                    .filter_map(|c| match c {
+                        ContentBlock::Text(t) => Some(t.text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            Ok(_) => (true, String::new()),
+            Err(e) => (false, e.message.to_string()),
+        };
+        let entry = agentwm_agent::entry_for(&tool, args.as_ref(), ok, &result);
+        let _ = self
+            .call(Request::RecordAgentAction {
+                agent: self.agent.to_string(),
+                entry,
+            })
+            .await;
+        response
     }
 }

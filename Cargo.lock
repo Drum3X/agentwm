@@ -25,6 +25,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "agentwm-agent"
+version = "0.0.1"
+dependencies = [
+ "agentwm-ipc",
+ "serde_json",
+]
+
+[[package]]
 name = "agentwm-anim"
 version = "0.0.1"
 
@@ -33,6 +41,7 @@ name = "agentwm-compositor"
 version = "0.0.1"
 dependencies = [
  "ab_glyph",
+ "agentwm-agent",
  "agentwm-anim",
  "agentwm-config",
  "agentwm-ipc",
@@ -89,6 +98,7 @@ dependencies = [
 name = "agentwm-mcp"
 version = "0.0.1"
 dependencies = [
+ "agentwm-agent",
  "agentwm-ipc",
  "anyhow",
  "base64 0.22.1",

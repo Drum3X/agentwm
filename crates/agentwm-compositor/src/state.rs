@@ -82,6 +82,8 @@ pub struct State {
     pub seat: Seat<State>,
     /// Agents with their own screen, seat and socket; see [`crate::agents`].
     pub agents: Vec<crate::agents::Agent>,
+    /// The user pressed the stop key: agents may do nothing until they press it again.
+    pub agents_stopped: bool,
 
     pub backend_kind: BackendKind,
     pub backend: Backend,
@@ -249,6 +251,7 @@ impl State {
             primary_selection_state,
             seat,
             agents: Vec::new(),
+            agents_stopped: false,
             backend_kind,
             backend: Backend::None,
             config,
@@ -744,6 +747,7 @@ impl State {
                 }
             }
             Action::Quit => self.loop_signal.stop(),
+            Action::StopAgents => self.set_agents_stopped(!self.agents_stopped),
             Action::ReloadConfig => self.reload_config(),
             Action::FocusOutput(dir) => {
                 if let Some(name) = self.output_towards(dir)

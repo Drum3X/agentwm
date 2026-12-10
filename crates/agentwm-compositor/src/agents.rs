@@ -53,6 +53,9 @@ pub struct Agent {
     pub socket_name: OsString,
     pub bus: Option<Bus>,
     pub satellite: Option<crate::xwayland::Satellite>,
+    pub log: agentwm_agent::ActionLog,
+    /// Mouse buttons the agent holds down, let go when the user stops agents.
+    pub held_buttons: Vec<u32>,
 }
 
 /// A D-Bus session daemon of an agent's own; it is stopped with agentwm.
@@ -179,6 +182,7 @@ impl State {
                 continue;
             }
             tracing::info!(%name, socket = socket_name, "agent screen ready");
+            let log = agentwm_agent::ActionLog::open(log_file(&name));
             self.agents.push(Agent {
                 name,
                 output,
@@ -186,6 +190,8 @@ impl State {
                 socket_name: socket_name.into(),
                 bus: None,
                 satellite: None,
+                log,
+                held_buttons: Vec::new(),
             });
             self.setup_agent_xwayland(self.agents.len() - 1);
         }
@@ -220,6 +226,14 @@ impl State {
         }
     }
 
+    /// An agent that may act now: refused while the user has stopped agents.
+    pub fn acting(&self, name: &str) -> Result<&Agent, String> {
+        if self.agents_stopped {
+            return Err(STOPPED.into());
+        }
+        self.agent(name)
+    }
+
     pub fn agent(&self, name: &str) -> Result<&Agent, String> {
         self.agents
             .iter()
@@ -252,6 +266,7 @@ impl State {
                     dbus: a.bus.as_ref().map(|b| b.address.clone()),
                     width: size.w,
                     height: size.h,
+                    stopped: self.agents_stopped,
                 }
             })
             .collect()
@@ -259,6 +274,7 @@ impl State {
 
     /// Starts a program on an agent's screen and returns its process id.
     pub fn launch(&mut self, name: &str, argv: &[String]) -> Result<u32, String> {
+        self.acting(name)?;
         let i = self
             .agents
             .iter()
@@ -296,7 +312,7 @@ impl State {
     }
 
     pub fn agent_input(&mut self, name: &str, event: SeatEvent) -> Result<(), String> {
-        let agent = self.agent(name)?;
+        let agent = self.acting(name)?;
         let seat = agent.seat.clone();
         let screen = agent.output.name();
         let area = self
@@ -344,6 +360,12 @@ impl State {
                     time,
                 };
                 pointer.button(self, &event);
+                if let Some(agent) = self.agents.iter_mut().find(|a| a.seat == seat) {
+                    agent.held_buttons.retain(|b| *b != button);
+                    if pressed {
+                        agent.held_buttons.push(button);
+                    }
+                }
             }
             SeatEvent::Wheel { dx, dy } => {
                 let mut frame = AxisFrame::new(time).source(AxisSource::Wheel);
@@ -425,7 +447,7 @@ impl State {
 
     /// Runs a layout action on an agent's screen; see [`agentwm_ipc::Request::AgentAction`].
     pub fn agent_action(&mut self, name: &str, action: &str) -> Result<(), String> {
-        let screen = self.agent(name)?.output.name();
+        let screen = self.acting(name)?.output.name();
         match action.parse::<agentwm_config::Action>()? {
             agentwm_config::Action::Layout(cmd) => {
                 if self.workspaces.apply_on(&screen, cmd) {
@@ -442,7 +464,7 @@ impl State {
     }
 
     pub fn agent_close(&mut self, name: &str, window: u64) -> Result<(), String> {
-        let screen = self.agent(name)?.output.name();
+        let screen = self.acting(name)?.output.name();
         let id = WindowId(window);
         if self.workspaces.screen_of(id) != Some(screen.as_str()) {
             return Err(format!("window {window} is not on {screen}"));
@@ -454,7 +476,7 @@ impl State {
     }
 
     pub fn agent_notify(&mut self, name: &str, text: &str) -> Result<(), String> {
-        let name = self.agent(name)?.name.clone();
+        let name = self.acting(name)?.name.clone();
         let text: String = text.chars().take(300).collect();
         self.show_notice(crate::notice::NoticeKind::Info, format!("{name}: {text}"));
         Ok(())
@@ -561,4 +583,111 @@ fn agent_key(
         InputTime::now(),
         |_, _, _| FilterResult::Forward,
     );
+}
+
+const STOPPED: &str = "the user stopped the agents with the stop key; nothing an agent asks is \
+                       done until they press it again";
+
+impl State {
+    /// The stop key. Stopping lets go of every key and button an agent holds, so no program is
+    /// left with a key stuck down; while stopped, every agent request is refused.
+    pub fn set_agents_stopped(&mut self, stopped: bool) {
+        if self.agents_stopped == stopped || self.agents.is_empty() {
+            return;
+        }
+        self.agents_stopped = stopped;
+        if stopped {
+            for i in 0..self.agents.len() {
+                let seat = self.agents[i].seat.clone();
+                let buttons = std::mem::take(&mut self.agents[i].held_buttons);
+                release_everything(self, &seat, &buttons);
+            }
+        }
+        let tool = if stopped { "stopped" } else { "resumed" };
+        for i in 0..self.agents.len() {
+            let name = self.agents[i].name.to_string();
+            let entry = agentwm_ipc::LogEntry {
+                time_ms: 0,
+                tool: tool.into(),
+                window: None,
+                detail: String::new(),
+                ok: true,
+                result: "by the user's stop key".into(),
+            };
+            let _ = self.record_agent_action(&name, entry);
+        }
+        self.show_notice(
+            crate::notice::NoticeKind::Info,
+            if stopped {
+                "Agents stopped. Press the stop key again to let them go on."
+            } else {
+                "Agents may go on."
+            },
+        );
+    }
+
+    pub fn record_agent_action(
+        &mut self,
+        name: &str,
+        mut entry: agentwm_ipc::LogEntry,
+    ) -> Result<(), String> {
+        let agent = self
+            .agents
+            .iter_mut()
+            .find(|a| &*a.name == name)
+            .ok_or_else(|| format!("there is no agent called {name:?}"))?;
+        entry.time_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        if let Err(e) = agent.log.push(entry) {
+            tracing::warn!("writing the action log of {name}: {e}");
+        }
+        Ok(())
+    }
+
+    pub fn agent_log(
+        &self,
+        name: &str,
+        limit: usize,
+    ) -> Result<Vec<agentwm_ipc::LogEntry>, String> {
+        Ok(self.agent(name)?.log.recent(limit))
+    }
+}
+
+fn release_everything(state: &mut State, seat: &Seat<State>, buttons: &[u32]) {
+    if let Some(keyboard) = seat.get_keyboard() {
+        for key in keyboard.pressed_keys() {
+            keyboard.input::<(), _>(
+                state,
+                key,
+                KeyState::Released,
+                SERIAL_COUNTER.next_serial(),
+                InputTime::now(),
+                |_, _, _| FilterResult::Forward,
+            );
+        }
+    }
+    if let Some(pointer) = seat.get_pointer() {
+        for &button in buttons {
+            let event = ButtonEvent {
+                button,
+                state: ButtonState::Released,
+                serial: SERIAL_COUNTER.next_serial(),
+                time: InputTime::now(),
+            };
+            pointer.button(state, &event);
+        }
+        pointer.frame(state);
+    }
+}
+
+/// `$XDG_STATE_HOME/agentwm/agents/<name>.jsonl`, by default under `~/.local/state`.
+fn log_file(name: &str) -> Option<std::path::PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/state"))
+        })?;
+    Some(state.join("agentwm/agents").join(format!("{name}.jsonl")))
 }

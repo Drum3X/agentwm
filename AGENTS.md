@@ -25,4 +25,6 @@ agentwm continues the Rust architecture of kwm (`~/Projects/kwm`, archived at gi
 - `crates/agentwm-anim`: spring animations, pure, clock passed in (from kwm-anim)
 - `crates/agentwm-config`: config file and hot reload (from kwm-config)
 - `crates/agentwm-ipc`: `agentwm msg` socket and request types (from kwm-ipc)
-- Planned: `agentwm-agent` (agent sessions, permissions, action log, AT-SPI bridge), `agentwm-mcp` (the `agentwm mcp` stdio server), `agentwm-compositor` (the `agentwm` binary)
+- `crates/agentwm-agent`: the pure parts of agent support; so far the action log, later permissions and sessions
+- `crates/agentwm-mcp`: the `agentwm mcp` stdio MCP server (rmcp); the AT-SPI bridge goes here too, so a frozen app never blocks the compositor
+- `crates/agentwm-compositor`: the `agentwm` binary

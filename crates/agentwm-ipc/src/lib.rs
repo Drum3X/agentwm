@@ -88,6 +88,17 @@ pub enum Request {
         agent: String,
         text: String,
     },
+    /// Adds an entry to an agent's action log; `agentwm mcp` sends one for every tool call.
+    /// Taken also while agents are stopped.
+    RecordAgentAction {
+        agent: String,
+        entry: LogEntry,
+    },
+    /// The last `limit` entries of an agent's action log, oldest first.
+    AgentLog {
+        agent: String,
+        limit: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -128,6 +139,29 @@ pub struct AgentInfo {
     pub dbus: Option<String>,
     pub width: i32,
     pub height: i32,
+    /// The user stopped every agent with the stop key; their requests are refused.
+    #[serde(default)]
+    pub stopped: bool,
+}
+
+/// One thing an agent did.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LogEntry {
+    /// Unix time in milliseconds, set by the compositor.
+    #[serde(default)]
+    pub time_ms: u64,
+    /// The MCP tool, or `stopped` and `resumed` for the stop key.
+    pub tool: String,
+    /// The window it acted on.
+    #[serde(default)]
+    pub window: Option<u64>,
+    /// Its other arguments, shortened.
+    #[serde(default)]
+    pub detail: String,
+    pub ok: bool,
+    /// What came back, shortened.
+    #[serde(default)]
+    pub result: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -140,6 +174,7 @@ pub enum Reply {
     Workspaces { workspaces: Vec<WorkspaceInfo> },
     Agents { agents: Vec<AgentInfo> },
     Launched { pid: u32 },
+    AgentLog { entries: Vec<LogEntry> },
     Error { message: String },
 }
 

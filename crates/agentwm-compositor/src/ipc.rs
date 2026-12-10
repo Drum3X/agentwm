@@ -142,6 +142,12 @@ impl State {
                     .collect(),
             },
             Request::Action { action } => match action.parse::<Action>() {
+                // Over IPC the stop key only stops: an agent can reach this socket too, and
+                // must not be able to let itself go on.
+                Ok(Action::StopAgents) => {
+                    self.set_agents_stopped(true);
+                    Reply::Ok
+                }
                 Ok(action) => {
                     self.run_action(action);
                     if self.needs_relayout {
@@ -221,6 +227,13 @@ impl State {
             Request::AgentNotify { agent, text } => self
                 .agent_notify(&agent, &text)
                 .map_or_else(|message| Reply::Error { message }, |()| Reply::Ok),
+            Request::RecordAgentAction { agent, entry } => self
+                .record_agent_action(&agent, entry)
+                .map_or_else(|message| Reply::Error { message }, |()| Reply::Ok),
+            Request::AgentLog { agent, limit } => self.agent_log(&agent, limit).map_or_else(
+                |message| Reply::Error { message },
+                |entries| Reply::AgentLog { entries },
+            ),
             Request::AgentInput { agent, event } => {
                 let done = self.agent_input(&agent, event);
                 if self.needs_relayout {

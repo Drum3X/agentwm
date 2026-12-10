@@ -15,6 +15,9 @@ pub enum Action {
     MoveToOutput(Direction),
     /// Moves the shown workspace of the focused screen to the neighbouring screen and follows it.
     MoveWorkspaceToOutput(Direction),
+    /// The stop key: from a key binding it stops every agent or lets them go on again; from
+    /// `agentwm msg action` it only stops them.
+    StopAgents,
     Layout(Command),
 }
 
@@ -48,6 +51,7 @@ impl FromStr for Action {
             "switch-focus-floating" => layout(Command::SwitchFocusFloating),
             "quit" => no_arg(Action::Quit),
             "reload-config" => no_arg(Action::ReloadConfig),
+            "stop-agents" => no_arg(Action::StopAgents),
             "focus-output-left" => no_arg(Action::FocusOutput(Left)),
             "focus-output-right" => no_arg(Action::FocusOutput(Right)),
             "focus-output-up" => no_arg(Action::FocusOutput(Up)),
@@ -178,6 +182,7 @@ impl fmt::Display for Action {
             Action::CloseWindow => f.write_str("close-window"),
             Action::Quit => f.write_str("quit"),
             Action::ReloadConfig => f.write_str("reload-config"),
+            Action::StopAgents => f.write_str("stop-agents"),
             Action::FocusOutput(d) => write!(f, "focus-output-{}", dir(d)),
             Action::MoveToOutput(d) => write!(f, "move-to-output-{}", dir(d)),
             Action::MoveWorkspaceToOutput(d) => write!(f, "move-workspace-to-output-{}", dir(d)),
@@ -228,6 +233,7 @@ mod tests {
             "close-window",
             "quit",
             "reload-config",
+            "stop-agents",
             "focus-left",
             "move-down",
             "consume-or-expel-right",

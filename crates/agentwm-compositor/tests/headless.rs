@@ -40,6 +40,7 @@ impl Agentwm {
             .args(["--backend", "headless", "--size", sizes])
             .env("XDG_RUNTIME_DIR", &dir)
             .env("XDG_CONFIG_HOME", dir.join("cfg"))
+            .env("XDG_STATE_HOME", dir.join("state"))
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("DISPLAY")
             .env(
@@ -1896,4 +1897,172 @@ fn decode_png(base64: &str) -> (u32, u32, Vec<u8>) {
     assert_eq!(info.color_type, png::ColorType::Rgb);
     data.truncate(info.buffer_size());
     (info.width, info.height, data)
+}
+
+#[test]
+fn the_stop_key_cuts_agents_off_and_only_the_user_lets_them_go_on() {
+    use serde_json::json;
+    const META: u32 = 125;
+    const ESC: u32 = 1;
+    const KEY_A: u32 = 30;
+    let agentwm = Agentwm::start(
+        "stop",
+        "[animations]\nenabled = false\n[input.keyboard]\nlayout = \"us\"\n",
+    );
+    let log = |app: &str| agentwm.dir.join(format!("{app}.log"));
+    let read = |app: &str| std::fs::read_to_string(log(app)).unwrap_or_default();
+    let wait_line = |app: &str, line: &str| {
+        wait_for(Duration::from_secs(5), || {
+            read(app).lines().any(|l| l == line).then_some(())
+        })
+        .unwrap_or_else(|| panic!("{app} never got {line:?}; it got:\n{}", read(app)));
+    };
+    let input = |event: SeatEvent| {
+        agentwm.send(Request::AgentInput {
+            agent: "claude".into(),
+            event,
+        })
+    };
+    let stopped = || match agentwm.send(Request::Agents) {
+        Reply::Agents { agents } => agents[0].stopped,
+        other => panic!("unexpected reply {other:?}"),
+    };
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id user --color ff0000 --log-input {}",
+        log("user").display()
+    ));
+    agentwm.wait_for_window("user");
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    mcp.ok(
+        "launch",
+        json!({ "command": [CLIENT, "--app-id", "target", "--color", "00ff00", "--log-input", log("target")] }),
+    );
+    mcp.ok("wait_for_window", json!({ "app_id": "target" }));
+    wait_line("target", "agent-claude focus");
+
+    // The agent's own Mod+Escape is plain input for its window.
+    for (code, pressed) in [(META, true), (ESC, true), (ESC, false), (META, false)] {
+        assert_eq!(input(SeatEvent::Key { code, pressed }), Reply::Ok);
+    }
+    wait_line("target", "agent-claude key 1 true");
+    assert!(!stopped());
+
+    // The agent holds a key and a button when the user presses the stop key; a wait it has
+    // pending ends at once.
+    assert_eq!(input(SeatEvent::Motion { x: 100.0, y: 100.0 }), Reply::Ok);
+    for event in [
+        SeatEvent::Button {
+            button: 272,
+            pressed: true,
+        },
+        SeatEvent::Key {
+            code: KEY_A,
+            pressed: true,
+        },
+    ] {
+        assert_eq!(input(event), Reply::Ok);
+    }
+    let socket = agentwm.socket.clone();
+    let presser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        for (code, pressed) in [(META, true), (ESC, true), (ESC, false), (META, false)] {
+            agentwm_ipc::send(&socket, &Request::Key { code, pressed }).unwrap();
+        }
+    });
+    let start = Instant::now();
+    let waited = mcp.fails(
+        "wait_for_window",
+        json!({ "app_id": "never", "timeout_ms": 20000 }),
+    );
+    presser.join().unwrap();
+    assert!(waited.contains("stop key"), "{waited}");
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(stopped());
+    wait_line("target", "agent-claude key 30 false");
+    wait_line("target", "agent-claude button 272 false");
+
+    // Nothing an agent asks is done now, but the user's own input works.
+    let refused = input(SeatEvent::Key {
+        code: KEY_A,
+        pressed: true,
+    });
+    assert!(
+        matches!(&refused, Reply::Error { message } if message.contains("stop key")),
+        "{refused:?}"
+    );
+    for request in [
+        Request::Launch {
+            agent: "claude".into(),
+            command: vec![CLIENT.into()],
+        },
+        Request::AgentAction {
+            agent: "claude".into(),
+            action: "set-layout monocle".into(),
+        },
+        Request::AgentNotify {
+            agent: "claude".into(),
+            text: "hi".into(),
+        },
+    ] {
+        let reply = agentwm.send(request.clone());
+        assert!(
+            matches!(reply, Reply::Error { .. }),
+            "{request:?}: {reply:?}"
+        );
+    }
+    mcp.fails("click", json!({ "x": 10, "y": 10 }));
+    mcp.fails("list_windows", json!({}));
+    agentwm.key(KEY_A, true);
+    agentwm.key(KEY_A, false);
+    wait_line("user", "seat0 key 30 true");
+
+    // Over IPC the stop key only stops; the user's own key lets agents go on.
+    agentwm.action("stop-agents");
+    assert!(stopped());
+    agentwm.chord(&[META, ESC]);
+    assert!(!stopped());
+    assert_eq!(
+        input(SeatEvent::Key {
+            code: 48,
+            pressed: true
+        }),
+        Reply::Ok
+    );
+    wait_line("target", "agent-claude key 48 true");
+    mcp.ok("list_windows", json!({}));
+
+    // Every tool call and the stop key are in the action log, also in its file.
+    let entries = match agentwm.send(Request::AgentLog {
+        agent: "claude".into(),
+        limit: 100,
+    }) {
+        Reply::AgentLog { entries } => entries,
+        other => panic!("unexpected reply {other:?}"),
+    };
+    let summary: Vec<(String, bool)> = entries.iter().map(|e| (e.tool.clone(), e.ok)).collect();
+    let want: Vec<(String, bool)> = [
+        ("launch", true),
+        ("wait_for_window", true),
+        ("stopped", true),
+        ("wait_for_window", false),
+        ("click", false),
+        ("list_windows", false),
+        ("resumed", true),
+        ("list_windows", true),
+    ]
+    .iter()
+    .map(|(t, ok)| (t.to_string(), *ok))
+    .collect();
+    assert_eq!(summary, want);
+    assert!(entries.iter().all(|e| e.time_ms > 0));
+    assert!(entries[3].result.contains("stop key"), "{:?}", entries[3]);
+    assert!(entries[0].detail.contains("target"), "{:?}", entries[0]);
+    let file =
+        std::fs::read_to_string(agentwm.dir.join("state/agentwm/agents/claude.jsonl")).unwrap();
+    assert_eq!(file.lines().count(), want.len());
+    assert!(!read("user").contains("agent"), "{}", read("user"));
 }
