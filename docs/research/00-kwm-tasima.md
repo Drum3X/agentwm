@@ -68,5 +68,4 @@ Smithay'de olmayan, niri gibi `wayland-protocols-wlr` ile elle yazılacaklar:
 | `wlr-foreign-toplevel-management` | Waybar görev çubuğundan pencere etkinleştirme ve kapatma |
 | `wlr-output-management` | wlr-randr, kanshi ile ekran ayarı |
 | `wlr-gamma-control` | Gece ışığı (wlsunset) |
-| `wlr-screencopy` | `ext-image-copy-capture` bilmeyen eski araçlar (gerekirse) |
 | `ext-workspace-v1` | Waybar'da çalışma alanları |

@@ -88,8 +88,8 @@ Projenin özü bu bölüm.
 **Kavramlar**
 
 - **Ajan oturumu:** bir MCP bağlantısı bir ajan demek. Ajanın bir adı var (`claude`, `codex`, ...); izinler ve kayıtlar bu ada bağlı.
-- **Ajan ekranı:** her ajan için bir sanal (headless) çıkış. Varsayılan 1920×1080, ölçek 1. Kullanıcının ekranlarında görünmüyor, ama compositor onu gerçek bir ekran gibi çiziyor. Ajanın başlattığı programlar buraya açılıyor. Kullanıcı önizlemesini bir pencerede izleyebiliyor ya da kısayolla o ekranı kendi monitörüne alıp kontrolü devralabiliyor.
-- **Ajan seat'i:** her ajanın ayrı imleci ve klavye odağı. Böylece kullanıcı kendi penceresinde yazarken ajan başka bir pencereye tıklayabiliyor, ikisi birbirinin odağını çalmıyor. (Uygulamaların ikinci seat'i ne kadar desteklediği Aşama 0'da ölçülüyor; desteklemeyenler için yedek yol 7. bölümde.)
+- **Ajan ekranı:** her ajan için bir sanal (headless) çıkış. Boyutu 1280×800 ya da 1920×1080, ölçek 1 (Aşama 2'de görev testleriyle seçilecek, [research/03](research/03-mcp.md)). Kullanıcının ekranlarında görünmüyor ve yalnızca o ajanın başlattığı programlar bu çıkışı görüyor; Waybar gibi programlar oraya panel koymuyor. Compositor onu yalnızca ekran görüntüsü ya da önizleme istendiğinde çiziyor ([research/04](research/04-sanal-ekran.md)). Kullanıcı önizlemesini bir pencerede izleyebiliyor ya da kısayolla o ekranı kendi monitörüne alıp kontrolü devralabiliyor.
+- **Ajan seat'i:** her ajanın ayrı imleci ve klavye odağı. Böylece kullanıcı kendi penceresinde yazarken ajan başka bir pencereye tıklayabiliyor, ikisi birbirinin odağını çalmıyor. (Uygulamaların ikinci seat'i ne kadar desteklediği Aşama 1.5'te ölçülüyor; desteklemeyenler için yedek yol 7. bölümde.)
 - **İzin:** ajan kendi ekranında her şeyi yapabiliyor. Kendi ekranı dışındaki pencereler için "görme" ve "dokunma" ayrı izinler.
 - **Kayıt:** ajanın yaptığı her işlem (araç, hedef pencere, sonuç, zaman) bir günlüğe yazılıyor.
 
@@ -118,24 +118,27 @@ Bu sistem asıl olarak ajanın yanlış ya da kandırılmış (prompt injection)
 
 **Algılama**
 
-Ekran görüntüsü her uygulamada çalışıyor ama tıklama yerini tahmin etmek gerekiyor. AT-SPI ise düğmeleri, metin alanlarını ve menüleri adlarıyla veriyor ve onlara doğrudan "bas" diyebiliyor. İkisi birlikte kullanılıyor:
+Ekran görüntüsü her uygulamada çalışıyor ama tıklama yerini tahmin etmek gerekiyor. AT-SPI ise düğmeleri, metin alanlarını ve menüleri adlarıyla veriyor ve onlara doğrudan "bas" diyebiliyor. İkisi birlikte kullanılıyor ([research/02](research/02-at-spi.md); Aşama 0'da Chrome'daki bir düğmeye imleç oynatmadan basıldı):
 
-- Ajanın başlattığı programlara erişilebilirliği açan ortam değişkenleri veriliyor (Qt için `QT_LINUX_ACCESSIBILITY_ALWAYS_ON`, Chromium ve Electron için `--force-renderer-accessibility` benzeri ayarlar; kesin liste Aşama 0'da).
-- AT-SPI'deki uygulama, Wayland penceresiyle pid ve başlık üzerinden eşleştiriliyor. Wayland'de uygulamalar kendi ekran konumlarını bilmediği için AT-SPI koordinatları pencereye göre çevriliyor.
+- Ajanın oturumunda `org.a11y.Status.IsEnabled` açılıyor; ajanın başlattığı programlara `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1` ve `ACCESSIBILITY_ENABLED=1` veriliyor, Chromium ve Electron programlarına `--force-renderer-accessibility` ekleniyor.
+- AT-SPI'deki uygulama, Wayland penceresiyle pid ve başlık üzerinden eşleştiriliyor. Koordinatlar her zaman pencereye göre (`WINDOW`) alınıyor; ekran koordinatları Wayland'de anlamsız.
+- Ajana yalnızca görünen öğeler gönderiliyor. Adsız simge düğmeleri için ekran görüntüsü kullanılıyor.
+- Yazı hep compositor'ın klavye yolundan gidiyor; AT-SPI bulma, odaklama ve basma için.
 - AT-SPI ağacı olmayan ya da eksik olan uygulamalarda (oyunlar, bazı Electron uygulamaları) yalnızca ekran görüntüsü kalıyor.
+- AT-SPI çağrıları compositor'da değil, `agentwm mcp` sürecinde yapılıyor: donmuş bir uygulama compositor'ı bekletmemeli.
 
 ### 3.4 Plasma'sız masaüstü
 
-Plasma bırakılınca KWin'in yanında şunlar da gidiyor: panel, başlatıcı, bildirimler, kilit ekranı, ekran paylaşımı ve dosya seçici portalları, polkit şifre penceresi, ağ ve ses araçları, Sistem Ayarları. Başta bunlar hazır ve bağımsız araçlarla karşılanıyor; compositor'ın görevi bu araçların beklediği standart protokolleri sağlamak.
+Plasma bırakılınca KWin'in yanında şunlar da gidiyor: panel, başlatıcı, bildirimler, kilit ekranı, ekran paylaşımı ve dosya seçici portalları, polkit şifre penceresi, ağ ve ses araçları, Sistem Ayarları. Başta bunlar hazır ve bağımsız araçlarla karşılanıyor; compositor'ın görevi bu araçların beklediği standart protokolleri sağlamak. Ayrıntılar ve sürümler: [research/05](research/05-hazir-shell.md).
 
-| İhtiyaç | Hazır araç (öneri, Aşama 0'da kesinleşir) | Compositor'da gereken |
+| İhtiyaç | Hazır araç | Compositor'da gereken |
 |---|---|---|
-| Panel ve görev çubuğu | Waybar | layer-shell (var), `wlr-foreign-toplevel-management`, çalışma alanı protokolü (`ext-workspace`) |
+| Panel ve görev çubuğu | Waybar | layer-shell (var), `wlr-foreign-toplevel-management`, `ext-workspace-v1` |
 | Başlatıcı | fuzzel | layer-shell |
 | Bildirimler | mako ya da swaync | layer-shell |
 | Kilit ekranı ve boşta kalma | swaylock ya da hyprlock, swayidle | `ext-session-lock-v1`, `ext-idle-notify-v1`, idle-inhibit |
-| Ekran görüntüsü ve paylaşımı | xdg-desktop-portal-wlr ya da -gnome, grim, slurp | `ext-image-copy-capture` / screencopy, PipeWire |
-| Dosya seçici | xdg-desktop-portal-kde ya da -gtk | yok |
+| Ekran görüntüsü ve paylaşımı | grim, slurp, xdg-desktop-portal-wlr | `ext-image-copy-capture-v1`, `ext-foreign-toplevel-list-v1`, PipeWire |
+| Dosya seçici | xdg-desktop-portal-kde | yok |
 | Polkit | polkit-kde-agent | yok |
 | Pano geçmişi | cliphist | `wlr-data-control` |
 | Gece ışığı | wlsunset | `wlr-gamma-control` |
@@ -159,28 +162,32 @@ Kwm'deki kural aynen geçerli: hiçbir değişiklik "derleniyor" diye kabul edil
 
 Süreler takvim tahmini değil. Her aşama, kabul listesi tamamlanınca bitmiş sayılıyor. Zorluk notları işin gerçek zorluğunu anlatıyor.
 
-### Aşama 0: Hazırlık, taşıma hazırlığı ve araştırma
+### Aşama 0: Hazırlık, taşıma hazırlığı ve araştırma (2026-12-10 tamamlandı, kullanıcı onayı bekleniyor)
 
-- Repo, Cargo workspace, Nix flake, CI, lisans, `AGENTS.md` (kwm'inkinden uyarlanmış).
-- kwm'den taşınacak dosyaların listesi ve her birinden çıkacak KDE bağlantıları.
-- Araştırma (`docs/research/`):
-  1. **İkinci seat:** Qt 6, GTK 4, GTK 3, Firefox, Chromium/Electron, foot ve Xwayland uygulamaları ikinci bir seat'ten gelen fare ve klavyeyi kabul ediyor mu? Her biri küçük bir deneme compositor'ında ölçülüyor. Bu sonuç ajan girdisinin yolunu belirliyor.
-  2. **AT-SPI:** hangi uygulamada nasıl açılıyor, Wayland penceresiyle nasıl eşleşiyor, koordinatlar hangi türde geliyor, eylemler (düğmeye basma, metin yazma) ne kadar güvenilir. Rust tarafı: `atspi` crate'i (zbus üzerinde; zbus kwm'de zaten kullanıldı).
-  3. **MCP:** `rmcp` (resmi Rust SDK) mi, Kioku'daki gibi kendi küçük JSON-RPC çekirdeğimiz mi; resim içeriği boyut sınırları; istemcilerin bildirim ve uzun süren araç desteği.
-  4. **Sanal ekran:** Smithay'de gerçek oturum (udev) açıkken ekranı olmayan bir çıkışı iGPU'da ekran dışı (offscreen) çizmek; kare hızı ve bellek maliyeti.
-  5. **Hazır shell parçaları:** 3.4'teki tablonun kesinleşmesi; ekran paylaşımı için hangi portalın hangi protokolü istediği.
+Sonuçlar: [docs/research/](research/README.md). Repo: https://github.com/Drum3X/agentwm.
 
-**Kabul:** `nix develop` ve `cargo test` çalışıyor, araştırma belgeleri yazılmış, plan bulgulara göre güncellenmiş.
+- Repo, Cargo workspace, Nix flake (geliştirme ortamı), CI, lisans, `AGENTS.md`. kwm'in saf crate'leri (`layout`, `anim`, `config`, `ipc`) taşındı, 62 testi geçiyor.
+- kwm'den taşınacak compositor dosyalarının listesi ve çıkacak KDE bağlantıları ([research/00](research/00-kwm-tasima.md)).
+- Araştırma:
+  1. **İkinci seat:** sway'deki deneme kurulum yüzünden geçersiz çıktı; ölçüm Aşama 1'in son parçasına taşındı ([research/01](research/01-ikinci-seat.md)).
+  2. **AT-SPI:** Qt 6, GTK 4 ve Chrome'da çalışıyor; Chrome'da bir düğmeye imleç oynatmadan basıldı ([research/02](research/02-at-spi.md)).
+  3. **MCP:** `rmcp` ile ayrı süreç ([research/03](research/03-mcp.md)).
+  4. **Sanal ekran:** kwm'in ekransız çıkışları ve ekran dışı çizimi temel; diğer programlardan gizleme gerekiyor ([research/04](research/04-sanal-ekran.md)).
+  5. **Hazır shell parçaları:** araçlar ve elle yazılacak dört protokol belli ([research/05](research/05-hazir-shell.md)).
 
-**Zorluk:** düşük-orta. Asıl değer araştırma 1 ve 2'de; ikisi de ajan API'sinin tasarımını değiştirebilir.
+**Kabul:** `nix develop -c cargo test --workspace` çalışıyor, araştırma belgeleri yazılmış, plan bulgulara göre güncellenmiş.
 
 ### Aşama 1: Taşıma ve iç içe temel
 
-- kwm'den taşınan crate'ler yeni adlarla, KDE kodu olmadan derleniyor; kwm'in testleri yeni repoda geçiyor.
-- İç içe (winit) ve headless backend'ler, beş layout, kayan pencereler, kurallar, geri alma, animasyon, hot reload.
-- Yeni: `floating` düzeni ve ekran başına dinamik çalışma alanları.
+Parçalar:
 
-**Kabul:** iç içe agentwm'de Konsole, Kate ve Dolphin açılıyor; altı layout da deneniyor; çalışma alanları boşalınca kapanıyor, gerekince açılıyor.
+- 1.1 Compositor'ın taşınması ([research/00](research/00-kwm-tasima.md)): iç içe (winit) ve ekransız backend'ler, beş layout, kayan pencereler, kurallar, geri alma, animasyon, hot reload, `agentwm msg`, uçtan uca testler. KDE kodu yok. Nix paketi ve `scripts/run`.
+- 1.2 Ekran başına dinamik çalışma alanları.
+- 1.3 `floating` düzeni.
+- 1.4 Pencere listesine pid (AT-SPI eşleştirmesi için).
+- 1.5 İkinci seat ölçümü ([research/01](research/01-ikinci-seat.md)): IPC ile ikinci bir seat açılıyor, Qt 6, GTK 4, GTK 3, Firefox, Chrome, bir Electron uygulaması, foot ve bir X11 uygulamasında tıklama, yazma ve birinci seat'in bozulup bozulmadığı ölçülüyor. Sonuç Aşama 2'de ajan girdisinin yolunu belirliyor.
+
+**Kabul:** iç içe agentwm'de Konsole, Kate ve Dolphin açılıyor; altı layout da deneniyor; çalışma alanları boşalınca kapanıyor, gerekince açılıyor; ikinci seat ölçümünün sonuçları yazılmış.
 
 **Zorluk:** orta. Kodun çoğu hazır; asıl iş çalışma alanı modelinin değişmesi, çünkü kwm'de alanlar bütün ekranlarda ortaktı.
 
@@ -195,7 +202,7 @@ Süreler takvim tahmini değil. Her aşama, kabul listesi tamamlanınca bitmiş 
 
 **Kabul:** Claude Code agentwm'e bağlanıyor. Kullanıcı kendi penceresinde yazmaya devam ederken ajan kendi ekranında Kate'i açıp bir metin yazıyor ve dosyaya kaydediyor, Dolphin'de klasör oluşturuyor. Kullanıcı önizlemeden izliyor, durdurma tuşu ajanı anında kesiyor.
 
-**Zorluk:** orta-yüksek. Projede en çok yeni kodun yazıldığı aşama. Seat konusu araştırma 1'in sonucuna bağlı.
+**Zorluk:** orta-yüksek. Projede en çok yeni kodun yazıldığı aşama. Seat konusu Aşama 1.5'in sonucuna bağlı.
 
 ### Aşama 3: Algılama ve güvenilirlik
 
@@ -203,7 +210,7 @@ Süreler takvim tahmini değil. Her aşama, kabul listesi tamamlanınca bitmiş 
 - Ajanın başlattığı programlarda erişilebilirliğin kendiliğinden açılması.
 - Ajan görev testleri genişliyor (Qt, GTK, Firefox, Electron uygulamaları); başarı oranı ölçülüyor ve araçlar buna göre iyileştiriliyor.
 
-**Kabul:** görev testlerinde Qt ve GTK uygulamalarındaki görevlerin büyük çoğunluğu ajan tarafından başarıyla yapılıyor (hedef oran Aşama 0'dan sonra belirleniyor); ajan düğmelere koordinat tahmin etmeden basabiliyor.
+**Kabul:** görev testlerinde Qt ve GTK uygulamalarındaki görevlerin büyük çoğunluğu ajan tarafından başarıyla yapılıyor (hedef oran Aşama 2'deki ilk ölçümden sonra belirleniyor); ajan düğmelere koordinat tahmin etmeden basabiliyor.
 
 **Zorluk:** yüksek. AT-SPI her uygulamada aynı kalitede değil ve Wayland'de pencereyle eşleştirmek uğraştırıcı.
 
@@ -264,7 +271,7 @@ Süreler takvim tahmini değil. Her aşama, kabul listesi tamamlanınca bitmiş 
 
 | Risk | Etki | Önlem |
 |---|---|---|
-| Uygulamaların ikinci seat desteği eksik olabilir (özellikle tarayıcılar ve Electron). | Ajan, kullanıcının odağını bozmadan girdi gönderemeyebilir. | Aşama 0'da ölçülüyor. Yedek yol: ajanın ekranındaki pencereler kullanıcıya görünmediği için tek seat'te odak kısa süreliğine ajana geçiyor; kullanıcının penceresinde ise girdi yalnızca izinle ve görünür şekilde gönderiliyor. |
+| Uygulamaların ikinci seat desteği eksik olabilir (özellikle tarayıcılar ve Electron). | Ajan, kullanıcının odağını bozmadan girdi gönderemeyebilir. | Aşama 1.5'te ölçülüyor. Yedek yol: ajanın ekranındaki pencereler kullanıcıya görünmediği için tek seat'te odak kısa süreliğine ajana geçiyor; kullanıcının penceresinde ise girdi yalnızca izinle ve görünür şekilde gönderiliyor. |
 | AT-SPI kapsamı uygulamaya göre değişiyor; Wayland'de pencereyle eşleştirmek zor. | Bazı uygulamalarda ajan yalnızca görüntüye güvenebiliyor. | Ekran görüntüsü her zaman yedek; görev testleri hangi uygulamada neyin çalıştığını sayılarla gösteriyor. |
 | Ajan ekranda gördüğü bir metinle kandırılabilir (prompt injection). | Ajan istenmeyen bir işlem yapabilir. | İzinler compositor'da ve ajanın erişemediği bir pencerede; görünür gösterge, durdurma tuşu ve işlem kaydı. |
 | Sanal ekranlar GPU ve bellek kullanıyor. | Pil ömrü ve akıcılık düşebilir. | Ajan ekranı yalnızca içinde değişiklik olunca ya da ajan istediğinde çiziliyor; ajan yokken hiç yok. |
