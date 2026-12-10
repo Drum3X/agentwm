@@ -57,15 +57,18 @@ pub enum Request {
         button: u32,
         pressed: bool,
     },
-    /// Opens another seat with its own pointer and keyboard focus, as agents will use. Its input
-    /// goes straight to the programs: no key bindings, no window moves, and it never changes
-    /// the user's focus.
-    AddSeat {
-        name: String,
+    /// The agents from the config, each with its own screen, seat and Wayland socket.
+    Agents,
+    /// Starts a program on an agent's screen. It and its children see only that agent's
+    /// screen and seat.
+    Launch {
+        agent: String,
+        command: Vec<String>,
     },
-    /// Feeds an input event to a seat opened with `add-seat`.
-    SeatInput {
-        seat: String,
+    /// Feeds an input event to an agent's seat. Its input goes straight to the programs on the
+    /// agent's screen: no key bindings, no window moves, and it never changes the user's focus.
+    AgentInput {
+        agent: String,
         event: SeatEvent,
     },
 }
@@ -73,7 +76,8 @@ pub enum Request {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum SeatEvent {
-    /// Moves the seat's pointer, in logical output coordinates.
+    /// Moves the seat's pointer, in logical coordinates of the agent's screen; a position off
+    /// the screen goes to its nearest edge.
     Motion { x: f64, y: f64 },
     /// Presses or releases a mouse button. A press on a window also gives it the seat's
     /// keyboard focus.
@@ -82,8 +86,25 @@ pub enum SeatEvent {
     Wheel { dx: f64, dy: f64 },
     /// Presses or releases a key (Linux evdev code).
     Key { code: u32, pressed: bool },
-    /// Gives the seat's keyboard focus to a window, or takes it away.
-    Focus { window: Option<u64> },
+    /// Gives the seat's keyboard focus to a window on the agent's screen, showing its
+    /// workspace there.
+    Focus { window: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentInfo {
+    pub name: String,
+    /// The agent's screen.
+    pub output: String,
+    pub seat: String,
+    /// The Wayland socket its programs connect to.
+    pub socket: String,
+    /// The X11 display its programs use, if X11 programs can run.
+    pub display: Option<String>,
+    /// The D-Bus session its programs use, once one has started.
+    pub dbus: Option<String>,
+    pub width: i32,
+    pub height: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,6 +115,8 @@ pub enum Reply {
     Windows { windows: Vec<WindowInfo> },
     Outputs { outputs: Vec<OutputInfo> },
     Workspaces { workspaces: Vec<WorkspaceInfo> },
+    Agents { agents: Vec<AgentInfo> },
+    Launched { pid: u32 },
     Error { message: String },
 }
 
@@ -115,6 +138,8 @@ pub struct WindowInfo {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+    /// Has the keyboard focus of its screen's seat: the user's, or on an agent's screen the
+    /// agent's.
     pub focused: bool,
     pub visible: bool,
     /// One-based workspace number on its screen.
@@ -129,6 +154,9 @@ pub struct WindowInfo {
     pub pid: Option<i32>,
     #[serde(default)]
     pub floating: bool,
+    /// The agent whose screen the window is on.
+    #[serde(default)]
+    pub agent: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163,6 +191,9 @@ pub struct OutputInfo {
     /// Keyboard focus and new windows go to this screen.
     #[serde(default)]
     pub focused: bool,
+    /// The agent this screen belongs to; such screens are never shown on a monitor.
+    #[serde(default)]
+    pub agent: Option<String>,
 }
 
 #[derive(Debug)]
@@ -231,13 +262,21 @@ mod tests {
             encode(&req),
             b"{\"request\":\"action\",\"action\":\"focus-left\"}\n"
         );
-        let req = Request::SeatInput {
-            seat: "agent".into(),
+        let req = Request::AgentInput {
+            agent: "claude".into(),
             event: SeatEvent::Motion { x: 1.0, y: 2.5 },
         };
         assert_eq!(
             encode(&req),
-            b"{\"request\":\"seat-input\",\"seat\":\"agent\",\"event\":{\"kind\":\"motion\",\"x\":1.0,\"y\":2.5}}\n"
+            b"{\"request\":\"agent-input\",\"agent\":\"claude\",\"event\":{\"kind\":\"motion\",\"x\":1.0,\"y\":2.5}}\n"
+        );
+        let req = Request::Launch {
+            agent: "claude".into(),
+            command: vec!["kate".into()],
+        };
+        assert_eq!(
+            encode(&req),
+            b"{\"request\":\"launch\",\"agent\":\"claude\",\"command\":[\"kate\"]}\n"
         );
         let reply: Reply = serde_json::from_str(r#"{"reply":"error","message":"nope"}"#).unwrap();
         assert_eq!(

@@ -1,0 +1,52 @@
+use serde::Deserialize;
+
+use crate::Error;
+
+/// Agents that can use agentwm; read only when agentwm starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Agents {
+    pub names: Vec<String>,
+    /// Size of each agent's screen in logical pixels.
+    pub screen: (i32, i32),
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawAgents {
+    names: Option<Vec<String>>,
+    screen: Option<String>,
+}
+
+pub(crate) fn merge(base: RawAgents, user: RawAgents) -> Result<Agents, Error> {
+    let names = user.names.or(base.names).unwrap_or_default();
+    for (i, name) in names.iter().enumerate() {
+        let valid = (1..=32).contains(&name.len())
+            && name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+        if !valid {
+            return Err(Error(format!(
+                "agents.names: {name:?} must be 1-32 lowercase letters, digits, - or _, \
+                 starting with a letter"
+            )));
+        }
+        if names[..i].contains(name) {
+            return Err(Error(format!("agents.names: {name:?} is listed twice")));
+        }
+    }
+    let screen = user.screen.or(base.screen).unwrap_or_default();
+    let size = screen
+        .split_once('x')
+        .and_then(|(w, h)| Some((w.parse::<i32>().ok()?, h.parse::<i32>().ok()?)))
+        .filter(|(w, h)| (320..=7680).contains(w) && (240..=4320).contains(h))
+        .ok_or_else(|| {
+            Error(format!(
+                "agents.screen: {screen:?} should be WIDTHxHEIGHT, e.g. \"1280x800\""
+            ))
+        })?;
+    Ok(Agents {
+        names,
+        screen: size,
+    })
+}

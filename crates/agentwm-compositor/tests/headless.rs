@@ -478,6 +478,7 @@ fn workspaces_come_and_go_and_keep_their_windows_and_layouts() {
     let Reply::Workspaces { workspaces } = agentwm.send(Request::Workspaces) else {
         panic!("no workspace list");
     };
+    let workspaces = without_agents(workspaces);
     let summary = |workspaces: &[agentwm_ipc::WorkspaceInfo]| -> Vec<_> {
         workspaces
             .iter()
@@ -504,6 +505,7 @@ fn workspaces_come_and_go_and_keep_their_windows_and_layouts() {
     let Reply::Workspaces { workspaces } = agentwm.send(Request::Workspaces) else {
         panic!("no workspace list");
     };
+    let workspaces = without_agents(workspaces);
     assert_eq!(
         summary(&workspaces),
         vec![s(1, "scrolling", 3, true), s(2, "scrolling", 0, false)],
@@ -947,6 +949,7 @@ fn outputs(agentwm: &Agentwm) -> Vec<(String, i32, i32, i32, i32, f64, bool)> {
     };
     outputs
         .into_iter()
+        .filter(|o| o.agent.is_none())
         .map(|o| (o.name, o.x, o.y, o.width, o.height, o.scale, o.focused))
         .collect()
 }
@@ -956,6 +959,7 @@ fn workspace_list(agentwm: &Agentwm) -> Vec<(String, usize, String, usize, bool)
     let Reply::Workspaces { workspaces } = agentwm.send(Request::Workspaces) else {
         panic!("no workspace list");
     };
+    let workspaces = without_agents(workspaces);
     workspaces
         .into_iter()
         .map(|w| (w.output, w.number, w.layout, w.windows.len(), w.active))
@@ -1027,6 +1031,7 @@ fn every_screen_has_its_own_workspaces() {
     let Reply::Workspaces { workspaces } = agentwm.send(Request::Workspaces) else {
         panic!("no workspace list");
     };
+    let workspaces = without_agents(workspaces);
     let id = workspaces
         .iter()
         .find(|w| w.active && w.output == "HEADLESS-1")
@@ -1038,6 +1043,7 @@ fn every_screen_has_its_own_workspaces() {
     let Reply::Workspaces { workspaces } = agentwm.send(Request::Workspaces) else {
         panic!("no workspace list");
     };
+    let workspaces = without_agents(workspaces);
     let moved = workspaces.iter().find(|w| w.id == id).unwrap();
     assert!(moved.output == "HEADLESS-2" && moved.active, "{moved:?}");
     assert!(agentwm.window("green").focused);
@@ -1074,6 +1080,7 @@ fn active_workspace(agentwm: &Agentwm) -> usize {
     let Reply::Workspaces { workspaces } = agentwm.send(Request::Workspaces) else {
         panic!("no workspace list");
     };
+    let workspaces = without_agents(workspaces);
     workspaces.iter().find(|w| w.active).unwrap().number
 }
 
@@ -1140,29 +1147,43 @@ fn a_held_workspace_swipe_shows_both_workspaces() {
 }
 
 #[test]
-fn a_second_seat_reaches_programs_without_touching_the_users_focus() {
+fn an_agent_works_on_its_own_screen_without_touching_the_user() {
     const META: u32 = 125;
     const KEY_Q: u32 = 16;
     const KEY_A: u32 = 30;
     const BTN_LEFT: u32 = 272;
-    let agentwm = Agentwm::start("seat", "[animations]\nenabled = false\n");
-    let add = |name: &str| agentwm.send(Request::AddSeat { name: name.into() });
-    assert_eq!(add("agent"), Reply::Ok);
-    assert!(matches!(add("agent"), Reply::Error { .. }));
-    assert!(matches!(add("seat0"), Reply::Error { .. }));
-    let agent = |event: SeatEvent| {
-        let seat = "agent".into();
-        assert_eq!(agentwm.send(Request::SeatInput { seat, event }), Reply::Ok);
+    let agentwm = Agentwm::start("agent", "[animations]\nenabled = false\n");
+    let agents = match agentwm.send(Request::Agents) {
+        Reply::Agents { agents } => agents,
+        other => panic!("unexpected reply {other:?}"),
+    };
+    assert_eq!(agents.len(), 1);
+    assert_eq!(
+        (agents[0].name.as_str(), agents[0].output.as_str()),
+        ("claude", "AGENT-claude")
+    );
+    assert_eq!((agents[0].width, agents[0].height), (1280, 800));
+    assert_eq!(agents[0].seat, "agent-claude");
+
+    let input = |event: SeatEvent| {
+        let agent = "claude".into();
+        assert_eq!(
+            agentwm.send(Request::AgentInput { agent, event }),
+            Reply::Ok
+        );
     };
     let key = |code: u32| {
-        agent(SeatEvent::Key {
-            code,
-            pressed: true,
-        });
-        agent(SeatEvent::Key {
-            code,
-            pressed: false,
-        });
+        for pressed in [true, false] {
+            input(SeatEvent::Key { code, pressed });
+        }
+    };
+    let click = || {
+        for pressed in [true, false] {
+            input(SeatEvent::Button {
+                button: BTN_LEFT,
+                pressed,
+            });
+        }
     };
     let log = |app: &str| agentwm.dir.join(format!("{app}.log"));
     let read = |app: &str| std::fs::read_to_string(log(app)).unwrap_or_default();
@@ -1172,86 +1193,189 @@ fn a_second_seat_reaches_programs_without_touching_the_users_focus() {
         })
         .unwrap_or_else(|| panic!("{app} never got {line:?}; it got:\n{}", read(app)));
     };
-    for (app, color) in [("user", "ff0000"), ("target", "00ff00")] {
-        let path = log(app);
-        agentwm.action(&format!(
-            "spawn {CLIENT} --app-id {app} --color {color} --log-input {}",
-            path.display()
-        ));
-        let x = if app == "user" { 8 } else { 644 };
-        agentwm.expect_geometry(app, (x, 8, 628, 704));
-    }
-    agentwm.action("focus-left");
-    assert!(agentwm.window("user").focused);
-    wait_line("user", "seat0 focus");
+    let launch = |app: &str, color: &str| {
+        let command = [CLIENT, "--app-id", app, "--color", color, "--log-input"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain([log(app).display().to_string()])
+            .collect();
+        let reply = agentwm.send(Request::Launch {
+            agent: "claude".into(),
+            command,
+        });
+        assert!(matches!(reply, Reply::Launched { .. }), "{reply:?}");
+        agentwm.wait_for_window(app);
+    };
 
-    // The agent clicks the other window and types into it; the user's focus stays.
-    agent(SeatEvent::Motion { x: 960.0, y: 360.0 });
-    agent(SeatEvent::Button {
-        button: BTN_LEFT,
-        pressed: true,
-    });
-    agent(SeatEvent::Button {
-        button: BTN_LEFT,
-        pressed: false,
-    });
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id user --color ff0000 --log-input {}",
+        log("user").display()
+    ));
+    agentwm.wait_for_window("user");
+    launch("target", "00ff00");
+    let target = agentwm.window("target");
+    assert_eq!(target.agent.as_deref(), Some("claude"));
+    assert_eq!(target.output, "AGENT-claude");
+    assert!(target.focused, "a new window gets the agent's focus");
+    let user = agentwm.window("user");
+    assert_eq!(
+        (user.agent.as_deref(), user.output.as_str()),
+        (None, "HEADLESS-1")
+    );
+    assert!(user.focused, "the user's focus stays");
+
+    // Each side sees only its own seat and screen.
+    wait_line("user", "seat seat0");
+    wait_line("user", "output HEADLESS-1");
+    wait_line("user", "seat0 focus");
+    wait_line("target", "seat agent-claude");
+    wait_line("target", "output AGENT-claude");
+    wait_line("target", "agent-claude focus");
+    assert!(
+        !read("user").to_lowercase().contains("agent"),
+        "{}",
+        read("user")
+    );
+    assert!(!read("target").contains("seat0"), "{}", read("target"));
+    assert!(!read("target").contains("HEADLESS"), "{}", read("target"));
+
+    // The agent clicks, types and scrolls on its screen; the user's focus stays.
+    input(SeatEvent::Motion { x: 300.0, y: 400.0 });
+    click();
     key(KEY_A);
-    agent(SeatEvent::Wheel { dx: 0.0, dy: 1.0 });
+    input(SeatEvent::Wheel { dx: 0.0, dy: 1.0 });
     for line in [
-        "agent enter",
-        "agent button 272 true",
-        "agent focus",
-        "agent key 30 true",
+        "agent-claude enter",
+        "agent-claude button 272 true",
+        "agent-claude key 30 true",
     ] {
         wait_line("target", line);
     }
     wait_for(Duration::from_secs(5), || {
-        read("target").contains("agent axis").then_some(())
+        read("target").contains("agent-claude axis").then_some(())
     })
     .expect("no wheel");
-    assert!(agentwm.window("user").focused);
     agentwm.key(KEY_A, true);
     agentwm.key(KEY_A, false);
     wait_line("user", "seat0 key 30 true");
-    assert!(!read("user").contains("agent"), "{}", read("user"));
-    assert!(!read("target").contains("seat0 key"), "{}", read("target"));
+    assert!(agentwm.window("user").focused);
+
+    // Its pointer cannot leave its screen.
+    input(SeatEvent::Motion {
+        x: -5000.0,
+        y: 99999.0,
+    });
+    click();
+    input(SeatEvent::Motion { x: 300.0, y: 400.0 });
 
     // Key bindings and window moves are the user's alone: Mod+Q and a Mod+drag from the agent
     // reach the program as plain input.
-    agent(SeatEvent::Key {
+    let before = agentwm.window("target");
+    input(SeatEvent::Key {
         code: META,
         pressed: true,
     });
     key(KEY_Q);
-    agent(SeatEvent::Button {
+    input(SeatEvent::Button {
         button: BTN_LEFT,
         pressed: true,
     });
-    agent(SeatEvent::Motion { x: 320.0, y: 360.0 });
-    agent(SeatEvent::Button {
+    input(SeatEvent::Motion { x: 100.0, y: 100.0 });
+    input(SeatEvent::Button {
         button: BTN_LEFT,
         pressed: false,
     });
-    agent(SeatEvent::Key {
+    input(SeatEvent::Key {
         code: META,
         pressed: false,
     });
-    wait_line("target", "agent key 16 true");
+    wait_line("target", "agent-claude key 16 true");
     assert_eq!(agentwm.windows().len(), 2);
-    agentwm.expect_geometry("target", (644, 8, 628, 704));
+    agentwm.expect_geometry("target", (before.x, before.y, before.width, before.height));
+
+    // A second program opens beside the first and takes the agent's focus; the agent can give
+    // it back, but cannot reach the user's window.
+    launch("second", "0000ff");
+    assert!(agentwm.window("second").focused);
+    assert!(agentwm.window("user").focused);
+    wait_line("target", "agent-claude unfocus");
+    input(SeatEvent::Focus { window: target.id });
+    assert!(agentwm.window("target").focused);
+    let reply = agentwm.send(Request::AgentInput {
+        agent: "claude".into(),
+        event: SeatEvent::Focus { window: user.id },
+    });
+    assert!(matches!(reply, Reply::Error { .. }), "{reply:?}");
     assert!(agentwm.window("user").focused);
 
-    let user = agentwm.window("user").id;
-    agent(SeatEvent::Focus { window: Some(user) });
-    wait_line("user", "agent focus");
-    wait_line("target", "agent unfocus");
-    agent(SeatEvent::Focus { window: None });
-    wait_line("user", "agent unfocus");
-    let reply = agentwm.send(Request::SeatInput {
-        seat: "nobody".into(),
-        event: SeatEvent::Focus { window: None },
-    });
-    assert!(matches!(reply, Reply::Error { .. }));
+    // The user's focus cannot move to the agent's screen, nor can their windows.
+    agentwm.action("focus-output-right");
+    agentwm.action("move-to-output-right");
+    agentwm.action("move-workspace-to-output-right");
+    assert_eq!(agentwm.window("user").output, "HEADLESS-1");
+    assert!(agentwm.window("user").focused);
+
+    assert!(
+        !read("user").to_lowercase().contains("agent"),
+        "{}",
+        read("user")
+    );
+    assert!(!read("target").contains("seat0"), "{}", read("target"));
+    assert!(!read("second").contains("seat0"), "{}", read("second"));
+
+    // The agent's screen is drawn only when asked for, and the user's screen never shows it.
+    let agent_shot = agentwm.screenshot_of(Some("AGENT-claude"));
+    let user_shot = agentwm.screenshot_of(Some("HEADLESS-1"));
+    let (green, red) = (
+        (0..1280)
+            .step_by(16)
+            .any(|x| close(agent_shot.rgb(x, 400), GREEN)),
+        (0..1280)
+            .step_by(16)
+            .any(|x| close(user_shot.rgb(x, 360), RED)),
+    );
+    assert!(
+        green && red,
+        "agent screen green: {green}, user screen red: {red}"
+    );
+    assert!(
+        !(0..1280)
+            .step_by(16)
+            .any(|x| close(user_shot.rgb(x, 360), GREEN))
+    );
+
+    for bad in [
+        Request::AgentInput {
+            agent: "nobody".into(),
+            event: SeatEvent::Motion { x: 0.0, y: 0.0 },
+        },
+        Request::Launch {
+            agent: "nobody".into(),
+            command: vec![CLIENT.into()],
+        },
+        Request::Launch {
+            agent: "claude".into(),
+            command: vec![],
+        },
+    ] {
+        assert!(matches!(agentwm.send(bad), Reply::Error { .. }));
+    }
+}
+
+#[test]
+fn no_agents_means_no_agent_screens() {
+    let agentwm = Agentwm::start("noagent", "[agents]\nnames = []\n");
+    assert_eq!(
+        agentwm.send(Request::Agents),
+        Reply::Agents { agents: vec![] }
+    );
+    match agentwm.send(Request::Outputs) {
+        Reply::Outputs { outputs } => {
+            assert_eq!(outputs.len(), 1);
+            assert_eq!(outputs[0].agent, None);
+        }
+        other => panic!("unexpected reply {other:?}"),
+    }
 }
 
 #[test]
@@ -1281,4 +1405,12 @@ fn windows_keep_their_own_size_instead_of_being_stretched() {
     agentwm.expect_geometry("stiff", (8, 8, 300, 200));
     assert!(!agentwm.window("stiff").floating);
     agentwm.wait_for_pixels(&[((100, 100), RED), ((400, 600), CLEAR), ((640, 360), BLUE)]);
+}
+
+/// Workspaces on the user's screens; every test run also has the default agent's screen.
+fn without_agents(workspaces: Vec<agentwm_ipc::WorkspaceInfo>) -> Vec<agentwm_ipc::WorkspaceInfo> {
+    workspaces
+        .into_iter()
+        .filter(|w| !w.output.starts_with("AGENT-"))
+        .collect()
 }

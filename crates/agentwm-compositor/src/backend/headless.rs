@@ -43,7 +43,8 @@ pub fn init(
             size: (*w, *h).into(),
             refresh: 60_000,
         };
-        let _global = output.create_global::<State>(&state.display_handle);
+        let _global = output
+            .create_global_with_filter::<State, _>(&state.display_handle, crate::agents::for_user);
         output.change_current_state(Some(mode), None, None, None);
         output.set_preferred(mode);
         state.add_output(&output);
@@ -60,12 +61,15 @@ pub fn init(
                 else {
                     continue;
                 };
+                if state.is_agent_output(&output) {
+                    continue;
+                }
                 window.send_frame(&output, time, Some(Duration::ZERO), |_, _| {
                     Some(output.clone())
                 });
             }
-            for output in state.space.outputs() {
-                state.send_layer_frames(output, Some(Duration::ZERO));
+            for output in state.user_outputs() {
+                state.send_layer_frames(&output, Some(Duration::ZERO));
             }
             TimeoutAction::ToDuration(FRAME)
         })

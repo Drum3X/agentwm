@@ -9,7 +9,7 @@
 //! `--ignore-close` keeps the window open when the compositor asks it to close.
 //! `--maximized` asks to be maximized before the first commit, as Firefox does.
 //! `--log-input` binds every seat there is at start and writes a line per pointer and keyboard
-//! event to PATH, starting with the seat's name.
+//! event to PATH, starting with the seat's name, and a line for each seat and screen it sees.
 //!
 //! Taken from kwm-compositor (github.com/Drum3X/kwm, 645c13d).
 
@@ -320,7 +320,11 @@ impl OutputHandler for App {
     fn output_state(&mut self) -> &mut OutputState {
         &mut self.outputs
     }
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        if let Some(name) = self.outputs.info(&output).and_then(|i| i.name) {
+            self.log(format_args!("output {name}"));
+        }
+    }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 }
@@ -346,14 +350,17 @@ impl SeatName {
 impl smithay_client_toolkit::dispatch2::Dispatch2<wl_seat::WlSeat, App> for SeatName {
     fn event(
         &self,
-        _: &mut App,
+        app: &mut App,
         seat: &wl_seat::WlSeat,
         event: wl_seat::Event,
         _: &Connection,
         qh: &QueueHandle<App>,
     ) {
         match event {
-            wl_seat::Event::Name { name } => *self.0.lock().unwrap() = name,
+            wl_seat::Event::Name { name } => {
+                app.log(format_args!("seat {name}"));
+                *self.0.lock().unwrap() = name;
+            }
             wl_seat::Event::Capabilities { capabilities } => {
                 let caps = wl_seat::Capability::from_bits_truncate(capabilities.into());
                 if caps.contains(wl_seat::Capability::Pointer) {

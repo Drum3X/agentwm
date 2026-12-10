@@ -3,6 +3,7 @@
 //! Taken from kwm-config (github.com/Drum3X/kwm, 645c13d).
 
 mod action;
+mod agents;
 mod anim;
 mod output;
 mod rule;
@@ -10,6 +11,7 @@ mod rule;
 use std::{collections::BTreeMap, fmt, path::Path};
 
 pub use action::Action;
+pub use agents::Agents;
 pub use anim::{Anim, Animations, Style};
 pub use output::{Mode as OutputMode, Output, Transform as OutputTransform};
 pub use rule::{Rule, WindowSettings, settings_for};
@@ -32,6 +34,7 @@ pub struct Config {
     pub animations: Animations,
     pub outputs: Vec<Output>,
     pub xwayland: Xwayland,
+    pub agents: Agents,
     pub binds: Vec<Bind>,
 }
 
@@ -118,6 +121,7 @@ struct RawConfig {
     animations: Option<anim::RawAnimations>,
     outputs: Option<BTreeMap<String, output::RawOutput>>,
     xwayland: Option<RawXwayland>,
+    agents: Option<agents::RawAgents>,
     binds: Option<BTreeMap<String, String>>,
 }
 
@@ -365,6 +369,10 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
         off: ux.off.or(bx.off).unwrap_or(false),
         path: ux.path.or(bx.path).filter(|p| !p.is_empty()),
     };
+    let agents = agents::merge(
+        base.agents.unwrap_or_default(),
+        user.agents.unwrap_or_default(),
+    )?;
 
     let rules = base
         .rules
@@ -411,6 +419,7 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
         animations,
         outputs,
         xwayland,
+        agents,
         binds,
     })
 }
@@ -702,5 +711,37 @@ mod tests {
         assert!(Config::default().workspaces.layouts.is_empty());
         assert!(Config::default().animations.enabled);
         assert!(Config::parse("[animations]\nslowdown = 0").is_err());
+    }
+
+    #[test]
+    fn agents_are_checked() {
+        let c = Config::default();
+        assert_eq!(c.agents.names, ["claude"]);
+        assert_eq!(c.agents.screen, (1280, 800));
+        let c =
+            Config::parse("[agents]\nnames = [\"claude\", \"codex-2\"]\nscreen = \"1920x1080\"")
+                .unwrap();
+        assert_eq!(c.agents.names, ["claude", "codex-2"]);
+        assert_eq!(c.agents.screen, (1920, 1080));
+        assert!(
+            Config::parse("[agents]\nnames = []")
+                .unwrap()
+                .agents
+                .names
+                .is_empty()
+        );
+        for bad in [
+            "[agents]\nnames = [\"Claude\"]",
+            "[agents]\nnames = [\"a b\"]",
+            "[agents]\nnames = [\"\"]",
+            "[agents]\nnames = [\"2x\"]",
+            "[agents]\nnames = [\"a\", \"a\"]",
+            "[agents]\nnames = [\"a/b\"]",
+            "[agents]\nscreen = \"big\"",
+            "[agents]\nscreen = \"100x100\"",
+            "[agents]\nsize = \"1280x800\"",
+        ] {
+            assert!(Config::parse(bad).is_err(), "{bad}");
+        }
     }
 }

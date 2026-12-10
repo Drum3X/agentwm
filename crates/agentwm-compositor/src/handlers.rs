@@ -246,11 +246,17 @@ impl State {
         let Some((_, window)) = self.window_for_surface(&root) else {
             return;
         };
-        let Some(output) = self.space.outputs().next() else {
+        let Some(output) = self
+            .space
+            .outputs_for_element(window)
+            .into_iter()
+            .next()
+            .or_else(|| self.user_outputs().into_iter().next())
+        else {
             return;
         };
         let (Some(output_geo), Some(window_geo)) = (
-            self.space.output_geometry(output),
+            self.space.output_geometry(&output),
             self.space.element_geometry(window),
         ) else {
             return;

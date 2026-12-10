@@ -46,7 +46,8 @@ pub fn init(event_loop: &mut EventLoop<'static, State>, state: &mut State) -> an
             serial_number: "0".into(),
         },
     );
-    let _global = output.create_global::<State>(&state.display_handle);
+    let _global = output
+        .create_global_with_filter::<State, _>(&state.display_handle, crate::agents::for_user);
     output.change_current_state(
         Some(mode),
         Some(Transform::Flipped180),

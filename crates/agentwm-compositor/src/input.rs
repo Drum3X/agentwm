@@ -35,10 +35,10 @@ impl State {
                 self.pointer_motion((x, y).into(), event.time());
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                let Some(output) = self.space.outputs().next() else {
+                let Some(output) = self.user_outputs().into_iter().next() else {
                     return;
                 };
-                let Some(geo) = self.space.output_geometry(output) else {
+                let Some(geo) = self.space.output_geometry(&output) else {
                     return;
                 };
                 let pos = event.position_transformed(geo.size) + geo.loc.to_f64();

@@ -5,6 +5,10 @@
 //!
 //! When a screen goes away its workspaces move, whole, to the focused screen, and they go back
 //! when it returns.
+//!
+//! Agent screens (see [`Workspaces::add_agent_screen`]) have workspaces like any other screen,
+//! but the user's focus never goes there: focusing a window on one shows it on that screen and
+//! leaves the focused screen alone. Commands reach them only through [`Workspaces::apply_on`].
 
 use std::collections::HashMap;
 
@@ -49,6 +53,7 @@ struct Entry {
 struct Screen {
     name: String,
     on: bool,
+    agent: bool,
     list: Vec<Entry>,
     /// Index into `list` of the shown workspace.
     active: usize,
@@ -74,6 +79,7 @@ impl Workspaces {
             screens: vec![Screen {
                 name: PLACEHOLDER.to_string(),
                 on: true,
+                agent: false,
                 list: Vec::new(),
                 active: 0,
             }],
@@ -270,28 +276,34 @@ impl Workspaces {
     /// to the focused screen (or the first one); workspaces that were moved away from a screen
     /// that is back return to it. An empty list is ignored: workspaces need somewhere to be.
     pub fn set_screens(&mut self, names: &[&str]) {
+        let names: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|n| !self.is_agent_screen(n))
+            .collect();
         if names.is_empty() {
             return;
         }
-        for name in names {
+        for name in &names {
             if !self.screens.iter().any(|s| s.name == *name) {
                 self.screens.push(Screen {
                     name: name.to_string(),
                     on: false,
+                    agent: false,
                     list: Vec::new(),
                     active: 0,
                 });
             }
         }
         let was_on: Vec<bool> = self.screens.iter().map(|s| s.on).collect();
-        for screen in &mut self.screens {
+        for screen in self.screens.iter_mut().filter(|s| !s.agent) {
             screen.on = names.contains(&screen.name.as_str());
         }
         if !self.screens[self.focused_screen].on {
             self.focused_screen = self
                 .screens
                 .iter()
-                .position(|s| s.on)
+                .position(|s| s.on && !s.agent)
                 .expect("names is not empty");
         }
         self.tidy();
@@ -416,7 +428,7 @@ impl Workspaces {
     /// Makes `screen` the one that keyboard focus and new windows go to.
     pub fn focus_screen(&mut self, screen: &str) -> bool {
         match self.screen_index(screen) {
-            Some(s) if s != self.focused_screen => {
+            Some(s) if s != self.focused_screen && !self.screens[s].agent => {
                 self.focused_screen = s;
                 true
             }
@@ -428,7 +440,7 @@ impl Workspaces {
     pub fn move_focused_to_screen(&mut self, screen: &str) -> bool {
         let Some(s) = self
             .screen_index(screen)
-            .filter(|s| *s != self.focused_screen)
+            .filter(|s| *s != self.focused_screen && !self.screens[*s].agent)
         else {
             return false;
         };
@@ -449,7 +461,7 @@ impl Workspaces {
     pub fn move_workspace_to_screen(&mut self, screen: &str) -> bool {
         let Some(to) = self
             .screen_index(screen)
-            .filter(|s| *s != self.focused_screen)
+            .filter(|s| *s != self.focused_screen && !self.screens[*s].agent)
         else {
             return false;
         };
@@ -477,24 +489,88 @@ impl Workspaces {
         id: WindowId,
         floating: Option<(f64, f64)>,
     ) {
-        let screen = self.fscreen();
+        self.add_at(self.focused_screen, index, id, floating);
+    }
+
+    /// [`Workspaces::add_window_to`] on a given screen, which stays as focused as it was.
+    /// False when there is no such screen.
+    pub fn add_window_on(
+        &mut self,
+        screen: &str,
+        index: Option<usize>,
+        id: WindowId,
+        floating: Option<(f64, f64)>,
+    ) -> bool {
+        let Some(s) = self.screen_index(screen) else {
+            return false;
+        };
+        self.add_at(s, index, id, floating);
+        true
+    }
+
+    fn add_at(
+        &mut self,
+        s: usize,
+        index: Option<usize>,
+        id: WindowId,
+        floating: Option<(f64, f64)>,
+    ) {
+        let screen = &self.screens[s];
         let last = screen.list.len() - 1;
         let i = match index {
             None => screen.active,
             Some(i) if i > last && last == screen.active => {
                 let entry = self.make(last + 1);
-                self.screens[self.focused_screen].list.push(entry);
+                self.screens[s].list.push(entry);
                 last + 1
             }
             Some(i) => i.min(last),
         };
-        let entry = &mut self.screens[self.focused_screen].list[i];
+        let entry = &mut self.screens[s].list[i];
         match floating {
             Some((w, h)) => entry.ws.add_floating(id, w, h),
             None => entry.ws.add_window(id),
         }
         self.home.insert(id, entry.id);
         self.tidy();
+    }
+
+    /// Adds a screen that only an agent uses. It is never focused: see the module docs.
+    pub fn add_agent_screen(&mut self, name: &str) -> bool {
+        if self.screens.iter().any(|s| s.name == name) {
+            return false;
+        }
+        self.screens.push(Screen {
+            name: name.to_string(),
+            on: true,
+            agent: true,
+            list: Vec::new(),
+            active: 0,
+        });
+        self.tidy();
+        true
+    }
+
+    pub fn is_agent_screen(&self, name: &str) -> bool {
+        self.screens.iter().any(|s| s.agent && s.name == name)
+    }
+
+    /// Runs a command on `screen` as if it were focused, leaving the focused screen as it is.
+    pub fn apply_on(&mut self, screen: &str, cmd: Command) -> bool {
+        let Some(s) = self.screen_index(screen) else {
+            return false;
+        };
+        let focused = std::mem::replace(&mut self.focused_screen, s);
+        let changed = self.apply(cmd);
+        self.focused_screen = focused;
+        changed
+    }
+
+    /// The focused window of the shown workspace of `screen`.
+    pub fn focused_on(&self, screen: &str) -> Option<WindowId> {
+        let s = self.screen_index(screen)?;
+        let screen = &self.screens[s];
+        screen.list[screen.active].ws.focused()
     }
 
     /// Adds a window on the shown workspace of the focused screen and focuses it.
@@ -567,18 +643,23 @@ impl Workspaces {
         self.current().focused()
     }
 
-    /// Focusing a window on another workspace or screen switches to it.
+    /// Focusing a window on another workspace or screen switches to it. On an agent screen
+    /// only that screen switches; the focused screen stays.
     pub fn focus_window(&mut self, id: WindowId) -> bool {
         let Some((s, i)) = self.home.get(&id).and_then(|ws| self.locate(*ws)) else {
             return false;
         };
-        let moved = self.focused_screen != s || self.screens[s].active != i;
-        self.focused_screen = s;
+        let agent = self.screens[s].agent;
+        let moved = (!agent && self.focused_screen != s) || self.screens[s].active != i;
+        if !agent {
+            self.focused_screen = s;
+        }
         self.screens[s].active = i;
         if moved {
             self.clean_up();
         }
-        self.current_mut().focus_window(id)
+        let screen = &mut self.screens[s];
+        screen.list[screen.active].ws.focus_window(id)
     }
 
     /// Windows of the shown workspace of every connected screen.
@@ -847,6 +928,61 @@ mod tests {
         assert_eq!(w.active(), 0);
     }
 
+    const AGENT: &str = "AGENT-a";
+
+    #[test]
+    fn an_agent_screen_never_takes_the_users_focus() {
+        let mut w = ws();
+        w.add_agent_screen(AGENT);
+        w.set_screens(&["eDP-1"]);
+        assert_eq!(w.focused_screen(), "eDP-1");
+        w.add_window(WindowId(1));
+        assert!(w.add_window_on(AGENT, None, WindowId(2), None));
+        assert_eq!(w.focused(), Some(WindowId(1)));
+        assert_eq!(w.focused_on(AGENT), Some(WindowId(2)));
+        assert_eq!(w.screen_of(WindowId(2)), Some(AGENT));
+
+        assert!(w.add_window_on(AGENT, Some(1), WindowId(3), None));
+        assert!(w.focus_window(WindowId(3)));
+        assert_eq!(w.focused_screen(), "eDP-1");
+        assert_eq!(w.focused(), Some(WindowId(1)));
+        assert_eq!(w.focused_on(AGENT), Some(WindowId(3)));
+
+        assert!(!w.focus_screen(AGENT));
+        assert!(!w.move_focused_to_screen(AGENT));
+        assert!(!w.move_workspace_to_screen(AGENT));
+        w.set_screens(&[AGENT]);
+        assert_eq!(w.focused_screen(), "eDP-1");
+        assert!(w.screens().contains(&AGENT));
+
+        w.set_screens(&["HDMI-A-1"]);
+        assert_eq!(w.focused_screen(), "HDMI-A-1");
+        assert_eq!(w.screen_of(WindowId(1)), Some("HDMI-A-1"));
+        assert_eq!(w.screen_of(WindowId(2)), Some(AGENT));
+        assert_eq!(w.screen_of(WindowId(3)), Some(AGENT));
+    }
+
+    #[test]
+    fn commands_reach_an_agent_screen_only_through_apply_on() {
+        let mut w = ws();
+        w.set_screens(&["eDP-1"]);
+        w.add_agent_screen(AGENT);
+        w.add_window(WindowId(1));
+        w.add_window_on(AGENT, None, WindowId(2), None);
+        w.add_window_on(AGENT, None, WindowId(3), None);
+
+        assert!(w.apply_on(AGENT, Command::SetLayout(LayoutKind::Monocle)));
+        assert!(w.apply_on(AGENT, Command::MoveToWorkspace(Next)));
+        assert_eq!(w.focused_screen(), "eDP-1");
+        assert_eq!(w.current().kind(), LayoutKind::Scrolling);
+        assert_eq!(w.count(), 2);
+        assert!(w.apply_on(AGENT, Command::FocusWorkspace(Next)));
+        assert_eq!(w.focused_on(AGENT), Some(WindowId(3)));
+        assert_eq!(w.active(), 0);
+        assert_eq!(w.focused(), Some(WindowId(1)));
+        assert!(!w.apply_on("nowhere", Command::FocusWorkspace(Next)));
+    }
+
     use proptest::prelude::*;
 
     #[derive(Debug, Clone)]
@@ -868,6 +1004,11 @@ mod tests {
         MoveToScreen(usize),
         MoveWorkspace(usize),
         Peek(bool),
+        AgentAdd,
+        AgentRemove(usize),
+        AgentFocus(usize),
+        AgentSwitch(usize),
+        AgentMove(usize),
     }
 
     const NAMES: [&str; 3] = ["eDP-1", "HDMI-A-1", "DP-1"];
@@ -892,12 +1033,59 @@ mod tests {
             1 => (0usize..3).prop_map(Op::MoveToScreen),
             1 => (0usize..3).prop_map(Op::MoveWorkspace),
             1 => any::<bool>().prop_map(Op::Peek),
-        ], 0..80)) {
+            2 => Just(Op::AgentAdd),
+            1 => any::<usize>().prop_map(Op::AgentRemove),
+            1 => any::<usize>().prop_map(Op::AgentFocus),
+            1 => (0usize..4).prop_map(Op::AgentSwitch),
+            1 => (0usize..4).prop_map(Op::AgentMove),
+        ], 0..80), agent_first in any::<bool>()) {
             let mut w = ws();
+            if agent_first {
+                w.add_agent_screen(AGENT);
+            } else {
+                w.set_screens(&[NAMES[0]]);
+                w.add_agent_screen(AGENT);
+            }
             let mut live: Vec<WindowId> = Vec::new();
+            let mut agent_live: Vec<WindowId> = Vec::new();
             let mut next = 1;
             for op in ops {
                 let mut peeked = false;
+                let user_focus = (w.focused_screen().to_string(), w.focused());
+                match op {
+                    Op::AgentAdd => {
+                        prop_assert!(w.add_window_on(AGENT, None, WindowId(next), None));
+                        prop_assert_eq!(w.focused_on(AGENT), Some(WindowId(next)));
+                        agent_live.push(WindowId(next));
+                        next += 1;
+                    }
+                    Op::AgentRemove(i) if !agent_live.is_empty() => {
+                        let id = agent_live.remove(i % agent_live.len());
+                        prop_assert!(w.remove_window(id));
+                    }
+                    Op::AgentFocus(i) if !agent_live.is_empty() => {
+                        let id = agent_live[i % agent_live.len()];
+                        prop_assert!(w.focus_window(id));
+                        prop_assert_eq!(w.focused_on(AGENT), Some(id));
+                    }
+                    Op::AgentSwitch(i) => {
+                        w.apply_on(AGENT, Command::FocusWorkspace(Index(i)));
+                    }
+                    Op::AgentMove(i) => {
+                        w.apply_on(AGENT, Command::MoveToWorkspace(Index(i)));
+                    }
+                    _ => {}
+                }
+                if matches!(
+                    op,
+                    Op::AgentAdd | Op::AgentRemove(_) | Op::AgentFocus(_) | Op::AgentSwitch(_) | Op::AgentMove(_)
+                ) {
+                    prop_assert_eq!((w.focused_screen().to_string(), w.focused()), user_focus);
+                }
+                for id in &agent_live {
+                    prop_assert_eq!(w.screen_of(*id), Some(AGENT));
+                }
+                prop_assert!(w.focused_screen() != AGENT);
                 match op {
                     Op::Add => {
                         w.add_window(WindowId(next));
@@ -1009,6 +1197,7 @@ mod tests {
                 }
                 all.sort();
                 let mut want = live.clone();
+                want.extend(&agent_live);
                 want.sort();
                 prop_assert_eq!(all, want);
                 prop_assert_eq!(w.focused().is_some(), !w.current().windows().is_empty());

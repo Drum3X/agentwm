@@ -61,7 +61,7 @@ impl State {
 
     /// Applies the screen settings of a reloaded config.
     pub fn reconfigure_outputs(&mut self) {
-        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        let outputs = self.user_outputs();
         for output in &outputs {
             self.configure_output(output);
         }
@@ -71,7 +71,7 @@ impl State {
     /// Places screens at the positions from the config, and the others in a row to the
     /// right of them in the order they were connected.
     pub fn arrange_outputs(&mut self) {
-        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        let outputs = self.user_outputs();
         let mut placed: Vec<(Output, (i32, i32))> = Vec::new();
         let size = |o: &Output| {
             let mode = o.current_mode().map(|m| m.size).unwrap_or_default();
@@ -101,17 +101,28 @@ impl State {
             o.change_current_state(None, None, None, Some(pos.into()));
             self.space.map_output(&o, pos);
         }
-        let names: Vec<String> = self.space.outputs().map(|o| o.name()).collect();
+        let names: Vec<String> = outputs.iter().map(|o| o.name()).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         self.workspaces.set_screens(&names);
         self.needs_relayout = true;
         self.arrange_layers();
     }
 
-    /// Each screen's name and logical area, in the order they were connected.
+    /// The screens shown on monitors, in the order they were connected; not agent screens.
+    pub fn user_outputs(&self) -> Vec<Output> {
+        self.space
+            .outputs()
+            .filter(|o| !self.is_agent_output(o))
+            .cloned()
+            .collect()
+    }
+
+    /// Each screen's name and logical area, in the order they were connected; not agent
+    /// screens, which the user's pointer and windows never reach.
     pub fn output_areas(&self) -> Vec<(String, Rect)> {
         self.space
             .outputs()
+            .filter(|o| !self.is_agent_output(o))
             .filter_map(|o| Some((o.name(), to_rect(self.space.output_geometry(o)?))))
             .collect()
     }

@@ -64,6 +64,14 @@ avoid_panels = true
 off = false
 # path = "/path/to/xwayland-satellite"   # default: the one agentwm was built with, else PATH
 
+[agents]
+# Agents that can use agentwm through `agentwm mcp --agent NAME`. Each one gets its own screen,
+# pointer and keyboard when agentwm starts, and the programs it starts see only those. Read
+# only when agentwm starts.
+names = ["claude"]
+# Size of each agent's screen.
+screen = "1280x800"
+
 [workspaces]
 # Every screen has its own workspaces, made and removed as needed: the last one is always
 # empty, and an empty one goes away when you leave it. Starting layout of the workspace made

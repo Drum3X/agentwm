@@ -132,6 +132,11 @@ impl State {
                             scale: o.current_scale().fractional_scale(),
                             refresh: o.current_mode().map_or(0.0, |m| m.refresh as f64 / 1000.0),
                             focused: o.name() == self.workspaces.focused_screen(),
+                            agent: self
+                                .agents
+                                .iter()
+                                .find(|a| &a.output == o)
+                                .map(|a| a.name.to_string()),
                         })
                     })
                     .collect(),
@@ -196,14 +201,23 @@ impl State {
                 }
                 Reply::Ok
             }
-            Request::AddSeat { name } => match self.add_seat(&name) {
-                Ok(()) => Reply::Ok,
+            Request::Agents => Reply::Agents {
+                agents: self.agent_info(),
+            },
+            Request::Launch { agent, command } => match self.launch(&agent, &command) {
+                Ok(pid) => Reply::Launched { pid },
                 Err(message) => Reply::Error { message },
             },
-            Request::SeatInput { seat, event } => match self.seat_input(&seat, event) {
-                Ok(()) => Reply::Ok,
-                Err(message) => Reply::Error { message },
-            },
+            Request::AgentInput { agent, event } => {
+                let done = self.agent_input(&agent, event);
+                if self.needs_relayout {
+                    self.relayout();
+                }
+                match done {
+                    Ok(()) => Reply::Ok,
+                    Err(message) => Reply::Error { message },
+                }
+            }
             Request::Screenshot { path, output } => {
                 if self.needs_relayout {
                     self.relayout();

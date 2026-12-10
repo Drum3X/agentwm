@@ -5,7 +5,10 @@
 use smithay::{
     desktop::{LayerSurface, PopupKind, WindowSurfaceType, layer_map_for_output},
     output::Output,
-    reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+    reexports::wayland_server::{
+        Resource,
+        protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+    },
     utils::{Logical, Point},
     wayland::{
         compositor::with_states,
@@ -33,9 +36,15 @@ impl WlrLayerShellHandler for State {
         _layer: Layer,
         namespace: String,
     ) {
+        let agent_screen = surface
+            .wl_surface()
+            .client()
+            .and_then(|c| crate::agents::client_agent(&c).map(str::to_string))
+            .and_then(|name| self.agent(&name).ok().map(|a| a.output.clone()));
         let output = output
             .as_ref()
             .and_then(Output::from_resource)
+            .or(agent_screen)
             .or_else(|| self.output_named(self.workspaces.focused_screen()).cloned())
             .or_else(|| self.space.outputs().next().cloned());
         let Some(output) = output else {

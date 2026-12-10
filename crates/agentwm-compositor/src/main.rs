@@ -1,5 +1,6 @@
 //! Taken from kwm-compositor (github.com/Drum3X/kwm, 645c13d), without the Plasma parts.
 
+mod agents;
 mod anim;
 mod backend;
 mod cursor;
@@ -11,7 +12,6 @@ mod layers;
 mod notice;
 mod outputs;
 mod render;
-mod seats;
 mod snapshot;
 mod spawn;
 mod state;
@@ -92,6 +92,14 @@ enum MsgCmd {
     Windows,
     Outputs,
     Workspaces,
+    /// Agents with their screen, seat, Wayland socket, X11 display and D-Bus session.
+    Agents,
+    /// Start a program on an agent's screen.
+    Launch {
+        agent: String,
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
     /// Run an action in config syntax, e.g. `agentwm msg action focus-left`.
     Action {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
@@ -136,6 +144,8 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
         MsgCmd::Windows => Request::Windows,
         MsgCmd::Outputs => Request::Outputs,
         MsgCmd::Workspaces => Request::Workspaces,
+        MsgCmd::Agents => Request::Agents,
+        MsgCmd::Launch { agent, command } => Request::Launch { agent, command },
         MsgCmd::Action { action } => Request::Action {
             action: action.join(" "),
         },
@@ -212,6 +222,22 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
                 );
             }
         }
+        Reply::Agents { agents } => {
+            for a in agents {
+                println!(
+                    "{} {} {}x{} seat {} socket {} display {} dbus {}",
+                    a.name,
+                    a.output,
+                    a.width,
+                    a.height,
+                    a.seat,
+                    a.socket,
+                    a.display.as_deref().unwrap_or("-"),
+                    a.dbus.as_deref().unwrap_or("-"),
+                );
+            }
+        }
+        Reply::Launched { pid } => println!("{pid}"),
         Reply::Error { message } => bail!(message),
     }
     Ok(())
@@ -270,6 +296,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     }
 
     state.setup_xwayland();
+    state.setup_agents();
     for cmd in state.config.startup.clone() {
         state.spawn(&cmd);
     }

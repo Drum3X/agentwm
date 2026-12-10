@@ -198,7 +198,7 @@ where
 impl State {
     /// The notice banner, shown on the focused screen.
     pub fn banner(&mut self, output: &Output) -> Option<Banner> {
-        if self.space.outputs().count() > 1 && output.name() != self.workspaces.focused_screen() {
+        if self.user_outputs().len() > 1 && output.name() != self.workspaces.focused_screen() {
             return None;
         }
         let width = output.current_mode()?.size.w;
@@ -213,10 +213,9 @@ impl State {
                 .cloned()
                 .ok_or_else(|| anyhow!("no screen named {name}"))?,
             None => self
-                .space
-                .outputs()
+                .user_outputs()
+                .into_iter()
                 .next()
-                .cloned()
                 .ok_or_else(|| anyhow!("no screen"))?,
         };
         let items = self.render_items();

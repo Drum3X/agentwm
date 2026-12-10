@@ -56,3 +56,14 @@ Pencere listesi (`agentwm msg windows` ve IPC) artık her pencerenin programın�
 Ölçümü ajan yaptı, elle denenecek bir şey yok. Sonuçlar ve Aşama 2 için önerilen yol: [research/01](research/01-ikinci-seat.md). Kısaca: Qt, GTK, Firefox, foot ve X11 programları ajanın ayrı seat'inden tıklama ve Türkçe yazı alıyor, senin odağın bozulmuyor; Chrome ve Electron ise Wayland'de yalnızca senin seat'ini kullanıyor.
 
 1. Belgenin "Aşama 2 için yol" bölümündeki dört maddeyi oku. Özellikle şu ikisi senin kararın: ajan seat'leri agentwm açılırken hazır açılacak; ajan senin kendi Chrome ve Electron pencerelerine yalnızca izinle ve görünür şekilde, senin seat'in üzerinden girebilecek (bu sırada odağın kısa süre ajana geçecek). Uygun mu?
+
+## Aşama 2
+
+### 2.2 Ajan ekranı, seat'i ve soketi
+
+Config'teki her ajan (varsayılan yalnızca `claude`) için agentwm açılırken ayrı bir ekran (`AGENT-claude`, 1280×800), ayrı bir seat (`agent-claude`) ve ayrı bir Wayland soketi açılıyor. Ajanın başlattığı programlar yalnızca bunları görüyor, senin programların ise bunları hiç görmüyor. Ajanın programları kendi D-Bus oturumunu da alıyor: senin Kate'in açıkken ajan Kate başlatınca ayrı bir Kate açılıyor, seninkine pencere eklenmiyor. Ajan ekranı henüz hiçbir yerde gösterilmiyor; önizleme 2.5'te geliyor. Bu yüzden bu parçada gözle bakılacak bir şey yok. Otomatik testler ve yalıtılmış bir oturumda gerçek Kate ile ajan tarafından denendi.
+
+Yalnızca istersen, iç içe agentwm'deki bir Konsole'dan:
+
+1. `agentwm msg agents` ajanı, ekranını ve seat'ini listeliyor mu?
+2. `agentwm msg launch claude kate` sonrası `agentwm msg windows`: Kate `AGENT-claude` ekranında görünüyor ama senin ekranında hiçbir şey açılmıyor mu?

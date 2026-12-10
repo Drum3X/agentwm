@@ -36,6 +36,8 @@ const X11_DIR: &str = "/tmp/.X11-unix";
 pub struct Satellite {
     pub display_name: String,
     path: PathBuf,
+    /// The Wayland socket it connects through: the user's, or an agent's.
+    wayland_socket: std::ffi::OsString,
     abstract_fd: OwnedFd,
     unix_fd: OwnedFd,
     tokens: Vec<RegistrationToken>,
@@ -167,7 +169,7 @@ fn clear_pending(fd: OwnedFd) -> OwnedFd {
 }
 
 impl State {
-    /// Opens the X11 display and sets DISPLAY, if xwayland-satellite can run.
+    /// Opens the user's X11 display and sets DISPLAY, if xwayland-satellite can run.
     pub fn setup_xwayland(&mut self) {
         if self.config.xwayland.off {
             return;
@@ -176,55 +178,92 @@ impl State {
         if !supports_on_demand(&path) {
             return;
         }
+        self.xwayland_path = Some(path);
+        self.satellite = self.open_satellite(None, self.socket_name.clone());
+        self.watch_x11_sockets(None);
+    }
+
+    /// Opens an X11 display of an agent's own, if the user's could be opened.
+    pub fn setup_agent_xwayland(&mut self, agent: usize) {
+        let socket = self.agents[agent].socket_name.clone();
+        self.agents[agent].satellite = self.open_satellite(Some(agent), socket);
+        self.watch_x11_sockets(Some(agent));
+    }
+
+    /// `owner` is the agent the display is for, `None` for the user's.
+    fn open_satellite(
+        &mut self,
+        owner: Option<usize>,
+        wayland_socket: std::ffi::OsString,
+    ) -> Option<Satellite> {
+        let path = self.xwayland_path.clone()?;
         let (n, abstract_fd, unix_fd, guards) = match open_display() {
             Ok(d) => d,
             Err(e) => {
                 tracing::warn!("X11 programs will not open: {e:#}");
-                return;
+                return None;
             }
         };
         let (exited, rx) = channel::channel();
-        if let Err(e) = self.loop_handle.insert_source(rx, |event, _, state| {
+        if let Err(e) = self.loop_handle.insert_source(rx, move |event, _, state| {
             if let channel::Event::Msg(()) = event {
-                state.watch_x11_sockets();
+                state.watch_x11_sockets(owner);
             }
         }) {
             tracing::warn!("X11 programs will not open: {e}");
-            return;
+            return None;
         }
         let display_name = format!(":{n}");
         tracing::info!(
             display = display_name,
             ?path,
+            ?wayland_socket,
             "X11 programs start xwayland-satellite"
         );
-        self.satellite = Some(Satellite {
+        Some(Satellite {
             display_name,
             path,
+            wayland_socket,
             abstract_fd,
             unix_fd,
             tokens: Vec::new(),
             exited,
             pid: Arc::default(),
             _guards: guards,
-        });
-        self.watch_x11_sockets();
+        })
+    }
+
+    fn satellite_mut(&mut self, owner: Option<usize>) -> Option<&mut Satellite> {
+        match owner {
+            None => self.satellite.as_mut(),
+            Some(i) => self.agents.get_mut(i)?.satellite.as_mut(),
+        }
+    }
+
+    /// Whether a process is one of the running xwayland-satellites.
+    pub fn is_satellite(&self, pid: i32) -> bool {
+        self.satellite.iter().any(|s| s.is(pid))
+            || self
+                .agents
+                .iter()
+                .any(|a| a.satellite.as_ref().is_some_and(|s| s.is(pid)))
     }
 
     /// Waits for an X11 program to connect, then starts xwayland-satellite.
-    fn watch_x11_sockets(&mut self) {
-        let Some(sat) = self.satellite.as_mut() else {
+    fn watch_x11_sockets(&mut self, owner: Option<usize>) {
+        let handle = self.loop_handle.clone();
+        let Some(sat) = self.satellite_mut(owner) else {
             return;
         };
         for token in sat.tokens.drain(..) {
-            self.loop_handle.remove(token);
+            handle.remove(token);
         }
         let fds = [&sat.abstract_fd, &sat.unix_fd]
             .map(|fd| clear_pending(fd.try_clone().expect("duplicating the X11 socket")));
         for fd in fds {
             let source = Generic::new(fd, Interest::READ, Mode::Level);
-            match self.loop_handle.insert_source(source, |_, _, state| {
-                state.start_satellite();
+            match handle.insert_source(source, move |_, _, state| {
+                state.start_satellite(owner);
                 Ok(PostAction::Remove)
             }) {
                 Ok(token) => sat.tokens.push(token),
@@ -233,12 +272,13 @@ impl State {
         }
     }
 
-    fn start_satellite(&mut self) {
-        let Some(sat) = self.satellite.as_mut() else {
+    fn start_satellite(&mut self, owner: Option<usize>) {
+        let handle = self.loop_handle.clone();
+        let Some(sat) = self.satellite_mut(owner) else {
             return;
         };
         for token in sat.tokens.drain(..) {
-            self.loop_handle.remove(token);
+            handle.remove(token);
         }
         tracing::debug!("an X11 program connected; starting xwayland-satellite");
         let fds = [&sat.unix_fd, &sat.abstract_fd]
@@ -252,7 +292,7 @@ impl State {
                 "-listenfd",
                 &raw[1].to_string(),
             ])
-            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .env("WAYLAND_DISPLAY", &sat.wayland_socket)
             .env_remove("DISPLAY")
             .env_remove("RUST_BACKTRACE")
             .stdin(Stdio::null())

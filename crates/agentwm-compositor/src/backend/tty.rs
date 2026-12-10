@@ -411,7 +411,8 @@ impl State {
         let wl_mode = Mode::from(mode);
         output.set_preferred(wl_mode);
         output.change_current_state(Some(wl_mode), None, None, None);
-        let global = output.create_global::<State>(&self.display_handle);
+        let global = output
+            .create_global_with_filter::<State, _>(&self.display_handle, crate::agents::for_user);
 
         let Some(tty) = tty_of(&mut self.backend) else {
             return;
@@ -471,7 +472,7 @@ impl State {
             },
         );
         self.add_output(&output);
-        if self.space.outputs().count() == 1 {
+        if self.user_outputs().len() == 1 {
             self.center_pointer();
         }
         self.loop_handle

@@ -1,0 +1,437 @@
+//! Agents. Each agent named in the config gets, when agentwm starts, its own screen (an output
+//! that is never shown on the user's monitors), its own seat (pointer and keyboard focus) and
+//! its own Wayland socket. Programs that connect through that socket see only the agent's
+//! screen and seat, their windows open on the agent's screen, and the user's programs never
+//! see either. The agent's programs also get their own D-Bus session, so a program the user
+//! already runs (Kate, Dolphin) starts again for the agent instead of opening a window in the
+//! user's copy, and their own X11 display.
+//!
+//! Agent input goes straight to the programs on the agent's screen. It never runs key bindings,
+//! never moves windows between screens and never changes the user's focus, so it cannot reach
+//! anything that grants rights.
+
+use std::{
+    ffi::OsString,
+    io::{BufRead, BufReader},
+    os::unix::process::CommandExt,
+    process::{Child, Command, Stdio},
+    sync::Arc,
+};
+
+use agentwm_ipc::{AgentInfo, SeatEvent};
+use agentwm_layout::WindowId;
+use smithay::{
+    backend::input::{Axis, AxisSource, ButtonState, InputTime, KeyState},
+    input::{
+        Seat,
+        keyboard::{FilterResult, Keycode},
+        pointer::{AxisFrame, ButtonEvent, MotionEvent},
+    },
+    output::{Mode, Output, PhysicalProperties, Subpixel},
+    reexports::{
+        calloop::timer::{TimeoutAction, Timer},
+        wayland_server::{Client, Resource},
+    },
+    utils::SERIAL_COUNTER,
+    wayland::socket::ListeningSocketSource,
+};
+
+use crate::state::{ClientState, State};
+
+/// How far one wheel notch scrolls, as libinput reports it.
+const NOTCH: f64 = 15.0;
+/// Agent screens sit far to the right of anything a monitor shows, a fixed distance apart.
+const ORIGIN_X: i32 = 1 << 20;
+const SPACING: i32 = 1 << 14;
+/// How often windows on agent screens may draw a new frame.
+const FRAME: std::time::Duration = std::time::Duration::from_millis(33);
+
+pub struct Agent {
+    pub name: Arc<str>,
+    pub output: Output,
+    pub seat: Seat<State>,
+    pub socket_name: OsString,
+    pub bus: Option<Bus>,
+    pub satellite: Option<crate::xwayland::Satellite>,
+}
+
+/// A D-Bus session daemon of an agent's own; it is stopped with agentwm.
+pub struct Bus {
+    pub address: String,
+    child: Child,
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The agent whose socket a client connected through.
+pub fn client_agent(client: &Client) -> Option<&str> {
+    client.get_data::<ClientState>()?.agent.as_deref()
+}
+
+/// Global filter for what only the user's programs see: their screens and seat.
+pub fn for_user(client: &Client) -> bool {
+    client_agent(client).is_none()
+}
+
+fn for_agent(name: Arc<str>) -> impl Fn(&Client) -> bool + Send + Sync + 'static {
+    move |client| client_agent(client) == Some(&*name)
+}
+
+fn start_bus() -> anyhow::Result<Bus> {
+    use anyhow::Context;
+    let mut cmd = Command::new("dbus-daemon");
+    cmd.args(["--session", "--nofork", "--nopidfile", "--print-address"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // SAFETY: prctl is async-signal-safe; the daemon goes away with agentwm even if it crashes.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().context("starting dbus-daemon")?;
+    let mut address = String::new();
+    let stdout = child.stdout.take().expect("stdout is piped");
+    BufReader::new(stdout)
+        .read_line(&mut address)
+        .context("reading the D-Bus address")?;
+    let address = address.trim().to_string();
+    if address.is_empty() {
+        let _ = child.kill();
+        anyhow::bail!("dbus-daemon gave no address");
+    }
+    Ok(Bus { address, child })
+}
+
+impl State {
+    /// Opens a screen, a seat and a socket for every agent in the config.
+    pub fn setup_agents(&mut self) {
+        let names = self.config.agents.names.clone();
+        let (w, h) = self.config.agents.screen;
+        for (i, name) in names.into_iter().enumerate() {
+            let name: Arc<str> = name.into();
+            let output = Output::new(
+                format!("AGENT-{name}"),
+                PhysicalProperties {
+                    size: (0, 0).into(),
+                    subpixel: Subpixel::Unknown,
+                    make: "agentwm".into(),
+                    model: "Agent screen".into(),
+                    serial_number: name.to_string(),
+                },
+            );
+            let mode = Mode {
+                size: (w, h).into(),
+                refresh: 30_000,
+            };
+            output.create_global_with_filter::<State, _>(
+                &self.display_handle,
+                for_agent(name.clone()),
+            );
+            let pos = (ORIGIN_X + i as i32 * SPACING, 0);
+            output.change_current_state(Some(mode), None, None, Some(pos.into()));
+            output.set_preferred(mode);
+            self.space.map_output(&output, pos);
+            self.workspaces.add_agent_screen(&output.name());
+
+            let mut seat = self.seat_state.new_wl_seat_with_filter(
+                &self.display_handle,
+                format!("agent-{name}"),
+                for_agent(name.clone()),
+            );
+            let kb = &self.config.keyboard;
+            let xkb = crate::xkb::Xkb::for_config(kb);
+            if let Err(e) = seat.add_keyboard(xkb.as_config(), kb.repeat_delay, kb.repeat_rate) {
+                tracing::warn!(%name, "agent keyboard setup failed: {e:?}");
+                continue;
+            }
+            seat.add_pointer();
+
+            let socket_name = format!("{}-agent-{name}", self.socket_name.to_string_lossy());
+            let socket = match ListeningSocketSource::with_name(&socket_name) {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(%name, "cannot open the agent's Wayland socket: {e}");
+                    continue;
+                }
+            };
+            let client_agent = name.clone();
+            let inserted = self
+                .loop_handle
+                .insert_source(socket, move |stream, _, state| {
+                    let data = ClientState {
+                        agent: Some(client_agent.clone()),
+                        ..Default::default()
+                    };
+                    if let Err(e) = state.display_handle.insert_client(stream, Arc::new(data)) {
+                        tracing::warn!("cannot add an agent's client: {e}");
+                    }
+                });
+            if let Err(e) = inserted {
+                tracing::warn!(%name, "cannot watch the agent's Wayland socket: {e}");
+                continue;
+            }
+            tracing::info!(%name, socket = socket_name, "agent screen ready");
+            self.agents.push(Agent {
+                name,
+                output,
+                seat,
+                socket_name: socket_name.into(),
+                bus: None,
+                satellite: None,
+            });
+            self.setup_agent_xwayland(self.agents.len() - 1);
+        }
+        if !self.agents.is_empty() {
+            let timer =
+                self.loop_handle
+                    .insert_source(Timer::from_duration(FRAME), |_, _, state| {
+                        state.send_agent_frames();
+                        TimeoutAction::ToDuration(FRAME)
+                    });
+            if let Err(e) = timer {
+                tracing::warn!("agent frame timer: {e}");
+            }
+        }
+        self.needs_relayout = true;
+    }
+
+    fn send_agent_frames(&self) {
+        let time = self.start_time.elapsed();
+        for agent in &self.agents {
+            for window in self.space.elements() {
+                if self
+                    .space
+                    .outputs_for_element(window)
+                    .contains(&agent.output)
+                {
+                    let output = &agent.output;
+                    window.send_frame(output, time, Some(FRAME), |_, _| Some(output.clone()));
+                }
+            }
+            self.send_layer_frames(&agent.output, Some(FRAME));
+        }
+    }
+
+    pub fn agent(&self, name: &str) -> Result<&Agent, String> {
+        self.agents
+            .iter()
+            .find(|a| &*a.name == name)
+            .ok_or_else(|| format!("there is no agent called {name:?}"))
+    }
+
+    pub fn is_agent_output(&self, output: &Output) -> bool {
+        self.agents.iter().any(|a| &a.output == output)
+    }
+
+    /// The agent a window's program belongs to.
+    pub fn window_agent(&self, id: WindowId) -> Option<&Agent> {
+        let client = self.windows.get(&id)?.toplevel()?.wl_surface().client()?;
+        let name = client_agent(&client)?;
+        self.agents.iter().find(|a| &*a.name == name)
+    }
+
+    pub fn agent_info(&self) -> Vec<AgentInfo> {
+        self.agents
+            .iter()
+            .map(|a| {
+                let size = a.output.current_mode().map(|m| m.size).unwrap_or_default();
+                AgentInfo {
+                    name: a.name.to_string(),
+                    output: a.output.name(),
+                    seat: a.seat.name().to_string(),
+                    socket: a.socket_name.to_string_lossy().into_owned(),
+                    display: a.satellite.as_ref().map(|s| s.display_name.clone()),
+                    dbus: a.bus.as_ref().map(|b| b.address.clone()),
+                    width: size.w,
+                    height: size.h,
+                }
+            })
+            .collect()
+    }
+
+    /// Starts a program on an agent's screen and returns its process id.
+    pub fn launch(&mut self, name: &str, argv: &[String]) -> Result<u32, String> {
+        let i = self
+            .agents
+            .iter()
+            .position(|a| &*a.name == name)
+            .ok_or_else(|| format!("there is no agent called {name:?}"))?;
+        if self.agents[i].bus.is_none() {
+            match start_bus() {
+                Ok(bus) => self.agents[i].bus = Some(bus),
+                Err(e) => tracing::warn!(
+                    agent = name,
+                    "the agent's programs share the user's D-Bus session: {e:#}"
+                ),
+            }
+        }
+        let agent = &self.agents[i];
+        crate::spawn::spawn(argv, |cmd| {
+            cmd.env("WAYLAND_DISPLAY", &agent.socket_name)
+                .env("AGENTWM_AGENT", &*agent.name)
+                .env_remove(agentwm_ipc::SOCKET_ENV)
+                .env_remove("XDG_ACTIVATION_TOKEN")
+                .env_remove("DESKTOP_STARTUP_ID")
+                .envs(
+                    agent
+                        .satellite
+                        .as_ref()
+                        .map(|s| ("DISPLAY", s.display_name.as_str())),
+                )
+                .envs(
+                    agent
+                        .bus
+                        .as_ref()
+                        .map(|b| ("DBUS_SESSION_BUS_ADDRESS", b.address.as_str())),
+                );
+        })
+    }
+
+    pub fn agent_input(&mut self, name: &str, event: SeatEvent) -> Result<(), String> {
+        let agent = self.agent(name)?;
+        let seat = agent.seat.clone();
+        let screen = agent.output.name();
+        let area = self
+            .screen_area(&screen)
+            .ok_or_else(|| format!("{screen} has no area"))?;
+        let pointer = seat.get_pointer().expect("agent seats have a pointer");
+        let keyboard = seat.get_keyboard().expect("agent seats have a keyboard");
+        let time = InputTime::now();
+        let serial = SERIAL_COUNTER.next_serial();
+        match event {
+            SeatEvent::Motion { x, y } => {
+                let location = (
+                    area.x + x.clamp(0.0, area.w - 1.0),
+                    area.y + y.clamp(0.0, area.h - 1.0),
+                )
+                    .into();
+                let under = self.surface_under(location);
+                let event = MotionEvent {
+                    location,
+                    serial,
+                    time,
+                };
+                pointer.motion(self, under, &event);
+            }
+            SeatEvent::Button { button, pressed } => {
+                if pressed {
+                    let at = pointer.current_location();
+                    let clicked = self
+                        .space
+                        .element_under(at)
+                        .and_then(|(w, _)| State::window_id(w));
+                    if let Some(id) = clicked {
+                        self.focus_agent_window(&seat, &screen, id)?;
+                    }
+                }
+                let state = if pressed {
+                    ButtonState::Pressed
+                } else {
+                    ButtonState::Released
+                };
+                let event = ButtonEvent {
+                    button,
+                    state,
+                    serial,
+                    time,
+                };
+                pointer.button(self, &event);
+            }
+            SeatEvent::Wheel { dx, dy } => {
+                let mut frame = AxisFrame::new(time).source(AxisSource::Wheel);
+                for (axis, notches) in [(Axis::Horizontal, dx), (Axis::Vertical, dy)] {
+                    if notches != 0.0 {
+                        frame = frame
+                            .value(axis, notches * NOTCH)
+                            .v120(axis, (notches * 120.0) as i32);
+                    }
+                }
+                pointer.axis(self, frame);
+            }
+            SeatEvent::Key { code, pressed } => {
+                let state = if pressed {
+                    KeyState::Pressed
+                } else {
+                    KeyState::Released
+                };
+                keyboard.input::<(), _>(
+                    self,
+                    Keycode::new(code + 8),
+                    state,
+                    serial,
+                    time,
+                    |_, _, _| FilterResult::Forward,
+                );
+            }
+            SeatEvent::Focus { window } => {
+                self.focus_agent_window(&seat, &screen, WindowId(window))?;
+            }
+        }
+        pointer.frame(self);
+        Ok(())
+    }
+
+    /// Gives an agent's keyboard focus to a window on its screen, showing the window's
+    /// workspace there.
+    fn focus_agent_window(
+        &mut self,
+        seat: &Seat<State>,
+        screen: &str,
+        id: WindowId,
+    ) -> Result<(), String> {
+        if self.workspaces.screen_of(id) != Some(screen) {
+            return Err(format!("window {} is not on {screen}", id.0));
+        }
+        self.workspaces.focus_window(id);
+        self.needs_relayout = true;
+        let surface = self
+            .windows
+            .get(&id)
+            .and_then(|w| w.toplevel())
+            .map(|t| t.wl_surface().clone());
+        let keyboard = seat.get_keyboard().expect("agent seats have a keyboard");
+        if keyboard.current_focus() != surface {
+            keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        }
+        Ok(())
+    }
+
+    /// Gives each agent's keyboard focus to the focused window of its screen.
+    pub fn update_agent_focus(&mut self) {
+        let targets: Vec<_> = self
+            .agents
+            .iter()
+            .map(|a| {
+                let surface = self
+                    .workspaces
+                    .focused_on(&a.output.name())
+                    .and_then(|id| self.windows.get(&id))
+                    .and_then(|w| w.toplevel())
+                    .map(|t| t.wl_surface().clone());
+                (a.seat.clone(), surface)
+            })
+            .collect();
+        for (seat, surface) in targets {
+            let keyboard = seat.get_keyboard().expect("agent seats have a keyboard");
+            if !keyboard.is_grabbed() && keyboard.current_focus() != surface {
+                keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+            }
+        }
+    }
+
+    /// Windows focused on agent screens, which draw as active.
+    pub fn agent_focused_windows(&self) -> Vec<WindowId> {
+        self.agents
+            .iter()
+            .filter_map(|a| self.workspaces.focused_on(&a.output.name()))
+            .collect()
+    }
+}

@@ -80,8 +80,8 @@ pub struct State {
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
     pub seat: Seat<State>,
-    /// Seats opened through IPC, beside the user's.
-    pub extra_seats: Vec<Seat<State>>,
+    /// Agents with their own screen, seat and socket; see [`crate::agents`].
+    pub agents: Vec<crate::agents::Agent>,
 
     pub backend_kind: BackendKind,
     pub backend: Backend,
@@ -129,6 +129,8 @@ pub struct State {
     pub pending_vt: Option<i32>,
     pub gesture: crate::gestures::Gesture,
     pub satellite: Option<crate::xwayland::Satellite>,
+    /// The xwayland-satellite to run, once it is known to work.
+    pub xwayland_path: Option<PathBuf>,
     pub layer_shell_state: smithay::wayland::shell::wlr_layer::WlrLayerShellState,
     /// A layer surface (a panel, a launcher) that has the keyboard instead of the windows.
     pub layer_focus: Option<WlSurface>,
@@ -140,6 +142,8 @@ pub struct State {
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    /// The agent whose socket the client connected through.
+    pub agent: Option<Arc<str>>,
 }
 
 impl ClientData for ClientState {
@@ -179,7 +183,8 @@ impl State {
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
 
         let mut seat_state = SeatState::new();
-        let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
+        let mut seat: Seat<Self> =
+            seat_state.new_wl_seat_with_filter(&dh, "seat0", crate::agents::for_user);
         let kb = &config.keyboard;
         let xkb = crate::xkb::Xkb::for_config(kb);
         seat.add_keyboard(xkb.as_config(), kb.repeat_delay, kb.repeat_rate)
@@ -241,7 +246,7 @@ impl State {
             data_device_state,
             primary_selection_state,
             seat,
-            extra_seats: Vec::new(),
+            agents: Vec::new(),
             backend_kind,
             backend: Backend::None,
             config,
@@ -273,6 +278,7 @@ impl State {
             pending_vt: None,
             gesture: crate::gestures::Gesture::None,
             satellite: None,
+            xwayland_path: None,
             layer_shell_state,
             layer_focus: None,
             xdg_activation_state,
@@ -384,16 +390,22 @@ impl State {
     }
 
     fn apply_keyboard(&mut self, kb: &agentwm_config::Keyboard) {
-        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
         let xkb = crate::xkb::Xkb::for_config(kb);
-        if let Err(e) = keyboard.set_xkb_config(self, xkb.as_config()) {
-            tracing::warn!("keyboard settings not applied: {e:?}");
-            self.show_notice(
-                crate::notice::NoticeKind::Error,
-                format!("Keyboard settings not applied: {e:?}"),
-            );
+        let seats: Vec<Seat<State>> = std::iter::once(self.seat.clone())
+            .chain(self.agents.iter().map(|a| a.seat.clone()))
+            .collect();
+        for seat in seats {
+            let keyboard = seat.get_keyboard().expect("seats have a keyboard");
+            if let Err(e) = keyboard.set_xkb_config(self, xkb.as_config()) {
+                tracing::warn!("keyboard settings not applied: {e:?}");
+                self.show_notice(
+                    crate::notice::NoticeKind::Error,
+                    format!("Keyboard settings not applied: {e:?}"),
+                );
+                return;
+            }
+            keyboard.change_repeat_info(kb.repeat_rate, kb.repeat_delay);
         }
-        keyboard.change_repeat_info(kb.repeat_rate, kb.repeat_delay);
     }
 
     /// The banner to draw on an output `width` physical pixels wide, if there is one.
@@ -481,9 +493,22 @@ impl State {
                 rule.height.map_or(h, f64::from),
             )
         });
-        tracing::debug!(?app_id, ?title, ?rule, ?floating, "placing window");
-        self.workspaces
-            .add_window_to(rule.workspace.map(|n| n - 1), id, floating);
+        let index = rule.workspace.map(|n| n - 1);
+        let agent_screen = self.window_agent(id).map(|a| a.output.name());
+        tracing::debug!(
+            ?app_id,
+            ?title,
+            ?rule,
+            ?floating,
+            ?agent_screen,
+            "placing window"
+        );
+        match agent_screen {
+            Some(screen) => {
+                self.workspaces.add_window_on(&screen, index, id, floating);
+            }
+            None => self.workspaces.add_window_to(index, id, floating),
+        }
         self.needs_relayout = true;
     }
 
@@ -573,6 +598,7 @@ impl State {
         let areas: Vec<(&str, Rect)> = areas.iter().map(|(n, r)| (n.as_str(), *r)).collect();
         self.placements = self.workspaces.arrange(&areas);
         let focused = self.workspaces.focused();
+        let agent_focused = self.agent_focused_windows();
         let mut targets = Vec::new();
         for p in &self.placements {
             let Some(window) = self.windows.get(&p.id) else {
@@ -604,7 +630,7 @@ impl State {
                         }
                     }
                 });
-                window.set_activated(Some(p.id) == focused);
+                window.set_activated(Some(p.id) == focused || agent_focused.contains(&p.id));
                 if toplevel.is_initial_configure_sent() {
                     toplevel.send_pending_configure();
                 }
@@ -665,6 +691,7 @@ impl State {
         if keyboard.current_focus() != target {
             keyboard.set_focus(self, target, SERIAL_COUNTER.next_serial());
         }
+        self.update_agent_focus();
         self.send_scales();
     }
 
@@ -760,7 +787,8 @@ impl State {
 
     /// Windows of the shown workspaces in layout order, then those of the other workspaces.
     pub fn window_info(&self) -> Vec<agentwm_ipc::WindowInfo> {
-        let focused = self.workspaces.focused();
+        let mut focused = self.agent_focused_windows();
+        focused.extend(self.workspaces.focused());
         let mut out: Vec<_> =
             self.placements
                 .iter()
@@ -769,7 +797,7 @@ impl State {
                     let loc = self.space.element_location(window).unwrap_or_else(|| {
                         (p.rect.x.round() as i32, p.rect.y.round() as i32).into()
                     });
-                    Some(self.describe(p.id, window, loc, Some(p.id) == focused, p.visible))
+                    Some(self.describe(p.id, window, loc, focused.contains(&p.id), p.visible))
                 })
                 .collect();
         for ws in self.workspaces.summary().into_iter().filter(|w| !w.active) {
@@ -809,7 +837,12 @@ impl State {
             .and_then(|t| t.wl_surface().client())
             .and_then(|c| c.get_credentials(&self.display_handle).ok())
             .map(|c| c.pid)
-            .filter(|pid| !self.satellite.as_ref().is_some_and(|s| s.is(*pid)));
+            .filter(|pid| !self.is_satellite(*pid));
+        let agent = self
+            .agents
+            .iter()
+            .find(|a| a.output.name() == output)
+            .map(|a| a.name.to_string());
         agentwm_ipc::WindowInfo {
             id: id.0,
             app_id,
@@ -824,6 +857,7 @@ impl State {
             output,
             pid,
             floating: self.workspaces.is_floating(id),
+            agent,
         }
     }
 
