@@ -89,7 +89,7 @@ Projenin özü bu bölüm.
 
 - **Ajan oturumu:** bir MCP bağlantısı bir ajan demek. Ajanın bir adı var (`claude`, `codex`, ...); izinler ve kayıtlar bu ada bağlı.
 - **Ajan ekranı:** her ajan için bir sanal (headless) çıkış. Boyutu 1280×800 ya da 1920×1080, ölçek 1 (Aşama 2'de görev testleriyle seçilecek, [research/03](research/03-mcp.md)). Kullanıcının ekranlarında görünmüyor ve yalnızca o ajanın başlattığı programlar bu çıkışı görüyor; Waybar gibi programlar oraya panel koymuyor. Compositor onu yalnızca ekran görüntüsü ya da önizleme istendiğinde çiziyor ([research/04](research/04-sanal-ekran.md)). Kullanıcı önizlemesini bir pencerede izleyebiliyor ya da kısayolla o ekranı kendi monitörüne alıp kontrolü devralabiliyor.
-- **Ajan seat'i:** her ajanın ayrı imleci ve klavye odağı. Böylece kullanıcı kendi penceresinde yazarken ajan başka bir pencereye tıklayabiliyor, ikisi birbirinin odağını çalmıyor. (Uygulamaların ikinci seat'i ne kadar desteklediği Aşama 1.5'te ölçülüyor; desteklemeyenler için yedek yol 7. bölümde.)
+- **Ajan seat'i:** her ajanın ayrı imleci ve klavye odağı. Böylece kullanıcı kendi penceresinde yazarken ajan başka bir pencereye tıklayabiliyor, ikisi birbirinin odağını çalmıyor. (Aşama 1.5'te ölçüldü: Qt, GTK, Firefox, foot ve X11 ikinci seat'i kullanıyor, Chrome ve Electron Wayland'de kullanmıyor. Ajan seat'leri bu yüzden compositor açılırken açılıyor ve ajanın başlattığı programlar yalnızca o ajanın seat'ini görüyor; ayrıntı [research/01](research/01-ikinci-seat.md). Desteklemeyen pencereler için yedek yol 7. bölümde.)
 - **İzin:** ajan kendi ekranında her şeyi yapabiliyor. Kendi ekranı dışındaki pencereler için "görme" ve "dokunma" ayrı izinler.
 - **Kayıt:** ajanın yaptığı her işlem (araç, hedef pencere, sonuç, zaman) bir günlüğe yazılıyor.
 
@@ -185,7 +185,7 @@ Parçalar:
 - 1.2 Ekran başına dinamik çalışma alanları.
 - 1.3 `floating` düzeni.
 - 1.4 Pencere listesine pid (AT-SPI eşleştirmesi için).
-- 1.5 İkinci seat ölçümü ([research/01](research/01-ikinci-seat.md)): IPC ile ikinci bir seat açılıyor, Qt 6, GTK 4, GTK 3, Firefox, Chrome, bir Electron uygulaması, foot ve bir X11 uygulamasında tıklama, yazma ve birinci seat'in bozulup bozulmadığı ölçülüyor. Sonuç Aşama 2'de ajan girdisinin yolunu belirliyor.
+- 1.5 İkinci seat ölçümü ([research/01](research/01-ikinci-seat.md)): IPC ile ikinci bir seat açılıyor, Qt 6, GTK 4, GTK 3, Firefox, Chrome, bir Electron uygulaması, foot ve bir X11 uygulamasında tıklama, yazma ve birinci seat'in bozulup bozulmadığı ölçülüyor. Sonuç Aşama 2'de ajan girdisinin yolunu belirliyor. Sonuç: Qt 6, GTK 3-4, Firefox, foot ve X11 ikinci seat'ten tıklama ve Türkçe yazı alıyor, kullanıcının odağı bozulmuyor; Chrome ve Electron Wayland'de yalnızca ilk seat'i kullanıyor; GTK ve Firefox sonradan eklenen seat'i görmüyor; X11'de seat'ler tek odakta birleşiyor.
 
 **Kabul:** iç içe agentwm'de Konsole, Kate ve Dolphin açılıyor; altı layout da deneniyor; çalışma alanları boşalınca kapanıyor, gerekince açılıyor; ikinci seat ölçümünün sonuçları yazılmış.
 
@@ -194,7 +194,7 @@ Parçalar:
 ### Aşama 2: Ajan API'si v1 (iç içe)
 
 - `agentwm-mcp`: stdio MCP sunucusu, compositor soketine bağlanıyor. Claude Code'a `claude mcp add agentwm -- agentwm mcp --agent claude` ile ekleniyor.
-- Ajan ekranı (sanal çıkış) ve ajan seat'i; ajanın başlattığı programlar ajanın ekranına açılıyor.
+- Ajan ekranı (sanal çıkış) ve ajan seat'i; ajanın başlattığı programlar ajanın ekranına açılıyor. Seat yolu Aşama 1.5'in sonucu ([research/01](research/01-ikinci-seat.md)): ajan seat'leri compositor açılırken açılıyor; ajanın başlattığı programlar (X11 için ajana ayrı bir xwayland-satellite) yalnızca o ajanın seat'ini görüyor; kullanıcının X11 programları ajan seat'ini görmüyor.
 - 3.3'teki Görme (AT-SPI hariç), Yapma ve Bekleme araçları.
 - Ajan ekranının önizleme penceresi ve kontrolü devralma kısayolu.
 - İşlem kaydı ve tek tuşla durdurma.
@@ -202,7 +202,7 @@ Parçalar:
 
 **Kabul:** Claude Code agentwm'e bağlanıyor. Kullanıcı kendi penceresinde yazmaya devam ederken ajan kendi ekranında Kate'i açıp bir metin yazıyor ve dosyaya kaydediyor, Dolphin'de klasör oluşturuyor. Kullanıcı önizlemeden izliyor, durdurma tuşu ajanı anında kesiyor.
 
-**Zorluk:** orta-yüksek. Projede en çok yeni kodun yazıldığı aşama. Seat konusu Aşama 1.5'in sonucuna bağlı.
+**Zorluk:** orta-yüksek. Projede en çok yeni kodun yazıldığı aşama. Seat yolu Aşama 1.5'te belli oldu.
 
 ### Aşama 3: Algılama ve güvenilirlik
 
@@ -271,7 +271,7 @@ Parçalar:
 
 | Risk | Etki | Önlem |
 |---|---|---|
-| Uygulamaların ikinci seat desteği eksik olabilir (özellikle tarayıcılar ve Electron). | Ajan, kullanıcının odağını bozmadan girdi gönderemeyebilir. | Aşama 1.5'te ölçülüyor. Yedek yol: ajanın ekranındaki pencereler kullanıcıya görünmediği için tek seat'te odak kısa süreliğine ajana geçiyor; kullanıcının penceresinde ise girdi yalnızca izinle ve görünür şekilde gönderiliyor. |
+| Uygulamaların ikinci seat desteği eksik olabilir (özellikle tarayıcılar ve Electron). | Ajan, kullanıcının odağını bozmadan girdi gönderemeyebilir. | Aşama 1.5'te ölçüldü: tarayıcılardan yalnızca Chrome ve Electron (Wayland'de) ikinci seat'i kullanmıyor; ajanın kendi açtığı Chrome'a ajan seat'ini tek seat olarak göstermek bunu çözüyor ([research/01](research/01-ikinci-seat.md)). Kullanıcının kendi Chrome'u için yedek yol: ajanın ekranındaki pencereler kullanıcıya görünmediği için tek seat'te odak kısa süreliğine ajana geçiyor; kullanıcının penceresinde ise girdi yalnızca izinle ve görünür şekilde gönderiliyor. |
 | AT-SPI kapsamı uygulamaya göre değişiyor; Wayland'de pencereyle eşleştirmek zor. | Bazı uygulamalarda ajan yalnızca görüntüye güvenebiliyor. | Ekran görüntüsü her zaman yedek; görev testleri hangi uygulamada neyin çalıştığını sayılarla gösteriyor. |
 | Ajan ekranda gördüğü bir metinle kandırılabilir (prompt injection). | Ajan istenmeyen bir işlem yapabilir. | İzinler compositor'da ve ajanın erişemediği bir pencerede; görünür gösterge, durdurma tuşu ve işlem kaydı. |
 | Sanal ekranlar GPU ve bellek kullanıyor. | Pil ömrü ve akıcılık düşebilir. | Ajan ekranı yalnızca içinde değişiklik olunca ya da ajan istediğinde çiziliyor; ajan yokken hiç yok. |

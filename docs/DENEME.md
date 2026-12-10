@@ -44,8 +44,15 @@ Yeni altıncı düzen: çalışma alanındaki bütün pencereler kayan oluyor, i
 1. Birkaç pencere açıkken Mod+O'ya bas: pencereler oldukları yerde kalıp kayan hâle geçiyor mu?
 2. Mod+sol tıkla sürükleyip taşı, Mod+sağ tıkla köşeden boyutlandır. Sonra Mod+Enter ile iki Konsole daha aç: ilki kendi boyutunda ortada, ikincisi biraz sağ alta kaymış açılıyor mu?
 3. Mod+S ile scrolling'e dön, sonra tekrar Mod+O: pencereler senin bıraktığın yerlere dönüyor mu?
-. Kayan bir pencereyi Mod+sol tıkla ekranın sol ya da sağ kenarına sürükle: imleç kenara değince yarım ekranlık mavimsi bir önizleme çıkıyor, bırakınca pencere oraya oturuyor mu? Köşeler çeyrek ekran, üst kenarın ortası tam ekran veriyor. Önizlemenin rengi ve kenara ne kadar yaklaşınca çıktığı sana uygun mu?
+4. Kate'te Dosya > Aç penceresi açıkken düzen değiştir: diyalog her düzende kayan kalmalı.
+5. Kayan bir pencereyi Mod+sol tıkla ekranın sol ya da sağ kenarına sürükle: imleç kenara değince yarım ekranlık mavimsi bir önizleme çıkıyor, bırakınca pencere oraya oturuyor mu? Köşeler çeyrek ekran, üst kenarın ortası tam ekran veriyor. Önizlemenin rengi ve kenara ne kadar yaklaşınca çıktığı sana uygun mu?
 
 ### 1.4 Pencere listesinde pid
 
 Pencere listesi (`agentwm msg windows` ve IPC) artık her pencerenin programının süreç kimliğini (pid) veriyor; Aşama 3'te pencereler AT-SPI ağacıyla bununla eşleşecek. X11 programlarının hepsi xwayland-satellite üzerinden geldiği için onlarda pid boş bırakılıyor. Bu parça ajanlar için; elle denenecek bir şey yok, otomatik testte ve bir X11 programıyla (xmessage) ajan tarafından denendi.
+
+### 1.5 İkinci seat ölçümü
+
+Ölçümü ajan yaptı, elle denenecek bir şey yok. Sonuçlar ve Aşama 2 için önerilen yol: [research/01](research/01-ikinci-seat.md). Kısaca: Qt, GTK, Firefox, foot ve X11 programları ajanın ayrı seat'inden tıklama ve Türkçe yazı alıyor, senin odağın bozulmuyor; Chrome ve Electron ise Wayland'de yalnızca senin seat'ini kullanıyor.
+
+1. Belgenin "Aşama 2 için yol" bölümündeki dört maddeyi oku. Özellikle şu ikisi senin kararın: ajan seat'leri agentwm açılırken hazır açılacak; ajan senin kendi Chrome ve Electron pencerelerine yalnızca izinle ve görünür şekilde, senin seat'in üzerinden girebilecek (bu sırada odağın kısa süre ajana geçecek). Uygun mu?
