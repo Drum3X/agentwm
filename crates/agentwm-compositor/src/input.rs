@@ -1,5 +1,5 @@
 use agentwm_config::{Action, ModKey};
-use agentwm_layout::{Command, Rect, WindowId};
+use agentwm_layout::{Command, Rect, WindowId, snap_target};
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
@@ -275,7 +275,10 @@ impl State {
                     changed = self.drop_swapped(drag.id, pointer.current_location());
                 }
                 if drag.kind == DragKind::MoveFloating {
-                    self.drop_floating(drag.id);
+                    match self.snap_preview.take() {
+                        Some((screen, rect)) => self.snap_floating(drag.id, &screen, rect),
+                        None => self.drop_floating(drag.id),
+                    }
                 }
                 if let DragKind::ResizeTiled(..) = drag.kind {
                     self.workspaces.end_resize();
@@ -380,7 +383,10 @@ impl State {
                         let (y, h) = edge(r.y, r.h, dy, ey);
                         Rect::new(x, y, w, h)
                     }
-                    _ => Rect::new(r.x + dx, r.y + dy, r.w, r.h),
+                    _ => {
+                        self.snap_preview = self.snap_at(pos);
+                        Rect::new(r.x + dx, r.y + dy, r.w, r.h)
+                    }
                 };
                 if self.workspaces.set_floating_rect(drag.id, new) {
                     self.needs_relayout = true;
@@ -429,6 +435,25 @@ impl State {
             }
             _ => false,
         }
+    }
+
+    /// Where a floating window dropped with the pointer at `pos` snaps to, if anywhere.
+    fn snap_at(&self, pos: Point<f64, Logical>) -> Option<(String, Rect)> {
+        let name = self.output_at(pos.x, pos.y)?;
+        let screen = self.screen_area(&name)?;
+        let (_, area) = self.working_areas().into_iter().find(|(n, _)| *n == name)?;
+        snap_target(screen, area, (pos.x, pos.y), &self.config.layout).map(|r| (name, r))
+    }
+
+    /// Gives a floating window the place it snapped to, moving it to that screen first.
+    fn snap_floating(&mut self, id: WindowId, screen: &str, rect: Rect) {
+        if Some(screen) != self.workspaces.screen_of(id) {
+            self.workspaces.focus_window(id);
+            self.workspaces.move_focused_to_screen(screen);
+            self.relayout();
+        }
+        self.workspaces.set_floating_rect(id, rect);
+        self.needs_relayout = true;
     }
 
     /// A floating window dropped with its centre on another screen moves to that screen and

@@ -622,6 +622,57 @@ fn floating_windows_rules_and_mouse() {
 }
 
 #[test]
+fn floating_windows_snap_to_edges_and_corners() {
+    const META: u32 = 125;
+    const BTN_LEFT: u32 = 272;
+    let agentwm = Agentwm::start(
+        "snap",
+        "[animations]\nenabled = false\n[[rules]]\napp_id = \"^blue$\"\nfloating = true\n",
+    );
+    let pointer = |x: f64, y: f64| {
+        assert_eq!(agentwm.send(Request::PointerMotion { x, y }), Reply::Ok);
+    };
+    let button = |pressed: bool| {
+        let button = BTN_LEFT;
+        assert_eq!(
+            agentwm.send(Request::PointerButton { button, pressed }),
+            Reply::Ok
+        );
+    };
+    agentwm.spawn_client("blue", "0000ff");
+    agentwm.expect_geometry("blue", (490, 260, 300, 200));
+
+    // Against the left edge the left half lights up, and the window takes it when dropped.
+    agentwm.key(META, true);
+    pointer(640.0, 360.0);
+    button(true);
+    pointer(0.0, 360.0);
+    wait_for(Duration::from_secs(5), || {
+        let [r, _, b] = agentwm.screenshot().rgb(400, 600);
+        (b > r + 30 && b < 200).then_some(())
+    })
+    .expect("no snap preview under the window");
+    assert!(close(agentwm.screenshot().rgb(900, 600), CLEAR));
+    button(false);
+    agentwm.expect_geometry("blue", (8, 8, 628, 704));
+    agentwm.wait_for_pixels(&[((400, 600), BLUE), ((140, 130), BLUE), ((900, 600), CLEAR)]);
+
+    // A corner takes a quarter, the top edge everything.
+    pointer(300.0, 300.0);
+    button(true);
+    pointer(1279.0, 719.0);
+    button(false);
+    agentwm.expect_geometry("blue", (644, 364, 628, 348));
+    pointer(900.0, 500.0);
+    button(true);
+    pointer(640.0, 0.0);
+    button(false);
+    agentwm.expect_geometry("blue", (8, 8, 1264, 704));
+    agentwm.key(META, false);
+    assert!(agentwm.window("blue").floating);
+}
+
+#[test]
 fn tiled_windows_swap_and_resize_with_the_mouse() {
     const META: u32 = 125;
     const BTN_LEFT: u32 = 272;

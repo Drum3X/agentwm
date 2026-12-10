@@ -102,6 +102,8 @@ pub struct State {
     /// Floating windows waiting for their first buffer to learn the size they picked.
     pub awaiting_size: HashSet<WindowId>,
     pub drag: Option<crate::input::Drag>,
+    /// Where the floating window being dragged would snap if dropped now: screen and rect.
+    pub snap_preview: Option<(String, Rect)>,
     pub anims: HashMap<WindowId, crate::anim::WindowAnim>,
     pub workspace_switch: Option<crate::anim::WorkspaceSwitch>,
     pub closing: Vec<crate::anim::Closing>,
@@ -248,6 +250,7 @@ impl State {
             unplaced: HashSet::new(),
             awaiting_size: HashSet::new(),
             drag: None,
+            snap_preview: None,
             anims: HashMap::new(),
             workspace_switch: None,
             closing: Vec::new(),

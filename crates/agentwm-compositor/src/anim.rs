@@ -15,6 +15,9 @@ use crate::{snapshot::Snapshot, state::State};
 /// thresholds are in these units.
 pub(crate) const FULL: f64 = 100.0;
 
+/// Light blue at 30% opacity, premultiplied.
+const SNAP_PREVIEW: [f32; 4] = [0.105, 0.165, 0.27, 0.3];
+
 const INSTANT: Motion = Motion::Easing {
     duration: Duration::ZERO,
     curve: Curve::Linear,
@@ -54,6 +57,8 @@ pub struct Closing {
 pub enum Source {
     Window(Window),
     Snapshot(Rc<Snapshot>),
+    /// A plain colour, premultiplied RGBA.
+    Fill([f32; 4]),
 }
 
 /// Something to draw: its logical rectangle on the output and its opacity.
@@ -310,6 +315,10 @@ impl State {
             .drag
             .filter(|d| d.swap_location().is_some())
             .map(|d| d.id);
+        let snapping = self
+            .drag
+            .filter(|d| d.kind == crate::input::DragKind::MoveFloating)
+            .map(|d| d.id);
         let open_anim = self.config.animations.window_open;
         let stack: Vec<Window> = self.space.elements().cloned().collect();
         for window in stack {
@@ -343,6 +352,17 @@ impl State {
                 Some(id) if Some(id) != dragged => screen_of(id),
                 _ => None,
             };
+            // Where a floating window being dragged against an edge would snap, under it.
+            if let (Some(_), Some((screen, r))) =
+                (id.filter(|id| Some(*id) == snapping), &self.snap_preview)
+            {
+                items.push(RenderItem {
+                    source: Source::Fill(SNAP_PREVIEW),
+                    rect: [r.x, r.y, r.w, r.h],
+                    alpha: 1.0,
+                    output: Some(screen.clone()),
+                });
+            }
             items.push(RenderItem {
                 source: Source::Window(window),
                 rect: shifted(rect, shift),

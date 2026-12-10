@@ -8,9 +8,10 @@ use smithay::{
             Bind, ExportMem, ImportAll, ImportMem, Offscreen, Renderer, Texture, TextureMapping,
             damage::OutputDamageTracker,
             element::{
-                Kind,
+                Id, Kind,
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
                 render_elements,
+                solid::SolidColorRenderElement,
                 surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
                 texture::TextureRenderElement,
                 utils::RescaleRenderElement,
@@ -28,6 +29,12 @@ use crate::{
     state::State,
 };
 
+/// One id for every plain-colour fill, so the damage tracker sees the same element move.
+fn fill_id() -> Id {
+    static ID: std::sync::OnceLock<Id> = std::sync::OnceLock::new();
+    ID.get_or_init(Id::new).clone()
+}
+
 /// A notice banner and its size in physical pixels.
 pub type Banner = (MemoryRenderBuffer, (i32, i32));
 
@@ -37,6 +44,7 @@ render_elements! {
     Window=RescaleRenderElement<WaylandSurfaceRenderElement<R>>,
     Snapshot=RescaleRenderElement<TextureRenderElement<<R as smithay::backend::renderer::RendererSuper>::TextureId>>,
     Surface=WaylandSurfaceRenderElement<R>,
+    Fill=SolidColorRenderElement,
 }
 
 /// Draws `items` (bottom to top) on an output whose top-left corner is `output_loc`, returning
@@ -90,6 +98,18 @@ where
         let origin = at.to_physical_precise_round(scale);
         let window = match &item.source {
             Source::Window(window) => window,
+            Source::Fill([r, g, b, a]) => {
+                let size = Size::<f64, Logical>::from((w, h)).to_physical_precise_round(scale);
+                let alpha = item.alpha;
+                windows.push(OutputElement::Fill(SolidColorRenderElement::new(
+                    fill_id(),
+                    Rectangle::new(origin, size),
+                    0,
+                    [r * alpha, g * alpha, b * alpha, a * alpha],
+                    Kind::Unspecified,
+                )));
+                continue;
+            }
             Source::Snapshot(snap) => {
                 let resize = Scale {
                     x: w / snap.size.w.max(1) as f64,

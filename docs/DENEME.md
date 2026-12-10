@@ -44,7 +44,7 @@ Yeni altıncı düzen: çalışma alanındaki bütün pencereler kayan oluyor, i
 1. Birkaç pencere açıkken Mod+O'ya bas: pencereler oldukları yerde kalıp kayan hâle geçiyor mu?
 2. Mod+sol tıkla sürükleyip taşı, Mod+sağ tıkla köşeden boyutlandır. Sonra Mod+Enter ile iki Konsole daha aç: ilki kendi boyutunda ortada, ikincisi biraz sağ alta kaymış açılıyor mu?
 3. Mod+S ile scrolling'e dön, sonra tekrar Mod+O: pencereler senin bıraktığın yerlere dönüyor mu?
-4. Kate'te Dosya > Aç penceresi açıkken düzen değiştir: diyalog her düzende kayan kalmalı.
+. Kayan bir pencereyi Mod+sol tıkla ekranın sol ya da sağ kenarına sürükle: imleç kenara değince yarım ekranlık mavimsi bir önizleme çıkıyor, bırakınca pencere oraya oturuyor mu? Köşeler çeyrek ekran, üst kenarın ortası tam ekran veriyor. Önizlemenin rengi ve kenara ne kadar yaklaşınca çıktığı sana uygun mu?
 
 ### 1.4 Pencere listesinde pid
 
