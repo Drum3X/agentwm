@@ -1253,3 +1253,13 @@ fn a_second_seat_reaches_programs_without_touching_the_users_focus() {
     });
     assert!(matches!(reply, Reply::Error { .. }));
 }
+
+#[test]
+fn a_window_asking_to_be_maximized_before_it_maps_still_opens() {
+    let agentwm = Agentwm::start("maximized", "[animations]\nenabled = false\n");
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id max --color ff0000 --maximized"
+    ));
+    agentwm.expect_geometry("max", (8, 8, 628, 704));
+    agentwm.wait_for_pixels(&[((320, 360), RED)]);
+}

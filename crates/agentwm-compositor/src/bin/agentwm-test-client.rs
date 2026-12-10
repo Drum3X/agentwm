@@ -1,9 +1,10 @@
 //! A Wayland window filled with one colour, redrawn at whatever size the compositor asks for.
 //! Usage: agentwm-test-client [--app-id ID] [--title TITLE] [--color RRGGBB] [--popup RRGGBB]
-//!   [--fixed WxH] [--ignore-close] [--log-input PATH]
+//!   [--fixed WxH] [--ignore-close] [--maximized] [--log-input PATH]
 //! `--fixed WxH` asks for exactly that size (equal minimum and maximum), like a fixed-size dialog.
 //! `--popup` opens a 200x100 popup of that colour just past the right edge of the window.
 //! `--ignore-close` keeps the window open when the compositor asks it to close.
+//! `--maximized` asks to be maximized before the first commit, as Firefox does.
 //! `--log-input` binds every seat there is at start and writes a line per pointer and keyboard
 //! event to PATH, starting with the seat's name.
 //!
@@ -63,11 +64,16 @@ fn main() {
     let mut popup_color = None;
     let mut fixed: Option<(u32, u32)> = None;
     let mut ignore_close = false;
+    let mut maximized = false;
     let mut log_input = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--ignore-close" {
             ignore_close = true;
+            continue;
+        }
+        if arg == "--maximized" {
+            maximized = true;
             continue;
         }
         let value = args.next().unwrap_or_default();
@@ -102,6 +108,9 @@ fn main() {
     if let Some(size) = fixed {
         window.set_min_size(Some(size));
         window.set_max_size(Some(size));
+    }
+    if maximized {
+        window.set_maximized();
     }
     window.commit();
 

@@ -82,7 +82,7 @@ impl CompositorHandler for State {
         if let Some((id, window)) = self.window_for_surface(surface)
             && let Some(toplevel) = window.toplevel().cloned()
         {
-            if !toplevel.is_initial_configure_sent() {
+            if self.unplaced.contains(&id) {
                 self.place_window(id);
                 self.relayout();
                 toplevel.send_configure();
@@ -152,6 +152,25 @@ impl XdgShellHandler for State {
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         self.add_window(Window::new_wayland_window(surface));
+    }
+
+    // The layout decides window sizes, so these only get the answer the protocol asks for, and
+    // not before the first commit: Firefox asks to be maximized before it, and an early
+    // configure would be taken for the initial one.
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        if surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
+    }
+
+    fn fullscreen_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
+    ) {
+        if surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
