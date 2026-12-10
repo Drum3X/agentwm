@@ -173,6 +173,8 @@ impl State {
                 let end = p - tracker.carry() / WORKSPACE_TRAVEL;
                 let commit = !cancelled && end.abs() > 0.5 && end.signum() == p.signum();
                 self.release_workspace_switch(from, p, speed, commit);
+                self.workspaces.clean_up();
+                self.needs_relayout = true;
             }
             _ => {}
         }
@@ -192,19 +194,20 @@ impl State {
             p if p < 0.0 && from > 0 => Some(from - 1),
             _ => None,
         };
-        let Some(to) = to else {
-            if self.workspaces.switch_to(WorkspaceTarget::Index(from)) {
+        let (Some(to), Some(from_id)) = (to, self.workspaces.id_at(from)) else {
+            if self.workspaces.peek_to(WorkspaceTarget::Index(from)) {
                 self.needs_relayout = true;
             }
             self.workspace_switch = None;
             return;
         };
-        if self.workspaces.switch_to(WorkspaceTarget::Index(to)) {
+        if self.workspaces.peek_to(WorkspaceTarget::Index(to)) {
             self.needs_relayout = true;
         }
         let style = self.config.animations.workspace_switch.style;
         self.workspace_switch = Some(WorkspaceSwitch {
-            from,
+            from: from_id,
+            screen: self.workspaces.focused_screen().to_string(),
             progress: Animated::new(p.abs().min(1.0) * FULL),
             dir: p.signum(),
             style,
@@ -224,10 +227,10 @@ impl State {
         let done = p.abs().min(1.0) * FULL;
         let along = speed * switch.dir * FULL;
         let (from, progress) = if commit {
-            (from, Animated::moving(done, along, now))
+            (switch.from, Animated::moving(done, along, now))
         } else {
-            let to = self.workspaces.active();
-            self.workspaces.switch_to(WorkspaceTarget::Index(from));
+            let to = self.workspaces.active_id();
+            self.workspaces.peek_to(WorkspaceTarget::Index(from));
             self.needs_relayout = true;
             (to, Animated::moving(FULL - done, -along, now))
         };
@@ -238,6 +241,7 @@ impl State {
         progress.set_target(FULL, now, motion);
         self.workspace_switch = Some(WorkspaceSwitch {
             from,
+            screen: switch.screen,
             progress,
             dir: if commit { switch.dir } else { -switch.dir },
             style: switch.style,

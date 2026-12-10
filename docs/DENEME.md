@@ -28,3 +28,11 @@ scripts/run --config docs/ic-ice.toml
 3. Mod+G ile bir pencereyi kayan yap, Mod+sol tıkla sürükle, Mod+sağ tıkla köşeden boyutlandır. Elde rahat mı?
 4. Mod+Z ile son düzen değişikliğini geri al, Mod+Ctrl+Z ile yinele.
 5. Pencerede KDE'ye özgü bir eksiklik fark edersen (başlık çubuğu, dosya seçme penceresi, sürükle-bırak) yaz.
+
+### 1.2 Ekran başına dinamik çalışma alanları
+
+Artık çalışma alanı sayısı sabit değil: her ekranın kendi listesi var, listenin sonunda hep bir boş alan duruyor, boş kalan bir alandan ayrılınca o alan kayboluyor. Çok ekranlı davranış (bir ekranda geçiş yapınca diğerinin yerinde kalması, ekran çıkınca alanların öbür ekrana geçip geri dönmesi) otomatik testlerde denendi; iç içe pencerede tek ekran olduğu için elle denenemiyor.
+
+1. Bir pencere açıkken Mod+Page_Down'a birkaç kez bas: bir kez boş alana geçiyor, sonra duruyor mu?
+2. O boş alanda bir pencere aç, sonra yine Mod+Page_Down: yeni bir boş alan açılıyor mu?
+3. Bu ikinci alandaki pencereyi Mod+Q ile kapat ve Mod+Page_Up ile geri dön; sonra Mod+Page_Down'a bas. Kapanan pencerenin boş alanı kaybolduğu için doğrudan sondaki boş alana gelmen gerekiyor. Bu davranış (niri'deki gibi) sana doğal geliyor mu, yoksa sabit sayıda alan mı isterdin?

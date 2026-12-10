@@ -13,6 +13,8 @@ pub enum Action {
     FocusOutput(Direction),
     /// Moves the focused window to the neighbouring screen and follows it.
     MoveToOutput(Direction),
+    /// Moves the shown workspace of the focused screen to the neighbouring screen and follows it.
+    MoveWorkspaceToOutput(Direction),
     Layout(Command),
 }
 
@@ -54,6 +56,10 @@ impl FromStr for Action {
             "move-to-output-right" => no_arg(Action::MoveToOutput(Right)),
             "move-to-output-up" => no_arg(Action::MoveToOutput(Up)),
             "move-to-output-down" => no_arg(Action::MoveToOutput(Down)),
+            "move-workspace-to-output-left" => no_arg(Action::MoveWorkspaceToOutput(Left)),
+            "move-workspace-to-output-right" => no_arg(Action::MoveWorkspaceToOutput(Right)),
+            "move-workspace-to-output-up" => no_arg(Action::MoveWorkspaceToOutput(Up)),
+            "move-workspace-to-output-down" => no_arg(Action::MoveWorkspaceToOutput(Down)),
             "focus-left" => layout(Command::Focus(Left)),
             "focus-right" => layout(Command::Focus(Right)),
             "focus-up" => layout(Command::Focus(Up)),
@@ -174,6 +180,7 @@ impl fmt::Display for Action {
             Action::ReloadConfig => f.write_str("reload-config"),
             Action::FocusOutput(d) => write!(f, "focus-output-{}", dir(d)),
             Action::MoveToOutput(d) => write!(f, "move-to-output-{}", dir(d)),
+            Action::MoveWorkspaceToOutput(d) => write!(f, "move-workspace-to-output-{}", dir(d)),
             Action::Layout(c) => match c {
                 Command::Focus(d) => write!(f, "focus-{}", dir(d)),
                 Command::Move(d) => write!(f, "move-{}", dir(d)),
@@ -249,6 +256,7 @@ mod tests {
             "move-to-workspace-previous",
             "focus-output-left",
             "move-to-output-down",
+            "move-workspace-to-output-right",
             "adjust-height -0.1",
             "reset-height",
             "expand-column",

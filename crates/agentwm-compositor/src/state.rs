@@ -7,7 +7,7 @@ use std::{
 };
 
 use agentwm_config::{Action, Config, ModKey, Mods};
-use agentwm_layout::{Placement, Rect, WindowId, Workspaces};
+use agentwm_layout::{Command, Placement, Rect, WindowId, Workspaces};
 use anyhow::Context;
 use smithay::{
     desktop::{PopupManager, Space, Window, WindowSurfaceType},
@@ -209,7 +209,6 @@ impl State {
         let ipc_path = crate::ipc::init(&loop_handle, &socket_name)?;
 
         let workspaces = Workspaces::new(
-            config.workspaces.count,
             config.default_layout,
             config.workspaces.layouts.clone(),
             config.layout.clone(),
@@ -362,7 +361,6 @@ impl State {
         self.workspaces.set_settings(config.layout.clone());
         self.workspaces
             .set_defaults(config.default_layout, config.workspaces.layouts.clone());
-        self.workspaces.set_count(config.workspaces.count);
         if config.keyboard != self.config.keyboard {
             self.apply_keyboard(&config.keyboard);
         }
@@ -694,23 +692,39 @@ impl State {
                     self.needs_relayout = true;
                 }
             }
-            Action::Layout(cmd) => {
-                let before = self.workspaces.active();
-                if self.workspaces.apply(cmd) {
+            Action::MoveWorkspaceToOutput(dir) => {
+                if let Some(name) = self.output_towards(dir)
+                    && self.workspaces.move_workspace_to_screen(&name)
+                {
                     self.needs_relayout = true;
-                    let after = self.workspaces.active();
-                    if after != before {
-                        self.start_workspace_switch(before, after);
+                }
+            }
+            Action::Layout(cmd) => {
+                let (from, before) = (self.workspaces.active_id(), self.workspaces.active());
+                // Peek first: the workspace left behind may go away, and with it the direction.
+                let changed = match cmd {
+                    Command::FocusWorkspace(t) => self.workspaces.peek_to(t),
+                    cmd => self.workspaces.apply(cmd),
+                };
+                if changed {
+                    self.needs_relayout = true;
+                    if self.workspaces.active_id() != from {
+                        let dir = if self.workspaces.active() > before {
+                            1.0
+                        } else {
+                            -1.0
+                        };
+                        self.start_workspace_switch(from, dir);
                     }
+                    self.workspaces.clean_up();
                 }
             }
         }
     }
 
-    /// Windows of the active workspace in layout order, then those of the other workspaces.
+    /// Windows of the shown workspaces in layout order, then those of the other workspaces.
     pub fn window_info(&self) -> Vec<agentwm_ipc::WindowInfo> {
         let focused = self.workspaces.focused();
-        let active = self.workspaces.active();
         let mut out: Vec<_> =
             self.placements
                 .iter()
@@ -719,11 +733,11 @@ impl State {
                     let loc = self.space.element_location(window).unwrap_or_else(|| {
                         (p.rect.x.round() as i32, p.rect.y.round() as i32).into()
                     });
-                    Some(self.describe(p.id, window, loc, Some(p.id) == focused, p.visible, active))
+                    Some(self.describe(p.id, window, loc, Some(p.id) == focused, p.visible))
                 })
                 .collect();
-        for i in (0..self.workspaces.count()).filter(|i| *i != active) {
-            for id in self.workspaces.windows_on(i) {
+        for ws in self.workspaces.summary().into_iter().filter(|w| !w.active) {
+            for id in ws.windows {
                 let Some(window) = self.windows.get(&id) else {
                     continue;
                 };
@@ -732,7 +746,7 @@ impl State {
                     .get(&id)
                     .map(|r| (r.x.round() as i32, r.y.round() as i32).into())
                     .unwrap_or_default();
-                out.push(self.describe(id, window, loc, false, false, i));
+                out.push(self.describe(id, window, loc, false, false));
             }
         }
         out
@@ -745,9 +759,14 @@ impl State {
         loc: Point<i32, Logical>,
         focused: bool,
         visible: bool,
-        workspace: usize,
     ) -> agentwm_ipc::WindowInfo {
         let (app_id, title) = window.toplevel().map(toplevel_names).unwrap_or_default();
+        let (output, workspace) = self
+            .workspaces
+            .workspace_of(id)
+            .and_then(|w| self.workspaces.position_of(w))
+            .map(|(s, i)| (s.to_string(), i + 1))
+            .unwrap_or_default();
         let size = window.geometry().size;
         agentwm_ipc::WindowInfo {
             id: id.0,
@@ -759,7 +778,8 @@ impl State {
             height: size.h,
             focused,
             visible,
-            workspace: workspace + 1,
+            workspace,
+            output,
             floating: self.workspaces.is_floating(id),
         }
     }
@@ -768,13 +788,14 @@ impl State {
         self.workspaces
             .summary()
             .into_iter()
-            .enumerate()
-            .map(|(i, (kind, windows, focused))| agentwm_ipc::WorkspaceInfo {
-                number: i + 1,
-                layout: kind.to_string(),
-                windows: windows.iter().map(|w| w.0).collect(),
-                focused_window: focused.map(|w| w.0),
-                active: i == self.workspaces.active(),
+            .map(|w| agentwm_ipc::WorkspaceInfo {
+                id: w.id.0,
+                output: w.screen,
+                number: w.index + 1,
+                layout: w.kind.to_string(),
+                windows: w.windows.iter().map(|w| w.0).collect(),
+                focused_window: w.focused.map(|w| w.0),
+                active: w.active,
             })
             .collect()
     }

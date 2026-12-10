@@ -90,21 +90,29 @@ pub struct WindowInfo {
     pub height: i32,
     pub focused: bool,
     pub visible: bool,
-    /// One-based workspace number.
+    /// One-based workspace number on its screen.
     #[serde(default)]
     pub workspace: usize,
+    /// The screen its workspace is on.
+    #[serde(default)]
+    pub output: String,
     #[serde(default)]
     pub floating: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceInfo {
-    /// One-based, as in `focus-workspace N`.
+    /// Stays the same while the workspace exists, also when it moves to another screen.
+    #[serde(default)]
+    pub id: u64,
+    pub output: String,
+    /// One-based position on its screen, as in `focus-workspace N`.
     pub number: usize,
     pub layout: String,
     /// Window ids in layout order.
     pub windows: Vec<u64>,
     pub focused_window: Option<u64>,
+    /// Shown on its screen.
     pub active: bool,
 }
 

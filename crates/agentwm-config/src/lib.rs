@@ -45,8 +45,8 @@ pub struct Xwayland {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspaces {
-    pub count: usize,
-    /// Starting layout per workspace, in order; workspaces past the end use `layout.default`.
+    /// Starting layout of a workspace made at each position on a screen; later ones use
+    /// `layout.default`.
     pub layouts: Vec<agentwm_layout::LayoutKind>,
 }
 
@@ -181,7 +181,6 @@ struct RawXwayland {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawWorkspaces {
-    count: Option<usize>,
     layouts: Option<Vec<String>>,
 }
 
@@ -338,10 +337,6 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
 
     let bw = base.workspaces.unwrap_or_default();
     let uw = user.workspaces.unwrap_or_default();
-    let count = uw.count.or(bw.count).unwrap_or(4);
-    if !(1..=20).contains(&count) {
-        return Err(Error("workspaces: count must be between 1 and 20".into()));
-    }
     let layouts = uw
         .layouts
         .or(bw.layouts)
@@ -352,7 +347,7 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
                 .map_err(|e| Error(format!("workspaces.layouts: {e}")))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let workspaces = Workspaces { count, layouts };
+    let workspaces = Workspaces { layouts };
 
     let animations = anim::merge(
         base.animations.unwrap_or_default(),
@@ -697,13 +692,14 @@ mod tests {
         let c = Config::parse("[layout]\ndefault = \"master\"").unwrap();
         assert_eq!(c.default_layout, agentwm_layout::LayoutKind::Master);
         assert!(Config::parse("mod_key = \"shift\"").is_err());
-        assert!(Config::parse("[workspaces]\ncount = 0").is_err());
+        assert!(
+            Config::parse("[workspaces]\ncount = 4").is_err(),
+            "workspaces are dynamic"
+        );
         assert!(Config::parse("[workspaces]\nlayouts = [\"tabs\"]").is_err());
-        let c =
-            Config::parse("[workspaces]\ncount = 6\nlayouts = [\"master\", \"dwindle\"]").unwrap();
-        assert_eq!(c.workspaces.count, 6);
+        let c = Config::parse("[workspaces]\nlayouts = [\"master\", \"dwindle\"]").unwrap();
         assert_eq!(c.workspaces.layouts[1], agentwm_layout::LayoutKind::Dwindle);
-        assert_eq!(Config::default().workspaces.count, 4);
+        assert!(Config::default().workspaces.layouts.is_empty());
         assert!(Config::default().animations.enabled);
         assert!(Config::parse("[animations]\nslowdown = 0").is_err());
     }

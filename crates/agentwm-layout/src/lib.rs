@@ -21,7 +21,7 @@ pub use monocle::Monocle;
 pub use scrolling::Scrolling;
 pub use strip::Strip;
 pub use workspace::{Floater, LayoutKind, Taken, Tiling, Workspace};
-pub use workspaces::{WorkspaceTarget, Workspaces};
+pub use workspaces::{WorkspaceId, WorkspaceSummary, WorkspaceTarget, Workspaces};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WindowId(pub u64);

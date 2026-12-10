@@ -6,7 +6,7 @@ use std::{rc::Rc, time::Duration};
 
 use agentwm_anim::{Animated, AnimatedRect, Curve, Motion};
 use agentwm_config::{Anim, Style};
-use agentwm_layout::{Rect, WindowId};
+use agentwm_layout::{Rect, WindowId, WorkspaceId};
 use smithay::desktop::Window;
 
 use crate::{snapshot::Snapshot, state::State};
@@ -29,7 +29,9 @@ pub struct WindowAnim {
 }
 
 pub struct WorkspaceSwitch {
-    pub(crate) from: usize,
+    pub(crate) from: WorkspaceId,
+    /// Only this screen switches.
+    pub(crate) screen: String,
     pub(crate) progress: Animated,
     /// 1 towards higher workspace numbers, -1 back.
     pub(crate) dir: f64,
@@ -44,7 +46,7 @@ pub struct Closing {
     rect: [f64; 4],
     progress: Animated,
     anim: Anim,
-    workspace: usize,
+    workspace: WorkspaceId,
     /// Screen it was on and that screen's area.
     screen: Option<(String, Rect)>,
 }
@@ -123,10 +125,13 @@ impl State {
         else {
             return;
         };
-        let workspace = self.workspaces.workspace_of(id);
-        if !anim.shown || workspace != Some(self.workspaces.active()) {
+        let Some(workspace) = self
+            .workspaces
+            .workspace_of(id)
+            .filter(|w| anim.shown && self.workspaces.is_shown(*w))
+        else {
             return;
-        }
+        };
         let now = self.anim_now();
         let mut rect = anim.rect.value(now);
         if let Some(open) = anim.open {
@@ -146,7 +151,7 @@ impl State {
             rect,
             progress,
             anim: close,
-            workspace: self.workspaces.active(),
+            workspace,
             screen: self
                 .workspaces
                 .screen_of(id)
@@ -154,20 +159,24 @@ impl State {
         });
     }
 
-    pub fn start_workspace_switch(&mut self, from: usize, to: usize) {
+    /// Animates the focused screen leaving workspace `from`; `dir` is 1 when the one now shown
+    /// comes after it, -1 when before.
+    pub fn start_workspace_switch(&mut self, from: WorkspaceId, dir: f64) {
         let anim = self.config.animations.workspace_switch;
         let Some(motion) = self.motion(&anim) else {
             return;
         };
-        if from == to || self.output_area().is_none() {
+        let screen = self.workspaces.focused_screen().to_string();
+        if self.screen_area(&screen).is_none() {
             return;
         }
         let mut progress = Animated::new(0.0);
         progress.set_target(FULL, self.anim_now(), motion);
         self.workspace_switch = Some(WorkspaceSwitch {
             from,
+            screen,
             progress,
-            dir: if to > from { 1.0 } else { -1.0 },
+            dir,
             style: anim.style,
             held: false,
         });
@@ -222,16 +231,21 @@ impl State {
         }
         self.closing.retain(|c| !c.progress.is_done(now));
 
-        // How the workspace being left (old) and the one arriving are drawn on a screen with
-        // the given area: shift and opacity. Each screen slides by its own size.
-        let switch = self.workspace_switch.as_ref().map(|s| {
+        // How the workspace being left (old) and the one arriving are drawn on the given screen:
+        // shift and opacity. Only the switching screen moves, by its own size.
+        let switch = self.workspace_switch.as_ref().and_then(|s| {
             let p = (s.progress.value(now) / FULL).clamp(0.0, 1.0);
-            (s.from, p, s.dir, s.style)
+            let area = self.screen_area(&s.screen)?;
+            Some((s.from, p, s.dir, s.style, s.screen.clone(), area))
         });
-        let look = |area: Option<Rect>, old: bool| -> ((f64, f64), f32) {
-            let (Some((_, p, dir, style)), Some(area)) = (switch, area) else {
+        let look = |screen: Option<&str>, old: bool| -> ((f64, f64), f32) {
+            let Some((_, p, dir, style, _, area)) = switch
+                .as_ref()
+                .filter(|(.., s, _)| screen == Some(s.as_str()))
+            else {
                 return ((0.0, 0.0), 1.0);
             };
+            let (p, dir, style, area) = (*p, *dir, *style, *area);
             let (shift, alpha) = match (style, old) {
                 (Style::Fade, false) => ((0.0, 0.0), p as f32),
                 (Style::Fade, true) => ((0.0, 0.0), 1.0 - p as f32),
@@ -257,12 +271,12 @@ impl State {
                 .flatten()
         };
 
-        if let Some((from, ..)) = switch {
-            for id in self.workspaces.windows_on(from) {
+        if let Some(&(from, ..)) = switch.as_ref() {
+            for id in self.workspaces.windows_of(from) {
                 if let (Some(window), Some(anim)) = (self.windows.get(&id), self.anims.get(&id))
                     && anim.shown
                 {
-                    let (shift, alpha) = look(self.window_area(id), true);
+                    let (shift, alpha) = look(self.workspaces.screen_of(id), true);
                     items.push(RenderItem {
                         source: Source::Window(window.clone()),
                         rect: shifted(anim.rect.value(now), shift),
@@ -272,7 +286,7 @@ impl State {
                 }
             }
             for c in self.closing.iter().filter(|c| c.workspace == from) {
-                let look = look(c.screen.as_ref().map(|s| s.1), true);
+                let look = look(c.screen.as_ref().map(|s| s.0.as_str()), true);
                 items.push(self.closing_item(c, now, look));
             }
         }
@@ -282,7 +296,7 @@ impl State {
             if let (Some(window), Some(anim)) = (self.windows.get(&p.id), self.anims.get(&p.id))
                 && !anim.rect.is_done(now)
             {
-                let (shift, alpha) = look(self.window_area(p.id), false);
+                let (shift, alpha) = look(self.workspaces.screen_of(p.id), false);
                 items.push(RenderItem {
                     source: Source::Window(window.clone()),
                     rect: shifted(anim.rect.value(now), shift),
@@ -323,7 +337,8 @@ impl State {
                     )
                 }
             };
-            let (shift, switch_alpha) = look(area, false);
+            let (shift, switch_alpha) =
+                look(id.and_then(|id| self.workspaces.screen_of(id)), false);
             let output = match id {
                 Some(id) if Some(id) != dragged => screen_of(id),
                 _ => None,
@@ -336,9 +351,12 @@ impl State {
             });
         }
 
-        let active = self.workspaces.active();
-        for c in self.closing.iter().filter(|c| c.workspace == active) {
-            let look = look(c.screen.as_ref().map(|s| s.1), false);
+        for c in self
+            .closing
+            .iter()
+            .filter(|c| self.workspaces.is_shown(c.workspace))
+        {
+            let look = look(c.screen.as_ref().map(|s| s.0.as_str()), false);
             items.push(self.closing_item(c, now, look));
         }
         items

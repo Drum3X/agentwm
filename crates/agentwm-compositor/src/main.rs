@@ -159,9 +159,10 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
         Reply::Windows { windows } => {
             for w in windows {
                 println!(
-                    "{}{} ws{} {} {:?} {}x{}+{}+{}{}{}",
+                    "{}{} {}:{} {} {:?} {}x{}+{}+{}{}{}",
                     if w.focused { "*" } else { " " },
                     w.id,
+                    w.output,
                     w.workspace,
                     w.app_id.as_deref().unwrap_or("-"),
                     w.title.as_deref().unwrap_or(""),
@@ -200,8 +201,9 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
                     })
                     .collect();
                 println!(
-                    "{}{} {} [{}]",
+                    "{}{}:{} {} [{}]",
                     if w.active { "*" } else { " " },
+                    w.output,
                     w.number,
                     w.layout,
                     ids.join(" ")

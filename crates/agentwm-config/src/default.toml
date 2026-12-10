@@ -64,10 +64,9 @@ off = false
 # path = "/path/to/xwayland-satellite"   # default: the one agentwm was built with, else PATH
 
 [workspaces]
-# How many workspaces there are (1 to 20). Bindings for numbers past the count do nothing.
-count = 4
-# Starting layout of each workspace in order, e.g. ["scrolling", "master"]; the rest use
-# layout.default.
+# Every screen has its own workspaces, made and removed as needed: the last one is always
+# empty, and an empty one goes away when you leave it. Starting layout of the workspace made
+# at each position, e.g. ["scrolling", "master"]; the rest use layout.default.
 layouts = []
 
 [animations]
@@ -142,7 +141,9 @@ spring = { stiffness = 1000, damping_ratio = 1.0 }
 "Mod+Shift+Down" = "move-down"
 "Mod+Shift+Up" = "move-up"
 
-# Screens: focus the neighbouring screen, or send the focused window there.
+# Screens: focus the neighbouring screen, or send the focused window there. The shown
+# workspace moves whole with move-workspace-to-output-left (right, up, down); it has no key
+# here because with Alt as Mod every Mod+Alt key would clash with the ones below.
 "Mod+Ctrl+Left" = "focus-output-left"
 "Mod+Ctrl+Right" = "focus-output-right"
 "Mod+Ctrl+Up" = "focus-output-up"
@@ -184,7 +185,8 @@ spring = { stiffness = 1000, damping_ratio = 1.0 }
 "Mod+D" = "master-count -1"
 "Mod+E" = "toggle-split"
 
-# Workspaces. Mod+number shows a workspace, Mod+Shift+number sends the focused window there.
+# Workspaces of the focused screen. Mod+number shows a workspace, Mod+Shift+number sends the
+# focused window there; a number past the last one means the empty one at the end.
 "Mod+1" = "focus-workspace 1"
 "Mod+2" = "focus-workspace 2"
 "Mod+3" = "focus-workspace 3"
