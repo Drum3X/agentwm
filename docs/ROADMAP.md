@@ -162,7 +162,7 @@ Kwm'deki kural aynen geçerli: hiçbir değişiklik "derleniyor" diye kabul edil
 
 Süreler takvim tahmini değil. Her aşama, kabul listesi tamamlanınca bitmiş sayılıyor. Zorluk notları işin gerçek zorluğunu anlatıyor.
 
-### Aşama 0: Hazırlık, taşıma hazırlığı ve araştırma (2026-12-10 tamamlandı, kullanıcı onayı bekleniyor)
+### Aşama 0: Hazırlık, taşıma hazırlığı ve araştırma (2026-12-10 tamamlandı ve onaylandı)
 
 Sonuçlar: [docs/research/](research/README.md). Repo: https://github.com/Drum3X/agentwm.
 
