@@ -92,3 +92,25 @@ Otomatik testte resimler piksel piksel ve girdinin nereye gittiği denendi. Elle
 1. İç içe agentwm'de bir Konsole'dan `agentwm msg launch claude kate` çalıştır, sonra `Mod+A`'ya bas. Sağ altta turuncu çerçeve içinde ajanın Kate'i görünüyor mu? Önizlemenin boyutu ve yeri sana uygun mu?
 2. `Mod+Shift+A`'ya bas, Kate'e tıklayıp biraz yazı yaz (Türkçe karakterler dahil). Yazı ve tıklamalar Kate'e gidiyor mu, imleç doğru yerde mi? Kararan arka plan ve üstteki bildirim yazısı rahatsız ediyor mu?
 3. Tekrar `Mod+Shift+A`'ya bas: kendi pencerene yazabiliyor musun? Sonra `Mod+A` ile önizlemeyi kapat.
+
+### 2.6 İlk ajan görev testleri
+
+`scripts/agent-tasks` gerçek bir Claude Code'u (Opus 5.5) MCP üzerinden, geçici klasörlerle açılmış ayrı bir agentwm'e bağlayıp üç görev veriyor: Kate'te Türkçe karakterli bir metni yazıp dosyaya kaydetmek, Dolphin'de klasör oluşturmak, Konsole'da bir komut çalıştırıp çıktısını okumak. Bu sırada senin yerine bir pencereye yarım saniyede bir tuş basılıyor. Sonuç dosyadan kontrol ediliyor. Ajan yalnızca o görevin programını açmış olmalı (komutla dosya oluşturup kestirmeden gidemesin diye). Senin pencerenin de odağını ve hiçbir tuşunu kaybetmemiş olması gerekiyor. Her koşu `tests/agent-tasks/results.jsonl` dosyasına ekleniyor; ajan API'si değiştikçe bu dosyayla karşılaştırılacak.
+
+- **Sonuç (16b4cba, 11 koşu):** hepsi başarılı, senin pencereni hiçbirinde etkilemedi. Adım sayısı Kate'te 14, Dolphin'de çoğunlukla 17-19 (bir kez 33), Konsole'da 5-8. Bir görev 10-40 saniye ve 0,05-0,18 dolar tuttu.
+- **Testlerin bulduğu hata:** Dolphin 1280×800'de iki kat adım atıyordu. Nedeni ekran boyutu değildi: menüden açılan pencere ("Yeni Klasör") ajanın yazısını almıyordu, ajan pencereyi kendisi odaklamak zorunda kalıyordu. Smithay, kapanan menünün klavyeyi tutmasını bir sonraki tuşa kadar sürdürüyor ve o tuşu menünün penceresine veriyor. Bu düzeltildi ve kendi otomatik testi yazıldı. Senin klavyende bu sorun yoktu, ayrıca denendi.
+- **Ekran boyutu:** iki boyutta da sonuç aynı çıktı. 1280×800 varsayılan kalıyor: ekran görüntüsü küçültülmüyor, ajan koordinatları çevirmek zorunda kalmıyor. Ajan ekranındaki programlar artık monocle düzeninde açılıyor, her biri ekranı dolduruyor (config'te `[agents] layout`).
+- **Boştaki ajan ekranının maliyeti:** ajan ekranı hiç çizilmiyor. Boş bir ajan ekranı agentwm'e saniyede yaklaşık 2 ms işlemci süresi ekliyor (bir çekirdeğin binde ikisi) ve hiç bellek eklemiyor; ajanın DBus oturumu ancak ilk programıyla açılıyor. Ajan ekranında boşta duran bir Kate saniyede yaklaşık 4 ms daha ve 100 MiB bellek (Kate'in kendisi) tutuyor.
+
+Bu parça otomatik; elle bakılacak bir şey yok.
+
+### Aşama 2'nin kabulü
+
+Bunun için Claude Code'a agentwm aracının eklenmesi gerekiyor (`claude mcp add -s user agentwm -- ~/Projects/agentwm/target/run/agentwm mcp --agent claude`; senin Claude Code ayarını değiştirdiği için onayınla ben ekliyorum). Elle bakılacaklar (iç içe çalışırken Mod, Alt tuşu):
+
+1. `scripts/run --config docs/ic-ice.toml` ile iç içe agentwm'i aç, içinde `Mod+Return` ile bir Konsole aç ve yazmaya başla.
+2. Plasma'da bir terminalde `claude`'u aç ve şunu iste: "agentwm'de kendi ekranında Kate'i aç, 'Merhaba agentwm' yaz ve ~/agentwm-deneme.txt olarak kaydet; sonra Dolphin'de ev klasöründe agentwm-klasör adlı bir klasör oluştur. Yalnızca agentwm araçlarını kullan."
+3. Ajan çalışırken kendi Konsole'una yazmaya devam et: yazın kesiliyor ya da odak kayıyor mu?
+4. `Mod+A` ile ajanı sağ alttan izle. `Mod+Shift+A` ile ekranını devral, biraz kullan, tekrar basıp geri ver.
+5. Ajan çalışırken `Mod+Escape`'e bas: ajan hemen durmalı ve Claude Code durdurulduğunu söylemeli. Tekrar basınca devam edebilmeli.
+6. Sonunda dosya ve klasör oluşmuş mu? Önizlemenin yeri ve boyutu, ajan ekranında programların ekranı doldurması ve bildirim yazıları sana uygun mu?

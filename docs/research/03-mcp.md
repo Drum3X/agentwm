@@ -31,7 +31,7 @@ Bu ayrımın iki faydası daha var: AT-SPI çağrıları (02'ye bakın) composit
 
 - MCP'de resimler `image` içeriği olarak (base64 PNG ya da JPEG) dönüyor.
 - Modeller büyük resimleri kendileri küçültüyor; tıklama koordinatları da o küçültülmüş resme göre olursa kayıyor. Bu yüzden ekran görüntüsünü compositor küçültecek (varsayılan olarak uzun kenar en fazla 1280 piksel), cevaba küçültme oranını yazacak ve araçlar koordinatı hangi ölçekte beklediğini açıkça söyleyecek. Kesin sınırlar istemciye göre Aşama 2'de ölçülecek.
-- Ajan ekranının varsayılan boyutu bu yüzden 1280×800'e çekilebilir: küçültme gerekmez, koordinatlar birebir olur. Aşama 2'de iki seçenek de görev testleriyle karşılaştırılacak.
+- Ajan ekranının varsayılan boyutu bu yüzden 1280×800: küçültme gerekmiyor, koordinatlar birebir. Aşama 2'de iki boyut da görev testleriyle karşılaştırıldı (DENEME 2.6): üç görevin hepsi iki boyutta da başarılı, adım sayısı ve maliyet benzer (Dolphin'de menüden açılan pencereye odak verilmemesi hatası 16b4cba'da düzeltildikten sonra; öncesinde 1280×800'de iki kat adım atıyordu). 1920×1080'de ekran görüntüsü 1280 piksele küçültülüyor ve ajan koordinatları cevaptaki oranla çarpıyor; bu da sorunsuz çalıştı, ama daha basit olduğu için varsayılan 1280×800 kaldı.
 
 ## Kimlik
 

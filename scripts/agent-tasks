@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# Agent task tests: a real agent (Claude Code, through `agentwm mcp`) does small tasks in real
+# programs on its own screen of a headless agentwm, while a stand-in for the user keeps typing
+# into their own window. Each task is checked from the files it leaves behind, and its result,
+# steps (tool calls), time and cost are added to tests/agent-tasks/results.jsonl.
+#
+# Usage: scripts/agent-tasks [--screen WxH] [--model MODEL] [--budget USD] [--layout NAME] [--keep] [TASK...]
+# Tasks: kate-save dolphin-folder konsole-read (default: all of them).
+#
+# Everything but Claude Code runs in a temporary home with its own XDG folders and D-Bus.
+# Claude Code uses the caller's login, but none of their settings, hooks or CLAUDE.md
+# (--setting-sources local in an empty folder), saves no session, and has no tools but agentwm's.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+screen=1280x800
+model=
+budget=4
+layout=
+keep=
+tasks=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --screen) screen=$2; shift 2 ;;
+    --model) model=$2; shift 2 ;;
+    --budget) budget=$2; shift 2 ;;
+    --layout) layout=$2; shift 2 ;;
+    --keep) keep=1; shift ;;
+    -*) echo "unknown option $1" >&2; exit 2 ;;
+    *) tasks+=("$1"); shift ;;
+  esac
+done
+[ ${#tasks[@]} -gt 0 ] || tasks=(kate-save dolphin-folder konsole-read)
+command -v claude >/dev/null || { echo "claude (Claude Code) is not on PATH" >&2; exit 2; }
+
+# Binaries that run outside the dev shell, as scripts/run makes them.
+satellite=$(nix develop "$repo" --quiet -c sh -c '
+  set -e
+  cargo build --quiet --manifest-path "$0/Cargo.toml" --bin agentwm --bin agentwm-test-client >&2
+  mkdir -p "$0/target/run"
+  for b in agentwm agentwm-test-client; do
+    if [ "$0/target/debug/$b" -nt "$0/target/run/$b" ]; then
+      cp "$0/target/debug/$b" "$0/target/run/$b.new"
+      patchelf --add-rpath "$LD_LIBRARY_PATH" "$0/target/run/$b.new"
+      mv "$0/target/run/$b.new" "$0/target/run/$b"
+    fi
+  done
+  command -v xwayland-satellite || true
+' "$repo")
+bin=$repo/target/run
+results=$repo/tests/agent-tasks/results.jsonl
+commit=$(git -C "$repo" rev-parse --short HEAD)$(git -C "$repo" diff --quiet HEAD -- crates || echo +)
+mkdir -p "$(dirname "$results")"
+
+ipc() { printf '%s\n' "$1" | timeout 5 nc -N -U "$sock"; }
+
+# Every process of a run carries the run's XDG_RUNTIME_DIR.
+pids_of_run() {
+  for p in $(pgrep -u "$(id -u)" .); do
+    grep -qz "XDG_RUNTIME_DIR=$dir/run" "/proc/$p/environ" 2>/dev/null && echo "$p"
+  done
+  true
+}
+
+stop_typing() {
+  if [ -n "${typist:-}" ]; then
+    kill "$typist" 2>/dev/null || true
+    wait "$typist" 2>/dev/null || true
+  fi
+  typist=
+}
+
+stop_run() {
+  local all
+  stop_typing
+  [ -n "${dir:-}" ] || return 0
+  all=$(pids_of_run)
+  [ -z "$all" ] || kill $all 2>/dev/null || true
+  sleep 1
+  all=$(pids_of_run)
+  [ -z "$all" ] || kill -9 $all 2>/dev/null || true
+  if mountpoint -q "$dir/run/doc" 2>/dev/null; then fusermount3 -u "$dir/run/doc" || true; fi
+}
+
+start_run() {
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/agentwm-task-XXXXXX")
+  mkdir -p "$dir"/{home/test,cfg/agentwm,data,cache,state,run,work,out}
+  chmod 700 "$dir/run"
+  cat > "$dir/cfg/agentwm/config.toml" <<EOF
+[animations]
+enabled = false
+[input.keyboard]
+layout = "tr"
+[agents]
+names = ["claude"]
+screen = "$screen"
+${layout:+layout = \"$layout\"}
+EOF
+  env -i HOME="$dir/home" USER="$USER" XDG_CONFIG_HOME="$dir/cfg" XDG_DATA_HOME="$dir/data" \
+    XDG_CACHE_HOME="$dir/cache" XDG_STATE_HOME="$dir/state" XDG_RUNTIME_DIR="$dir/run" \
+    LANG="${LANG:-C.UTF-8}" LOCALE_ARCHIVE="${LOCALE_ARCHIVE:-/run/current-system/sw/lib/locale/locale-archive}" \
+    XDG_DATA_DIRS="${XDG_DATA_DIRS:-/run/current-system/sw/share}" \
+    PATH="$PATH" AGENTWM_XWAYLAND_SATELLITE="${satellite:-/nonexistent}" RUST_LOG=warn \
+    dbus-run-session -- "$bin/agentwm" --backend headless --size 1280x720 > "$dir/out/agentwm.log" 2>&1 &
+  sock=
+  for _ in $(seq 100); do
+    sock=$(ls "$dir"/run/*.sock 2>/dev/null | head -1) && [ -n "$sock" ] && break
+    sleep 0.1
+  done
+  [ -n "$sock" ] || { echo "agentwm did not start; see $dir/out/agentwm.log" >&2; exit 1; }
+  # The user's window, focused, taking a key every half second for the whole task.
+  ipc "{\"request\":\"action\",\"action\":\"spawn $bin/agentwm-test-client --app-id user --color 804040 --log-input $dir/out/user.log\"}" >/dev/null
+  sleep 1
+  ( while true; do
+      for pressed in true false; do ipc "{\"request\":\"key\",\"code\":30,\"pressed\":$pressed}" >/dev/null; done
+      echo x >> "$dir/out/typed"
+      sleep 0.5
+    done ) &
+  typist=$!
+  cat > "$dir/mcp.json" <<EOF
+{"mcpServers": {"agentwm": {"command": "$bin/agentwm",
+  "args": ["mcp", "--agent", "claude", "--socket", "$sock"],
+  "env": {"XDG_RUNTIME_DIR": "$dir/run"}}}}
+EOF
+}
+
+# The user's window still has the keyboard and got every key typed during the task.
+user_untouched() {
+  local typed got focused
+  typed=$(wc -l < "$dir/out/typed")
+  got=$(grep -c '^seat0 key 30 true' "$dir/out/user.log" || true)
+  focused=$(ipc '{"request":"windows"}' | jq -r '.windows[] | select(.app_id == "user") | .focused')
+  [ "$focused" = true ] && [ "$got" -ge "$typed" ] && ! grep -q '^agent' "$dir/out/user.log"
+}
+
+text='Merhaba agentwm! Çağrı, ışık, öğüş: İĞÜŞÖÇ'
+secret=$(printf 'kelime-%04d' $((RANDOM % 10000)))
+
+prompt_for() {
+  case "$1" in
+    kate-save) echo "Open Kate on your screen, type exactly this text: $text
+Then save it as $dir/home/test/a.txt. Do nothing else. Reply DONE when the file is saved." ;;
+    dolphin-folder) echo "Open Dolphin showing the folder $dir/home/test and create a new folder named agentwm-klasör in it. Reply DONE when it exists." ;;
+    konsole-read) echo "Open Konsole on your screen, run the command: cat $dir/home/test/secret.txt
+Then reply with only the word that the command printed." ;;
+    *) echo "unknown task $1" >&2; exit 2 ;;
+  esac
+}
+
+check() {
+  case "$1" in
+    kate-save) [ -f "$dir/home/test/a.txt" ] && [ "$(cat "$dir/home/test/a.txt")" = "$text" ] ;;
+    dolphin-folder) [ -d "$dir/home/test/agentwm-klasör" ] ;;
+    konsole-read) jq -r '.result // ""' "$dir/out/claude.json" | grep -qx "\s*$secret\s*" ;;
+  esac
+}
+
+# The only program a task may start: the result must come through its window, not a shell command.
+app_for() {
+  case "$1" in
+    kate-save) echo kate ;;
+    dolphin-folder) echo dolphin ;;
+    konsole-read) echo konsole ;;
+  esac
+}
+
+trap 'stop_run' EXIT
+for task in "${tasks[@]}"; do
+  start_run
+  printf '%s\n' "$secret" > "$dir/home/test/secret.txt"
+  started=$(date +%s)
+  ( cd "$dir/work" && timeout 900 claude -p "$(prompt_for "$task")" \
+      --mcp-config "$dir/mcp.json" --strict-mcp-config --tools "" --allowedTools mcp__agentwm \
+      --setting-sources local --no-session-persistence --output-format json --max-turns 80 --max-budget-usd "$budget" \
+      ${model:+--model "$model"} ) > "$dir/out/claude.json" 2> "$dir/out/claude.err" || true
+  took=$(( $(date +%s) - started ))
+  stop_typing
+  sleep 0.5
+  log=$dir/state/agentwm/agents/claude.jsonl
+  mkdir -p "$(dirname "$log")"
+  touch "$log"
+  launched=$(jq -sc '[.[] | select(.tool == "launch") | .detail
+    | (capture("\"command\":\\[\"(?<c>[^\"]+)\"").c // "?") | split("/") | last]' "$log")
+  tools=$(jq -sc 'map(.tool) | group_by(.) | map({(.[0]): length}) | add // {}' "$log")
+  ok=false
+  if check "$task" && [ "$(jq -r --arg app "$(app_for "$task")" 'length > 0 and all(. == $app)' <<< "$launched")" = true ]; then
+    ok=true
+  fi
+  calm=false; user_untouched && calm=true
+  steps=$(grep -cv '"tool":"\(stopped\|resumed\)"' "$log" || true)
+  ipc "{\"request\":\"screenshot\",\"path\":\"$dir/out/end.png\",\"output\":\"AGENT-claude\"}" >/dev/null || true
+  jq -cn --arg task "$task" --arg screen "$screen" --arg layout "${layout:-default}" --arg commit "$commit" --argjson ok $ok --argjson user_untouched $calm \
+    --argjson steps "${steps:-0}" --argjson seconds "$took" \
+    --argjson launched "$launched" --argjson tools "$tools" --slurpfile c <(jq -c . "$dir/out/claude.json" 2>/dev/null || echo '{}') \
+    '{date: (now | todate), task: $task, screen: $screen, layout: $layout, commit: $commit, ok: $ok, user_untouched: $user_untouched,
+      steps: $steps, seconds: $seconds, turns: ($c[0].num_turns // null),
+      cost_usd: ($c[0].total_cost_usd // null), models: (($c[0].modelUsage // {}) | keys),
+      launched: $launched, tools: $tools}' \
+    | tee -a "$results"
+  stop_run
+  if [ -n "$keep" ]; then echo "kept $dir"; else rm -rf "$dir"; fi
+done
