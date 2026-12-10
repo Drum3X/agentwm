@@ -177,7 +177,7 @@ Sonuçlar: [docs/research/](research/README.md). Repo: https://github.com/Drum3X
 
 **Kabul:** `nix develop -c cargo test --workspace` çalışıyor, araştırma belgeleri yazılmış, plan bulgulara göre güncellenmiş.
 
-### Aşama 1: Taşıma ve iç içe temel (2026-12-10 tamamlandı, onay bekliyor)
+### Aşama 1: Taşıma ve iç içe temel (2026-12-10 tamamlandı ve onaylandı)
 
 Parçalar:
 
