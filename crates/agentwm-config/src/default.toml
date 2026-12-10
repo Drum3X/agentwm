@@ -1,0 +1,220 @@
+# agentwm default configuration. A user file at $XDG_CONFIG_HOME/agentwm/config.toml is merged over
+# this one: set a value to change it, bind a key to "none" to remove a default binding.
+# agentwm applies the user file as soon as it is saved; errors show at the top of the screen and
+# the old settings stay. `agentwm check-config` checks a file without starting agentwm.
+
+# Programs started once the compositor is ready.
+startup = []
+
+# Modifier that "Mod" stands for in bindings: "super", "alt", "ctrl" or "auto"
+# (Alt when running nested inside another compositor, Super otherwise).
+mod_key = "auto"
+
+[input.keyboard]
+# XKB settings; empty means the XKB default.
+layout = ""
+variant = ""
+options = ""
+repeat_delay = 600
+repeat_rate = 25
+
+# Touchpad and mouse; accel_speed goes from -1 (slowest) to 1 (fastest).
+[input.touchpad]
+tap = true
+natural_scroll = false
+disable_while_typing = true
+accel_speed = 0.0
+
+[input.mouse]
+natural_scroll = false
+accel_speed = 0.0
+
+[layout]
+gap = 8
+outer_gap = 8
+preset_widths = [0.33333, 0.5, 0.66667]
+default_width = 0.5
+# Layout of a new workspace: "scrolling", "strip", "master", "dwindle" or "monocle".
+default = "scrolling"
+# Master layout: share of the width for the master area, and how many windows it holds.
+master_ratio = 0.55
+master_count = 1
+# Scrolling layout, as in niri: when the view centres the focused column ("never" scrolls
+# only as far as needed, "always", or "on-overflow" when it does not fit on screen with the
+# column focused before), and whether a lone column is always centred.
+center_focused_column = "never"
+always_center_single_column = false
+# Keep windows out of the space of panels on a screen edge, even panels set to let windows
+# cover them (in a tiling layout windows would otherwise sit under them).
+avoid_panels = true
+
+# Screens, by connector name as `agentwm msg outputs` lists them. Every setting is optional:
+#
+# [outputs."eDP-1"]
+# scale = 1.25                      # 0.5 to 4; fractions are fine
+# mode = "1920x1080@144"            # size and refresh rate (Hz); without @ the highest rate
+# position = { x = 0, y = 0 }       # top-left corner in logical pixels
+# transform = "normal"              # 90, 180, 270, flipped, flipped-90, flipped-180, flipped-270
+# off = false
+
+# X11 programs (Steam, older programs) run through xwayland-satellite, started when the
+# first one opens. Read only when agentwm starts.
+[xwayland]
+off = false
+# path = "/path/to/xwayland-satellite"   # default: the one agentwm was built with, else PATH
+
+[workspaces]
+# How many workspaces there are (1 to 20). Bindings for numbers past the count do nothing.
+count = 4
+# Starting layout of each workspace in order, e.g. ["scrolling", "master"]; the rest use
+# layout.default.
+layouts = []
+
+[animations]
+# Every animation can be turned off on its own (off = true) and moves either as a spring,
+#   spring = { stiffness = 800, damping_ratio = 1.0 }
+# (damping_ratio 1 arrives without overshooting, below 1 it bounces; higher stiffness is
+# faster) or over a fixed time along a curve,
+#   duration_ms = 200
+#   curve = "ease-out-cubic"
+# where curve is linear, ease-out-quad, ease-out-cubic, ease-out-expo or
+# "cubic-bezier X1 Y1 X2 Y2".
+enabled = true
+# Makes every animation this many times slower, to look at it closely.
+slowdown = 1.0
+
+[animations.window_open]
+# fade, popin (fade while growing from scale) or slide (in from the nearest screen edge).
+style = "popin"
+scale = 0.9
+duration_ms = 150
+curve = "ease-out-expo"
+
+[animations.window_close]
+style = "popin"
+scale = 0.9
+duration_ms = 150
+curve = "ease-out-quad"
+
+[animations.window_movement]
+spring = { stiffness = 800, damping_ratio = 1.0 }
+
+[animations.window_resize]
+spring = { stiffness = 800, damping_ratio = 1.0 }
+
+[animations.workspace_switch]
+# slide (sideways), slide-vertical or fade.
+style = "slide"
+spring = { stiffness = 1000, damping_ratio = 1.0 }
+
+# Window rules, checked when a window opens. app_id and title are regular expressions;
+# a window must match every one given. Later rules override earlier ones.
+#
+# [[rules]]
+# app_id = "^org\\.kde\\.kcalc$"
+# floating = true
+# width = 400
+# height = 500
+# workspace = 2
+
+[binds]
+"Mod+Return" = "spawn konsole"
+"Mod+Q" = "close-window"
+"Mod+Shift+E" = "quit"
+
+"Mod+H" = "focus-left"
+"Mod+L" = "focus-right"
+"Mod+J" = "focus-down"
+"Mod+K" = "focus-up"
+"Mod+Left" = "focus-left"
+"Mod+Right" = "focus-right"
+"Mod+Down" = "focus-down"
+"Mod+Up" = "focus-up"
+"Mod+Home" = "focus-first"
+"Mod+End" = "focus-last"
+
+"Mod+Shift+H" = "move-left"
+"Mod+Shift+L" = "move-right"
+"Mod+Shift+J" = "move-down"
+"Mod+Shift+K" = "move-up"
+"Mod+Shift+Left" = "move-left"
+"Mod+Shift+Right" = "move-right"
+"Mod+Shift+Down" = "move-down"
+"Mod+Shift+Up" = "move-up"
+
+# Screens: focus the neighbouring screen, or send the focused window there.
+"Mod+Ctrl+Left" = "focus-output-left"
+"Mod+Ctrl+Right" = "focus-output-right"
+"Mod+Ctrl+Up" = "focus-output-up"
+"Mod+Ctrl+Down" = "focus-output-down"
+"Mod+Ctrl+Shift+Left" = "move-to-output-left"
+"Mod+Ctrl+Shift+Right" = "move-to-output-right"
+"Mod+Ctrl+Shift+Up" = "move-to-output-up"
+"Mod+Ctrl+Shift+Down" = "move-to-output-down"
+
+"Mod+BracketLeft" = "consume-or-expel-left"
+"Mod+BracketRight" = "consume-or-expel-right"
+
+"Mod+R" = "cycle-width"
+"Mod+F" = "toggle-full-width"
+"Mod+C" = "center-focused"
+"Mod+Minus" = "adjust-width -0.1"
+"Mod+Equal" = "adjust-width +0.1"
+# Scrolling layout, as in niri: height of the focused window in its column, widening the
+# focused column into the free space, centring the columns in view, moving a column to an end.
+"Mod+Shift+Minus" = "adjust-height -0.1"
+"Mod+Shift+Equal" = "adjust-height +0.1"
+"Mod+Ctrl+R" = "reset-height"
+"Mod+Ctrl+F" = "expand-column"
+"Mod+Ctrl+C" = "center-visible-columns"
+"Mod+Shift+Home" = "move-first"
+"Mod+Shift+End" = "move-last"
+
+# Layouts. Mod+Minus / Mod+Equal change the master width in master and the focused split in
+# dwindle; in strip they change the row height. Mod+E turns the focused split in dwindle.
+"Mod+N" = "next-layout"
+"Mod+Ctrl+N" = "previous-layout"
+"Mod+S" = "set-layout scrolling"
+"Mod+T" = "set-layout master"
+"Mod+V" = "set-layout strip"
+"Mod+M" = "set-layout monocle"
+"Mod+W" = "set-layout dwindle"
+"Mod+P" = "promote"
+"Mod+I" = "master-count +1"
+"Mod+D" = "master-count -1"
+"Mod+E" = "toggle-split"
+
+# Workspaces. Mod+number shows a workspace, Mod+Shift+number sends the focused window there.
+"Mod+1" = "focus-workspace 1"
+"Mod+2" = "focus-workspace 2"
+"Mod+3" = "focus-workspace 3"
+"Mod+4" = "focus-workspace 4"
+"Mod+5" = "focus-workspace 5"
+"Mod+6" = "focus-workspace 6"
+"Mod+7" = "focus-workspace 7"
+"Mod+8" = "focus-workspace 8"
+"Mod+9" = "focus-workspace 9"
+"Mod+Shift+1" = "move-to-workspace 1"
+"Mod+Shift+2" = "move-to-workspace 2"
+"Mod+Shift+3" = "move-to-workspace 3"
+"Mod+Shift+4" = "move-to-workspace 4"
+"Mod+Shift+5" = "move-to-workspace 5"
+"Mod+Shift+6" = "move-to-workspace 6"
+"Mod+Shift+7" = "move-to-workspace 7"
+"Mod+Shift+8" = "move-to-workspace 8"
+"Mod+Shift+9" = "move-to-workspace 9"
+"Mod+Page_Down" = "focus-workspace-next"
+"Mod+Page_Up" = "focus-workspace-previous"
+"Mod+Shift+Page_Down" = "move-to-workspace-next"
+"Mod+Shift+Page_Up" = "move-to-workspace-previous"
+
+# Undo and redo changes to the arrangement of the current workspace (50 steps each).
+"Mod+Z" = "undo"
+"Mod+Shift+Z" = "redo"
+
+# Floating windows. Dialogs and windows with a fixed size float on their own.
+# Mouse: Mod + left drag moves a floating window, or swaps a tiled one with the window it is
+# dropped on; Mod + right drag resizes from the nearest corner (for tiled windows, the column,
+# row, master area or split they sit in).
+"Mod+G" = "toggle-floating"
+"Mod+B" = "switch-focus-floating"

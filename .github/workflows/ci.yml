@@ -1,0 +1,41 @@
+name: CI
+
+# Runs only when a whole stage of docs/ROADMAP.md is finished: push a tag such as `stage-1`,
+# or start it by hand from the Actions tab.
+on:
+  push:
+    tags: ["stage-*"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'flake.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+      - name: Format
+        run: nix develop -c cargo fmt --all --check
+      - name: Clippy
+        run: nix develop -c cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: nix develop -c cargo test --workspace
