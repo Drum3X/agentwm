@@ -82,3 +82,13 @@ Bütün bunlar otomatik testte denendi. Elle bakılacak tek şey bildirim:
 
 1. İç içe agentwm'de `Mod+Escape`'e bas (iç içe çalışırken Mod, Alt tuşu): ekranda "Agents stopped. Press the stop key again to let them go on." yazısı çıkıyor mu? Tekrar basınca "Agents may go on." çıkıyor mu?
 2. Bu tuş sana uygun mu, yoksa başka bir tuş mu istersin? (Plasma içinde iç içe çalışırken Plasma bu tuşu kendine alırsa yazı hiç çıkmaz; öyle olursa söyle.)
+
+### 2.5 Ajan ekranının önizlemesi ve kontrolü devralma
+
+`Mod+A` ajanın ekranını senin odaktaki ekranının sağ alt köşesinde küçük (en fazla genişliğin %30'u) ve turuncu çerçeveli gösteriyor; birden çok ajan olunca her basış bir sonrakini gösteriyor, sonuncudan sonra önizleme kapanıyor. `Mod+Shift+A` ajanın ekranını devralıyor: ekran ortada büyük gösteriliyor (ajanın ekranından büyük değil, yazılar keskin kalsın diye), geri kalanı kararıyor, klavyen ve faren ajanın penceresinde çalışıyor; ajan bu sırada bekliyor ama ekranına bakabiliyor (örneğin sen şifre girerken). Tekrar basınca ekran ajana geri dönüyor; bunu yalnızca senin klavyen yapabiliyor. Kısayolların (`Mod+Escape` gibi) devralma sırasında da çalışıyor.
+
+Otomatik testte resimler piksel piksel ve girdinin nereye gittiği denendi. Elle bakılacaklar (iç içe çalışırken Mod, Alt tuşu):
+
+1. İç içe agentwm'de bir Konsole'dan `agentwm msg launch claude kate` çalıştır, sonra `Mod+A`'ya bas. Sağ altta turuncu çerçeve içinde ajanın Kate'i görünüyor mu? Önizlemenin boyutu ve yeri sana uygun mu?
+2. `Mod+Shift+A`'ya bas, Kate'e tıklayıp biraz yazı yaz (Türkçe karakterler dahil). Yazı ve tıklamalar Kate'e gidiyor mu, imleç doğru yerde mi? Kararan arka plan ve üstteki bildirim yazısı rahatsız ediyor mu?
+3. Tekrar `Mod+Shift+A`'ya bas: kendi pencerene yazabiliyor musun? Sonra `Mod+A` ile önizlemeyi kapat.

@@ -142,10 +142,14 @@ impl State {
                     .collect(),
             },
             Request::Action { action } => match action.parse::<Action>() {
-                // Over IPC the stop key only stops: an agent can reach this socket too, and
-                // must not be able to let itself go on.
+                // Over IPC the stop key only stops and the takeover key only takes over: an
+                // agent can reach this socket too, and must not be able to let itself go on.
                 Ok(Action::StopAgents) => {
                     self.set_agents_stopped(true);
+                    Reply::Ok
+                }
+                Ok(Action::TakeOverAgent) => {
+                    self.toggle_takeover(false);
                     Reply::Ok
                 }
                 Ok(action) => {

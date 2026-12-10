@@ -2066,3 +2066,140 @@ fn the_stop_key_cuts_agents_off_and_only_the_user_lets_them_go_on() {
     assert_eq!(file.lines().count(), want.len());
     assert!(!read("user").contains("agent"), "{}", read("user"));
 }
+
+#[test]
+fn the_user_watches_an_agent_and_can_take_its_screen_over() {
+    use serde_json::json;
+    const META: u32 = 125;
+    const SHIFT: u32 = 42;
+    const KEY_A: u32 = 30;
+    const ORANGE: [u8; 3] = [242, 140, 26];
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 3);
+    let agentwm = Agentwm::start(
+        "preview",
+        "[animations]\nenabled = false\n[input.keyboard]\nlayout = \"us\"\n",
+    );
+    let log = |app: &str| agentwm.dir.join(format!("{app}.log"));
+    let read = |app: &str| std::fs::read_to_string(log(app)).unwrap_or_default();
+    let wait_line = |app: &str, line: &str| {
+        wait_for(Duration::from_secs(5), || {
+            read(app).lines().any(|l| l == line).then_some(())
+        })
+        .unwrap_or_else(|| panic!("{app} never got {line:?}; it got:\n{}", read(app)));
+    };
+    let taken_over = || match agentwm.send(Request::Agents) {
+        Reply::Agents { agents } => agents[0].taken_over,
+        other => panic!("unexpected reply {other:?}"),
+    };
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id user --color ff0000 --log-input {}",
+        log("user").display()
+    ));
+    agentwm.wait_for_window("user");
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    mcp.ok(
+        "launch",
+        json!({ "command": [CLIENT, "--app-id", "target", "--color", "00ff00", "--log-input", log("target")] }),
+    );
+    mcp.ok("wait_for_window", json!({ "app_id": "target" }));
+
+    // Nothing of the agent's shows until the user asks.
+    let shot = agentwm.screenshot();
+    assert!(close(shot.rgb(950, 580), CLEAR), "{:?}", shot.rgb(950, 580));
+
+    // Mod+A: the agent's screen at 0.3 of its size in the lower right corner (880,464 384x240),
+    // framed, its window drawn where it is on the agent's screen.
+    agentwm.chord(&[META, KEY_A]);
+    let shot = agentwm.screenshot();
+    assert!(
+        close(shot.rgb(950, 580), GREEN),
+        "window: {:?}",
+        shot.rgb(950, 580)
+    );
+    assert!(
+        close(shot.rgb(1150, 580), CLEAR),
+        "empty part: {:?}",
+        shot.rgb(1150, 580)
+    );
+    assert!(
+        near(shot.rgb(879, 580), ORANGE),
+        "frame: {:?}",
+        shot.rgb(879, 580)
+    );
+    assert!(
+        close(shot.rgb(300, 360), RED),
+        "the user's window: {:?}",
+        shot.rgb(300, 360)
+    );
+    assert!(!taken_over());
+    let agent_shot = agentwm.screenshot_of(Some("AGENT-claude"));
+    assert!(
+        !near(agent_shot.rgb(1270, 790), ORANGE),
+        "no frame on the agent's own screen"
+    );
+
+    // Mod+Shift+A: shown at 0.86 in the middle (90,16 1101x688) over a dimmed screen; the
+    // user's pointer, buttons and keys go to the agent's window, and the agent waits.
+    agentwm.chord(&[META, SHIFT, KEY_A]);
+    assert!(taken_over());
+    let shot = agentwm.screenshot();
+    assert!(close(shot.rgb(348, 360), GREEN), "{:?}", shot.rgb(348, 360));
+    assert!(
+        shot.rgb(5, 360).iter().all(|c| *c < 12),
+        "dimmed: {:?}",
+        shot.rgb(5, 360)
+    );
+    let user_before = read("user");
+    assert_eq!(
+        agentwm.send(Request::PointerMotion { x: 348.0, y: 360.0 }),
+        Reply::Ok
+    );
+    wait_line("target", "agent-claude motion 292 392");
+    for pressed in [true, false] {
+        agentwm.send(Request::PointerButton {
+            button: 272,
+            pressed,
+        });
+    }
+    wait_line("target", "agent-claude button 272 false");
+    agentwm.key(KEY_A, true);
+    agentwm.key(KEY_A, false);
+    wait_line("target", "agent-claude key 30 false");
+    let user_now = read("user");
+    let new_lines = &user_now[user_before.len()..];
+    assert!(
+        !new_lines.contains("key 30") && !new_lines.contains("button"),
+        "the user's window got: {new_lines}"
+    );
+    let refused = agentwm.send(Request::AgentInput {
+        agent: "claude".into(),
+        event: SeatEvent::Key {
+            code: KEY_A,
+            pressed: true,
+        },
+    });
+    assert!(
+        matches!(&refused, Reply::Error { message } if message.contains("taken over")),
+        "{refused:?}"
+    );
+    let failed = mcp.fails("type_text", json!({ "text": "x" }));
+    assert!(failed.contains("taken over"), "{failed}");
+    mcp.ok("list_windows", json!({}));
+
+    // Over IPC the takeover cannot be ended; the user's key gives the screen back.
+    agentwm.action("take-over-agent");
+    assert!(taken_over());
+    agentwm.chord(&[META, SHIFT, KEY_A]);
+    assert!(!taken_over());
+    mcp.ok("type_text", json!({ "text": "b" }));
+    wait_line("target", "agent-claude key 48 true");
+    agentwm.key(KEY_A, true);
+    agentwm.key(KEY_A, false);
+    wait_line("user", "seat0 key 30 true");
+
+    // Mod+A again: with one agent, the preview goes away.
+    agentwm.chord(&[META, KEY_A]);
+    let shot = agentwm.screenshot();
+    assert!(close(shot.rgb(950, 580), CLEAR), "{:?}", shot.rgb(950, 580));
+    assert!(!near(shot.rgb(879, 580), ORANGE));
+}

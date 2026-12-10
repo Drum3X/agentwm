@@ -132,6 +132,11 @@ spring = { stiffness = 1000, damping_ratio = 1.0 }
 # Stops every agent at once: their input is cut and whatever they ask is refused. Press again
 # to let them go on. Only your own keyboard can do that.
 "Mod+Escape" = "stop-agents"
+# Shows an agent's screen in a corner of yours (again: the next agent, then off), and takes it
+# over: shown large, your keyboard and mouse work in it and the agent waits. Press again to
+# give it back.
+"Mod+A" = "toggle-agent-preview"
+"Mod+Shift+A" = "take-over-agent"
 
 "Mod+H" = "focus-left"
 "Mod+L" = "focus-right"

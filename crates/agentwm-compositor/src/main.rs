@@ -11,6 +11,7 @@ mod ipc;
 mod layers;
 mod notice;
 mod outputs;
+mod preview;
 mod render;
 mod snapshot;
 mod spawn;
@@ -245,7 +246,7 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
         Reply::Agents { agents } => {
             for a in agents {
                 println!(
-                    "{} {} {}x{} seat {} socket {} display {} dbus {}{}",
+                    "{} {} {}x{} seat {} socket {} display {} dbus {}{}{}",
                     a.name,
                     a.output,
                     a.width,
@@ -255,6 +256,7 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
                     a.display.as_deref().unwrap_or("-"),
                     a.dbus.as_deref().unwrap_or("-"),
                     if a.stopped { " (stopped)" } else { "" },
+                    if a.taken_over { " (taken over)" } else { "" },
                 );
             }
         }

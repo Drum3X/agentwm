@@ -77,6 +77,15 @@ impl State {
                     }
                 }
                 let pointer = self.seat.get_pointer().expect("seat has a pointer");
+                if self.taken_over().is_some() {
+                    let (dx, dy) = (amount(Axis::Horizontal), amount(Axis::Vertical));
+                    let wheel = agentwm_ipc::SeatEvent::Wheel {
+                        dx: dx / 15.0,
+                        dy: dy / 15.0,
+                    };
+                    self.takeover_input(wheel, pointer.current_location());
+                    return;
+                }
                 pointer.axis(self, frame);
                 pointer.frame(self);
             }
@@ -120,6 +129,10 @@ impl State {
             time,
             |state, mods, handle| {
                 if key_state == KeyState::Released {
+                    if state.agent_keys.remove(&raw) {
+                        state.key_to_agent = true;
+                        return FilterResult::Intercept(None);
+                    }
                     return if state.suppressed_keys.remove(&raw) {
                         FilterResult::Intercept(None)
                     } else {
@@ -156,10 +169,22 @@ impl State {
                         state.suppressed_keys.insert(raw);
                         FilterResult::Intercept(Some(bind.action.clone()))
                     }
+                    None if state.taken_over().is_some() => {
+                        state.agent_keys.insert(raw);
+                        state.key_to_agent = true;
+                        FilterResult::Intercept(None)
+                    }
                     None => FilterResult::Forward,
                 }
             },
         );
+        if std::mem::take(&mut self.key_to_agent) {
+            let event = agentwm_ipc::SeatEvent::Key {
+                code: raw - 8,
+                pressed: key_state == KeyState::Pressed,
+            };
+            self.takeover_input(event, Point::default());
+        }
         tracing::debug!(code = raw, ?key_state, ?action, "key");
         if let Some(vt) = self.pending_vt.take() {
             self.change_vt(vt);
@@ -239,6 +264,18 @@ impl Drag {
 impl State {
     pub fn pointer_motion(&mut self, pos: Point<f64, Logical>, time: InputTime) {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        if self.taken_over().is_some() {
+            // The user's pointer still moves and is drawn, but rests on none of their windows.
+            let event = MotionEvent {
+                location: pos,
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            };
+            pointer.motion(self, None, &event);
+            pointer.frame(self);
+            self.takeover_input(agentwm_ipc::SeatEvent::Motion { x: 0.0, y: 0.0 }, pos);
+            return;
+        }
         let under = match self.drag {
             Some(drag) => {
                 self.drag_to(drag, pos);
@@ -260,6 +297,12 @@ impl State {
 
     pub fn pointer_button(&mut self, button: u32, state: ButtonState, time: InputTime) {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        if self.taken_over().is_some() {
+            let pressed = state == ButtonState::Pressed;
+            let event = agentwm_ipc::SeatEvent::Button { button, pressed };
+            self.takeover_input(event, pointer.current_location());
+            return;
+        }
         let serial = SERIAL_COUNTER.next_serial();
         if let Some(drag) = self.drag {
             if state == ButtonState::Released && button == drag.button {

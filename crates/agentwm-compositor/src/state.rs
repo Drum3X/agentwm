@@ -84,6 +84,13 @@ pub struct State {
     pub agents: Vec<crate::agents::Agent>,
     /// The user pressed the stop key: agents may do nothing until they press it again.
     pub agents_stopped: bool,
+    /// The agent screen shown on the user's focused screen, and whether the user took it over.
+    pub preview: Option<crate::preview::Preview>,
+    /// Keys pressed during a takeover, which went to the agent's seat; their releases go there
+    /// too.
+    pub agent_keys: HashSet<u32>,
+    /// Set by the key filter for a key that goes to the taken-over agent's seat.
+    pub key_to_agent: bool,
 
     pub backend_kind: BackendKind,
     pub backend: Backend,
@@ -252,6 +259,9 @@ impl State {
             seat,
             agents: Vec::new(),
             agents_stopped: false,
+            preview: None,
+            agent_keys: HashSet::new(),
+            key_to_agent: false,
             backend_kind,
             backend: Backend::None,
             config,
@@ -748,6 +758,8 @@ impl State {
             }
             Action::Quit => self.loop_signal.stop(),
             Action::StopAgents => self.set_agents_stopped(!self.agents_stopped),
+            Action::ToggleAgentPreview => self.cycle_preview(),
+            Action::TakeOverAgent => self.toggle_takeover(true),
             Action::ReloadConfig => self.reload_config(),
             Action::FocusOutput(dir) => {
                 if let Some(name) = self.output_towards(dir)

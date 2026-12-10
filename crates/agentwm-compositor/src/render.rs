@@ -14,20 +14,25 @@ use smithay::{
                 solid::SolidColorRenderElement,
                 surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
                 texture::TextureRenderElement,
-                utils::RescaleRenderElement,
+                utils::{CropRenderElement, RescaleRenderElement},
             },
         },
     },
     desktop::PopupManager,
     output::Output,
-    utils::{Logical, Point, Rectangle, Scale, Size},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Size},
 };
 
 use crate::{
     anim::{RenderItem, Source},
     backend::{Backend, winit::CLEAR_COLOR},
+    preview::PreviewView,
     state::State,
 };
+
+/// The frame drawn around an agent's screen; the same colour will mark the user's windows an
+/// agent works in.
+const AGENT_COLOR: [f32; 4] = [0.95, 0.55, 0.1, 1.0];
 
 /// One id for every plain-colour fill, so the damage tracker sees the same element move.
 fn fill_id() -> Id {
@@ -45,12 +50,23 @@ render_elements! {
     Snapshot=RescaleRenderElement<TextureRenderElement<<R as smithay::backend::renderer::RendererSuper>::TextureId>>,
     Surface=WaylandSurfaceRenderElement<R>,
     Fill=SolidColorRenderElement,
+    PreviewWindow=CropRenderElement<RescaleRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>,
+    PreviewSnapshot=CropRenderElement<RescaleRenderElement<RescaleRenderElement<TextureRenderElement<<R as smithay::backend::renderer::RendererSuper>::TextureId>>>>,
+    PreviewSurface=CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>,
+    PreviewFill=CropRenderElement<RescaleRenderElement<SolidColorRenderElement>>,
+}
+
+/// An id per plain-colour fill of the preview, which are drawn in the same frame.
+fn preview_ids() -> &'static [Id; 3] {
+    static IDS: std::sync::OnceLock<[Id; 3]> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| [Id::new(), Id::new(), Id::new()])
 }
 
 /// Draws `items` (bottom to top) on an output whose top-left corner is `output_loc`, returning
 /// render elements front to back. Each window is scaled from the size of its buffer to the
 /// rectangle its animation is at. Popups come first so that a menu reaching past its own
 /// window is drawn over the neighbouring windows instead of under them.
+#[allow(clippy::too_many_arguments)]
 pub fn output_elements<R>(
     renderer: &mut R,
     items: &[RenderItem],
@@ -59,6 +75,138 @@ pub fn output_elements<R>(
     notice: Option<&Banner>,
     output_width: i32,
     output: Option<&Output>,
+    preview: Option<&PreviewView>,
+) -> Vec<OutputElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let mut out = Vec::new();
+    if let Some((buffer, (w, _))) = notice {
+        let top = (16.0 * output_scale).round();
+        let at = Point::<f64, Physical>::from((((output_width - w) / 2) as f64, top));
+        match MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            at,
+            buffer,
+            None,
+            None,
+            None,
+            Kind::Unspecified,
+        ) {
+            Ok(e) => out.push(OutputElement::Notice(e)),
+            Err(e) => tracing::warn!("cannot draw the notice: {e:?}"),
+        }
+    }
+    if let Some(view) = preview {
+        out.extend(preview_elements(renderer, items, view, output_scale));
+    }
+    out.extend(elements_at(
+        renderer,
+        items,
+        output_loc,
+        output_scale,
+        output,
+        Point::default(),
+    ));
+    out
+}
+
+/// An agent's screen drawn into the user's at the preview's place and size, cut to it, framed,
+/// and over a dimmed screen while taken over.
+fn preview_elements<R>(
+    renderer: &mut R,
+    items: &[RenderItem],
+    view: &PreviewView,
+    output_scale: f64,
+) -> Vec<OutputElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let scale = Scale::from(output_scale);
+    let [x, y, w, h] = view.rect;
+    let corner = Point::<f64, Logical>::from((x, y)).to_physical_precise_round(scale);
+    let size = Size::<f64, Logical>::from((w, h)).to_physical_precise_round(scale);
+    let frame = Rectangle::new(corner, size);
+    // Drawn as if the agent's screen began at the preview's corner, then shrunk around it.
+    let loc = view.agent_loc - Point::from((x as i32, y as i32));
+    let shrink = view.scale;
+    let mut out: Vec<OutputElement<R>> = elements_at(
+        renderer,
+        items,
+        loc,
+        output_scale,
+        Some(&view.agent_output),
+        corner,
+    )
+    .into_iter()
+    .filter_map(|e| match e {
+        OutputElement::Window(e) => CropRenderElement::from_element(
+            RescaleRenderElement::from_element(e, corner, shrink),
+            scale,
+            frame,
+        )
+        .map(OutputElement::PreviewWindow),
+        OutputElement::Snapshot(e) => CropRenderElement::from_element(
+            RescaleRenderElement::from_element(e, corner, shrink),
+            scale,
+            frame,
+        )
+        .map(OutputElement::PreviewSnapshot),
+        OutputElement::Surface(e) => CropRenderElement::from_element(
+            RescaleRenderElement::from_element(e, corner, shrink),
+            scale,
+            frame,
+        )
+        .map(OutputElement::PreviewSurface),
+        OutputElement::Fill(e) => CropRenderElement::from_element(
+            RescaleRenderElement::from_element(e, corner, shrink),
+            scale,
+            frame,
+        )
+        .map(OutputElement::PreviewFill),
+        _ => None,
+    })
+    .collect();
+    let [background, border, dim] = preview_ids().clone();
+    let fill = |id, rect, color| {
+        OutputElement::Fill(SolidColorRenderElement::new(
+            id,
+            rect,
+            0,
+            color,
+            Kind::Unspecified,
+        ))
+    };
+    out.push(fill(background, frame, CLEAR_COLOR));
+    let b = (2.0 * output_scale).round() as i32;
+    let framed = Rectangle::new(
+        corner - Point::from((b, b)),
+        size + Size::from((2 * b, 2 * b)),
+    );
+    out.push(fill(border, framed, AGENT_COLOR));
+    if view.taken_over {
+        let screen = Size::<f64, Logical>::from((view.screen[0], view.screen[1]))
+            .to_physical_precise_round(scale);
+        out.push(fill(
+            dim,
+            Rectangle::new(Point::default(), screen),
+            [0.0, 0.0, 0.0, 0.8],
+        ));
+    }
+    out
+}
+
+/// The windows and layer surfaces of `output` (all windows when None) drawn with the output's
+/// top-left corner at `output_loc`; layer surfaces are moved by `layer_offset`.
+fn elements_at<R>(
+    renderer: &mut R,
+    items: &[RenderItem],
+    output_loc: Point<i32, Logical>,
+    output_scale: f64,
+    output: Option<&Output>,
+    layer_offset: Point<i32, Physical>,
 ) -> Vec<OutputElement<R>>
 where
     R: Renderer + ImportAll + ImportMem,
@@ -69,23 +217,6 @@ where
     let output_name = output_name.as_deref();
     let scale = Scale::from(output_scale);
     let mut popups = Vec::new();
-    if let Some((buffer, (w, _))) = notice {
-        let top = (16.0 * output_scale).round();
-        let at =
-            Point::<f64, smithay::utils::Physical>::from((((output_width - w) / 2) as f64, top));
-        match MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            at,
-            buffer,
-            None,
-            None,
-            None,
-            Kind::Unspecified,
-        ) {
-            Ok(e) => popups.push(OutputElement::Notice(e)),
-            Err(e) => tracing::warn!("cannot draw the notice: {e:?}"),
-        }
-    }
     let mut windows = Vec::new();
     for item in items.iter().rev() {
         if let (Some(only), Some(name)) = (&item.output, output_name)
@@ -181,6 +312,7 @@ where
             output,
             &[Layer::Overlay, Layer::Top],
             scale,
+            layer_offset,
         ));
     }
     popups.extend(windows);
@@ -190,6 +322,7 @@ where
             output,
             &[Layer::Bottom, Layer::Background],
             scale,
+            layer_offset,
         ));
     }
     popups
@@ -220,6 +353,7 @@ impl State {
         };
         let items = self.render_items();
         let banner = self.banner(&output);
+        let preview = self.preview_view(&output);
         let (width, height, rgba) = match &mut self.backend {
             Backend::Headless(data) => {
                 capture::<_, smithay::reexports::pixman::Image<'static, 'static>>(
@@ -228,6 +362,7 @@ impl State {
                     &self.space,
                     &items,
                     banner.as_ref(),
+                    preview.as_ref(),
                 )?
             }
             Backend::Winit(data) => {
@@ -237,6 +372,7 @@ impl State {
                     &self.space,
                     &items,
                     banner.as_ref(),
+                    preview.as_ref(),
                 )?
             }
             Backend::Tty(tty) => {
@@ -251,6 +387,7 @@ impl State {
                     &self.space,
                     &items,
                     banner.as_ref(),
+                    preview.as_ref(),
                 )?
             }
             Backend::None => bail!("no output yet"),
@@ -266,6 +403,7 @@ fn capture<R, T>(
     space: &smithay::desktop::Space<smithay::desktop::Window>,
     items: &[RenderItem],
     banner: Option<&Banner>,
+    preview: Option<&PreviewView>,
 ) -> anyhow::Result<(u32, u32, Vec<u8>)>
 where
     R: Renderer + ImportAll + ImportMem + Offscreen<T> + Bind<T> + ExportMem,
@@ -291,6 +429,7 @@ where
         banner,
         mode.size.w,
         Some(output),
+        preview,
     );
     let mut framebuffer = renderer.bind(&mut buffer).context("binding the buffer")?;
     let mut tracker = OutputDamageTracker::new(
@@ -395,6 +534,7 @@ fn layer_elements<R>(
     output: &Output,
     layers: &[smithay::wayland::shell::wlr_layer::Layer],
     scale: Scale<f64>,
+    offset: Point<i32, Physical>,
 ) -> Vec<OutputElement<R>>
 where
     R: Renderer + ImportAll + ImportMem,
@@ -407,7 +547,7 @@ where
             let Some(geo) = map.layer_geometry(surface) else {
                 continue;
             };
-            let at = geo.loc.to_physical_precise_round(scale);
+            let at = geo.loc.to_physical_precise_round(scale) + offset;
             let wl = surface.wl_surface();
             for (popup, offset) in PopupManager::popups_for_surface(wl) {
                 let offset = (offset - popup.geometry().loc).to_physical_precise_round(scale);

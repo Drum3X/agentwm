@@ -142,6 +142,9 @@ pub struct AgentInfo {
     /// The user stopped every agent with the stop key; their requests are refused.
     #[serde(default)]
     pub stopped: bool,
+    /// The user has taken over this agent's screen; its input requests are refused meanwhile.
+    #[serde(default)]
+    pub taken_over: bool,
 }
 
 /// One thing an agent did.

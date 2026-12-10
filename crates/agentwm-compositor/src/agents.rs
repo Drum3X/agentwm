@@ -231,6 +231,12 @@ impl State {
         if self.agents_stopped {
             return Err(STOPPED.into());
         }
+        if self
+            .taken_over()
+            .is_some_and(|i| &*self.agents[i].name == name)
+        {
+            return Err(TAKEN_OVER.into());
+        }
         self.agent(name)
     }
 
@@ -267,6 +273,9 @@ impl State {
                     width: size.w,
                     height: size.h,
                     stopped: self.agents_stopped,
+                    taken_over: self
+                        .taken_over()
+                        .is_some_and(|t| std::ptr::eq(&self.agents[t], a)),
                 }
             })
             .collect()
@@ -312,7 +321,13 @@ impl State {
     }
 
     pub fn agent_input(&mut self, name: &str, event: SeatEvent) -> Result<(), String> {
-        let agent = self.acting(name)?;
+        self.acting(name)?;
+        self.seat_input(name, event)
+    }
+
+    /// Input on an agent's seat, from the agent or from the user who took its screen over.
+    pub fn seat_input(&mut self, name: &str, event: SeatEvent) -> Result<(), String> {
+        let agent = self.agent(name)?;
         let seat = agent.seat.clone();
         let screen = agent.output.name();
         let area = self
@@ -585,6 +600,9 @@ fn agent_key(
     );
 }
 
+const TAKEN_OVER: &str = "the user has taken over your screen and is using it now; your input \
+                          waits until they give it back";
+
 const STOPPED: &str = "the user stopped the agents with the stop key; nothing an agent asks is \
                        done until they press it again";
 
@@ -598,9 +616,7 @@ impl State {
         self.agents_stopped = stopped;
         if stopped {
             for i in 0..self.agents.len() {
-                let seat = self.agents[i].seat.clone();
-                let buttons = std::mem::take(&mut self.agents[i].held_buttons);
-                release_everything(self, &seat, &buttons);
+                self.release_agent_seat(i);
             }
         }
         let tool = if stopped { "stopped" } else { "resumed" };
@@ -643,6 +659,14 @@ impl State {
             tracing::warn!("writing the action log of {name}: {e}");
         }
         Ok(())
+    }
+
+    /// Lets go of every key and button held on an agent's seat, so no program is left with one
+    /// stuck down.
+    pub fn release_agent_seat(&mut self, i: usize) {
+        let seat = self.agents[i].seat.clone();
+        let buttons = std::mem::take(&mut self.agents[i].held_buttons);
+        release_everything(self, &seat, &buttons);
     }
 
     pub fn agent_log(

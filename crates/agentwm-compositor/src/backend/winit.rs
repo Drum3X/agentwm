@@ -130,13 +130,12 @@ impl State {
             self.relayout();
         }
         let items = self.render_items();
-        let banner = match &self.backend {
-            Backend::Winit(data) => {
-                let output = data.output.clone();
-                self.banner(&output)
-            }
-            _ => None,
+        let Backend::Winit(data) = &self.backend else {
+            return;
         };
+        let output = data.output.clone();
+        let banner = self.banner(&output);
+        let preview = self.preview_view(&output);
         let output_loc = self
             .space
             .outputs()
@@ -155,6 +154,7 @@ impl State {
             banner.as_ref(),
             data.output.current_mode().map_or(0, |m| m.size.w),
             Some(&data.output),
+            preview.as_ref(),
         );
         let rendered = {
             let (renderer, mut framebuffer) = match data.backend.bind() {
