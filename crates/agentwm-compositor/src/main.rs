@@ -11,6 +11,7 @@ mod layers;
 mod notice;
 mod outputs;
 mod render;
+mod seats;
 mod snapshot;
 mod spawn;
 mod state;

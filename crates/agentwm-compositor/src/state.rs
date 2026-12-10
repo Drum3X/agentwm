@@ -80,6 +80,8 @@ pub struct State {
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
     pub seat: Seat<State>,
+    /// Seats opened through IPC, beside the user's.
+    pub extra_seats: Vec<Seat<State>>,
 
     pub backend_kind: BackendKind,
     pub backend: Backend,
@@ -237,6 +239,7 @@ impl State {
             data_device_state,
             primary_selection_state,
             seat,
+            extra_seats: Vec::new(),
             backend_kind,
             backend: Backend::None,
             config,

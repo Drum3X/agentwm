@@ -196,6 +196,14 @@ impl State {
                 }
                 Reply::Ok
             }
+            Request::AddSeat { name } => match self.add_seat(&name) {
+                Ok(()) => Reply::Ok,
+                Err(message) => Reply::Error { message },
+            },
+            Request::SeatInput { seat, event } => match self.seat_input(&seat, event) {
+                Ok(()) => Reply::Ok,
+                Err(message) => Reply::Error { message },
+            },
             Request::Screenshot { path, output } => {
                 if self.needs_relayout {
                     self.relayout();

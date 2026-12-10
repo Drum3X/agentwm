@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agentwm_ipc::{Reply, Request, WindowInfo};
+use agentwm_ipc::{Reply, Request, SeatEvent, WindowInfo};
 
 const AGENTWM: &str = env!("CARGO_BIN_EXE_agentwm");
 const CLIENT: &str = env!("CARGO_BIN_EXE_agentwm-test-client");
@@ -1137,4 +1137,119 @@ fn a_held_workspace_swipe_shows_both_workspaces() {
     send(End, 0.0, 16);
     agentwm.wait_for_pixels(&[((320, 360), GREEN)]);
     assert_eq!(active_workspace(&agentwm), 2);
+}
+
+#[test]
+fn a_second_seat_reaches_programs_without_touching_the_users_focus() {
+    const META: u32 = 125;
+    const KEY_Q: u32 = 16;
+    const KEY_A: u32 = 30;
+    const BTN_LEFT: u32 = 272;
+    let agentwm = Agentwm::start("seat", "[animations]\nenabled = false\n");
+    let add = |name: &str| agentwm.send(Request::AddSeat { name: name.into() });
+    assert_eq!(add("agent"), Reply::Ok);
+    assert!(matches!(add("agent"), Reply::Error { .. }));
+    assert!(matches!(add("seat0"), Reply::Error { .. }));
+    let agent = |event: SeatEvent| {
+        let seat = "agent".into();
+        assert_eq!(agentwm.send(Request::SeatInput { seat, event }), Reply::Ok);
+    };
+    let key = |code: u32| {
+        agent(SeatEvent::Key {
+            code,
+            pressed: true,
+        });
+        agent(SeatEvent::Key {
+            code,
+            pressed: false,
+        });
+    };
+    let log = |app: &str| agentwm.dir.join(format!("{app}.log"));
+    let read = |app: &str| std::fs::read_to_string(log(app)).unwrap_or_default();
+    let wait_line = |app: &str, line: &str| {
+        wait_for(Duration::from_secs(5), || {
+            read(app).lines().any(|l| l == line).then_some(())
+        })
+        .unwrap_or_else(|| panic!("{app} never got {line:?}; it got:\n{}", read(app)));
+    };
+    for (app, color) in [("user", "ff0000"), ("target", "00ff00")] {
+        let path = log(app);
+        agentwm.action(&format!(
+            "spawn {CLIENT} --app-id {app} --color {color} --log-input {}",
+            path.display()
+        ));
+        let x = if app == "user" { 8 } else { 644 };
+        agentwm.expect_geometry(app, (x, 8, 628, 704));
+    }
+    agentwm.action("focus-left");
+    assert!(agentwm.window("user").focused);
+    wait_line("user", "seat0 focus");
+
+    // The agent clicks the other window and types into it; the user's focus stays.
+    agent(SeatEvent::Motion { x: 960.0, y: 360.0 });
+    agent(SeatEvent::Button {
+        button: BTN_LEFT,
+        pressed: true,
+    });
+    agent(SeatEvent::Button {
+        button: BTN_LEFT,
+        pressed: false,
+    });
+    key(KEY_A);
+    agent(SeatEvent::Wheel { dx: 0.0, dy: 1.0 });
+    for line in [
+        "agent enter",
+        "agent button 272 true",
+        "agent focus",
+        "agent key 30 true",
+    ] {
+        wait_line("target", line);
+    }
+    wait_for(Duration::from_secs(5), || {
+        read("target").contains("agent axis").then_some(())
+    })
+    .expect("no wheel");
+    assert!(agentwm.window("user").focused);
+    agentwm.key(KEY_A, true);
+    agentwm.key(KEY_A, false);
+    wait_line("user", "seat0 key 30 true");
+    assert!(!read("user").contains("agent"), "{}", read("user"));
+    assert!(!read("target").contains("seat0 key"), "{}", read("target"));
+
+    // Key bindings and window moves are the user's alone: Mod+Q and a Mod+drag from the agent
+    // reach the program as plain input.
+    agent(SeatEvent::Key {
+        code: META,
+        pressed: true,
+    });
+    key(KEY_Q);
+    agent(SeatEvent::Button {
+        button: BTN_LEFT,
+        pressed: true,
+    });
+    agent(SeatEvent::Motion { x: 320.0, y: 360.0 });
+    agent(SeatEvent::Button {
+        button: BTN_LEFT,
+        pressed: false,
+    });
+    agent(SeatEvent::Key {
+        code: META,
+        pressed: false,
+    });
+    wait_line("target", "agent key 16 true");
+    assert_eq!(agentwm.windows().len(), 2);
+    agentwm.expect_geometry("target", (644, 8, 628, 704));
+    assert!(agentwm.window("user").focused);
+
+    let user = agentwm.window("user").id;
+    agent(SeatEvent::Focus { window: Some(user) });
+    wait_line("user", "agent focus");
+    wait_line("target", "agent unfocus");
+    agent(SeatEvent::Focus { window: None });
+    wait_line("user", "agent unfocus");
+    let reply = agentwm.send(Request::SeatInput {
+        seat: "nobody".into(),
+        event: SeatEvent::Focus { window: None },
+    });
+    assert!(matches!(reply, Reply::Error { .. }));
 }

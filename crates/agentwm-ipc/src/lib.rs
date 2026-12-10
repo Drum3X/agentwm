@@ -57,6 +57,33 @@ pub enum Request {
         button: u32,
         pressed: bool,
     },
+    /// Opens another seat with its own pointer and keyboard focus, as agents will use. Its input
+    /// goes straight to the programs: no key bindings, no window moves, and it never changes
+    /// the user's focus.
+    AddSeat {
+        name: String,
+    },
+    /// Feeds an input event to a seat opened with `add-seat`.
+    SeatInput {
+        seat: String,
+        event: SeatEvent,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum SeatEvent {
+    /// Moves the seat's pointer, in logical output coordinates.
+    Motion { x: f64, y: f64 },
+    /// Presses or releases a mouse button. A press on a window also gives it the seat's
+    /// keyboard focus.
+    Button { button: u32, pressed: bool },
+    /// Turns the mouse wheel by this many notches; positive is down and right.
+    Wheel { dx: f64, dy: f64 },
+    /// Presses or releases a key (Linux evdev code).
+    Key { code: u32, pressed: bool },
+    /// Gives the seat's keyboard focus to a window, or takes it away.
+    Focus { window: Option<u64> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -203,6 +230,14 @@ mod tests {
         assert_eq!(
             encode(&req),
             b"{\"request\":\"action\",\"action\":\"focus-left\"}\n"
+        );
+        let req = Request::SeatInput {
+            seat: "agent".into(),
+            event: SeatEvent::Motion { x: 1.0, y: 2.5 },
+        };
+        assert_eq!(
+            encode(&req),
+            b"{\"request\":\"seat-input\",\"seat\":\"agent\",\"event\":{\"kind\":\"motion\",\"x\":1.0,\"y\":2.5}}\n"
         );
         let reply: Reply = serde_json::from_str(r#"{"reply":"error","message":"nope"}"#).unwrap();
         assert_eq!(

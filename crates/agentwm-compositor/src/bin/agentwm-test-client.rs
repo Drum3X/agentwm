@@ -1,11 +1,18 @@
 //! A Wayland window filled with one colour, redrawn at whatever size the compositor asks for.
 //! Usage: agentwm-test-client [--app-id ID] [--title TITLE] [--color RRGGBB] [--popup RRGGBB]
-//!   [--fixed WxH] [--ignore-close]
+//!   [--fixed WxH] [--ignore-close] [--log-input PATH]
 //! `--fixed WxH` asks for exactly that size (equal minimum and maximum), like a fixed-size dialog.
 //! `--popup` opens a 200x100 popup of that colour just past the right edge of the window.
 //! `--ignore-close` keeps the window open when the compositor asks it to close.
+//! `--log-input` binds every seat there is at start and writes a line per pointer and keyboard
+//! event to PATH, starting with the seat's name.
 //!
 //! Taken from kwm-compositor (github.com/Drum3X/kwm, 645c13d).
+
+use std::{
+    io::Write,
+    sync::{Arc, Mutex},
+};
 
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -15,7 +22,7 @@ use smithay_client_toolkit::{
         Connection, QueueHandle,
         globals::registry_queue_init,
         protocol::wl_surface::WlSurface,
-        protocol::{wl_output, wl_shm, wl_surface},
+        protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
     },
     reexports::protocols::xdg::shell::client::xdg_positioner,
     registry::{ProvidesRegistryState, RegistryState},
@@ -44,6 +51,8 @@ struct App {
     popup_color: Option<u32>,
     popup: Option<Popup>,
     fixed: Option<(u32, u32)>,
+    log: Option<std::fs::File>,
+    seats: Vec<wl_seat::WlSeat>,
     exit: bool,
 }
 
@@ -54,6 +63,7 @@ fn main() {
     let mut popup_color = None;
     let mut fixed: Option<(u32, u32)> = None;
     let mut ignore_close = false;
+    let mut log_input = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--ignore-close" {
@@ -66,6 +76,7 @@ fn main() {
             "--title" => title = value,
             "--color" => color = parse_color(&value),
             "--popup" => popup_color = Some(parse_color(&value)),
+            "--log-input" => log_input = Some(value),
             "--fixed" => {
                 let (w, h) = value.split_once('x').expect("--fixed takes WxH");
                 fixed = Some((w.parse().expect("width"), h.parse().expect("height")));
@@ -108,8 +119,24 @@ fn main() {
         popup_color,
         popup: None,
         fixed,
+        log: None,
+        seats: Vec::new(),
         exit: false,
     };
+    if let Some(path) = log_input {
+        app.log = Some(std::fs::File::create(path).expect("input log"));
+        for global in globals.contents().clone_list() {
+            if global.interface == "wl_seat" {
+                let seat: wl_seat::WlSeat = globals.registry().bind(
+                    global.name,
+                    global.version.min(5),
+                    &qh,
+                    SeatName::default(),
+                );
+                app.seats.push(seat);
+            }
+        }
+    }
     while !app.exit {
         if queue.blocking_dispatch(&mut app).is_err() {
             break;
@@ -269,4 +296,95 @@ impl OutputHandler for App {
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+
+impl App {
+    fn log(&mut self, line: std::fmt::Arguments) {
+        if let Some(file) = &mut self.log {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+}
+
+/// A seat's name, shared with its pointer and keyboard, which only learn it later.
+#[derive(Default, Clone)]
+struct SeatName(Arc<Mutex<String>>);
+
+impl SeatName {
+    fn get(&self) -> String {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<wl_seat::WlSeat, App> for SeatName {
+    fn event(
+        &self,
+        _: &mut App,
+        seat: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        _: &Connection,
+        qh: &QueueHandle<App>,
+    ) {
+        match event {
+            wl_seat::Event::Name { name } => *self.0.lock().unwrap() = name,
+            wl_seat::Event::Capabilities { capabilities } => {
+                let caps = wl_seat::Capability::from_bits_truncate(capabilities.into());
+                if caps.contains(wl_seat::Capability::Pointer) {
+                    seat.get_pointer(qh, self.clone());
+                }
+                if caps.contains(wl_seat::Capability::Keyboard) {
+                    seat.get_keyboard(qh, self.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<wl_pointer::WlPointer, App> for SeatName {
+    fn event(
+        &self,
+        app: &mut App,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        let seat = self.get();
+        match event {
+            wl_pointer::Event::Enter { .. } => app.log(format_args!("{seat} enter")),
+            wl_pointer::Event::Leave { .. } => app.log(format_args!("{seat} leave")),
+            wl_pointer::Event::Button { button, state, .. } => {
+                let pressed =
+                    state == wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed);
+                app.log(format_args!("{seat} button {button} {pressed}"))
+            }
+            wl_pointer::Event::Axis { axis, value, .. } => {
+                app.log(format_args!("{seat} axis {axis:?} {value}"))
+            }
+            _ => {}
+        }
+    }
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, App> for SeatName {
+    fn event(
+        &self,
+        app: &mut App,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        let seat = self.get();
+        match event {
+            wl_keyboard::Event::Enter { .. } => app.log(format_args!("{seat} focus")),
+            wl_keyboard::Event::Leave { .. } => app.log(format_args!("{seat} unfocus")),
+            wl_keyboard::Event::Key { key, state, .. } => {
+                let pressed = state == wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed);
+                app.log(format_args!("{seat} key {key} {pressed}"))
+            }
+            _ => {}
+        }
+    }
 }
