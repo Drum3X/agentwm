@@ -96,6 +96,10 @@ pub struct WindowInfo {
     /// The screen its workspace is on.
     #[serde(default)]
     pub output: String,
+    /// Process id of the program; missing for X11 programs, which all come through
+    /// xwayland-satellite.
+    #[serde(default)]
+    pub pid: Option<i32>,
     #[serde(default)]
     pub floating: bool,
 }

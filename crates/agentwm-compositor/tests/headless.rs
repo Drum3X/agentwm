@@ -276,6 +276,24 @@ fn scrolling_layout_end_to_end() {
 }
 
 #[test]
+fn the_window_list_names_the_process() {
+    let agentwm = Agentwm::start("pid", "");
+    agentwm.spawn_client("red", "ff0000");
+    agentwm.wait_for_window("red");
+    let red = agentwm.window("red");
+    let pid = red.pid.unwrap_or_else(|| panic!("no pid: {red:?}"));
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap();
+    let args: Vec<_> = cmdline
+        .split(|b| *b == 0)
+        .map(String::from_utf8_lossy)
+        .collect();
+    assert!(
+        args[0].ends_with("agentwm-test-client") && args.iter().any(|a| a == "red"),
+        "{args:?}"
+    );
+}
+
+#[test]
 fn bad_requests_get_errors() {
     let agentwm = Agentwm::start("errors", "");
     assert!(matches!(

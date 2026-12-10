@@ -159,7 +159,7 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
         Reply::Windows { windows } => {
             for w in windows {
                 println!(
-                    "{}{} {}:{} {} {:?} {}x{}+{}+{}{}{}",
+                    "{}{} {}:{} {} {:?} {}x{}+{}+{}{}{}{}",
                     if w.focused { "*" } else { " " },
                     w.id,
                     w.output,
@@ -170,6 +170,7 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
                     w.height,
                     w.x,
                     w.y,
+                    w.pid.map(|p| format!(" pid {p}")).unwrap_or_default(),
                     if w.floating { " (floating)" } else { "" },
                     if w.visible { "" } else { " (hidden)" },
                 );

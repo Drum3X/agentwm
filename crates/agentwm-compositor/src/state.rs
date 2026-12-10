@@ -21,7 +21,7 @@ use smithay::{
         },
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
-            Display, DisplayHandle,
+            Display, DisplayHandle, Resource,
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
         },
@@ -768,6 +768,12 @@ impl State {
             .map(|(s, i)| (s.to_string(), i + 1))
             .unwrap_or_default();
         let size = window.geometry().size;
+        let pid = window
+            .toplevel()
+            .and_then(|t| t.wl_surface().client())
+            .and_then(|c| c.get_credentials(&self.display_handle).ok())
+            .map(|c| c.pid)
+            .filter(|pid| !self.satellite.as_ref().is_some_and(|s| s.is(*pid)));
         agentwm_ipc::WindowInfo {
             id: id.0,
             app_id,
@@ -780,6 +786,7 @@ impl State {
             visible,
             workspace,
             output,
+            pid,
             floating: self.workspaces.is_floating(id),
         }
     }

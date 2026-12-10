@@ -45,3 +45,7 @@ Yeni altıncı düzen: çalışma alanındaki bütün pencereler kayan oluyor, i
 2. Mod+sol tıkla sürükleyip taşı, Mod+sağ tıkla köşeden boyutlandır. Sonra Mod+Enter ile iki Konsole daha aç: ilki kendi boyutunda ortada, ikincisi biraz sağ alta kaymış açılıyor mu?
 3. Mod+S ile scrolling'e dön, sonra tekrar Mod+O: pencereler senin bıraktığın yerlere dönüyor mu?
 4. Kate'te Dosya > Aç penceresi açıkken düzen değiştir: diyalog her düzende kayan kalmalı.
+
+### 1.4 Pencere listesinde pid
+
+Pencere listesi (`agentwm msg windows` ve IPC) artık her pencerenin programının süreç kimliğini (pid) veriyor; Aşama 3'te pencereler AT-SPI ağacıyla bununla eşleşecek. X11 programlarının hepsi xwayland-satellite üzerinden geldiği için onlarda pid boş bırakılıyor. Bu parça ajanlar için; elle denenecek bir şey yok, otomatik testte ve bir X11 programıyla (xmessage) ajan tarafından denendi.

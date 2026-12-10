@@ -12,6 +12,10 @@ use std::{
     },
     path::PathBuf,
     process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use anyhow::{Context, anyhow, ensure};
@@ -36,7 +40,17 @@ pub struct Satellite {
     unix_fd: OwnedFd,
     tokens: Vec<RegistrationToken>,
     exited: channel::Sender<()>,
+    /// Process id of the running xwayland-satellite, 0 when none runs.
+    pid: Arc<AtomicU32>,
     _guards: [Unlink; 2],
+}
+
+impl Satellite {
+    /// Whether a process is the running xwayland-satellite, whose windows belong to X11
+    /// programs.
+    pub fn is(&self, pid: i32) -> bool {
+        pid > 0 && self.pid.load(Ordering::Relaxed) == pid as u32
+    }
 }
 
 struct Unlink(String);
@@ -191,6 +205,7 @@ impl State {
             unix_fd,
             tokens: Vec::new(),
             exited,
+            pid: Arc::default(),
             _guards: guards,
         });
         self.watch_x11_sockets();
@@ -254,6 +269,7 @@ impl State {
         }
         let exited = sat.exited.clone();
         let path = sat.path.clone();
+        let pid = sat.pid.clone();
         // Spawning and waiting take a while, so a thread does it.
         let spawned = std::thread::Builder::new()
             .name("xwayland-satellite".into())
@@ -261,7 +277,10 @@ impl State {
                 match cmd.spawn() {
                     Ok(mut child) => {
                         drop(fds);
-                        match child.wait() {
+                        pid.store(child.id(), Ordering::Relaxed);
+                        let status = child.wait();
+                        pid.store(0, Ordering::Relaxed);
+                        match status {
                             Ok(status) => {
                                 tracing::warn!("xwayland-satellite exited: {status}")
                             }
