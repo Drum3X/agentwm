@@ -208,6 +208,19 @@ impl State {
                 Ok(pid) => Reply::Launched { pid },
                 Err(message) => Reply::Error { message },
             },
+            Request::AgentAction { agent, action } => {
+                let done = self.agent_action(&agent, &action);
+                if self.needs_relayout {
+                    self.relayout();
+                }
+                done.map_or_else(|message| Reply::Error { message }, |()| Reply::Ok)
+            }
+            Request::AgentClose { agent, window } => self
+                .agent_close(&agent, window)
+                .map_or_else(|message| Reply::Error { message }, |()| Reply::Ok),
+            Request::AgentNotify { agent, text } => self
+                .agent_notify(&agent, &text)
+                .map_or_else(|message| Reply::Error { message }, |()| Reply::Ok),
             Request::AgentInput { agent, event } => {
                 let done = self.agent_input(&agent, event);
                 if self.needs_relayout {

@@ -1363,6 +1363,188 @@ fn an_agent_works_on_its_own_screen_without_touching_the_user() {
 }
 
 #[test]
+fn an_agent_types_by_meaning_and_runs_layout_actions_on_its_screen_only() {
+    const SHIFT: u32 = 42;
+    const CTRL: u32 = 29;
+    const ALTGR: u32 = 100;
+    let agentwm = Agentwm::start(
+        "agent-typing",
+        "[animations]\nenabled = false\n[input.keyboard]\nlayout = \"tr\"\n",
+    );
+    let send = |event: SeatEvent| {
+        agentwm.send(Request::AgentInput {
+            agent: "claude".into(),
+            event,
+        })
+    };
+    let log = |app: &str| agentwm.dir.join(format!("{app}.log"));
+    let read = |app: &str| std::fs::read_to_string(log(app)).unwrap_or_default();
+    let keys = |app: &str| -> Vec<String> {
+        read(app)
+            .lines()
+            .filter_map(|l| l.strip_prefix("agent-claude key "))
+            .map(str::to_string)
+            .collect()
+    };
+    let wait_keys = |app: &str, want: &[&str]| {
+        wait_for(Duration::from_secs(5), || {
+            (keys(app).len() >= want.len()).then_some(())
+        });
+        assert_eq!(keys(app), want);
+    };
+    let launch = |app: &str, color: &str| {
+        let command = [CLIENT, "--app-id", app, "--color", color, "--log-input"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain([log(app).display().to_string()])
+            .collect();
+        let reply = agentwm.send(Request::Launch {
+            agent: "claude".into(),
+            command,
+        });
+        assert!(matches!(reply, Reply::Launched { .. }), "{reply:?}");
+        agentwm.wait_for_window(app);
+    };
+
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id user --color ff0000 --log-input {}",
+        log("user").display()
+    ));
+    agentwm.wait_for_window("user");
+    launch("target", "00ff00");
+    wait_for(Duration::from_secs(5), || {
+        read("target").contains("agent-claude focus").then_some(())
+    })
+    .expect("the agent's window never got its keyboard");
+
+    // Text goes by characters in the user's layout: İ is Shift+i, @ is AltGr+q on Turkish Q.
+    assert_eq!(
+        send(SeatEvent::Text {
+            text: "ğİ@\n".into()
+        }),
+        Reply::Ok
+    );
+    wait_keys(
+        "target",
+        &[
+            "26 true",
+            "26 false",
+            &format!("{SHIFT} true"),
+            "40 true",
+            "40 false",
+            &format!("{SHIFT} false"),
+            &format!("{ALTGR} true"),
+            "16 true",
+            "16 false",
+            &format!("{ALTGR} false"),
+            "28 true",
+            "28 false",
+        ],
+    );
+
+    // A character the layout lacks fails before anything is typed.
+    let before = keys("target").len();
+    let reply = send(SeatEvent::Text {
+        text: "a中".into()
+    });
+    assert!(
+        matches!(&reply, Reply::Error { message } if message.contains('中')),
+        "{reply:?}"
+    );
+    let reply = send(SeatEvent::Keys {
+        keys: vec!["Control_L".into(), "nonsense".into()],
+    });
+    assert!(matches!(reply, Reply::Error { .. }), "{reply:?}");
+    assert_eq!(keys("target").len(), before);
+
+    // A shortcut holds its keys in order and lets them go in reverse.
+    assert_eq!(
+        send(SeatEvent::Keys {
+            keys: vec!["Control_L".into(), "s".into()],
+        }),
+        Reply::Ok
+    );
+    wait_for(Duration::from_secs(5), || {
+        (keys("target").len() >= before + 4).then_some(())
+    });
+    let shortcut = keys("target").split_off(before);
+    assert_eq!(
+        shortcut,
+        [
+            format!("{CTRL} true"),
+            "31 true".into(),
+            "31 false".into(),
+            format!("{CTRL} false")
+        ]
+    );
+
+    // Layout actions work on the agent's screen and leave the user's alone; anything that
+    // reaches beyond it is refused.
+    launch("second", "0000ff");
+    let action = |action: &str| {
+        agentwm.send(Request::AgentAction {
+            agent: "claude".into(),
+            action: action.into(),
+        })
+    };
+    assert_eq!(action("set-layout monocle"), Reply::Ok);
+    let layouts = |output: &str| -> Vec<String> {
+        match agentwm.send(Request::Workspaces) {
+            Reply::Workspaces { workspaces } => workspaces
+                .into_iter()
+                .filter(|w| w.output == output && w.active)
+                .map(|w| w.layout)
+                .collect(),
+            other => panic!("unexpected reply {other:?}"),
+        }
+    };
+    assert_eq!(layouts("AGENT-claude"), ["monocle"]);
+    assert_ne!(layouts("HEADLESS-1"), ["monocle"]);
+    for refused in [
+        "spawn foot",
+        "quit",
+        "focus-output-left",
+        "move-to-output-left",
+        "reload-config",
+    ] {
+        let reply = action(refused);
+        assert!(matches!(reply, Reply::Error { .. }), "{refused}: {reply:?}");
+    }
+    assert!(matches!(action("not-an-action"), Reply::Error { .. }));
+
+    // The agent closes its own windows, never the user's.
+    let user = agentwm.window("user");
+    let reply = agentwm.send(Request::AgentClose {
+        agent: "claude".into(),
+        window: user.id,
+    });
+    assert!(matches!(reply, Reply::Error { .. }), "{reply:?}");
+    assert_eq!(action("close-window"), Reply::Ok);
+    wait_for(Duration::from_secs(5), || {
+        (agentwm.windows().len() == 2).then_some(())
+    })
+    .expect("the agent's focused window never closed");
+    let target = agentwm.window("target");
+    assert_eq!(
+        agentwm.send(Request::AgentClose {
+            agent: "claude".into(),
+            window: target.id,
+        }),
+        Reply::Ok
+    );
+    wait_for(Duration::from_secs(5), || {
+        (agentwm.windows().len() == 1).then_some(())
+    })
+    .expect("the agent's window never closed");
+    assert!(agentwm.window("user").focused);
+    assert!(
+        !read("user").contains("key"),
+        "the user's window got keys: {}",
+        read("user")
+    );
+}
+
+#[test]
 fn no_agents_means_no_agent_screens() {
     let agentwm = Agentwm::start("noagent", "[agents]\nnames = []\n");
     assert_eq!(
@@ -1413,4 +1595,305 @@ fn without_agents(workspaces: Vec<agentwm_ipc::WorkspaceInfo>) -> Vec<agentwm_ip
         .into_iter()
         .filter(|w| !w.output.starts_with("AGENT-"))
         .collect()
+}
+
+/// Speaks MCP to `agentwm mcp` over its stdin and stdout, one JSON-RPC message per line.
+struct McpClient {
+    child: Child,
+    stdin: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<String>,
+    next_id: u64,
+}
+
+impl McpClient {
+    fn start(agentwm: &Agentwm, agent: &str) -> McpClient {
+        use std::io::BufRead;
+        let mut child = Command::new(AGENTWM)
+            .args(["mcp", "--agent", agent])
+            .env("AGENTWM_SOCKET", &agentwm.socket)
+            .env("XDG_RUNTIME_DIR", &agentwm.dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("start agentwm mcp");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut client = McpClient {
+            child,
+            stdin,
+            lines,
+            next_id: 0,
+        };
+        let init = client.request(
+            "initialize",
+            serde_json::json!({
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "agentwm-test", "version": "0" },
+            }),
+        );
+        assert_eq!(init["serverInfo"]["name"], "agentwm", "{init}");
+        assert!(
+            init["instructions"]
+                .as_str()
+                .is_some_and(|i| i.contains("screenshot"))
+        );
+        client.write(serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+        }));
+        client
+    }
+
+    fn write(&mut self, message: serde_json::Value) {
+        use std::io::Write;
+        let mut line = message.to_string();
+        line.push('\n');
+        self.stdin.write_all(line.as_bytes()).unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn request(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.write(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        }));
+        loop {
+            let line = self
+                .lines
+                .recv_timeout(Duration::from_secs(20))
+                .unwrap_or_else(|_| panic!("no reply to {method}"));
+            let message: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if message["id"] == id {
+                assert!(message["error"].is_null(), "{method}: {message}");
+                return message["result"].clone();
+            }
+        }
+    }
+
+    /// Calls a tool and returns its text and whether it failed.
+    fn call(&mut self, tool: &str, args: serde_json::Value) -> (String, bool) {
+        let result = self.call_raw(tool, args);
+        let text = result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        (text, result["isError"] == true)
+    }
+
+    fn call_raw(&mut self, tool: &str, args: serde_json::Value) -> serde_json::Value {
+        self.request(
+            "tools/call",
+            serde_json::json!({ "name": tool, "arguments": args }),
+        )
+    }
+
+    fn ok(&mut self, tool: &str, args: serde_json::Value) -> String {
+        let (text, failed) = self.call(tool, args.clone());
+        assert!(!failed, "{tool} {args}: {text}");
+        text
+    }
+
+    fn fails(&mut self, tool: &str, args: serde_json::Value) -> String {
+        let (text, failed) = self.call(tool, args.clone());
+        assert!(failed, "{tool} {args} should fail but said: {text}");
+        text
+    }
+}
+
+impl Drop for McpClient {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn the_mcp_server_drives_only_the_agents_screen() {
+    use serde_json::json;
+    let agentwm = Agentwm::start(
+        "mcp",
+        "[animations]\nenabled = false\n[input.keyboard]\nlayout = \"us\"\n",
+    );
+    let log = |app: &str| agentwm.dir.join(format!("{app}.log"));
+    let read = |app: &str| std::fs::read_to_string(log(app)).unwrap_or_default();
+    let wait_line = |app: &str, line: &str| {
+        wait_for(Duration::from_secs(5), || {
+            read(app).lines().any(|l| l == line).then_some(())
+        })
+        .unwrap_or_else(|| panic!("{app} never got {line:?}; it got:\n{}", read(app)));
+    };
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id user --color ff0000 --log-input {}",
+        log("user").display()
+    ));
+    agentwm.wait_for_window("user");
+    let user = agentwm.window("user");
+
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    let tools = mcp.request("tools/list", json!({}));
+    let mut names: Vec<&str> = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "click",
+            "close",
+            "double_click",
+            "drag",
+            "focus",
+            "key",
+            "launch",
+            "list_outputs",
+            "list_windows",
+            "list_workspaces",
+            "move_pointer",
+            "notify_user",
+            "screenshot",
+            "scroll",
+            "type_text",
+            "wait_for_idle",
+            "wait_for_window",
+            "wm_action",
+        ]
+    );
+
+    // Only the agent's screen is visible to it.
+    let outputs: serde_json::Value =
+        serde_json::from_str(&mcp.ok("list_outputs", json!({}))).unwrap();
+    assert_eq!(
+        outputs,
+        json!([{ "name": "AGENT-claude", "width": 1280, "height": 800 }])
+    );
+    assert_eq!(mcp.ok("list_windows", json!({})), "[]");
+
+    let started = mcp.ok(
+        "launch",
+        json!({ "command": [CLIENT, "--app-id", "target", "--color", "00ff00", "--log-input", log("target")] }),
+    );
+    let pid: i32 = started.rsplit(' ').next().unwrap().parse().unwrap();
+    let found: serde_json::Value =
+        serde_json::from_str(&mcp.ok("wait_for_window", json!({ "app_id": "TARGET", "pid": pid })))
+            .unwrap();
+    let id = found["id"].as_u64().unwrap();
+    assert_eq!(
+        (found["x"].as_i64(), found["y"].as_i64()),
+        (Some(8), Some(8))
+    );
+    let windows: serde_json::Value =
+        serde_json::from_str(&mcp.ok("list_windows", json!({}))).unwrap();
+    assert_eq!(windows.as_array().unwrap().len(), 1, "{windows}");
+    assert_eq!(windows[0]["id"].as_u64(), Some(id));
+    mcp.fails(
+        "wait_for_window",
+        json!({ "app_id": "user", "timeout_ms": 300 }),
+    );
+
+    // Coordinates are relative to the window.
+    mcp.ok("click", json!({ "window": id, "x": 30, "y": 40 }));
+    wait_line("target", "agent-claude motion 30 40");
+    wait_line("target", "agent-claude button 272 true");
+    mcp.ok("drag", json!({ "window": id, "from_x": 50, "from_y": 60, "to_x": 150, "to_y": 160, "button": "right" }));
+    wait_line("target", "agent-claude button 273 true");
+    wait_line("target", "agent-claude motion 150 160");
+    mcp.ok("type_text", json!({ "text": "Hi\n" }));
+    mcp.ok("key", json!({ "keys": "ctrl+s" }));
+    let keys: Vec<String> = wait_for(Duration::from_secs(5), || {
+        let keys: Vec<String> = read("target")
+            .lines()
+            .filter_map(|l| l.strip_prefix("agent-claude key "))
+            .filter(|l| l.ends_with("true"))
+            .map(str::to_string)
+            .collect();
+        (keys.len() >= 6).then_some(keys)
+    })
+    .unwrap_or_else(|| panic!("keys missing:\n{}", read("target")));
+    assert_eq!(
+        keys,
+        [
+            "42 true", "35 true", "23 true", "28 true", "29 true", "31 true"
+        ]
+    );
+    mcp.fails("key", json!({ "keys": "ctrl+" }));
+    mcp.fails("type_text", json!({ "text": "中" }));
+
+    // Screenshots come back as images with the mapping to tool coordinates.
+    let shot = mcp.call_raw("screenshot", json!({ "window": id }));
+    let content = shot["content"].as_array().unwrap();
+    assert_eq!(content[0]["type"], "image");
+    assert_eq!(content[0]["mimeType"], "image/png");
+    let text = content[1]["text"].as_str().unwrap();
+    assert!(
+        text.contains(&format!("window={id}")) && text.contains("by 1.000"),
+        "{text}"
+    );
+    let (width, height, rgb) = decode_png(content[0]["data"].as_str().unwrap());
+    let size = (found["width"].as_u64(), found["height"].as_u64());
+    assert_eq!((Some(width as u64), Some(height as u64)), size);
+    let i = (((height / 2) * width + width / 2) * 3) as usize;
+    assert!(close([rgb[i], rgb[i + 1], rgb[i + 2]], GREEN));
+    let shot = mcp.call_raw("screenshot", json!({ "max_width": 640 }));
+    let text = shot["content"][1]["text"].as_str().unwrap();
+    assert!(
+        text.contains("Image 640x400") && text.contains("by 2.000"),
+        "{text}"
+    );
+
+    // The user's windows and the compositor stay out of reach.
+    let refused = mcp.fails("close", json!({ "window": user.id }));
+    assert!(refused.contains("not on AGENT-claude"), "{refused}");
+    mcp.fails("click", json!({ "window": user.id, "x": 1, "y": 1 }));
+    mcp.fails("focus", json!({ "window": user.id }));
+    mcp.fails("wm_action", json!({ "action": "spawn foot" }));
+    mcp.ok("wm_action", json!({ "action": "set-layout monocle" }));
+    mcp.ok("wait_for_idle", json!({ "quiet_ms": 100 }));
+    mcp.ok("notify_user", json!({ "text": "done" }));
+    mcp.ok("close", json!({ "window": id }));
+    wait_for(Duration::from_secs(5), || {
+        (agentwm.windows().len() == 1).then_some(())
+    })
+    .expect("the agent's window never closed");
+    assert!(agentwm.window("user").focused);
+    assert!(
+        !read("user").contains("key") && !read("user").contains("button"),
+        "{}",
+        read("user")
+    );
+}
+
+/// Width, height and RGB pixels of a base64 PNG.
+fn decode_png(base64: &str) -> (u32, u32, Vec<u8>) {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64)
+        .expect("base64");
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    let mut data = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut data).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    data.truncate(info.buffer_size());
+    (info.width, info.height, data)
 }

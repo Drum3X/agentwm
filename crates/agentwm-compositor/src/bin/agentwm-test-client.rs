@@ -386,7 +386,19 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_pointer::WlPointer, App> fo
     ) {
         let seat = self.get();
         match event {
-            wl_pointer::Event::Enter { .. } => app.log(format_args!("{seat} enter")),
+            wl_pointer::Event::Enter {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                app.log(format_args!("{seat} enter"));
+                app.log(format_args!("{seat} motion {surface_x:.0} {surface_y:.0}"));
+            }
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => app.log(format_args!("{seat} motion {surface_x:.0} {surface_y:.0}")),
             wl_pointer::Event::Leave { .. } => app.log(format_args!("{seat} leave")),
             wl_pointer::Event::Button { button, state, .. } => {
                 let pressed =

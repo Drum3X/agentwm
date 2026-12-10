@@ -71,6 +71,23 @@ pub enum Request {
         agent: String,
         event: SeatEvent,
     },
+    /// Runs a layout action in config syntax (`set-layout master`, `focus-left`,
+    /// `focus-workspace 2`, `close-window`) on an agent's screen. Actions that start programs,
+    /// touch other screens or the compositor itself are refused.
+    AgentAction {
+        agent: String,
+        action: String,
+    },
+    /// Asks a window on an agent's screen to close.
+    AgentClose {
+        agent: String,
+        window: u64,
+    },
+    /// Shows the user a short message from an agent.
+    AgentNotify {
+        agent: String,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89,6 +106,12 @@ pub enum SeatEvent {
     /// Gives the seat's keyboard focus to a window on the agent's screen, showing its
     /// workspace there.
     Focus { window: u64 },
+    /// Types text by the characters it is made of, in the agent's keyboard layout. Fails
+    /// without typing anything when a character is not in the layout.
+    Text { text: String },
+    /// Holds keys given by keysym name (`Control_L`, `s`, `Return`) in order, then lets them
+    /// go in reverse: a shortcut.
+    Keys { keys: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -157,6 +180,9 @@ pub struct WindowInfo {
     /// The agent whose screen the window is on.
     #[serde(default)]
     pub agent: Option<String>,
+    /// Milliseconds since the window last drew something new.
+    #[serde(default)]
+    pub idle_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

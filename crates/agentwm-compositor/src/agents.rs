@@ -374,8 +374,89 @@ impl State {
             SeatEvent::Focus { window } => {
                 self.focus_agent_window(&seat, &screen, WindowId(window))?;
             }
+            SeatEvent::Text { text } => {
+                let keysyms: Vec<_> = text.chars().map(crate::typing::char_keysym).collect();
+                let strokes = strokes(self, &keyboard, &keysyms).map_err(|missing| {
+                    let missing: String = missing
+                        .iter()
+                        .map(|&i| text.chars().nth(i).unwrap_or(' '))
+                        .collect();
+                    format!("these characters are not in the keyboard layout: {missing:?}")
+                })?;
+                for stroke in strokes {
+                    for &m in &stroke.mods {
+                        agent_key(self, &keyboard, m, true);
+                    }
+                    agent_key(self, &keyboard, stroke.key, true);
+                    agent_key(self, &keyboard, stroke.key, false);
+                    for &m in stroke.mods.iter().rev() {
+                        agent_key(self, &keyboard, m, false);
+                    }
+                }
+            }
+            SeatEvent::Keys { keys } => {
+                let keysyms = keys
+                    .iter()
+                    .map(|k| {
+                        crate::typing::named_keysym(k).ok_or_else(|| format!("unknown key {k:?}"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let strokes = strokes(self, &keyboard, &keysyms).map_err(|missing| {
+                    let missing: Vec<&String> = missing.iter().map(|&i| &keys[i]).collect();
+                    format!("these keys are not in the keyboard layout: {missing:?}")
+                })?;
+                let mut held: Vec<u32> = Vec::new();
+                for stroke in strokes {
+                    for code in stroke.mods.into_iter().chain([stroke.key]) {
+                        if !held.contains(&code) {
+                            agent_key(self, &keyboard, code, true);
+                            held.push(code);
+                        }
+                    }
+                }
+                for code in held.into_iter().rev() {
+                    agent_key(self, &keyboard, code, false);
+                }
+            }
         }
         pointer.frame(self);
+        Ok(())
+    }
+
+    /// Runs a layout action on an agent's screen; see [`agentwm_ipc::Request::AgentAction`].
+    pub fn agent_action(&mut self, name: &str, action: &str) -> Result<(), String> {
+        let screen = self.agent(name)?.output.name();
+        match action.parse::<agentwm_config::Action>()? {
+            agentwm_config::Action::Layout(cmd) => {
+                if self.workspaces.apply_on(&screen, cmd) {
+                    self.needs_relayout = true;
+                }
+                Ok(())
+            }
+            agentwm_config::Action::CloseWindow => match self.workspaces.focused_on(&screen) {
+                Some(id) => self.agent_close(name, id.0),
+                None => Ok(()),
+            },
+            _ => Err(format!("{action:?} is not allowed on an agent's screen")),
+        }
+    }
+
+    pub fn agent_close(&mut self, name: &str, window: u64) -> Result<(), String> {
+        let screen = self.agent(name)?.output.name();
+        let id = WindowId(window);
+        if self.workspaces.screen_of(id) != Some(screen.as_str()) {
+            return Err(format!("window {window} is not on {screen}"));
+        }
+        if let Some(toplevel) = self.windows.get(&id).and_then(|w| w.toplevel()) {
+            toplevel.send_close();
+        }
+        Ok(())
+    }
+
+    pub fn agent_notify(&mut self, name: &str, text: &str) -> Result<(), String> {
+        let name = self.agent(name)?.name.clone();
+        let text: String = text.chars().take(300).collect();
+        self.show_notice(crate::notice::NoticeKind::Info, format!("{name}: {text}"));
         Ok(())
     }
 
@@ -434,4 +515,50 @@ impl State {
             .filter_map(|a| self.workspaces.focused_on(&a.output.name()))
             .collect()
     }
+}
+
+/// The keys that type each keysym in the keyboard's active layout, or the positions of those
+/// that have none.
+fn strokes(
+    state: &mut State,
+    keyboard: &smithay::input::keyboard::KeyboardHandle<State>,
+    keysyms: &[smithay::input::keyboard::Keysym],
+) -> Result<Vec<crate::typing::Stroke>, Vec<usize>> {
+    let found: Vec<_> = keyboard.with_xkb_state(state, |context| {
+        let xkb = context.xkb().lock().unwrap();
+        let layout = xkb.active_layout().0;
+        // SAFETY: the keymap is only used while the lock is held.
+        let keymap = unsafe { xkb.keymap() };
+        keysyms
+            .iter()
+            .map(|k| crate::typing::stroke_for(keymap, layout, *k))
+            .collect()
+    });
+    let missing: Vec<usize> = (0..found.len()).filter(|&i| found[i].is_none()).collect();
+    if missing.is_empty() {
+        Ok(found.into_iter().flatten().collect())
+    } else {
+        Err(missing)
+    }
+}
+
+fn agent_key(
+    state: &mut State,
+    keyboard: &smithay::input::keyboard::KeyboardHandle<State>,
+    code: u32,
+    pressed: bool,
+) {
+    let key_state = if pressed {
+        KeyState::Pressed
+    } else {
+        KeyState::Released
+    };
+    keyboard.input::<(), _>(
+        state,
+        Keycode::new(code + 8),
+        key_state,
+        SERIAL_COUNTER.next_serial(),
+        InputTime::now(),
+        |_, _, _| FilterResult::Forward,
+    );
 }

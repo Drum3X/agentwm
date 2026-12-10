@@ -15,6 +15,7 @@ mod render;
 mod snapshot;
 mod spawn;
 mod state;
+mod typing;
 mod xkb;
 mod xwayland;
 
@@ -82,6 +83,16 @@ enum Cmd {
         #[command(subcommand)]
         request: MsgCmd,
     },
+    /// Serve MCP on stdin and stdout for one agent, e.g.
+    /// `claude mcp add agentwm -- agentwm mcp --agent claude`.
+    Mcp {
+        /// The agent, as named in the config's [agents] names.
+        #[arg(long)]
+        agent: String,
+        /// The compositor's socket; default $AGENTWM_SOCKET, or the only agentwm running.
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
     /// Check a config file without starting agentwm; default is $XDG_CONFIG_HOME/agentwm/config.toml.
     CheckConfig { path: Option<PathBuf> },
 }
@@ -134,6 +145,7 @@ fn main() -> anyhow::Result<()> {
     match cli.command {
         Some(Cmd::Msg { json, request }) => msg(json, request),
         Some(Cmd::CheckConfig { path }) => check_config(path.or(cli.config)),
+        Some(Cmd::Mcp { agent, socket }) => agentwm_mcp::run(agent, socket),
         None => run(cli),
     }
 }

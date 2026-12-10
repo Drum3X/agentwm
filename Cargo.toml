@@ -13,6 +13,7 @@ agentwm-layout = { path = "crates/agentwm-layout" }
 agentwm-anim = { path = "crates/agentwm-anim" }
 agentwm-config = { path = "crates/agentwm-config" }
 agentwm-ipc = { path = "crates/agentwm-ipc" }
+agentwm-mcp = { path = "crates/agentwm-mcp" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

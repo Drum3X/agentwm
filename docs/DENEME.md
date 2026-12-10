@@ -67,3 +67,9 @@ Yalnızca istersen, iç içe agentwm'deki bir Konsole'dan:
 
 1. `agentwm msg agents` ajanı, ekranını ve seat'ini listeliyor mu?
 2. `agentwm msg launch claude kate` sonrası `agentwm msg windows`: Kate `AGENT-claude` ekranında görünüyor ama senin ekranında hiçbir şey açılmıyor mu?
+
+### 2.3 `agentwm mcp` ve ajan araçları
+
+`agentwm mcp --agent claude` artık çalışan bir MCP sunucusu. Claude Code buna bağlanınca ajan kendi ekranında program başlatıp (`launch`), pencereleri listeleyip, ekran görüntüsü alıp, tıklayıp, sürükleyip, kaydırıp, Türkçe karakterler dahil yazı yazıp (`type_text`), kısayollara basıp (`key`, örneğin `ctrl+s`), pencere kapatıp, düzen eylemleri çalıştırıp, pencere açılmasını ve ekranın durulmasını bekleyebiliyor; `notify_user` ile sana kısa bir mesaj gösterebiliyor. Senin pencerelerini ne görüyor ne kapatabiliyor ne de onlara tıklayabiliyor. Yazı senin klavye düzenine göre gidiyor: `İ`, `ğ`, `@` doğru tuşlara çevriliyor.
+
+Bütün araçlar otomatik testte gerçek `agentwm mcp` süreciyle MCP konuşularak denendi. Ajanın ekranını izleyemediğin için (önizleme 2.5'te geliyor) Claude Code ile elle deneme 2.5'ten sonra, aşama sonundaki kabul denemesiyle birlikte yapılacak; şimdilik elle denenecek bir şey yok.

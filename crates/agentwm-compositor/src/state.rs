@@ -103,6 +103,8 @@ pub struct State {
     pub unplaced: HashSet<WindowId>,
     /// Windows that have not shown a buffer yet.
     pub unmapped: HashSet<WindowId>,
+    /// When each window last committed, to tell when it has settled.
+    pub last_commit: HashMap<WindowId, Instant>,
     /// Floating windows waiting for their first buffer to learn the size they picked.
     pub awaiting_size: HashSet<WindowId>,
     pub drag: Option<crate::input::Drag>,
@@ -259,6 +261,7 @@ impl State {
             last_rects: HashMap::new(),
             unplaced: HashSet::new(),
             unmapped: HashSet::new(),
+            last_commit: HashMap::new(),
             awaiting_size: HashSet::new(),
             drag: None,
             snap_preview: None,
@@ -542,6 +545,7 @@ impl State {
         }
         self.unplaced.remove(&id);
         self.unmapped.remove(&id);
+        self.last_commit.remove(&id);
         self.awaiting_size.remove(&id);
         self.anims.remove(&id);
         self.workspaces.remove_window(id);
@@ -858,6 +862,10 @@ impl State {
             pid,
             floating: self.workspaces.is_floating(id),
             agent,
+            idle_ms: self
+                .last_commit
+                .get(&id)
+                .map_or(0, |t| t.elapsed().as_millis() as u64),
         }
     }
 

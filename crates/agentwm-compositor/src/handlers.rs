@@ -74,8 +74,9 @@ impl CompositorHandler for State {
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
-            if let Some((_, window)) = self.window_for_surface(&root) {
+            if let Some((id, window)) = self.window_for_surface(&root) {
                 window.on_commit();
+                self.last_commit.insert(id, std::time::Instant::now());
             }
         }
 
