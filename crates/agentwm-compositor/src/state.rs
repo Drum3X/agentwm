@@ -101,6 +101,8 @@ pub struct State {
     pub last_rects: HashMap<WindowId, Rect>,
     /// Windows not yet placed in a workspace; see [`State::place_window`].
     pub unplaced: HashSet<WindowId>,
+    /// Windows that have not shown a buffer yet.
+    pub unmapped: HashSet<WindowId>,
     /// Floating windows waiting for their first buffer to learn the size they picked.
     pub awaiting_size: HashSet<WindowId>,
     pub drag: Option<crate::input::Drag>,
@@ -251,6 +253,7 @@ impl State {
             workspaces,
             last_rects: HashMap::new(),
             unplaced: HashSet::new(),
+            unmapped: HashSet::new(),
             awaiting_size: HashSet::new(),
             drag: None,
             snap_preview: None,
@@ -419,6 +422,32 @@ impl State {
         window.user_data().insert_if_missing(|| id);
         self.windows.insert(id, window);
         self.unplaced.insert(id);
+        self.unmapped.insert(id);
+    }
+
+    /// GTK 4 says a window has a fixed size only once it shows, after it was placed; such a
+    /// window floats then, as it would have from the start, unless a rule says otherwise.
+    pub fn first_shown(&mut self, id: WindowId) {
+        let Some(toplevel) = self.windows.get(&id).and_then(|w| w.toplevel()).cloned() else {
+            return;
+        };
+        let (min, max) = with_states(toplevel.wl_surface(), |states| {
+            let mut cached = states.cached_state.get::<SurfaceCachedState>();
+            let c = cached.current();
+            (c.min_size, c.max_size)
+        });
+        if min.w <= 0 || min.h <= 0 || min != max {
+            return;
+        }
+        let (app_id, title) = toplevel_names(&toplevel);
+        let rule = agentwm_config::settings_for(
+            &self.config.rules,
+            app_id.as_deref().unwrap_or(""),
+            title.as_deref().unwrap_or(""),
+        );
+        if rule.floating.is_none() && self.workspaces.float_tiled(id, min.w as f64, min.h as f64) {
+            self.needs_relayout = true;
+        }
     }
 
     pub fn place_window(&mut self, id: WindowId) {
@@ -487,6 +516,7 @@ impl State {
             self.space.unmap_elem(&window);
         }
         self.unplaced.remove(&id);
+        self.unmapped.remove(&id);
         self.awaiting_size.remove(&id);
         self.anims.remove(&id);
         self.workspaces.remove_window(id);

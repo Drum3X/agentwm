@@ -1,7 +1,10 @@
 //! A Wayland window filled with one colour, redrawn at whatever size the compositor asks for.
 //! Usage: agentwm-test-client [--app-id ID] [--title TITLE] [--color RRGGBB] [--popup RRGGBB]
-//!   [--fixed WxH] [--ignore-close] [--maximized] [--log-input PATH]
+//!   [--fixed WxH] [--fixed-late WxH] [--refuse WxH] [--ignore-close]
+//!   [--maximized] [--log-input PATH]
 //! `--fixed WxH` asks for exactly that size (equal minimum and maximum), like a fixed-size dialog.
+//! `--fixed-late WxH` does so only once it got its first configure, as GTK 4 does.
+//! `--refuse WxH` always draws that size, whatever it is asked for, and says nothing about it.
 //! `--popup` opens a 200x100 popup of that colour just past the right edge of the window.
 //! `--ignore-close` keeps the window open when the compositor asks it to close.
 //! `--maximized` asks to be maximized before the first commit, as Firefox does.
@@ -52,6 +55,8 @@ struct App {
     popup_color: Option<u32>,
     popup: Option<Popup>,
     fixed: Option<(u32, u32)>,
+    fixed_late: Option<(u32, u32)>,
+    refuse: Option<(u32, u32)>,
     log: Option<std::fs::File>,
     seats: Vec<wl_seat::WlSeat>,
     exit: bool,
@@ -63,6 +68,8 @@ fn main() {
     let mut color = 0xff_80_80_80u32;
     let mut popup_color = None;
     let mut fixed: Option<(u32, u32)> = None;
+    let mut fixed_late = None;
+    let mut refuse = None;
     let mut ignore_close = false;
     let mut maximized = false;
     let mut log_input = None;
@@ -83,10 +90,9 @@ fn main() {
             "--color" => color = parse_color(&value),
             "--popup" => popup_color = Some(parse_color(&value)),
             "--log-input" => log_input = Some(value),
-            "--fixed" => {
-                let (w, h) = value.split_once('x').expect("--fixed takes WxH");
-                fixed = Some((w.parse().expect("width"), h.parse().expect("height")));
-            }
+            "--fixed" => fixed = Some(parse_size(&value)),
+            "--fixed-late" => fixed_late = Some(parse_size(&value)),
+            "--refuse" => refuse = Some(parse_size(&value)),
             _ => panic!("unknown argument {arg}"),
         }
     }
@@ -128,6 +134,8 @@ fn main() {
         popup_color,
         popup: None,
         fixed,
+        fixed_late,
+        refuse,
         log: None,
         seats: Vec::new(),
         exit: false,
@@ -151,6 +159,11 @@ fn main() {
             break;
         }
     }
+}
+
+fn parse_size(s: &str) -> (u32, u32) {
+    let (w, h) = s.split_once('x').expect("sizes are WxH");
+    (w.parse().expect("width"), h.parse().expect("height"))
 }
 
 fn parse_color(s: &str) -> u32 {
@@ -215,7 +228,12 @@ impl WindowHandler for App {
         configure: WindowConfigure,
         _: u32,
     ) {
-        let (w, h) = self.fixed.unwrap_or((
+        if let Some(size) = self.fixed_late.take() {
+            self.window.set_min_size(Some(size));
+            self.window.set_max_size(Some(size));
+            self.fixed = Some(size);
+        }
+        let (w, h) = self.fixed.or(self.refuse).unwrap_or((
             configure.new_size.0.map_or(300, |v| v.get()),
             configure.new_size.1.map_or(200, |v| v.get()),
         ));

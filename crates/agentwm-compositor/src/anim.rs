@@ -330,6 +330,11 @@ impl State {
             let (rect, alpha) = match anim {
                 Some(anim) => {
                     let rect = anim.rect.value(now);
+                    let rect = if anim.rect.is_done(now) {
+                        own_size(&window, rect)
+                    } else {
+                        rect
+                    };
                     match anim.open.filter(|o| !o.is_done(now)) {
                         Some(open) => self.styled(rect, open.value(now) / FULL, &open_anim, area),
                         None => (rect, 1.0),
@@ -398,5 +403,23 @@ impl State {
             alpha: a * alpha,
             output: c.screen.as_ref().map(|s| s.0.clone()),
         }
+    }
+}
+
+/// A window that answered the size it was given with another keeps its own size, from the top
+/// left of its place, instead of being stretched over it. While its answer is still on the way,
+/// the stretch stands in for it.
+fn own_size(window: &Window, rect: [f64; 4]) -> [f64; 4] {
+    let Some(toplevel) = window.toplevel() else {
+        return rect;
+    };
+    let wanted = toplevel.with_pending_state(|s| s.size);
+    let answered = !toplevel.has_pending_changes()
+        && toplevel.with_committed_state(|s| s.and_then(|s| s.size)) == wanted;
+    let size = window.geometry().size;
+    if answered && size.w > 0 && size.h > 0 {
+        [rect[0], rect[1], size.w as f64, size.h as f64]
+    } else {
+        rect
     }
 }

@@ -1263,3 +1263,22 @@ fn a_window_asking_to_be_maximized_before_it_maps_still_opens() {
     agentwm.expect_geometry("max", (8, 8, 628, 704));
     agentwm.wait_for_pixels(&[((320, 360), RED)]);
 }
+
+#[test]
+fn windows_keep_their_own_size_instead_of_being_stretched() {
+    let agentwm = Agentwm::start("own-size", "[animations]\nenabled = false\n");
+    // GTK 4 says a dialog has a fixed size only after its first configure; it floats then.
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id late --color 0000ff --fixed-late 300x200"
+    ));
+    agentwm.expect_geometry("late", (490, 260, 300, 200));
+    assert!(agentwm.window("late").floating);
+
+    // A tiled window that keeps another size than its place is drawn at that size.
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id stiff --color ff0000 --refuse 300x200"
+    ));
+    agentwm.expect_geometry("stiff", (8, 8, 300, 200));
+    assert!(!agentwm.window("stiff").floating);
+    agentwm.wait_for_pixels(&[((100, 100), RED), ((400, 600), CLEAR), ((640, 360), BLUE)]);
+}

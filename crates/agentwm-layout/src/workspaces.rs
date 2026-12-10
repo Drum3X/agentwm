@@ -514,6 +514,11 @@ impl Workspaces {
         self.current_mut().end_change(changed);
     }
 
+    pub fn float_tiled(&mut self, id: WindowId, w: f64, h: f64) -> bool {
+        self.entry_of_mut(id)
+            .is_some_and(|e| e.ws.float_tiled(id, w, h))
+    }
+
     pub fn set_floating_size(&mut self, id: WindowId, w: f64, h: f64) -> bool {
         self.entry_of_mut(id)
             .is_some_and(|e| e.ws.set_floating_size(id, w, h))

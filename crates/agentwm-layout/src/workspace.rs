@@ -402,6 +402,16 @@ impl Workspace {
         self.floating_focus = true;
     }
 
+    /// Floats a tiled window at the given size: for a window that only says it has a fixed size
+    /// once it shows, after it was already tiled. False if it was not tiled here.
+    pub fn float_tiled(&mut self, id: WindowId, w: f64, h: f64) -> bool {
+        if self.is_floating(id) || !self.active.remove_window(id) {
+            return false;
+        }
+        self.add_floating(id, w, h);
+        true
+    }
+
     /// Sets the size of a floating window, keeping its centre where it was.
     pub fn set_floating_size(&mut self, id: WindowId, w: f64, h: f64) -> bool {
         let Some(f) = self.floating.iter_mut().find(|f| f.id == id) else {
@@ -778,6 +788,28 @@ mod tests {
         assert_eq!(
             r2.w,
             wide.iter().find(|p| p.id == WindowId(2)).unwrap().rect.w
+        );
+    }
+
+    #[test]
+    fn a_tiled_window_can_float_at_its_own_size() {
+        let area = Rect::new(0.0, 0.0, 1200.0, 800.0);
+        let mut w = ws(2);
+        assert!(w.float_tiled(WindowId(2), 300.0, 200.0));
+        assert!(w.is_floating(WindowId(2)));
+        assert!(
+            !w.float_tiled(WindowId(2), 300.0, 200.0),
+            "already floating"
+        );
+        assert!(!w.float_tiled(WindowId(7), 300.0, 200.0), "not here");
+        let p = w.arrange(area);
+        let rect = |id| p.iter().find(|p| p.id == WindowId(id)).unwrap().rect;
+        assert_eq!(rect(2), Rect::new(450.0, 300.0, 300.0, 200.0));
+        assert_eq!(w.windows(), vec![WindowId(1), WindowId(2)]);
+        w.set_layout(LayoutKind::Floating);
+        assert!(
+            !w.float_tiled(WindowId(1), 300.0, 200.0),
+            "everything floats already"
         );
     }
 

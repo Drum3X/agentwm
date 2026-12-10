@@ -90,6 +90,9 @@ impl CompositorHandler for State {
                 let size = window.geometry().size;
                 self.floating_size_known(id);
                 if size.w > 0 && size.h > 0 {
+                    if self.unmapped.remove(&id) {
+                        self.first_shown(id);
+                    }
                     self.start_open_animation(id);
                 }
             }
