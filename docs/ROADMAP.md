@@ -177,13 +177,13 @@ Sonuçlar: [docs/research/](research/README.md). Repo: https://github.com/Drum3X
 
 **Kabul:** `nix develop -c cargo test --workspace` çalışıyor, araştırma belgeleri yazılmış, plan bulgulara göre güncellenmiş.
 
-### Aşama 1: Taşıma ve iç içe temel
+### Aşama 1: Taşıma ve iç içe temel (2026-12-10 tamamlandı, onay bekliyor)
 
 Parçalar:
 
 - 1.1 Compositor'ın taşınması ([research/00](research/00-kwm-tasima.md)): iç içe (winit) ve ekransız backend'ler, beş layout, kayan pencereler, kurallar, geri alma, animasyon, hot reload, `agentwm msg`, uçtan uca testler. KDE kodu yok. Nix paketi ve `scripts/run`.
 - 1.2 Ekran başına dinamik çalışma alanları.
-- 1.3 `floating` düzeni.
+- 1.3 `floating` düzeni; kayan pencereler ekran kenarına ve köşesine yapışıyor.
 - 1.4 Pencere listesine pid (AT-SPI eşleştirmesi için).
 - 1.5 İkinci seat ölçümü ([research/01](research/01-ikinci-seat.md)): IPC ile ikinci bir seat açılıyor, Qt 6, GTK 4, GTK 3, Firefox, Chrome, bir Electron uygulaması, foot ve bir X11 uygulamasında tıklama, yazma ve birinci seat'in bozulup bozulmadığı ölçülüyor. Sonuç Aşama 2'de ajan girdisinin yolunu belirliyor. Sonuç: Qt 6, GTK 3-4, Firefox, foot ve X11 ikinci seat'ten tıklama ve Türkçe yazı alıyor, kullanıcının odağı bozulmuyor; Chrome ve Electron Wayland'de yalnızca ilk seat'i kullanıyor; GTK ve Firefox sonradan eklenen seat'i görmüyor; X11'de seat'ler tek odakta birleşiyor.
 
