@@ -480,3 +480,16 @@ Elle denemen gereken: yeniden girişten sonra videodaki hareketi tekrarla.
 Kanıt: bütün testler geçiyor; izin sorusunun ekran görüntüsünde Türkçe karakterler düzgün.
 
 Elle denemen gereken: yok; bir ajan izin istediğinde sorunun Türkçe geldiğini göreceksin.
+
+### 5.18 Ekranı kapatma, HDMI ve çalışma alanı değişirken boşluk
+
+- Ekranı kapatma: Mod+Shift+P ekranları kapatıyor (`power-off-monitors`). Bir tuşa basmak, tıklamak, fareyi ya da dokunmatik yüzeyi oynatmak ekranları geri açıyor; tuşu bırakmak açmıyor, yani kapatan tuş ekranı hemen geri açmıyor. Ekranlar kapalıyken hiçbir şey çizilmiyor, programlar saniyede bir kare sinyali alıyor. Ajanlar bu eylemi kullanamıyor.
+- HDMI: ikinci ekran kartına (bu dizüstünde NVIDIA) bağlı ekranlar artık kullanılıyor. Her şey Intel kartta çiziliyor, NVIDIA'ya bağlı ekrana kopyası gidiyor (niri'nin yolu). NVIDIA kartı yalnızca ona bağlı bir ekran kullanılırken açık tutuluyor; HDMI takılı değilken uyuyabiliyor.
+- Boşluk: kapanan pencerenin görüntüsü artık programın sonradan sildiği yüzeylere bağlı değil. Günlükteki "import for wrong devices" uyarısı ve pencerenin bir an boş görünmesi bundan geliyordu.
+
+Kanıt: ekran kapatma için iç içe test (kapalıyken saniyede ~1 kare, fare hareketiyle 60 kareye dönüş). HDMI ve boşluk düzeltmesi yalnızca gerçek ekranda denenebiliyor; bütün testler geçiyor.
+
+Elle denemen gerekenler (yeniden giriş yaptıktan sonra):
+1. Mod+Shift+P'ye bas: ekran kararmalı; fareyi oynatınca geri gelmeli.
+2. HDMI'ya bir monitör tak: birkaç saniye içinde görüntü gelmeli, dizüstü ekranının yanına eklenmeli. Çıkarınca pencereler dizüstü ekranına dönmeli.
+3. Chrome açıkken çalışma alanları arasında birkaç kez geç ve bir pencereyi kapat: bir an boş görünen pencere olmamalı.
