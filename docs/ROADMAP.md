@@ -237,7 +237,7 @@ Parçalar:
 - Ajan ekranlarının gerçek oturumda iGPU'da ekran dışı çizilmesi.
 - 3.4'teki protokoller ve hazır araçlar; SDDM'de "agentwm" oturumu, systemd servisi, NixOS modülü, Config reposuna ekleme.
 - Durum: oyunlar için işaretçi kilidi ve pano yöneticileri (5.1), kilit ekranı ve boşta kalma (5.2), ekran görüntüsü ve paylaşımı (5.3), giriş ekranı oturumu, systemd birimi, portallar ve NixOS modülü (5.4), paneller için çalışma alanları ve görev çubuğu (5.5), ekran ayarı programları (5.6), gece ışığı (5.7) yapıldı. Ajan ekranları gerçek oturumda yalnızca gerektiğinde (önizleme, ekran görüntüsü) ana GPU'da çiziliyor; bu makinede ana GPU, dizüstü ekranını süren Intel iGPU, yani ajanlar NVIDIA'yı uyandırmıyor; kare zamanlaması zamanlayıcıyla, çizimsiz. Config reposuna eklendi ve günlük oturum olarak kullanılıyor.
-- 2026-12-11'de gerçek oturumda kullanırken çıkanlar: ilk girişteki polkit ve hyprlock hataları düzeltildi (5.9); KDE Plasma kaldırıldı, yedek oturum GNOME oldu (5.10); kaydırırken takılma iki adımda giderildi ve çizim olay tabanlı oldu, niri ve anvil ile karşılaştırılarak (5.11–5.13); kullanılan düzenler ayardan seçiliyor, her işe tek kısayol (5.14); tam ekran (5.15); üç parmakla kaydırırken sıçrama (5.16); programlar ev klasöründe başlıyor, ekrandaki yazılar Türkçe, iki ajan aynı anda deneniyor (5.17); ekranı kapatma tuşu, ikinci GPU'ya bağlı ekranlar (HDMI) ve çalışma alanı değişirken pencerenin bir an boş görünmesi (5.18).
+- 2026-12-11'de gerçek oturumda kullanırken çıkanlar: ilk girişteki polkit ve hyprlock hataları düzeltildi (5.9); KDE Plasma kaldırıldı, yedek oturum GNOME oldu (5.10); kaydırırken takılma iki adımda giderildi ve çizim olay tabanlı oldu, niri ve anvil ile karşılaştırılarak (5.11–5.13); kullanılan düzenler ayardan seçiliyor, her işe tek kısayol (5.14); tam ekran (5.15); üç parmakla kaydırırken sıçrama (5.16); programlar ev klasöründe başlıyor, ekrandaki yazılar Türkçe, iki ajan aynı anda deneniyor (5.17); ekranı kapatma tuşu, ikinci GPU'ya bağlı ekranlar (HDMI) ve çalışma alanı değişirken pencerenin bir an boş görünmesi (5.18). Küçülemeyen pencereler düzenlerden taşmıyor, master yığını sütunlara bölünüyor (5.19). Kullanıcının isteğiyle Aşama 8'in görsellik işleri öne alındı: köşe yuvarlama, odak kenarı, gölge, temalar, saydamlık, duvar kağıdı ve bulanıklık, shader ile açılma ve kapanma efektleri (5.20).
 - Eksik: HDMI gerçek bir monitörle denenmedi. Ajan ekranlarının iGPU'da ekran dışı çizimi zaten yapılmıştı. GTK açılır menülerinin erişilebilirlik konumları birkaç piksel kayık; ajanlar menülerde konum yerine element_action kullanıyor.
 - Plasma kaldırıldı; yedek oturum GNOME.
 
@@ -262,7 +262,7 @@ Parçalar:
 
 ### Aşama 8: Görsellik ve ileri özellikler
 
-- Blur, gölge, köşe yuvarlama, odak kenarı; kullanıcının kendi animasyon shader'ları (kwm'deki karar).
+- Blur, gölge, köşe yuvarlama, odak kenarı; kullanıcının kendi animasyon shader'ları (kwm'deki karar). Yapıldı, Aşama 5 sırasında öne alındı (5.20). Bulanıklık her karede değil, duvar kağıdı değişince bir kez yapılıyor; yüzen bir pencerenin arkasındaki pencereler bulanık görünmüyor, yalnızca duvar kağıdı (Hyprland'in xray yöntemi). Bütün ekrana uygulanan shader yapılmadı: her karede fazladan bir tam ekran geçişi gerektiriyor ve oyunlarda doğrudan taramayı engelliyor.
 - Genel bakış ve çalışma alanı ızgarası.
 - VRR, doğrudan tarama ve oyun performansı; Smithay X11Wm ile dahili Xwayland.
 

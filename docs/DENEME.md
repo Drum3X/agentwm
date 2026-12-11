@@ -503,3 +503,24 @@ Elle denemen gerekenler (yeniden giriş yaptıktan sonra):
 Kanıt: bütün düzenler için en küçük boyutların korunduğunu ve pencerelerin üst üste binmediğini gösteren özellik testleri; iç içe çalıştırmada 1920x1080 ekranda 7 pencerelik ekran görüntüsü (yığın iki sütun); kırpmanın gerçek çizimde çalıştığını gösteren test (kırpma kapatılınca kırılıyor).
 
 Elle denemen gereken: yeniden girişten sonra master düzeninde 6-7 Konsol penceresi aç; hepsi tam görünmeli, yığın iki sütun olmalı.
+
+### 5.20 Görünüm: köşeler, kenar, gölge, tema, duvar kağıdı, efektler
+
+Hepsi `config.toml`'da, kaydedince hemen uygulanıyor. Varsayılan ayarda (`agentwm-config/src/default.toml`) her birinin açıklaması var.
+
+- `[decoration]`: köşe yarıçapı (`corner_radius`, varsayılan 10); odaklı pencerenin etrafında, boşlukta çizilen kenar (`[decoration.border]`: kalınlık, tek renk ya da `gradient = true` ile renk geçişi, odaksız pencereler için ayrı renk); gölge (`[decoration.shadow]`: yumuşaklık, yayılma, kayma, odaklı/odaksız renk). Döşenmiş pencerelerin gölgesi yalnızca arka plana, yüzen pencerelerinki alttaki pencerelere düşüyor. Odaklı ve odaksız pencere saydamlığı (`active_opacity`, `inactive_opacity`) ve odaksız pencereleri karartma (`dim_inactive`).
+- Kurallarla programa göre: `corner_radius`, `border = false`, `shadow = false`, `opacity`.
+- `[theme]`: hazır temalar (agentwm, tokyo-night, catppuccin-mocha, catppuccin-latte, gruvbox-dark, gruvbox-light, nord, rose-pine, dracula, everforest, solarized-light). Vurgu rengi kenarı ve yapıştırma önizlemesini, arka plan rengi pencerelerin arkasını, ajan rengi ajan çerçevelerini boyuyor; her biri tek tek değiştirilebilir. Oturum olarak açıldığında açık/koyu tercihi, en yakın GNOME vurgu rengi, GTK, simge ve imleç temaları GNOME ayarlarına yazılıyor; GTK bunları okuyor, Qt, tarayıcılar ve Electron programları portal üzerinden alıyor.
+- `[cursor]`: imleç teması ve boyutu (agentwm'in başlattığı programlara da gidiyor), yazarken gizleme, bir süre kıpırdamayınca gizleme.
+- `[background]`: duvar kağıdı (PNG, JPEG, WebP, JPEG XL; GNOME'un kendi duvar kağıtları JPEG XL), ekranı doldurma biçimi (fill, fit, stretch, center, tile). Saydam pencereler ve `blur_layers`'taki paneller (varsayılan waybar) arkasındaki duvar kağıdını bulanık gösteriyor.
+- Açılma ve kapanma: `style = "shader"` ile hazır efektler (dissolve, wipe, pixelate) ya da kendi GLSL dosyan.
+- Kapanan pencereler animasyon boyunca yuvarlak köşelerini koruyor; önceden köşeler kareleşiyor ve GTK'nin kendi gölgesi görünüyordu.
+- Varsayılan terminal kısayolu (Mod+Return) Konsole yerine Ptyxis açıyor; senin ayarın zaten öyleydi.
+
+Kanıt: iç içe testler kenar renklerini, yuvarlak köşeleri, gölgenin nereye düştüğünü, kuralla kapatmayı, karartma ve saydamlığı, temanın canlı değişmesini, duvar kağıdını ve saydam pencerenin arkasındaki bulanık duvar kağıdını, açılma efektlerini (hazır ve dosyadan) piksel piksel denetliyor. Ekran görüntüleri sohbette. Panellerin arkasındaki bulanıklık ve imleç gizleme iç içe denenemiyor.
+
+Elle denemen gerekenler (yeniden girişten sonra):
+1. Pencerelerin köşeleri yuvarlak, odaklı pencerenin etrafında mavi bir kenar ve hafif gölge görünmeli; Konsol ve Chrome'da köşede tuhaf bir boşluk ya da kesik olmamalı.
+2. `config.toml`'a `[theme]` altında `preset = "catppuccin-mocha"` yaz, kaydet: kenar rengi hemen değişmeli; GTK programları (Nautilus gibi) yeniden açılınca koyu kalmalı.
+3. `[background]` altında `image = "/run/current-system/sw/share/backgrounds/gnome/adwaita-d.jxl"` ve `[decoration]` altında `inactive_opacity = 0.85` dene: odaksız pencerelerin arkasında bulanık duvar kağıdı görünmeli. Waybar saydamsa arkası da bulanık olmalı.
+4. İstersen `[cursor]` altında `hide_when_typing = true`: yazarken imleç kaybolmalı, fare oynayınca geri gelmeli.
