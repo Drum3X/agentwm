@@ -664,7 +664,14 @@ impl State {
     }
 
     /// Saves screen `output` (the first one by default) as a PNG file.
-    pub fn screenshot(&mut self, path: &Path, output: Option<&str>) -> anyhow::Result<()> {
+    /// With `fresh`, only into a file that does not exist yet: agents pick the path, and must not
+    /// be able to write over the user's files with it.
+    pub fn screenshot(
+        &mut self,
+        path: &Path,
+        output: Option<&str>,
+        fresh: bool,
+    ) -> anyhow::Result<()> {
         let output = match output {
             Some(name) => self
                 .output_named(name)
@@ -677,7 +684,7 @@ impl State {
                 .ok_or_else(|| anyhow!("no screen"))?,
         };
         let (width, height, rgba) = self.capture_output(&output)?;
-        write_png(path, width, height, &rgba)
+        write_png(path, width, height, &rgba, fresh)
     }
 
     /// Screen `output` as it is shown now, as RGBA rows.
@@ -783,9 +790,13 @@ where
     Ok((size.w as u32, size.h as u32, bytes.to_vec()))
 }
 
-fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> anyhow::Result<()> {
-    let file =
-        std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
+fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8], fresh: bool) -> anyhow::Result<()> {
+    let file = if fresh {
+        std::fs::File::create_new(path)
+    } else {
+        std::fs::File::create(path)
+    }
+    .with_context(|| format!("creating {}", path.display()))?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);

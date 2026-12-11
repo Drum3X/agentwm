@@ -435,7 +435,7 @@ impl State {
                     unreachable!("outputs always answer with outputs")
                 };
                 let outputs: Vec<_> = outputs.into_iter().filter(|o| o.name == w.output).collect();
-                match self.screenshot(&path, Some(&w.output)) {
+                match self.screenshot(&path, Some(&w.output), true) {
                     Ok(()) => Reply::Desktop {
                         outputs,
                         workspaces: Vec::new(),
@@ -446,7 +446,7 @@ impl State {
             }
             UserOp::Screenshot { path, output, .. } => {
                 let name = output.unwrap_or_else(|| self.workspaces.focused_screen().to_string());
-                match self.screenshot(&path, Some(&name)) {
+                match self.screenshot(&path, Some(&name), true) {
                     Ok(()) => Reply::Ok,
                     Err(e) => error(format!("{e:#}")),
                 }

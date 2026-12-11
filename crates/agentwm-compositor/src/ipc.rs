@@ -136,6 +136,17 @@ impl State {
         if let Err(message) = agent_may(name, own.as_deref(), &request) {
             return Reply::Error { message };
         }
+        if let Request::Screenshot { path, output } = &request {
+            if self.needs_relayout {
+                self.relayout();
+            }
+            return match self.screenshot(path, output.as_deref(), true) {
+                Ok(()) => Reply::Ok,
+                Err(e) => Reply::Error {
+                    message: format!("{e:#}"),
+                },
+            };
+        }
         match self.handle_ipc(request) {
             Reply::Windows { windows } => Reply::Windows {
                 windows: windows
@@ -339,7 +350,7 @@ impl State {
                 if self.needs_relayout {
                     self.relayout();
                 }
-                match self.screenshot(&path, output.as_deref()) {
+                match self.screenshot(&path, output.as_deref(), false) {
                     Ok(()) => Reply::Ok,
                     Err(e) => Reply::Error {
                         message: format!("{e:#}"),

@@ -1800,6 +1800,35 @@ fn windows_open_through_shader_effects_built_in_or_written_by_the_user() {
 }
 
 #[test]
+fn an_agents_screenshot_never_writes_over_a_file() {
+    let agentwm = Agentwm::start("agent-shot", "");
+    let shot = |path: &std::path::Path| {
+        Command::new(AGENTWM)
+            .args(["msg", "screenshot", "--output", "AGENT-claude"])
+            .arg(path)
+            .env("AGENTWM_SOCKET", &agentwm.socket)
+            .env("AGENTWM_AGENT", "claude")
+            .output()
+            .unwrap()
+    };
+    let precious = agentwm.dir.join("precious.txt");
+    std::fs::write(&precious, "keep me").unwrap();
+    let out = shot(&precious);
+    assert!(!out.status.success(), "an agent wrote over a file");
+    assert_eq!(std::fs::read_to_string(&precious).unwrap(), "keep me");
+
+    // A new file is fine: that is how the MCP server takes the agent's screenshots.
+    let fresh = agentwm.dir.join("fresh.png");
+    let out = shot(&fresh);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(Image::read(&fresh).width > 0);
+}
+
+#[test]
 fn a_theme_colours_the_background_and_rings_and_changes_live() {
     let agentwm = Agentwm::start(
         "theme",
