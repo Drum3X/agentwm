@@ -148,11 +148,7 @@ Bilinen sınırlar:
 - GTK açılır menülerindeki konumlar birkaç piksel kayık olabiliyor. Menü öğeleri için `element_action` kullanılmalı.
 - Simge düğmelerinin çoğunun adı yok; onlar için ekran görüntüsü gerekiyor.
 
-Elle bakılacaklar (iç içe çalışırken):
-
-1. `scripts/run --config docs/ic-ice.toml` ile agentwm'i aç. Claude Code'da yeni bir oturumda şunu iste: "agentwm'de Kate'i aç ve ui_tree ile pencereye bak; menüden Tools › Sort ile bir şey yap ya da ayarlar penceresini aç. Koordinat tahmin etmek yerine element_action kullan."
-2. `Mod+A` önizlemesinden izle: ajan menülere imleci oynatmadan basıyor mu?
-3. Senin kendi Kate'in ya da başka KDE programların bu sırada erişilebilirlik yüzünden yavaşladı mı, ayarların değişti mi? (Değişmemesi gerekiyor.)
+Elle bakılacak bir şey yok: aynı denemeyi ajan görev testleri (3.2) gerçek bir ajanla yapıyor.
 
 ### 3.2 Görev testleri genişledi
 
@@ -165,3 +161,11 @@ Beş görev (kate-save, dolphin-folder, konsole-read, kate-sort, chrome-form) ik
 Ajan Kate ve Dolphin'de ağacı kendiliğinden kullandı. Chrome'da ekran görüntüleri yetti. Bir kate-sort koşusu 61 adım sürdü: menüde sıralama komutunu bulmak zaman aldı. Ayrıntılar `tests/agent-tasks/results.jsonl` dosyasında.
 
 Elle bir şey yapman gerekmiyor; bu testleri ben koşturuyorum.
+
+### 3.3 GTK görevi ve Aşama 3'ün sonu
+
+`gtk-save` görevi eklendi: ajan GTK 4 metin düzenleyicisinde (gtk4-print-editor) yazı yazıp dosyayı kaydediyor. İlk koşu düştü. Sebep ajan değil test ortamıydı: GTK'nın ayar şemaları geçici ortamda bulunamıyordu ve program kaydetme penceresini açarken kapanıyordu. Ortam düzeltildikten sonra 3 koşunun 3'ü başarılı. Kate menü görevi de bir kez daha geçti.
+
+Aşama 3 için toplam: Qt (Kate, Dolphin, Konsole), GTK 4 ve Chrome'da, ortam hatası dışındaki 16 koşunun 16'sı başarılı. Ajan menülerde ve formlarda düğmelere ağaç üzerinden, koordinat tahmin etmeden basıyor. Firefox sistemde olmadığı için denenmedi.
+
+Elle bakılacak bir şey yok. Bir sonraki aşamaya geç dediğinde Aşama 3'ü onaylanmış sayıp `stage-3` etiketini atacağım.

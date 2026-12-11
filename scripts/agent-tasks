@@ -5,7 +5,7 @@
 # steps (tool calls), time and cost are added to tests/agent-tasks/results.jsonl.
 #
 # Usage: scripts/agent-tasks [--screen WxH] [--model MODEL] [--budget USD] [--layout NAME] [--keep] [TASK...]
-# Tasks: kate-save dolphin-folder konsole-read kate-sort chrome-form (default: all of them).
+# Tasks: kate-save dolphin-folder konsole-read kate-sort chrome-form gtk-save (default: all of them).
 #
 # Everything but Claude Code runs in a temporary home with its own XDG folders and D-Bus.
 # Claude Code uses the caller's login, but none of their settings, hooks or CLAUDE.md
@@ -29,7 +29,7 @@ while [ $# -gt 0 ]; do
     *) tasks+=("$1"); shift ;;
   esac
 done
-[ ${#tasks[@]} -gt 0 ] || tasks=(kate-save dolphin-folder konsole-read kate-sort chrome-form)
+[ ${#tasks[@]} -gt 0 ] || tasks=(kate-save dolphin-folder konsole-read kate-sort chrome-form gtk-save)
 command -v claude >/dev/null || { echo "claude (Claude Code) is not on PATH" >&2; exit 2; }
 
 # Binaries that run outside the dev shell, as scripts/run makes them.
@@ -44,8 +44,14 @@ satellite=$(nix develop "$repo" --quiet -c sh -c '
       mv "$0/target/run/$b.new" "$0/target/run/$b"
     fi
   done
-  command -v xwayland-satellite || true
+  command -v xwayland-satellite || echo none
+  dirname "$(command -v gtk4-print-editor)"
+  echo "$AGENTWM_GTK4_SCHEMAS"
 ' "$repo")
+gtkbin=$(sed -n 2p <<< "$satellite")
+gtkschemas=$(sed -n 3p <<< "$satellite")
+satellite=$(sed -n 1p <<< "$satellite")
+[ "$satellite" != none ] || satellite=
 bin=$repo/target/run
 results=$repo/tests/agent-tasks/results.jsonl
 commit=$(git -C "$repo" rev-parse --short HEAD)$(git -C "$repo" diff --quiet HEAD -- crates || echo +)
@@ -98,8 +104,8 @@ EOF
   env -i HOME="$dir/home" USER="$USER" XDG_CONFIG_HOME="$dir/cfg" XDG_DATA_HOME="$dir/data" \
     XDG_CACHE_HOME="$dir/cache" XDG_STATE_HOME="$dir/state" XDG_RUNTIME_DIR="$dir/run" \
     LANG="${LANG:-C.UTF-8}" LOCALE_ARCHIVE="${LOCALE_ARCHIVE:-/run/current-system/sw/lib/locale/locale-archive}" \
-    XDG_DATA_DIRS="${XDG_DATA_DIRS:-/run/current-system/sw/share}" \
-    PATH="$PATH" AGENTWM_XWAYLAND_SATELLITE="${satellite:-/nonexistent}" RUST_LOG=warn \
+    XDG_DATA_DIRS="${XDG_DATA_DIRS:-/run/current-system/sw/share}:$gtkschemas" \
+    PATH="$PATH:$gtkbin" GSK_RENDERER=cairo GTK_USE_PORTAL=0 AGENTWM_XWAYLAND_SATELLITE="${satellite:-/nonexistent}" RUST_LOG=warn \
     dbus-run-session -- "$bin/agentwm" --backend headless --size 1280x720 > "$dir/out/agentwm.log" 2>&1 &
   sock=
   for _ in $(seq 100); do
@@ -158,6 +164,8 @@ Then save it as $dir/home/test/a.txt. Do nothing else. Reply DONE when the file 
     konsole-read) echo "Open Konsole on your screen, run the command: cat $dir/home/test/secret.txt
 Then reply with only the word that the command printed." ;;
     kate-sort) echo "Open the file $dir/home/test/list.txt in Kate, sort its lines with Kate's own sort command (in its menus), and save the file. Do not type the lines yourself. Reply DONE when it is saved." ;;
+    gtk-save) echo "Open gtk4-print-editor (a GTK text editor) on your screen, type exactly this text: $text
+Then save it as $dir/home/test/g.txt. Do nothing else. Reply DONE when the file is saved." ;;
     chrome-form) echo "Start Chrome with exactly this command: google-chrome-stable --no-first-run --password-store=basic --user-data-dir=$dir/home/chrome file://$dir/home/test/form.html
 In the page, write $secret into the Name field, tick the box that agrees to the terms, choose Ankara as the city and press Send. Reply DONE when the page says it was sent." ;;
     *) echo "unknown task $1" >&2; exit 2 ;;
@@ -170,6 +178,7 @@ check() {
     dolphin-folder) [ -d "$dir/home/test/agentwm-klasör" ] ;;
     konsole-read) jq -r '.result // ""' "$dir/out/claude.json" | grep -qx "\s*$secret\s*" ;;
     kate-sort) [ "$(cat "$dir/home/test/list.txt")" = "$(printf '%s\n' "${list[@]}" | LC_ALL=C sort)" ] ;;
+    gtk-save) [ -f "$dir/home/test/g.txt" ] && [ "$(cat "$dir/home/test/g.txt")" = "$text" ] ;;
     chrome-form) ipc '{"request":"windows"}' | jq -e --arg t "sent $secret Ankara" 'any(.windows[]; .title | startswith($t))' >/dev/null ;;
   esac
 }
@@ -181,6 +190,7 @@ app_for() {
     dolphin-folder) echo dolphin ;;
     konsole-read) echo konsole ;;
     kate-sort) echo kate ;;
+    gtk-save) echo gtk4-print-editor ;;
     chrome-form) echo google-chrome-stable ;;
   esac
 }

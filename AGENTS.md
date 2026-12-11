@@ -18,6 +18,7 @@ agentwm continues the Rust architecture of kwm (`~/Projects/kwm`, archived at gi
 - Commit and push on your own, without asking, once the checks above pass: one commit per finished, tested piece of work, pushed to `origin main`. Never force-push or rewrite pushed history.
 - GitHub CI runs only for finished stages. When a whole stage of `docs/ROADMAP.md` is done and approved, tag that commit `stage-N` and push the tag; that runs CI. Until then the local checks above are the gate.
 - After each finished piece, write the manual test steps in the chat reply as well as in `docs/DENEME.md`. Manual steps are only for what needs a human (looking, using it by hand, deciding). Never ask the owner to run tests, builds or commands an agent can run itself; run them and report the result.
+- Keep manual steps to the minimum: leave out anything an agent run, a nested run or a task test has already shown, and say what was covered instead. The owner finds most problems in daily use. When the owner says to go on with the next stage, the previous stage counts as approved: tag it then.
 
 ## Layout
 

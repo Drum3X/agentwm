@@ -215,7 +215,7 @@ Parçalar:
 
 **Zorluk:** yüksek. AT-SPI her uygulamada aynı kalitede değil ve Wayland'de pencereyle eşleştirmek uğraştırıcı.
 
-**Durum (2026-12-11):** AT-SPI köprüsü ve erişilebilirliğin kendiliğinden açılması bitti (ayrıntılar `docs/research/02-at-spi.md` ve `docs/DENEME.md` › 3.1). Görev testlerine Kate menüsü (kate-sort) ve Chrome formu (chrome-form) eklendi; beş görevde 12 koşunun 12'si başarılı. GTK ve Firefox görevleri sırada.
+**Durum (2026-12-11):** AT-SPI köprüsü ve erişilebilirliğin kendiliğinden açılması bitti (ayrıntılar `docs/research/02-at-spi.md` ve `docs/DENEME.md` › 3.1). Görev testlerine Kate menüsü (kate-sort), Chrome formu (chrome-form) ve GTK 4 düzenleyici (gtk-save) eklendi; ortam hatası dışındaki 16 koşunun 16'sı başarılı. Aşama 3 bitti, onay bekliyor (Firefox sistemde olmadığı için denenmedi).
 
 ### Aşama 4: İzinler ve kullanıcının pencereleri
 

@@ -134,6 +134,8 @@
             gtk4.dev
           ];
           AGENTWM_AT_SPI_BUS_LAUNCHER = "${pkgs.at-spi2-core}/libexec/at-spi-bus-launcher";
+          # GTK 4's settings schemas, for the GTK programs scripts/agent-tasks starts outside this shell.
+          AGENTWM_GTK4_SCHEMAS = "${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}";
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeLibs pkgs);
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         };
