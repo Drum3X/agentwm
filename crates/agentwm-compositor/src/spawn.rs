@@ -6,7 +6,8 @@ use std::{
 use crate::state::State;
 
 /// Starts a program in a session of its own, away from the compositor's terminal, with its
-/// environment set up by `configure`; a thread reaps it when it exits. Returns its pid.
+/// environment set up by `configure` and in the home folder, as a login session starts
+/// programs; a thread reaps it when it exits. Returns its pid.
 ///
 /// Without the new session some programs (Kate, for one) see the terminal, start themselves
 /// again detached and exit, so the pid returned here would never own a window.
@@ -19,6 +20,9 @@ pub fn spawn(argv: &[String], configure: impl FnOnce(&mut Command)) -> Result<u3
         .env_remove("WAYLAND_SOCKET")
         .env_remove("DISPLAY")
         .stdin(Stdio::null());
+    if let Some(home) = std::env::var_os("HOME").filter(|h| std::path::Path::new(h).is_dir()) {
+        cmd.current_dir(home);
+    }
     // SAFETY: setsid is async-signal-safe and touches no memory.
     unsafe {
         cmd.pre_exec(|| {
@@ -85,7 +89,7 @@ mod tests {
                 "sh".into(),
                 "-c".into(),
                 format!(
-                    "cat /proc/self/stat > {}.tmp; mv {0}.tmp {0}",
+                    "(cat /proc/self/stat; pwd) > {}.tmp; mv {0}.tmp {0}",
                     out.display()
                 ),
             ],
@@ -99,6 +103,14 @@ mod tests {
         }
         let stat = std::fs::read_to_string(&out).unwrap();
         std::fs::remove_file(&out).unwrap();
+        let (stat, cwd) = stat.split_once('\n').unwrap();
+        assert_eq!(
+            std::path::Path::new(cwd.trim()).canonicalize().unwrap(),
+            std::path::Path::new(&std::env::var("HOME").unwrap())
+                .canonicalize()
+                .unwrap(),
+            "not started in the home folder"
+        );
         let fields: Vec<&str> = stat.rsplit_once(") ").unwrap().1.split(' ').collect();
         let (pgid, session, tty) = (fields[2], fields[3], fields[4]);
         assert_eq!(session, pid.to_string(), "not a session leader");

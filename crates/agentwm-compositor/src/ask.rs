@@ -108,15 +108,15 @@ pub fn permissions_file(config: Option<&std::path::Path>) -> Option<PathBuf> {
 fn describe(rule: &Rule) -> String {
     match (&rule.access, &rule.target) {
         (Access::See, Target::Desktop) => {
-            "see your desktop: your windows, workspaces and screens".into()
+            "masaüstünü görmek: pencerelerin, çalışma alanların ve ekranların".into()
         }
         (Access::Touch, Target::Desktop) => {
-            "arrange your desktop: workspaces, layouts, and moving, focusing, closing and \
-             starting windows"
+            "masaüstünü düzenlemek: çalışma alanları, düzenler; pencereleri taşımak, odaklamak, \
+             kapatmak ve başlatmak"
                 .into()
         }
-        (Access::See, Target::App(id)) => format!("see the windows of {id}"),
-        (Access::Touch, Target::App(id)) => format!("click and type in the windows of {id}"),
+        (Access::See, Target::App(id)) => format!("{id} pencerelerini görmek"),
+        (Access::Touch, Target::App(id)) => format!("{id} pencerelerinde tıklamak ve yazmak"),
     }
 }
 
@@ -199,7 +199,7 @@ impl State {
             notice: Notice::new(
                 NoticeKind::Question,
                 format!(
-                    "Agent {agent} asks you to do this yourself:\n{}\n\nSuper+Enter  done      Super+Backspace  I won't",
+                    "{agent} ajanı bunu senin yapmanı istiyor:\n{}\n\nSuper+Enter  yaptım      Super+Backspace  yapmayacağım",
                     text.trim()
                 ),
             ),
@@ -241,10 +241,10 @@ impl State {
             let reason = if q.reason.trim().is_empty() {
                 String::new()
             } else {
-                format!("\nIt says: {}", q.reason.trim())
+                format!("\nGerekçesi: {}", q.reason.trim())
             };
             let text = format!(
-                "Agent {} asks to {}.{reason}\n\n1  once      2  this session      3  always      Esc  no",
+                "{} ajanı izin istiyor: {}.{reason}\n\n1  bir kez      2  bu oturumda      3  her zaman      Esc  hayır",
                 q.rule.agent,
                 describe(&q.rule)
             );

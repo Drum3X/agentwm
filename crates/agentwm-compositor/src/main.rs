@@ -343,7 +343,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     if let Some(e) = config_error {
         state.show_notice(
             notice::NoticeKind::Error,
-            format!("Config error, using the defaults:\n{e}"),
+            format!("Ayar hatası, varsayılan ayarlar kullanılıyor:\n{e}"),
         );
     }
     event_loop

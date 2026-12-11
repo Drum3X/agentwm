@@ -468,7 +468,7 @@ impl State {
                 tracing::warn!("config not reloaded: {e}");
                 self.show_notice(
                     NoticeKind::Error,
-                    format!("Config error, old settings kept:\n{e}"),
+                    format!("Ayar hatası, eski ayarlar korundu:\n{e}"),
                 );
                 return;
             }
@@ -491,7 +491,7 @@ impl State {
         self.binds = self.resolve_binds();
         self.needs_relayout = true;
         tracing::info!("config reloaded");
-        self.show_notice(NoticeKind::Info, "Config reloaded");
+        self.show_notice(NoticeKind::Info, "Ayarlar yeniden yüklendi");
     }
 
     fn apply_keyboard(&mut self, kb: &agentwm_config::Keyboard) {
@@ -505,7 +505,7 @@ impl State {
                 tracing::warn!("keyboard settings not applied: {e:?}");
                 self.show_notice(
                     crate::notice::NoticeKind::Error,
-                    format!("Keyboard settings not applied: {e:?}"),
+                    format!("Klavye ayarları uygulanamadı: {e:?}"),
                 );
                 return;
             }

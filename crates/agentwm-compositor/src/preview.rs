@@ -130,8 +130,8 @@ impl State {
                 self.show_notice(
                     NoticeKind::Info,
                     format!(
-                        "You are using {name}'s screen; it waits. Press the takeover key to give \
-                         it back."
+                        "{name} ajanının ekranını kullanıyorsun, o bekliyor. Geri vermek için devralma \
+                         tuşuna yeniden bas."
                     ),
                 );
             }
@@ -146,7 +146,7 @@ impl State {
         let agent = p.agent;
         self.release_agent_seat(agent);
         let name = self.agents[agent].name.clone();
-        self.show_notice(NoticeKind::Info, format!("{name} has its screen back."));
+        self.show_notice(NoticeKind::Info, format!("{name} ekranını geri aldı."));
     }
 
     /// The agent whose screen the user has taken over.

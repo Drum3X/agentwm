@@ -895,9 +895,9 @@ impl State {
         self.show_notice(
             crate::notice::NoticeKind::Info,
             if stopped {
-                "Agents stopped. Press the stop key again to let them go on."
+                "Ajanlar durduruldu. Devam etmeleri için durdurma tuşuna yeniden bas."
             } else {
-                "Agents may go on."
+                "Ajanlar devam edebilir."
             },
         );
     }
