@@ -54,6 +54,8 @@ pub struct Wallpapers {
     shown: HashMap<String, (Key, Shown)>,
     /// What each screen's thread is making.
     asked: HashMap<String, Key>,
+    /// What could not be made for each screen; not tried again until the settings change.
+    failed: HashMap<String, Key>,
     send: Option<Sender<Made>>,
 }
 
@@ -77,7 +79,9 @@ impl State {
             blur,
         };
         let current = self.wallpapers.shown.get(&name);
-        if current.is_none_or(|(k, _)| *k != key) && self.wallpapers.asked.get(&name) != Some(&key)
+        if current.is_none_or(|(k, _)| *k != key)
+            && self.wallpapers.asked.get(&name) != Some(&key)
+            && self.wallpapers.failed.get(&name) != Some(&key)
         {
             self.ask_wallpaper(name.clone(), key);
         }
@@ -119,6 +123,7 @@ impl State {
         self.wallpapers.asked.remove(&made.output);
         match made.result {
             Ok((image, blurred)) => {
+                self.wallpapers.failed.remove(&made.output);
                 let shown = Shown {
                     image: buffer(&image),
                     blurred: blurred.as_ref().map(buffer),
@@ -135,6 +140,7 @@ impl State {
                     format!("Duvar kağıdı açılamadı:\n{e}"),
                 );
                 self.wallpapers.shown.remove(&made.output);
+                self.wallpapers.failed.insert(made.output, made.key);
             }
         }
         self.redraw_requested = true;
