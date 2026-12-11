@@ -377,3 +377,15 @@ Elle denemen gerekenler (testlerin gösteremediği, gerçek donanım isteyen şe
 5. Steam'den bir oyun aç.
 6. İstersen gece ışığı için bir terminalde `wlsunset -T 4001 -t 4000`; ekran sararmalı.
 Bir şey bozulursa çıkış yapıp Plasma'yla gir. HDMI monitör şimdilik bu oturumda çalışmaz (HDMI çıkışı NVIDIA'ya bağlı).
+
+### 5.9 İlk girişte çıkan hatalar
+
+İlk iki agentwm girişinin günlükleri incelendi:
+- **Polkit şifre penceresi (hyprpolkitagent) her açılışta çöküyordu.** Hyprland'in araç kiti `wl_compositor`'ın 6. sürümünü istiyor, agentwm 5. sürümü veriyordu; program bağlantıyı kaybedip çöküyordu. agentwm artık 6. sürümü veriyor. İç içe bir agentwm'de program artık düzgün açılıyor.
+- **Kilit ekranı (hyprlock) her kilitlemede çökecekti.** hyprlock eski ekran kopyalama protokolünü (`wlr-screencopy`) var sayıyor, yoksa çöküyor. agentwm artık bu protokolü de veriyor (yeni `ext-image-copy-capture`'ın yanında). İç içe agentwm'de hyprlock artık oturumu kilitleyip şifre alanını çiziyor. Bu protokol de yalnızca senin programlarına açık; ajanlar göremiyor.
+- **Donma sanılan şey:** iki oturumda da açıldıktan yaklaşık 6 saniye sonra oturumun içinden bir `reboot` komutu geldi; günlükteki "Permission denied" hataları kapanış sırasında oluştu. agentwm'in kendisinde bir çökme görünmüyor.
+- **Ajan programları artık cüzdan ve portal başlatamıyor:** ajanların D-Bus oturumu sistemin servislerini kullanıyor ama gizli anahtar deposu (KWallet, GNOME Keyring, KeePassXC) ve portal servisleri bu listeden çıkarıldı. Claude uygulamasının oturumunun kapanmasının muhtemel nedeni buydu.
+
+Testler: istemcilerin `wl_compositor` 6 aldığı, eski protokolle ekranın doğru renk ve boyutla kopyalandığı, ajanların bu protokolü görmediği ve ajan programlarının cüzdan servisini başlatamadığı birer testle gösteriliyor; her biri bilerek bozulunca test başarısız oldu.
+
+Elle denemen gereken: agentwm'e girince Mod+Alt+L ile kilitle ve şifrenle aç; sonra 5.8'in geri kalanı.

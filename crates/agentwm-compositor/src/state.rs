@@ -88,6 +88,7 @@ pub struct State {
     pub screencopy: crate::screencopy::Screencopy,
     pub output_management: crate::output_management::OutputManagement,
     pub gamma: crate::gamma::Gamma,
+    pub wlr_screencopy: crate::wlr_screencopy::WlrScreencopy,
     /// Screen settings programs applied, kept over the config's until it is reloaded.
     pub output_overrides: std::collections::HashMap<String, agentwm_config::Output>,
     pub panel: crate::panel::Panel,
@@ -189,7 +190,7 @@ impl State {
     ) -> anyhow::Result<Self> {
         let dh = display.handle();
 
-        let compositor_state = CompositorState::new::<Self>(&dh);
+        let compositor_state = CompositorState::new_v6::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         let xdg_decoration_state = XdgDecorationState::new::<Self>(&dh);
         let kde_decoration_state = KdeDecorationState::new::<Self>(
@@ -235,6 +236,7 @@ impl State {
         crate::panel::create_globals(&dh);
         crate::output_management::create_global(&dh);
         crate::gamma::create_global(&dh);
+        crate::wlr_screencopy::create_global(&dh);
         let idle_notifier =
             smithay::wayland::idle_notify::IdleNotifierState::new(&dh, event_loop.handle());
         smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(&dh);
@@ -314,6 +316,7 @@ impl State {
             panel: Default::default(),
             output_management: Default::default(),
             gamma: Default::default(),
+            wlr_screencopy: Default::default(),
             output_overrides: Default::default(),
             seat,
             agents: Vec::new(),

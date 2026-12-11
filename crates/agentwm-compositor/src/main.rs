@@ -28,6 +28,7 @@ mod state;
 mod touch;
 mod typing;
 mod user_a11y;
+mod wlr_screencopy;
 mod xkb;
 mod xwayland;
 

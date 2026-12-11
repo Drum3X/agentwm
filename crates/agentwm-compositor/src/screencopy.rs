@@ -40,7 +40,7 @@ const FORMATS: [wl_shm::Format; 4] = [
     wl_shm::Format::Xbgr8888,
 ];
 
-const FRAME_EVERY: Duration = Duration::from_millis(16);
+pub const FRAME_EVERY: Duration = Duration::from_millis(16);
 
 pub struct Screencopy {
     pub list: ForeignToplevelListState,
@@ -295,7 +295,7 @@ impl State {
 
 /// Copies the `crop` part of an RGBA picture `w` pixels wide into a shared memory buffer of
 /// the crop's size. False when the buffer does not fit.
-fn copy_into(
+pub fn copy_into(
     buffer: &smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer,
     rgba: &[u8],
     w: u32,

@@ -3,7 +3,7 @@
 //!   [--fixed WxH] [--fixed-late WxH] [--refuse WxH] [--ignore-close]
 //!   [--maximized] [--log-input PATH] [--menu RRGGBB] [--lock-pointer] [--lock-session RRGGBB]
 //!   [--panel PATH] [--panel-activate NAME] [--panel-raise APP] [--panel-close APP]
-//!   [--gamma PATH]
+//!   [--gamma PATH] [--screencopy PATH]
 //! `--fixed WxH` asks for exactly that size (equal minimum and maximum), like a fixed-size dialog.
 //! `--fixed-late WxH` does so only once it got its first configure, as GTK 4 does.
 //! `--refuse WxH` always draws that size, whatever it is asked for, and says nothing about it.
@@ -26,6 +26,8 @@
 //! closes that program's window, once.
 //! `--gamma PATH` asks for the first screen's colour tables as a night light program does and
 //! logs "gamma size N" or "gamma failed".
+//! `--screencopy PATH` copies the first screen with wlr-screencopy, as hyprlock does, and logs
+//! "screencopy WxH RRGGBB" with the colour of its middle pixel, or "screencopy failed".
 //!
 //! Taken from kwm-compositor (github.com/Drum3X/kwm, 645c13d).
 
@@ -88,6 +90,8 @@ struct App {
     panel_raise: Option<String>,
     panel_close: Option<String>,
     panel_seat: Option<wl_seat::WlSeat>,
+    copy: Option<smithay_client_toolkit::shm::slot::Buffer>,
+    copy_size: (i32, i32),
     exit: bool,
 }
 
@@ -107,6 +111,7 @@ fn main() {
     let mut lock_session = None;
     let mut panel = None;
     let mut gamma = None;
+    let mut screencopy = None;
     let mut panel_activate = None;
     let mut panel_raise = None;
     let mut panel_close = None;
@@ -135,6 +140,7 @@ fn main() {
             "--lock-session" => lock_session = Some(parse_color(&value)),
             "--panel" => panel = Some(value),
             "--gamma" => gamma = Some(value),
+            "--screencopy" => screencopy = Some(value),
             "--panel-activate" => panel_activate = Some(value),
             "--panel-raise" => panel_raise = Some(value),
             "--panel-close" => panel_close = Some(value),
@@ -198,6 +204,8 @@ fn main() {
         panel_activate,
         panel_raise,
         panel_close,
+        copy: None,
+        copy_size: (0, 0),
         panel_seat: None,
         exit: false,
     };
@@ -240,6 +248,15 @@ fn main() {
             .bind(&qh, 1..=1, PanelData::default())
             .expect("gamma control");
         manager.get_gamma_control(&output, &qh, PanelData::default());
+    }
+    if let Some(path) = screencopy {
+        app.panel = Some(std::fs::File::create(path).expect("screencopy log"));
+        queue.roundtrip(&mut app).expect("roundtrip");
+        let output = app.outputs.outputs().next().expect("a screen");
+        let manager: ZwlrScreencopyManagerV1 = globals
+            .bind(&qh, 1..=3, PanelData::default())
+            .expect("wlr-screencopy");
+        manager.capture_output(0, &output, &qh, PanelData::default());
     }
     if lock_session.is_some() {
         let manager = SessionLockState::new(&globals, &qh);
@@ -1014,6 +1031,73 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<ZwlrGammaControlV1, App> for P
                 app.panel_log(format_args!("gamma size {size}"));
             }
             zwlr_gamma_control_v1::Event::Failed => app.panel_log(format_args!("gamma failed")),
+            _ => {}
+        }
+    }
+}
+
+use smithay_client_toolkit::reexports::protocols_wlr::screencopy::v1::client::{
+    zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
+    zwlr_screencopy_manager_v1::{self, ZwlrScreencopyManagerV1},
+};
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ZwlrScreencopyManagerV1, App> for PanelData {
+    fn event(
+        &self,
+        _: &mut App,
+        _: &ZwlrScreencopyManagerV1,
+        _: zwlr_screencopy_manager_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+    }
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ZwlrScreencopyFrameV1, App> for PanelData {
+    fn event(
+        &self,
+        app: &mut App,
+        frame: &ZwlrScreencopyFrameV1,
+        event: zwlr_screencopy_frame_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        match event {
+            zwlr_screencopy_frame_v1::Event::Buffer {
+                format,
+                width,
+                height,
+                stride,
+            } => {
+                let format = format.into_result().expect("a known format");
+                let (buffer, _) = app
+                    .pool
+                    .create_buffer(width as i32, height as i32, stride as i32, format)
+                    .expect("buffer");
+                app.copy_size = (width as i32, height as i32);
+                if frame.version() < 3 {
+                    frame.copy(buffer.wl_buffer());
+                }
+                app.copy = Some(buffer);
+            }
+            zwlr_screencopy_frame_v1::Event::BufferDone => {
+                if let Some(buffer) = &app.copy {
+                    frame.copy(buffer.wl_buffer());
+                }
+            }
+            zwlr_screencopy_frame_v1::Event::Ready { .. } => {
+                let (w, h) = app.copy_size;
+                let Some(buffer) = app.copy.take() else {
+                    return;
+                };
+                let canvas = buffer.canvas(&mut app.pool).expect("canvas");
+                let at = ((h / 2 * w + w / 2) * 4) as usize;
+                let [b, g, r, _] = [canvas[at], canvas[at + 1], canvas[at + 2], canvas[at + 3]];
+                app.panel_log(format_args!("screencopy {w}x{h} {r:02x}{g:02x}{b:02x}"));
+            }
+            zwlr_screencopy_frame_v1::Event::Failed => {
+                app.panel_log(format_args!("screencopy failed"))
+            }
             _ => {}
         }
     }

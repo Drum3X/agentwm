@@ -3152,7 +3152,7 @@ fn games_lock_the_pointer_on_the_focused_window_and_read_relative_motion() {
 }
 
 #[test]
-fn clipboard_managers_reach_only_the_users_clipboard() {
+fn clipboard_managers_reach_only_the_users_clipboard_and_every_client_gets_wl_compositor_6() {
     let agentwm = Agentwm::start("globals", "[animations]\nenabled = false\n");
     let user = agentwm.dir.join("user-globals.txt");
     let agent = agentwm.dir.join("agent-globals.txt");
@@ -3173,6 +3173,21 @@ fn clipboard_managers_reach_only_the_users_clipboard() {
     };
     let user = wait_for(Duration::from_secs(10), || done(&user)).expect("user wayland-info");
     let agent = wait_for(Duration::from_secs(10), || done(&agent)).expect("agent wayland-info");
+    // Clients built on Hyprland's toolkit (hyprpolkitagent, hyprlock) bind version 6 and stop
+    // on anything older.
+    for listing in [&user, &agent] {
+        let line = listing
+            .lines()
+            .find(|l| l.contains("'wl_compositor'"))
+            .unwrap();
+        let version: u32 = line
+            .split("version:")
+            .nth(1)
+            .and_then(|v| v.split(',').next())
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap();
+        assert!(version >= 6, "{line}");
+    }
     for global in [
         "zwp_pointer_constraints_v1",
         "zwp_relative_pointer_manager_v1",
@@ -3191,6 +3206,7 @@ fn clipboard_managers_reach_only_the_users_clipboard() {
         "zwlr_foreign_toplevel_manager_v1",
         "zwlr_output_manager_v1",
         "zwlr_gamma_control_manager_v1",
+        "zwlr_screencopy_manager_v1",
     ] {
         assert!(user.contains(global), "{global} for the user");
         assert!(!agent.contains(global), "no {global} for agents");
@@ -3661,4 +3677,31 @@ fn agents_programs_cannot_start_the_users_password_stores() {
     assert!(!secrets.exists(), "the secret service did not start");
     assert!(!wallet.exists(), "the wallet did not start");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn older_screen_copy_programs_copy_the_users_screen() {
+    let agentwm = Agentwm::start(
+        "wlr-copy",
+        "[animations]\nenabled = false\n[layout]\ndefault = \"monocle\"\n",
+    );
+    agentwm.action(&format!("spawn {CLIENT} --app-id blue --color 2080c0"));
+    agentwm.wait_for_window("blue");
+    let log = agentwm.dir.join("copy.log");
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id copier --color 2080c0 --screencopy {}",
+        log.display()
+    ));
+    let got = wait_for(Duration::from_secs(10), || {
+        std::fs::read_to_string(&log).ok().filter(|l| !l.is_empty())
+    })
+    .expect("the program got its copy");
+    let Reply::Outputs { outputs } = agentwm.send(Request::Outputs) else {
+        panic!("no outputs");
+    };
+    let screen = outputs.iter().find(|o| o.agent.is_none()).unwrap();
+    assert_eq!(
+        got.trim(),
+        format!("screencopy {}x{} 2080c0", screen.width, screen.height)
+    );
 }
