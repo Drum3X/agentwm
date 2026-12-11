@@ -452,3 +452,13 @@ Elle denemen gereken: çıkış yapıp (Meta+Shift+E) agentwm'e yeniden gir ve h
 Kanıt: listenin dışına çıkılmadığını, sıranın doğru döndüğünü ve ajan ekranlarının etkilenmediğini gösteren yeni testler; Alt+Shift klavye değiştirme seçeneğiyle Mod+N / Mod+Shift+N'nin çalıştığını gösteren iç içe test.
 
 Elle denemen gereken: yeniden girişten sonra Mod+N ve Mod+Shift+N ile düzenler arasında dolaş; listeyi değiştirip kaydedince hemen geçerli oluyor mu bak.
+
+### 5.15 Tam ekran
+
+- Mod+Shift+F odaktaki pencereyi tam ekran yapıyor, tekrar basınca geri alıyor. Pencere ekranın tamamını, panelin (Waybar) üstü dahil kaplıyor; aynı ekrandaki diğer pencereler gizleniyor, tam ekran programın açtığı pencereler (iletişim kutuları) görünmeye devam ediyor.
+- Programlar da kendileri isteyebiliyor: Chrome'da F11, videoyu tam ekran yapma, oyunlar. Önceden bu istek yok sayılıyordu.
+- Başka bir pencereye odaklanınca (Mod+H/L ya da yeni bir pencere açılınca) tam ekran bitiyor.
+
+Kanıt: iç içe testte pencere tuşla ve kendi isteğiyle ekranın tamamını kaplıyor, diğer pencere gizleniyor, ekran görüntüsünde köşe pencerenin rengi, odak değişince tam ekran bitiyor. Panelin altta kalması testte denenmedi (test ortamında panel yok).
+
+Elle denemen gereken: yeniden girişten sonra Mod+Shift+F'ye bas, Waybar'ın da kapandığına bak; Chrome'da F11 ve bir videoyu tam ekran yapmayı dene.

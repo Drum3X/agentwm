@@ -725,6 +725,12 @@ impl State {
                 Some(id) => self.agent_close(name, id.0),
                 None => Ok(()),
             },
+            agentwm_config::Action::ToggleFullscreen => {
+                if let Some(id) = self.workspaces.focused_on(&screen) {
+                    self.toggle_fullscreen(id);
+                }
+                Ok(())
+            }
             _ => Err(format!("{action:?} is not allowed on an agent's screen")),
         }
     }

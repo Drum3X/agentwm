@@ -1,7 +1,7 @@
 //! A Wayland window filled with one colour, redrawn at whatever size the compositor asks for.
 //! Usage: agentwm-test-client [--app-id ID] [--title TITLE] [--color RRGGBB] [--popup RRGGBB]
 //!   [--fixed WxH] [--fixed-late WxH] [--refuse WxH] [--ignore-close]
-//!   [--maximized] [--log-input PATH] [--menu RRGGBB] [--lock-pointer] [--lock-session RRGGBB]
+//!   [--maximized] [--fullscreen] [--log-input PATH] [--menu RRGGBB] [--lock-pointer] [--lock-session RRGGBB]
 //!   [--panel PATH] [--panel-activate NAME] [--panel-raise APP] [--panel-close APP]
 //!   [--gamma PATH] [--screencopy PATH] [--presentation PATH] [--frames PATH]
 //! `--fixed WxH` asks for exactly that size (equal minimum and maximum), like a fixed-size dialog.
@@ -10,6 +10,7 @@
 //! `--popup` opens a 200x100 popup of that colour just past the right edge of the window.
 //! `--ignore-close` keeps the window open when the compositor asks it to close.
 //! `--maximized` asks to be maximized before the first commit, as Firefox does.
+//! `--fullscreen` asks to be fullscreen before the first commit, as games and video players do.
 //! `--log-input` binds every seat there is at start and writes a line per pointer and keyboard
 //! event to PATH, starting with the seat's name, and a line for each seat and screen it sees.
 //! `--menu` (with `--log-input`) works like an app menu: a click on the window opens a 200x100
@@ -112,6 +113,7 @@ fn main() {
     let mut refuse = None;
     let mut ignore_close = false;
     let mut maximized = false;
+    let mut fullscreen = false;
     let mut log_input = None;
     let mut lock_pointer = false;
     let mut lock_session = None;
@@ -131,6 +133,10 @@ fn main() {
         }
         if arg == "--maximized" {
             maximized = true;
+            continue;
+        }
+        if arg == "--fullscreen" {
+            fullscreen = true;
             continue;
         }
         if arg == "--lock-pointer" {
@@ -181,6 +187,9 @@ fn main() {
     }
     if maximized {
         window.set_maximized();
+    }
+    if fullscreen {
+        window.set_fullscreen(None);
     }
     window.commit();
 

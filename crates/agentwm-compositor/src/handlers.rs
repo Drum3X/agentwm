@@ -239,8 +239,22 @@ impl XdgShellHandler for State {
         surface: ToplevelSurface,
         _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
     ) {
-        if surface.is_initial_configure_sent() {
-            surface.send_configure();
+        match self.window_for_surface(surface.wl_surface()) {
+            Some((id, _)) => self.set_fullscreen(id, true),
+            None if surface.is_initial_configure_sent() => {
+                surface.send_configure();
+            }
+            None => {}
+        }
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        match self.window_for_surface(surface.wl_surface()) {
+            Some((id, _)) => self.set_fullscreen(id, false),
+            None if surface.is_initial_configure_sent() => {
+                surface.send_configure();
+            }
+            None => {}
         }
     }
 

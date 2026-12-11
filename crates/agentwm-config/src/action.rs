@@ -25,6 +25,8 @@ pub enum Action {
     /// mouse go to it while the agent waits. From a key binding it also gives it back; from
     /// `agentwm msg action` it only takes over.
     TakeOverAgent,
+    /// Shows the focused window over its whole screen, panels included, or back in the layout.
+    ToggleFullscreen,
     Layout(Command),
 }
 
@@ -61,6 +63,7 @@ impl FromStr for Action {
             "stop-agents" => no_arg(Action::StopAgents),
             "toggle-agent-preview" => no_arg(Action::ToggleAgentPreview),
             "take-over-agent" => no_arg(Action::TakeOverAgent),
+            "toggle-fullscreen" => no_arg(Action::ToggleFullscreen),
             "focus-output-left" => no_arg(Action::FocusOutput(Left)),
             "focus-output-right" => no_arg(Action::FocusOutput(Right)),
             "focus-output-up" => no_arg(Action::FocusOutput(Up)),
@@ -194,6 +197,7 @@ impl fmt::Display for Action {
             Action::StopAgents => f.write_str("stop-agents"),
             Action::ToggleAgentPreview => f.write_str("toggle-agent-preview"),
             Action::TakeOverAgent => f.write_str("take-over-agent"),
+            Action::ToggleFullscreen => f.write_str("toggle-fullscreen"),
             Action::FocusOutput(d) => write!(f, "focus-output-{}", dir(d)),
             Action::MoveToOutput(d) => write!(f, "move-to-output-{}", dir(d)),
             Action::MoveWorkspaceToOutput(d) => write!(f, "move-workspace-to-output-{}", dir(d)),
@@ -247,6 +251,7 @@ mod tests {
             "stop-agents",
             "toggle-agent-preview",
             "take-over-agent",
+            "toggle-fullscreen",
             "focus-left",
             "move-down",
             "consume-or-expel-right",

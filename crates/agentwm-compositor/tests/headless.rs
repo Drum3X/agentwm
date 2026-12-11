@@ -3769,3 +3769,49 @@ fn shown_programs_get_a_frame_callback_each_refresh_and_hidden_ones_about_one_a_
     let back = frames_during(&log, Duration::from_secs(1));
     assert!((30..=70).contains(&back), "{back} frames once shown again");
 }
+
+#[test]
+fn windows_go_fullscreen_from_a_key_and_on_their_own_request() {
+    let agentwm = Agentwm::start("fullscreen", "");
+    for (id, color) in [("red", "ff0000"), ("green", "00ff00")] {
+        agentwm.spawn_client(id, color);
+        agentwm.wait_for_window(id);
+    }
+    let tiled = (644, 8, 628, 704);
+    let whole = (0, 0, 1280, 720);
+    agentwm.expect_geometry("green", tiled);
+
+    agentwm.action("toggle-fullscreen");
+    agentwm.expect_geometry("green", whole);
+    assert!(
+        wait_for(Duration::from_secs(5), || (!agentwm.window("red").visible)
+            .then_some(()))
+        .is_some(),
+        "the other window is hidden under the fullscreen one"
+    );
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            close(agentwm.screenshot().rgb(2, 2), GREEN).then_some(())
+        })
+        .is_some(),
+        "the fullscreen window reaches the corner of the screen"
+    );
+    agentwm.action("toggle-fullscreen");
+    agentwm.expect_geometry("green", tiled);
+    assert!(agentwm.window("red").visible);
+
+    agentwm.action("toggle-fullscreen");
+    agentwm.expect_geometry("green", whole);
+    agentwm.action("focus-left");
+    agentwm.expect_geometry("green", tiled);
+    assert!(
+        agentwm.window("red").focused,
+        "focus leaving ends fullscreen"
+    );
+
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id game --color 0000ff --fullscreen"
+    ));
+    agentwm.wait_for_window("game");
+    agentwm.expect_geometry("game", whole);
+}

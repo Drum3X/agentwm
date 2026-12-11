@@ -197,6 +197,9 @@ spring = { stiffness = 1000, damping_ratio = 1.0 }
 
 "Mod+R" = "cycle-width"
 "Mod+F" = "toggle-full-width"
+# Fullscreen: the window covers its whole screen and the panels; programs can ask for it too
+# (F11, games). Focus going to another window ends it.
+"Mod+Shift+F" = "toggle-fullscreen"
 "Mod+C" = "center-focused"
 "Mod+Minus" = "adjust-width -0.1"
 "Mod+Equal" = "adjust-width +0.1"

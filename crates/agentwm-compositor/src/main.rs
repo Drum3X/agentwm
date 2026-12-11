@@ -7,6 +7,7 @@ mod backend;
 mod caller;
 mod constraints;
 mod cursor;
+mod fullscreen;
 mod gamma;
 mod gestures;
 mod handlers;

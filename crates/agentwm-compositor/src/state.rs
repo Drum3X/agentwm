@@ -150,6 +150,10 @@ pub struct State {
     pub anim_epoch: (Instant, std::time::Duration),
     pub windows: HashMap<WindowId, Window>,
     pub placements: Vec<Placement>,
+    /// Windows asked to be fullscreen; see the fullscreen module.
+    pub fullscreen: HashSet<WindowId>,
+    /// Screens a fullscreen window covers now.
+    pub fullscreen_screens: HashSet<String>,
     next_window_id: u64,
     pub needs_relayout: bool,
     /// Something from outside (a program, input, a request) may have changed the screens.
@@ -363,6 +367,8 @@ impl State {
             anim_epoch: (Instant::now(), std::time::Duration::ZERO),
             windows: HashMap::new(),
             placements: Vec::new(),
+            fullscreen: HashSet::new(),
+            fullscreen_screens: HashSet::new(),
             next_window_id: 1,
             needs_relayout: false,
             redraw_requested: true,
@@ -648,6 +654,7 @@ impl State {
         self.last_commit.remove(&id);
         self.awaiting_size.remove(&id);
         self.anims.remove(&id);
+        self.fullscreen.remove(&id);
         self.workspaces.remove_window(id);
         self.last_rects.remove(&id);
         self.needs_relayout = true;
@@ -701,6 +708,7 @@ impl State {
         }
         let areas: Vec<(&str, Rect)> = areas.iter().map(|(n, r)| (n.as_str(), *r)).collect();
         self.placements = self.workspaces.arrange(&areas);
+        let fullscreen = self.place_fullscreen();
         let focused = self.workspaces.focused();
         let agent_focused = self.agent_focused_windows();
         let mut targets = Vec::new();
@@ -718,16 +726,22 @@ impl State {
                 self.awaiting_size.insert(p.id);
             }
             let size = (!client_sized).then(|| Size::from(((x1 - x0).max(1), (y1 - y0).max(1))));
+            let full = fullscreen.contains(&p.id);
             if let Some(toplevel) = window.toplevel() {
                 toplevel.with_pending_state(|s| {
                     s.size = size;
+                    if full {
+                        s.states.set(xdg_toplevel::State::Fullscreen);
+                    } else {
+                        s.states.unset(xdg_toplevel::State::Fullscreen);
+                    }
                     for edge in [
                         xdg_toplevel::State::TiledLeft,
                         xdg_toplevel::State::TiledRight,
                         xdg_toplevel::State::TiledTop,
                         xdg_toplevel::State::TiledBottom,
                     ] {
-                        if floating {
+                        if floating || full {
                             s.states.unset(edge);
                         } else {
                             s.states.set(edge);
@@ -861,7 +875,23 @@ impl State {
         if self.locked() {
             return self.lock_surface_under(pos);
         }
-        self.layer_surface_under(pos, &[Layer::Overlay, Layer::Top])
+        let covered = self
+            .space
+            .output_under(pos)
+            .next()
+            .is_some_and(|o| self.fullscreen_screens.contains(&o.name()));
+        let (above, below): (&[Layer], &[Layer]) = if covered {
+            (
+                &[Layer::Overlay],
+                &[Layer::Top, Layer::Bottom, Layer::Background],
+            )
+        } else {
+            (
+                &[Layer::Overlay, Layer::Top],
+                &[Layer::Bottom, Layer::Background],
+            )
+        };
+        self.layer_surface_under(pos, above)
             .or_else(|| {
                 self.space
                     .element_under(pos)
@@ -871,7 +901,7 @@ impl State {
                             .map(|(s, p)| (s, (p + location).to_f64()))
                     })
             })
-            .or_else(|| self.layer_surface_under(pos, &[Layer::Bottom, Layer::Background]))
+            .or_else(|| self.layer_surface_under(pos, below))
     }
 
     pub fn run_action(&mut self, action: Action) {
@@ -891,6 +921,11 @@ impl State {
             Action::StopAgents => self.set_agents_stopped(!self.agents_stopped),
             Action::ToggleAgentPreview => self.cycle_preview(),
             Action::TakeOverAgent => self.toggle_takeover(true),
+            Action::ToggleFullscreen => {
+                if let Some(id) = self.workspaces.focused() {
+                    self.toggle_fullscreen(id);
+                }
+            }
             Action::ReloadConfig => self.reload_config(),
             Action::FocusOutput(dir) => {
                 if let Some(name) = self.output_towards(dir)

@@ -53,6 +53,8 @@ pub struct Overlay {
     /// While the session is locked: the screen's lock surface, once there is one. Nothing
     /// else is drawn then.
     pub lock: Option<Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>>,
+    /// A fullscreen window covers the screen: panels go under the windows.
+    pub fullscreen: bool,
 }
 
 /// Ids for the four sides of each frame.
@@ -132,6 +134,7 @@ where
         output_scale,
         output,
         Point::default(),
+        overlay.fullscreen,
     ));
     out
 }
@@ -163,6 +166,7 @@ where
         output_scale,
         Some(&view.agent_output),
         corner,
+        false,
     )
     .into_iter()
     .filter_map(|e| match e {
@@ -231,6 +235,7 @@ fn elements_at<R>(
     output_scale: f64,
     output: Option<&Output>,
     layer_offset: Point<i32, Physical>,
+    covered: bool,
 ) -> Vec<OutputElement<R>>
 where
     R: Renderer + ImportAll + ImportMem,
@@ -334,7 +339,11 @@ where
         popups.extend(layer_elements(
             renderer,
             output,
-            &[Layer::Overlay, Layer::Top],
+            if covered {
+                &[Layer::Overlay]
+            } else {
+                &[Layer::Overlay, Layer::Top]
+            },
             scale,
             layer_offset,
         ));
@@ -344,7 +353,11 @@ where
         popups.extend(layer_elements(
             renderer,
             output,
-            &[Layer::Bottom, Layer::Background],
+            if covered {
+                &[Layer::Top, Layer::Bottom, Layer::Background]
+            } else {
+                &[Layer::Bottom, Layer::Background]
+            },
             scale,
             layer_offset,
         ));
@@ -361,6 +374,7 @@ impl State {
                 banner: None,
                 frames: Vec::new(),
                 lock: Some(self.lock_surface(output)),
+                fullscreen: false,
             };
         }
         let focused =
@@ -370,6 +384,7 @@ impl State {
             (true, Some(mode)) => self.notice_picture(mode.size.w, scale),
             _ => None,
         };
+        let fullscreen = self.fullscreen_screens.contains(&output.name());
         self.touched
             .retain(|_, t| t.at.elapsed() < crate::touch::FRAME_FOR);
         let Some(area) = self.space.output_geometry(output) else {
@@ -377,6 +392,7 @@ impl State {
                 banner,
                 frames: Vec::new(),
                 lock: None,
+                fullscreen,
             };
         };
         let mut frames = Vec::new();
@@ -397,6 +413,7 @@ impl State {
             banner,
             frames,
             lock: None,
+            fullscreen,
         }
     }
 
