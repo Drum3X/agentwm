@@ -2,6 +2,7 @@
 //! Usage: agentwm-test-client [--app-id ID] [--title TITLE] [--color RRGGBB] [--popup RRGGBB]
 //!   [--fixed WxH] [--fixed-late WxH] [--refuse WxH] [--ignore-close]
 //!   [--maximized] [--log-input PATH] [--menu RRGGBB] [--lock-pointer] [--lock-session RRGGBB]
+//!   [--panel PATH] [--panel-activate NAME] [--panel-raise APP] [--panel-close APP]
 //! `--fixed WxH` asks for exactly that size (equal minimum and maximum), like a fixed-size dialog.
 //! `--fixed-late WxH` does so only once it got its first configure, as GTK 4 does.
 //! `--refuse WxH` always draws that size, whatever it is asked for, and says nothing about it.
@@ -18,6 +19,10 @@
 //! "locked", "unlocked" and "relative DX DY" lines.
 //! `--lock-session RRGGBB` (with `--log-input`) locks the session as hyprlock does, fills each
 //! screen's lock surface with that colour, logs "session locked", and unlocks on Enter.
+//! `--panel PATH` watches workspaces and windows as a panel does and logs "workspaces 1* 2"
+//! (the shown one starred) and "task APP active=BOOL" lines; with `--panel-activate NAME` it
+//! shows that workspace, with `--panel-raise APP` or `--panel-close APP` it brings forward or
+//! closes that program's window, once.
 //!
 //! Taken from kwm-compositor (github.com/Drum3X/kwm, 645c13d).
 
@@ -74,6 +79,12 @@ struct App {
     session: Option<SessionLock>,
     session_color: u32,
     lock_surfaces: Vec<SessionLockSurface>,
+    panel: Option<std::fs::File>,
+    panel_workspaces: Vec<ExtWorkspaceHandleV1>,
+    panel_activate: Option<String>,
+    panel_raise: Option<String>,
+    panel_close: Option<String>,
+    panel_seat: Option<wl_seat::WlSeat>,
     exit: bool,
 }
 
@@ -91,6 +102,10 @@ fn main() {
     let mut log_input = None;
     let mut lock_pointer = false;
     let mut lock_session = None;
+    let mut panel = None;
+    let mut panel_activate = None;
+    let mut panel_raise = None;
+    let mut panel_close = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--ignore-close" {
@@ -114,6 +129,10 @@ fn main() {
             "--menu" => menu_color = Some(parse_color(&value)),
             "--log-input" => log_input = Some(value),
             "--lock-session" => lock_session = Some(parse_color(&value)),
+            "--panel" => panel = Some(value),
+            "--panel-activate" => panel_activate = Some(value),
+            "--panel-raise" => panel_raise = Some(value),
+            "--panel-close" => panel_close = Some(value),
             "--fixed" => fixed = Some(parse_size(&value)),
             "--fixed-late" => fixed_late = Some(parse_size(&value)),
             "--refuse" => refuse = Some(parse_size(&value)),
@@ -169,6 +188,12 @@ fn main() {
         session: None,
         session_color: lock_session.unwrap_or(0),
         lock_surfaces: Vec::new(),
+        panel: None,
+        panel_workspaces: Vec::new(),
+        panel_activate,
+        panel_raise,
+        panel_close,
+        panel_seat: None,
         exit: false,
     };
     if let Some(path) = log_input {
@@ -191,6 +216,16 @@ fn main() {
                 app.seats.push(seat);
             }
         }
+    }
+    if let Some(path) = panel {
+        app.panel = Some(std::fs::File::create(path).expect("panel log"));
+        let _: ExtWorkspaceManagerV1 = globals
+            .bind(&qh, 1..=1, PanelData::default())
+            .expect("ext-workspace");
+        let _: ZwlrForeignToplevelManagerV1 = globals
+            .bind(&qh, 1..=3, PanelData::default())
+            .expect("foreign toplevels");
+        app.panel_seat = globals.bind(&qh, 1..=5, SeatName::default()).ok();
     }
     if lock_session.is_some() {
         let manager = SessionLockState::new(&globals, &qh);
@@ -737,5 +772,199 @@ impl SessionLockHandler for App {
         let wl = surface.wl_surface().clone();
         self.fill(&wl, w, h, self.session_color);
         wl.commit();
+    }
+}
+
+use smithay_client_toolkit::reexports::{
+    protocols::ext::workspace::v1::client::{
+        ext_workspace_group_handle_v1::{self, ExtWorkspaceGroupHandleV1},
+        ext_workspace_handle_v1::{self, ExtWorkspaceHandleV1},
+        ext_workspace_manager_v1::{self, ExtWorkspaceManagerV1},
+    },
+    protocols_wlr::foreign_toplevel::v1::client::{
+        zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
+        zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
+    },
+};
+use wayland_client::Proxy as _;
+
+/// What a panel object last heard about itself.
+#[derive(Default, Clone)]
+struct PanelData(Arc<Mutex<PanelInfo>>);
+
+#[derive(Default)]
+struct PanelInfo {
+    name: String,
+    app_id: String,
+    active: bool,
+    gone: bool,
+}
+
+impl App {
+    fn panel_log(&mut self, line: std::fmt::Arguments) {
+        if let Some(file) = &mut self.panel {
+            let _ = writeln!(file, "{line}");
+            let _ = file.flush();
+        }
+    }
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ExtWorkspaceManagerV1, App> for PanelData {
+    fn event(
+        &self,
+        app: &mut App,
+        manager: &ExtWorkspaceManagerV1,
+        event: ext_workspace_manager_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        match event {
+            ext_workspace_manager_v1::Event::Workspace { workspace } => {
+                app.panel_workspaces.push(workspace);
+            }
+            ext_workspace_manager_v1::Event::Done => {
+                app.panel_workspaces
+                    .retain(|w| !w.data::<PanelData>().unwrap().0.lock().unwrap().gone);
+                let mut names: Vec<(String, bool)> = app
+                    .panel_workspaces
+                    .iter()
+                    .map(|w| {
+                        let i = w.data::<PanelData>().unwrap().0.lock().unwrap();
+                        (i.name.clone(), i.active)
+                    })
+                    .collect();
+                names.sort();
+                let line = names
+                    .iter()
+                    .map(|(n, a)| format!("{n}{}", if *a { "*" } else { "" }))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                app.panel_log(format_args!("workspaces {line}"));
+                if let Some(name) = app.panel_activate.clone()
+                    && let Some(w) = app
+                        .panel_workspaces
+                        .iter()
+                        .find(|w| w.data::<PanelData>().unwrap().0.lock().unwrap().name == name)
+                {
+                    w.activate();
+                    manager.commit();
+                    app.panel_activate = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn event_created_child(
+        opcode: u16,
+        qh: &QueueHandle<App>,
+    ) -> Arc<dyn wayland_client::backend::ObjectData> {
+        match opcode {
+            0 => qh.make_data::<ExtWorkspaceGroupHandleV1, _>(PanelData::default()),
+            _ => qh.make_data::<ExtWorkspaceHandleV1, _>(PanelData::default()),
+        }
+    }
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ExtWorkspaceGroupHandleV1, App> for PanelData {
+    fn event(
+        &self,
+        _: &mut App,
+        _: &ExtWorkspaceGroupHandleV1,
+        _: ext_workspace_group_handle_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+    }
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ExtWorkspaceHandleV1, App> for PanelData {
+    fn event(
+        &self,
+        _: &mut App,
+        _: &ExtWorkspaceHandleV1,
+        event: ext_workspace_handle_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        let mut info = self.0.lock().unwrap();
+        match event {
+            ext_workspace_handle_v1::Event::Name { name } => info.name = name,
+            ext_workspace_handle_v1::Event::State { state } => {
+                info.active = match state {
+                    wayland_client::WEnum::Value(s) => {
+                        s.contains(ext_workspace_handle_v1::State::Active)
+                    }
+                    wayland_client::WEnum::Unknown(bits) => bits & 1 != 0,
+                }
+            }
+            ext_workspace_handle_v1::Event::Removed => info.gone = true,
+            _ => {}
+        }
+    }
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ZwlrForeignToplevelManagerV1, App> for PanelData {
+    fn event(
+        &self,
+        _: &mut App,
+        _: &ZwlrForeignToplevelManagerV1,
+        _: zwlr_foreign_toplevel_manager_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+    }
+
+    fn event_created_child(
+        _: u16,
+        qh: &QueueHandle<App>,
+    ) -> Arc<dyn wayland_client::backend::ObjectData> {
+        qh.make_data::<ZwlrForeignToplevelHandleV1, _>(PanelData::default())
+    }
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ZwlrForeignToplevelHandleV1, App> for PanelData {
+    fn event(
+        &self,
+        app: &mut App,
+        handle: &ZwlrForeignToplevelHandleV1,
+        event: zwlr_foreign_toplevel_handle_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        match event {
+            zwlr_foreign_toplevel_handle_v1::Event::AppId { app_id } => {
+                self.0.lock().unwrap().app_id = app_id;
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::State { state } => {
+                let activated = state
+                    .chunks_exact(4)
+                    .map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
+                    .any(|s| s == zwlr_foreign_toplevel_handle_v1::State::Activated as u32);
+                self.0.lock().unwrap().active = activated;
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::Done => {
+                let (app_id, active) = {
+                    let i = self.0.lock().unwrap();
+                    (i.app_id.clone(), i.active)
+                };
+                app.panel_log(format_args!("task {app_id} active={active}"));
+                if app.panel_raise.as_deref() == Some(app_id.as_str())
+                    && let Some(seat) = &app.panel_seat
+                {
+                    handle.activate(seat);
+                    app.panel_raise = None;
+                }
+                if app.panel_close.as_deref() == Some(app_id.as_str()) {
+                    handle.close();
+                    app.panel_close = None;
+                }
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::Closed => {
+                let app_id = self.0.lock().unwrap().app_id.clone();
+                app.panel_log(format_args!("task {app_id} closed"));
+            }
+            _ => {}
+        }
     }
 }

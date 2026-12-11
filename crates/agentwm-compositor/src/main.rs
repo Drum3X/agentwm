@@ -15,6 +15,7 @@ mod layers;
 mod lock;
 mod notice;
 mod outputs;
+mod panel;
 mod preview;
 mod render;
 mod screencopy;

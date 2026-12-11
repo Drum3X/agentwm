@@ -86,6 +86,7 @@ pub struct State {
     pub lock: crate::lock::Lock,
     pub idle_notifier: smithay::wayland::idle_notify::IdleNotifierState<State>,
     pub screencopy: crate::screencopy::Screencopy,
+    pub panel: crate::panel::Panel,
     pub seat: Seat<State>,
     /// Agents with their own screen, seat and socket; see [`crate::agents`].
     pub agents: Vec<crate::agents::Agent>,
@@ -227,6 +228,7 @@ impl State {
             crate::agents::for_user,
         );
         let screencopy = crate::screencopy::Screencopy::new(&dh);
+        crate::panel::create_globals(&dh);
         let idle_notifier =
             smithay::wayland::idle_notify::IdleNotifierState::new(&dh, event_loop.handle());
         smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(&dh);
@@ -303,6 +305,7 @@ impl State {
             lock: Default::default(),
             idle_notifier,
             screencopy,
+            panel: Default::default(),
             seat,
             agents: Vec::new(),
             agents_stopped: false,
@@ -778,6 +781,7 @@ impl State {
         }
         self.space.refresh();
         self.refresh_toplevels();
+        self.refresh_panel();
         if let Err(e) = self.display_handle.flush_clients() {
             tracing::warn!("flushing clients failed: {e}");
         }

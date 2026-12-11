@@ -154,6 +154,8 @@
               ];
               configPackages = [ cfg.package ];
             };
+            # The default Waybar look draws its icons with this font.
+            fonts.packages = [ pkgs.nerd-fonts.symbols-only ];
             # hyprlock checks the password through PAM.
             security.pam.services.hyprlock = { };
             security.polkit.enable = lib.mkDefault true;

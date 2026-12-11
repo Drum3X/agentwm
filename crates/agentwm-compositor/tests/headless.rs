@@ -3178,6 +3178,8 @@ fn clipboard_managers_reach_only_the_users_clipboard() {
     for global in [
         "ext_data_control_manager_v1",
         "zwlr_data_control_manager_v1",
+        "ext_workspace_manager_v1",
+        "zwlr_foreign_toplevel_manager_v1",
     ] {
         assert!(user.contains(global), "{global} for the user");
         assert!(!agent.contains(global), "no {global} for agents");
@@ -3420,4 +3422,74 @@ fn as_the_login_session_agentwm_says_it_is_ready_and_starts_the_session_programs
         .unwrap();
     assert!(socket.recv(&mut buf).is_err(), "no ready notice");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn panels_show_the_users_workspaces_and_windows_and_act_on_them() {
+    let agentwm = Agentwm::start("panel", "[animations]\nenabled = false\n");
+    agentwm.spawn_client("first", "ff0000");
+    agentwm.wait_for_window("first");
+    agentwm.spawn_client("second", "00ff00");
+    agentwm.wait_for_window("second");
+    let reply = agentwm.send(Request::Launch {
+        agent: "claude".into(),
+        command: [CLIENT, "--app-id", "agentapp", "--color", "0000ff"]
+            .map(String::from)
+            .to_vec(),
+    });
+    assert!(matches!(reply, Reply::Launched { .. }), "{reply:?}");
+    std::thread::sleep(Duration::from_millis(700));
+
+    let read = |log: &std::path::Path| std::fs::read_to_string(log).unwrap_or_default();
+    let last_workspaces = |log: &std::path::Path| {
+        read(log)
+            .lines()
+            .rfind(|l| l.starts_with("workspaces"))
+            .map(str::to_string)
+    };
+    let wait_workspaces = |log: &std::path::Path, want: &str| {
+        wait_for(Duration::from_secs(10), || {
+            (last_workspaces(log).as_deref() == Some(want)).then_some(())
+        })
+        .unwrap_or_else(|| panic!("never got {want:?}; got:\n{}", read(log)));
+    };
+
+    // A task bar: the user's windows only; a click brings one forward, a middle click closes one.
+    let log = agentwm.dir.join("panel.log");
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id panel --color 333333 --panel {} --panel-raise first --panel-close second",
+        log.display()
+    ));
+    wait_for(Duration::from_secs(10), || {
+        let l = read(&log);
+        (l.contains("task first active=true") && l.contains("task second closed")).then_some(())
+    })
+    .unwrap_or_else(|| panic!("raise and close never happened; got:\n{}", read(&log)));
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            agentwm
+                .windows()
+                .iter()
+                .all(|w| w.app_id.as_deref() != Some("second"))
+                .then_some(())
+        })
+        .is_some(),
+        "the closed window went away"
+    );
+    assert!(read(&log).contains("task panel"), "{}", read(&log));
+    assert!(!read(&log).contains("agentapp"), "{}", read(&log));
+
+    // Workspaces: the shown one is starred and follows switches.
+    wait_workspaces(&log, "workspaces 1* 2");
+    agentwm.action("focus-workspace 2");
+    wait_workspaces(&log, "workspaces 1 2*");
+
+    // A click on a workspace shows it.
+    let log2 = agentwm.dir.join("panel2.log");
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id panel2 --color 444444 --panel {} --panel-activate 1",
+        log2.display()
+    ));
+    wait_workspaces(&log2, "workspaces 1* 2 3");
+    wait_workspaces(&log, "workspaces 1* 2 3");
 }

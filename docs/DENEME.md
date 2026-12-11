@@ -317,3 +317,18 @@ Neyle denendi:
 - Paket derlendi; betikler ve birimler doğru yerlere kuruluyor.
 
 Henüz senin sistemine eklenmedi; Config reposuna eklemek ayrı bir adım.
+
+### 5.5 Panelde çalışma alanları ve görev çubuğu
+
+Waybar gibi paneller artık agentwm'in çalışma alanlarını ve pencerelerini görebiliyor:
+- **Çalışma alanları:** Her ekranın çalışma alanları panelde numarasıyla görünüyor; gösterilen işaretli. Birine tıklayınca o çalışma alanı açılıyor.
+- **Görev çubuğu:** Senin pencerelerin simgeleriyle görünüyor; odaktaki işaretli. Tıklayınca o pencere öne geliyor, orta tıkla kapanıyor.
+- Ajanların ekranları ve pencereleri panelde görünmüyor. Ajanların programları bu bilgilere hiç ulaşamıyor.
+- Hazır Waybar görünümü simgeleri için gereken yazı tipi NixOS modülüne eklendi.
+
+Neyle denendi:
+- Bir test, panel gibi davranan bir programla şunları gösteriyor: çalışma alanı listesi ve değişimleri, tıklayınca çalışma alanı açılması, pencerenin öne gelmesi ve kapanması, ajan penceresinin listede olmaması.
+- Başka bir test, ajan programlarının bu protokolleri hiç görmediğini gösteriyor.
+- Gerçek Waybar, agentwm'in hazır ayarlarıyla ekransız bir agentwm'de çalıştırılıp ekran görüntüsü alındı: üç çalışma alanı ve üç pencere doğru görünüyor.
+
+Elle denemen gereken bir şey yok; gerçek oturumda günlük kullanımda göreceksin.
