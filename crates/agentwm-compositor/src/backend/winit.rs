@@ -134,7 +134,7 @@ impl State {
             return;
         };
         let output = data.output.clone();
-        let banner = self.banner(&output);
+        let banner = self.overlay(&output);
         let preview = self.preview_view(&output);
         let output_loc = self
             .space
@@ -151,7 +151,7 @@ impl State {
             &items,
             output_loc,
             data.output.current_scale().fractional_scale(),
-            banner.as_ref(),
+            &banner,
             data.output.current_mode().map_or(0, |m| m.size.w),
             Some(&data.output),
             preview.as_ref(),

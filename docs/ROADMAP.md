@@ -222,9 +222,10 @@ Parçalar:
 - Kontrol soketinin ajanlara kapanması: ajanın programları ve MCP istemcisinin komutları sokete yalnızca kendi ajanları adına ulaşabiliyor (yapıldı, 4.1).
 - Compositor'ın çizdiği izin penceresi; "görme" ve "dokunma" izinleri; `permissions.toml` (yapıldı, 4.2).
 - Ajanın izinle kullanıcının masaüstünü yönetmesi: çalışma alanları, yerleşimler, pencere taşıma, odaklama, kapatma, program başlatma, masaüstü listesi ve ekran görüntüsü (`user_desktop`, `user_screenshot`, `user_action`, `user_window`, `user_launch`; yapıldı, 4.2). Kullanıcının isteğiyle eklendi (2026-12-11).
-- Kullanıcının pencerelerine izinle girdi ve erişilebilirlik ağacı (tıklama, yazma, `ui_tree`), görünür şekilde.
-- Kullanıcının penceresine dokunan ajan için renkli çerçeve ve gösterge.
-- `request_access` ve `hand_over` araçları.
+- Kullanıcının pencerelerine izinle girdi (tıklama, yazma, tuş, kaydırma) ve pencere görüntüsü, uygulama başına izinle (`user_input`, `user_screenshot` window ile; yapıldı, 4.3). Girdi kullanıcının imleci ve klavyesiyle gidiyor ama kısayolları çalıştırmıyor.
+- Kullanıcının penceresine dokunan ajan için renkli çerçeve ve ajanın adını taşıyan etiket (yapıldı, 4.3).
+- `hand_over`: ajan bir adımı kullanıcıya bırakıyor, kullanıcı Super+Enter ile bitti diyor (yapıldı, 4.3). Ayrı bir `request_access` aracına gerek kalmadı: `user_*` araçları gerekince kendileri soruyor.
+- Kalan: kullanıcının pencerelerinin erişilebilirlik ağacı (`ui_tree`). Kullanıcının oturumunda erişilebilirliği açmak onun masaüstü ayarlarına dokunduğu için ayrıca konuşulacak.
 
 **Kabul:** ajan Firefox penceresine girmek isteyince ekranda soru çıkıyor; reddedilince ne görüyor ne dokunabiliyor; "her zaman" seçilince dosyaya yazılıyor ve bir sonraki seferde sorulmuyor; ajan izin penceresine tıklayamıyor.
 

@@ -248,8 +248,38 @@ struct ReasonArgs {
 struct UserScreenshotArgs {
     /// A screen name from user_desktop; the focused screen by default.
     screen: Option<String>,
+    /// One of the user's windows instead (it has to be shown): asks to see that app only.
+    window: Option<u64>,
     /// Why you need it, shown to the user when they are asked.
     reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UserInputArgs {
+    /// The user's window, by its id from user_desktop.
+    window: u64,
+    /// click, double_click, move, type, key or scroll.
+    action: String,
+    x: Option<f64>,
+    y: Option<f64>,
+    /// For click: left (default), right, middle, back or forward.
+    button: Option<Button>,
+    /// For type.
+    text: Option<String>,
+    /// For key, e.g. "ctrl+s" or "ctrl+a Delete".
+    keys: Option<String>,
+    /// For scroll: notches, positive is right.
+    dx: Option<f64>,
+    /// For scroll: notches, positive is down.
+    dy: Option<f64>,
+    /// Why, shown to the user when they are asked.
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct HandOverArgs {
+    /// What the user should do, in a sentence or two.
+    text: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -619,23 +649,125 @@ impl Server {
         let op = UserOp::Screenshot {
             path: path.clone(),
             output: args.screen.clone(),
+            window: args.window,
         };
         let done = self.on_user_desktop(op, args.reason).await;
         let bytes = tokio::fs::read(&path).await.map_err(|e| e.to_string());
         let _ = tokio::fs::remove_file(&path).await;
-        done?;
         let full = Picture::decode_png(&bytes?)?;
-        let shrunk = full.fit(1600, 1600);
+        let (picture, what, scale) = match done? {
+            Reply::Desktop {
+                outputs, windows, ..
+            } if !windows.is_empty() && !outputs.is_empty() => {
+                let (w, o) = (&windows[0], &outputs[0]);
+                let scale = full.width as f64 / o.width.max(1) as f64;
+                let cut = full.crop(
+                    (w.x as f64 * scale).round() as i64,
+                    (w.y as f64 * scale).round() as i64,
+                    (w.width as f64 * scale).round() as i64,
+                    (w.height as f64 * scale).round() as i64,
+                );
+                let what = format!(
+                    "The user's window {} ({}, {:?}), {}x{} logical pixels",
+                    w.id,
+                    w.app_id.as_deref().unwrap_or("-"),
+                    w.title.as_deref().unwrap_or(""),
+                    w.width,
+                    w.height
+                );
+                (cut, what, Some(scale))
+            }
+            _ => {
+                let what = format!(
+                    "The user's screen {}",
+                    args.screen.as_deref().unwrap_or("(focused)")
+                );
+                (full, what, None)
+            }
+        };
+        let shrunk = picture.fit(1600, 1600);
+        let what = match scale {
+            Some(scale) => format!(
+                "{what}. Multiply image coordinates by {:.3} for the x and y of user_input",
+                picture.width as f64 / shrunk.width.max(1) as f64 / scale
+            ),
+            None => what,
+        };
         let png = base64::engine::general_purpose::STANDARD.encode(shrunk.encode_png());
         Ok(CallToolResult::success(vec![
             ContentBlock::image(png, "image/png"),
-            ContentBlock::text(format!(
-                "The user's screen {}, image {}x{}.",
-                args.screen.as_deref().unwrap_or("(focused)"),
-                shrunk.width,
-                shrunk.height
-            )),
+            ContentBlock::text(format!("{what}, image {}x{}.", shrunk.width, shrunk.height)),
         ]))
+    }
+
+    #[tool(
+        description = "Clicks, types, presses keys or scrolls in one of the user's windows, \
+                       through their own pointer and keyboard (the window is focused and shown \
+                       first, and framed in your colour while you work). action is click, \
+                       double_click, move, type (text), key (keys, as for key) or scroll (dx, \
+                       dy notches); x and y are logical pixels relative to the window. Asks the \
+                       user first, for that app."
+    )]
+    async fn user_input(&self, Parameters(args): Parameters<UserInputArgs>) -> ToolResult {
+        let at = |args: &UserInputArgs| -> Result<SeatEvent, String> {
+            match (args.x, args.y) {
+                (Some(x), Some(y)) => Ok(SeatEvent::Motion { x, y }),
+                _ => Err(format!("{} needs x and y", args.action)),
+            }
+        };
+        let button = args.button.unwrap_or_default().code();
+        let click = [
+            SeatEvent::Button {
+                button,
+                pressed: true,
+            },
+            SeatEvent::Button {
+                button,
+                pressed: false,
+            },
+        ];
+        let events: Vec<SeatEvent> = match args.action.as_str() {
+            "click" => std::iter::once(at(&args)?).chain(click.clone()).collect(),
+            "double_click" => std::iter::once(at(&args)?)
+                .chain(click.clone())
+                .chain(click)
+                .collect(),
+            "move" => vec![at(&args)?],
+            "type" => vec![SeatEvent::Text {
+                text: args.text.clone().ok_or("type needs text")?,
+            }],
+            "key" => keys::parse(args.keys.as_deref().ok_or("key needs keys")?)?
+                .into_iter()
+                .map(|keys| SeatEvent::Keys { keys })
+                .collect(),
+            "scroll" => {
+                let mut events: Vec<SeatEvent> = at(&args).into_iter().collect();
+                events.push(SeatEvent::Wheel {
+                    dx: args.dx.unwrap_or(0.0),
+                    dy: args.dy.unwrap_or(0.0),
+                });
+                events
+            }
+            other => return Err(format!("unknown action {other:?}")),
+        };
+        let op = UserOp::Input {
+            window: args.window,
+            events,
+        };
+        self.on_user_desktop(op, args.reason).await?;
+        Ok(format!("done in the user's window {}", args.window))
+    }
+
+    #[tool(
+        description = "Asks the user to do a step themselves that you should not (type a \
+                       password, confirm a payment, solve a captcha), shown on their screen \
+                       until they say it is done or that they will not; waits up to 10 minutes. \
+                       Needs no permission."
+    )]
+    async fn hand_over(&self, Parameters(args): Parameters<HandOverArgs>) -> ToolResult {
+        self.on_user_desktop(UserOp::HandOver { text: args.text }, None)
+            .await?;
+        Ok("the user says it is done".into())
     }
 
     #[tool(
@@ -1062,6 +1194,11 @@ impl Server {
 
     /// Does `op` on the user's desktop, waiting while the user is asked.
     async fn on_user_desktop(&self, op: UserOp, reason: Option<String>) -> Result<Reply, String> {
+        // A step the user does themselves may take a while; a question should not.
+        let wait = match op {
+            UserOp::HandOver { .. } => Duration::from_secs(600),
+            _ => ASK_WAIT,
+        };
         let start = Instant::now();
         let mut ticket = None;
         loop {
@@ -1076,7 +1213,7 @@ impl Server {
             let Reply::Asked { ticket: asked } = reply else {
                 return Ok(reply);
             };
-            if start.elapsed() > ASK_WAIT {
+            if start.elapsed() > wait {
                 return Err("the user has not answered; ask them in chat, or try later".into());
             }
             ticket = Some(asked);

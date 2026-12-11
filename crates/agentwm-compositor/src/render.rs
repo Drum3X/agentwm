@@ -43,6 +43,23 @@ fn fill_id() -> Id {
 /// A notice banner and its size in physical pixels.
 pub type Banner = (MemoryRenderBuffer, (i32, i32));
 
+/// What the compositor draws over an output: the notice or question, and frames around the
+/// user's windows agents work in, each with a tag naming the agent.
+#[derive(Default)]
+pub struct Overlay {
+    pub banner: Option<Banner>,
+    /// Window rectangles in global logical coordinates.
+    pub frames: Vec<(Rectangle<i32, Logical>, Banner)>,
+}
+
+/// Ids for the four sides of each frame.
+fn frame_ids() -> &'static [[Id; 4]; MAX_FRAMES] {
+    static IDS: std::sync::OnceLock<[[Id; 4]; MAX_FRAMES]> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| std::array::from_fn(|_| std::array::from_fn(|_| Id::new())))
+}
+
+const MAX_FRAMES: usize = 8;
+
 render_elements! {
     pub OutputElement<R> where R: ImportAll + ImportMem;
     Notice=MemoryRenderBufferRenderElement<R>,
@@ -72,7 +89,7 @@ pub fn output_elements<R>(
     items: &[RenderItem],
     output_loc: Point<i32, Logical>,
     output_scale: f64,
-    notice: Option<&Banner>,
+    overlay: &Overlay,
     output_width: i32,
     output: Option<&Output>,
     preview: Option<&PreviewView>,
@@ -82,7 +99,7 @@ where
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let mut out = Vec::new();
-    if let Some((buffer, (w, _))) = notice {
+    if let Some((buffer, (w, _))) = &overlay.banner {
         let top = (16.0 * output_scale).round();
         let at = Point::<f64, Physical>::from((((output_width - w) / 2) as f64, top));
         match MemoryRenderBufferRenderElement::from_buffer(
@@ -98,6 +115,7 @@ where
             Err(e) => tracing::warn!("cannot draw the notice: {e:?}"),
         }
     }
+    out.extend(frame_elements(renderer, overlay, output_loc, output_scale));
     if let Some(view) = preview {
         out.extend(preview_elements(renderer, items, view, output_scale));
     }
@@ -329,13 +347,39 @@ where
 }
 
 impl State {
-    /// The notice banner, shown on the focused screen.
-    pub fn banner(&mut self, output: &Output) -> Option<Banner> {
-        if self.user_outputs().len() > 1 && output.name() != self.workspaces.focused_screen() {
-            return None;
+    /// What to draw over `output`: the notice banner on the focused screen, and frames around
+    /// the user's windows agents touched lately.
+    pub fn overlay(&mut self, output: &Output) -> Overlay {
+        let focused =
+            self.user_outputs().len() <= 1 || output.name() == self.workspaces.focused_screen();
+        let scale = output.current_scale().integer_scale();
+        let banner = match (focused, output.current_mode()) {
+            (true, Some(mode)) => self.notice_picture(mode.size.w, scale),
+            _ => None,
+        };
+        self.touched
+            .retain(|_, t| t.at.elapsed() < crate::touch::FRAME_FOR);
+        let Some(area) = self.space.output_geometry(output) else {
+            return Overlay {
+                banner,
+                frames: Vec::new(),
+            };
+        };
+        let mut frames = Vec::new();
+        for (id, touched) in self.touched.iter_mut() {
+            let Some(rect) = self
+                .windows
+                .get(id)
+                .and_then(|w| self.space.element_geometry(w))
+                .filter(|r| r.overlaps(area))
+            else {
+                continue;
+            };
+            let (buffer, size) = touched.tag.picture(&mut self.fonts, 400, scale);
+            frames.push((rect, (buffer.clone(), size)));
         }
-        let width = output.current_mode()?.size.w;
-        self.notice_picture(width, output.current_scale().integer_scale())
+        frames.truncate(MAX_FRAMES);
+        Overlay { banner, frames }
     }
 
     /// Saves screen `output` (the first one by default) as a PNG file.
@@ -352,7 +396,7 @@ impl State {
                 .ok_or_else(|| anyhow!("no screen"))?,
         };
         let items = self.render_items();
-        let banner = self.banner(&output);
+        let banner = self.overlay(&output);
         let preview = self.preview_view(&output);
         let (width, height, rgba) = match &mut self.backend {
             Backend::Headless(data) => {
@@ -361,7 +405,7 @@ impl State {
                     &output,
                     &self.space,
                     &items,
-                    banner.as_ref(),
+                    &banner,
                     preview.as_ref(),
                 )?
             }
@@ -371,7 +415,7 @@ impl State {
                     &output,
                     &self.space,
                     &items,
-                    banner.as_ref(),
+                    &banner,
                     preview.as_ref(),
                 )?
             }
@@ -386,7 +430,7 @@ impl State {
                     &output,
                     &self.space,
                     &items,
-                    banner.as_ref(),
+                    &banner,
                     preview.as_ref(),
                 )?
             }
@@ -402,7 +446,7 @@ fn capture<R, T>(
     output: &Output,
     space: &smithay::desktop::Space<smithay::desktop::Window>,
     items: &[RenderItem],
-    banner: Option<&Banner>,
+    banner: &Overlay,
     preview: Option<&PreviewView>,
 ) -> anyhow::Result<(u32, u32, Vec<u8>)>
 where
@@ -567,6 +611,52 @@ where
                 .into_iter()
                 .map(OutputElement::Surface),
             );
+        }
+    }
+    out
+}
+
+/// The frames around windows agents work in, and their tags, for an output at `output_loc`.
+fn frame_elements<R>(
+    renderer: &mut R,
+    overlay: &Overlay,
+    output_loc: Point<i32, Logical>,
+    scale: f64,
+) -> Vec<OutputElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let mut out = Vec::new();
+    let b = (3.0 * scale).round() as i32;
+    for ((rect, (tag, _)), ids) in overlay.frames.iter().zip(frame_ids()) {
+        let r = Rectangle::new(rect.loc - output_loc, rect.size).to_physical_precise_round(scale);
+        let (x, y, w, h) = (r.loc.x, r.loc.y, r.size.w, r.size.h);
+        if let Ok(e) = MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            Point::<f64, Physical>::from((x as f64, y as f64)),
+            tag,
+            None,
+            None,
+            None,
+            Kind::Unspecified,
+        ) {
+            out.push(OutputElement::Notice(e));
+        }
+        let sides = [
+            Rectangle::new((x - b, y - b).into(), (w + 2 * b, b).into()),
+            Rectangle::new((x - b, y + h).into(), (w + 2 * b, b).into()),
+            Rectangle::new((x - b, y).into(), (b, h).into()),
+            Rectangle::new((x + w, y).into(), (b, h).into()),
+        ];
+        for (side, id) in sides.into_iter().zip(ids) {
+            out.push(OutputElement::Fill(SolidColorRenderElement::new(
+                id.clone(),
+                side,
+                0,
+                AGENT_COLOR,
+                Kind::Unspecified,
+            )));
         }
     }
     out

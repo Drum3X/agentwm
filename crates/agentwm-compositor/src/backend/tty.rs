@@ -743,7 +743,7 @@ impl State {
             return;
         };
         let items = self.render_items();
-        let banner = self.banner(&output);
+        let banner = self.overlay(&output);
         let preview = self.preview_view(&output);
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let pointer_pos = pointer.current_location();
@@ -779,7 +779,7 @@ impl State {
             &items,
             geometry.loc,
             scale,
-            banner.as_ref(),
+            &banner,
             output.current_mode().map_or(0, |m| m.size.w),
             Some(&output),
             preview.as_ref(),

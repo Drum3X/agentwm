@@ -145,6 +145,10 @@ impl State {
                     state.suppressed_keys.insert(raw);
                     return FilterResult::Intercept(None);
                 }
+                if mods.logo && state.hand_over_key(raw.saturating_sub(8)) {
+                    state.suppressed_keys.insert(raw);
+                    return FilterResult::Intercept(None);
+                }
                 let vt = handle.modified_sym().raw();
                 let first = Keysym::XF86_Switch_VT_1.raw();
                 if state.backend_kind == crate::BackendKind::Tty

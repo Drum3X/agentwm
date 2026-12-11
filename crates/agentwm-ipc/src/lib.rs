@@ -129,10 +129,14 @@ pub enum Request {
 pub enum UserOp {
     /// The user's screens, workspaces and windows (agents' screens left out); replies `desktop`.
     Desktop,
-    /// Saves one of the user's screens (the focused one by default) as a PNG file.
+    /// Saves one of the user's screens (the focused one by default) as a PNG file. With
+    /// `window`, the screen that window is shown on, and the reply is `desktop` with that
+    /// screen and window, to cut it out by.
     Screenshot {
         path: PathBuf,
         output: Option<String>,
+        #[serde(default)]
+        window: Option<u64>,
     },
     /// An action in config syntax, as from a key binding (not spawn, quit or the agent keys).
     Action { action: String },
@@ -140,8 +144,14 @@ pub enum UserOp {
     Focus { window: u64 },
     /// Asks a window of the user to close.
     Close { window: u64 },
+    /// Asks the user to do something themselves (type a password, say), shown until they
+    /// press Super+Enter (done) or Super+Backspace (they will not). Needs no permission.
+    HandOver { text: String },
     /// Starts a program on the user's focused screen, as their own key bindings would.
     Launch { command: Vec<String> },
+    /// Input into a window of the user through their own pointer and keyboard, after
+    /// focusing it; positions are relative to the window. Key bindings do not run.
+    Input { window: u64, events: Vec<SeatEvent> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

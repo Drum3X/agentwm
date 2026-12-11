@@ -1768,6 +1768,7 @@ fn the_mcp_server_drives_only_the_agents_screen() {
             "element_action",
             "find_element",
             "focus",
+            "hand_over",
             "key",
             "launch",
             "list_outputs",
@@ -1781,6 +1782,7 @@ fn the_mcp_server_drives_only_the_agents_screen() {
             "ui_tree",
             "user_action",
             "user_desktop",
+            "user_input",
             "user_launch",
             "user_screenshot",
             "user_window",
@@ -2753,4 +2755,163 @@ fn mcp_tools_on_the_users_desktop_wait_for_the_answer() {
     // Seeing was allowed for this session: a picture needs no new question.
     let shot = mcp.call_raw("user_screenshot", json!({}));
     assert_eq!(shot["content"][0]["type"], "image", "{shot}");
+}
+
+#[test]
+fn agents_type_into_the_users_windows_with_permission_framed_and_without_key_bindings() {
+    use agentwm_ipc::{SeatEvent, UserOp};
+    let agentwm = Agentwm::start(
+        "touch",
+        "[animations]\nenabled = false\n[binds]\n\"Alt+X\" = \"focus-workspace 3\"\n",
+    );
+    let log = |name: &str| agentwm.dir.join(format!("{name}.log"));
+    let read = |name: &str| std::fs::read_to_string(log(name)).unwrap_or_default();
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id user --color ff0000 --log-input {}",
+        log("user").display()
+    ));
+    agentwm.wait_for_window("user");
+    let user = agentwm.window("user");
+    let tap = |code: u32| {
+        agentwm.key(code, true);
+        agentwm.key(code, false);
+    };
+    let send = |op: UserOp, ticket: Option<u64>| {
+        agentwm.send(Request::UserDesktop {
+            agent: "claude".into(),
+            op,
+            reason: String::new(),
+            ticket,
+        })
+    };
+    let answer = |op: UserOp, key: u32| {
+        let Reply::Asked { ticket } = send(op.clone(), None) else {
+            panic!("expected a question for {op:?}")
+        };
+        std::thread::sleep(Duration::from_millis(700));
+        tap(key);
+        send(op, Some(ticket))
+    };
+    let typing = UserOp::Input {
+        window: user.id,
+        events: vec![
+            SeatEvent::Motion { x: 30.0, y: 40.0 },
+            SeatEvent::Button {
+                button: 0x110,
+                pressed: true,
+            },
+            SeatEvent::Button {
+                button: 0x110,
+                pressed: false,
+            },
+            SeatEvent::Text { text: "a".into() },
+            SeatEvent::Keys {
+                keys: vec!["Alt_L".into(), "x".into()],
+            },
+        ],
+    };
+
+    // Asked for this app; "this session".
+    assert_eq!(answer(typing.clone(), 3), Reply::Ok);
+    let said = wait_for(Duration::from_secs(3), || {
+        let l = read("user");
+        l.contains("seat0 key 45 false").then_some(l)
+    })
+    .unwrap_or_else(|| read("user"));
+    assert!(said.contains("seat0 motion 30 40"), "{said}");
+    assert!(said.contains("seat0 button 272 true"), "{said}");
+    assert!(
+        said.contains("seat0 key 30 true"),
+        "the text reached the window: {said}"
+    );
+    assert!(said.contains("seat0 key 45 true"), "so did Alt+X: {said}");
+    let after = agentwm.window("user");
+    assert!(after.visible && after.focused, "Alt+X ran no key binding");
+
+    // The window is framed in the agent colour while the agent works in it.
+    let shot = agentwm.screenshot();
+    let [r, g, b] = shot.rgb((user.x + user.width / 2) as u32, (user.y - 2).max(0) as u32);
+    assert!(
+        r > 200 && (100..180).contains(&g) && b < 60,
+        "frame colour {r},{g},{b}"
+    );
+
+    // Touching includes seeing this window: a picture of it needs no question.
+    let path = agentwm.dir.join("window.png");
+    let Reply::Desktop {
+        windows, outputs, ..
+    } = send(
+        UserOp::Screenshot {
+            path: path.clone(),
+            output: None,
+            window: Some(user.id),
+        },
+        None,
+    )
+    else {
+        panic!("no picture")
+    };
+    assert_eq!(windows[0].id, user.id);
+    assert_eq!(outputs[0].name, user.output);
+    assert!(path.exists());
+
+    // Another app is asked about on its own.
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id other --color 0000ff --log-input {}",
+        log("other").display()
+    ));
+    agentwm.wait_for_window("other");
+    let other = agentwm.window("other");
+    let poke = UserOp::Input {
+        window: other.id,
+        events: vec![SeatEvent::Text { text: "b".into() }],
+    };
+    let Reply::Asked { ticket } = send(poke.clone(), None) else {
+        panic!("other apps need their own yes")
+    };
+    // While a question is up, no input goes to any user window.
+    assert!(
+        matches!(send(typing.clone(), None), Reply::Error { message } if message.contains("question"))
+    );
+    std::thread::sleep(Duration::from_millis(700));
+    tap(1);
+    assert!(matches!(send(poke, Some(ticket)), Reply::Error { .. }));
+
+    // A step handed over to the user: their keys go to the window meanwhile, the agent's wait,
+    // and Super+Enter says it is done.
+    let hand = || UserOp::HandOver {
+        text: "Type your password".into(),
+    };
+    let Reply::Asked { ticket } = send(hand(), None) else {
+        panic!("hand-over shows")
+    };
+    assert!(matches!(send(typing.clone(), None), Reply::Error { .. }));
+    let typed = || {
+        [read("user"), read("other")]
+            .iter()
+            .map(|l| l.matches("seat0 key 31 true").count())
+            .sum::<usize>()
+    };
+    let before = typed();
+    tap(31);
+    assert!(
+        wait_for(Duration::from_secs(3), || (typed() == before + 1)
+            .then_some(()))
+        .is_some(),
+        "the user types on"
+    );
+    assert_eq!(send(hand(), Some(ticket)), Reply::Asked { ticket });
+    agentwm.chord(&[125, 28]);
+    assert_eq!(send(hand(), Some(ticket)), Reply::Ok);
+    let Reply::Asked { ticket } = send(hand(), None) else {
+        panic!()
+    };
+    agentwm.chord(&[125, 14]);
+    assert!(
+        matches!(send(hand(), Some(ticket)), Reply::Error { message } if message.contains("will not"))
+    );
+    assert_eq!(send(typing, None), Reply::Ok, "and the agent goes on");
+    // The same keys from the user do run the binding.
+    agentwm.chord(&[56, 45]);
+    assert!(!agentwm.window("user").visible, "Alt+X is bound");
 }

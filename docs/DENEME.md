@@ -213,3 +213,23 @@ Güvenlik için:
 Bunların hepsini iki entegrasyon testi deniyor: biri soket üzerinden dört cevabın her birini, öbürü MCP aracının cevabı beklemesini.
 
 Elle bakılacak tek şey (iç içe ya da gerçek oturumda): bir ajana senin masaüstünde bir şey yaptır (örneğin "agentwm'de çalışma alanlarımı master düzenine al") ve sorunun okunaklı olup olmadığına, cevabın tuşla çalışıp çalışmadığına bak. Bunu ayrı bir deneme olarak yapmana gerek yok, günlük kullanımda karşına çıktığında bakman yeter.
+
+### 4.3 Senin pencerelerinde girdi, renkli çerçeve ve hand_over
+
+Üç yeni araç ve bir değişiklik var:
+- **`user_input`:** ajan senin bir pencerene tıklayabiliyor, çift tıklayabiliyor, yazı yazabiliyor, tuş basabiliyor ve kaydırabiliyor.
+  - İzin uygulama başına soruluyor. Kate'e izin vermek Firefox'a vermek demek değil.
+  - Girdi senin imlecin ve klavyenle gidiyor; pencere önce odaklanıp öne getiriliyor.
+  - Ajanın bastığı tuşlar senin kısayollarını hiçbir zaman çalıştırmıyor. Testte ajan `Alt+X`'e bastı, bağlı kısayol çalışmadı; aynı tuşlara sen basınca çalıştı.
+- **`user_screenshot`** artık tek bir pencerenin görüntüsünü de alabiliyor. Bunun için o uygulamayı görme izni yetiyor, bütün masaüstünü görme izni gerekmiyor.
+- **Renkli çerçeve:** ajan bir penceren içinde çalışırken pencerenin etrafında turuncu bir çerçeve ve sol üstte ajanın adı çıkıyor. Son girdiden 4 saniye sonra kayboluyor.
+- **`hand_over`:** ajan bir adımı sana bırakabiliyor (şifre girmek, ödemeyi onaylamak, captcha gibi).
+  - Ekranın üstünde mavi bir not çıkıyor.
+  - O sırada tuşların normal şekilde pencereye gidiyor ve ajanlar senin pencerelerine girdi gönderemiyor.
+  - İşin bitince **Super+Enter**, yapmayacaksan **Super+Backspace**.
+
+Bir soru ekrandayken ajanlar senin hiçbir pencerene girdi gönderemiyor. Bunları bir entegrasyon testi deniyor. Testi bilerek bozduğum denemede (çerçeveyi kaldırınca) test hatayı yakaladı.
+
+Henüz yok: senin pencerelerinin erişilebilirlik ağacı (`ui_tree`). Bunun için senin oturumunda erişilebilirliği açmak gerekiyor; bu senin masaüstü ayarlarına dokunduğu için ayrıca soracağım.
+
+Elle bakılacak bir şey yok. Günlük kullanımda ajan bir pencerende çalışırken çerçeve ve etiket göze batıyor ya da yetersiz kalıyorsa söylemen yeter.

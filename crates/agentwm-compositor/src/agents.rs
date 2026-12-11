@@ -749,7 +749,7 @@ impl State {
 
 /// The keys that type each keysym in the keyboard's active layout, or the positions of those
 /// that have none.
-fn strokes(
+pub(crate) fn strokes(
     state: &mut State,
     keyboard: &smithay::input::keyboard::KeyboardHandle<State>,
     keysyms: &[smithay::input::keyboard::Keysym],
@@ -772,7 +772,7 @@ fn strokes(
     }
 }
 
-fn agent_key(
+pub(crate) fn agent_key(
     state: &mut State,
     keyboard: &smithay::input::keyboard::KeyboardHandle<State>,
     code: u32,

@@ -126,6 +126,8 @@ pub struct State {
     pub snapshots: HashMap<WindowId, crate::snapshot::Snapshot>,
     pub notice: Option<crate::notice::Notice>,
     pub asking: crate::ask::Asking,
+    /// The user's windows agents touched lately, framed in the agent colour.
+    pub touched: HashMap<WindowId, crate::touch::Touched>,
     pub fonts: crate::notice::Fonts,
     /// Modification time and length of the config file when last read, to notice edits.
     pub config_stamp: Option<(std::time::SystemTime, u64)>,
@@ -287,6 +289,7 @@ impl State {
             snapshots: HashMap::new(),
             notice: None,
             asking,
+            touched: HashMap::new(),
             fonts: crate::notice::Fonts::default(),
             config_stamp: None,
             anim_epoch: (Instant::now(), std::time::Duration::ZERO),
@@ -441,7 +444,7 @@ impl State {
         if self.notice.as_ref().is_some_and(|n| n.expired()) {
             self.notice = None;
         }
-        let notice = if self.question_shown() {
+        let notice = if self.banner_shown() {
             self.asking.notice_mut()?
         } else {
             self.notice.as_mut()?

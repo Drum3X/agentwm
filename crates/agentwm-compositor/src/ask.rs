@@ -35,6 +35,17 @@ pub struct Asking {
     stamp: Option<SystemTime>,
     /// The question on screen, when it appeared, and its banner.
     shown: Option<(u64, Instant, Notice)>,
+    /// A step an agent handed to the user, shown while no question is.
+    hand_over: Option<HandOver>,
+    next_hand_over: u64,
+}
+
+struct HandOver {
+    ticket: u64,
+    agent: String,
+    notice: Notice,
+    /// Whether the user did it, once they said.
+    done: Option<bool>,
 }
 
 impl Asking {
@@ -66,7 +77,14 @@ impl Asking {
 
     /// The banner of the question on screen.
     pub fn notice_mut(&mut self) -> Option<&mut Notice> {
-        self.shown.as_mut().map(|(_, _, n)| n)
+        match &mut self.shown {
+            Some((_, _, n)) => Some(n),
+            None => self
+                .hand_over
+                .as_mut()
+                .filter(|h| h.done.is_none())
+                .map(|h| &mut h.notice),
+        }
     }
 
     fn write(&mut self) {
@@ -135,6 +153,82 @@ impl State {
         self.asking.shown.is_some()
     }
 
+    /// Whether a question or a handed-over step is on screen.
+    pub fn banner_shown(&self) -> bool {
+        self.question_shown() || self.hand_over_shown()
+    }
+
+    pub fn hand_over_shown(&self) -> bool {
+        self.asking
+            .hand_over
+            .as_ref()
+            .is_some_and(|h| h.done.is_none())
+    }
+
+    /// Shows `text` as a step `agent` asks the user to do; with `ticket`, how it went.
+    pub fn hand_over(&mut self, agent: &str, text: &str, ticket: Option<u64>) -> Reply {
+        let a = &mut self.asking;
+        if let Some(h) = &a.hand_over
+            && h.agent == agent
+            && Some(h.ticket) == ticket
+        {
+            return match h.done {
+                None => Reply::Asked { ticket: h.ticket },
+                Some(done) => {
+                    a.hand_over = None;
+                    if done {
+                        Reply::Ok
+                    } else {
+                        Reply::Error {
+                            message: "the user will not do it".into(),
+                        }
+                    }
+                }
+            };
+        }
+        if a.hand_over.as_ref().is_some_and(|h| h.done.is_none()) {
+            return Reply::Error {
+                message: "the user is busy with another step an agent asked for".into(),
+            };
+        }
+        a.next_hand_over += 1;
+        let text: String = text.chars().take(300).collect();
+        a.hand_over = Some(HandOver {
+            ticket: a.next_hand_over,
+            agent: agent.to_string(),
+            notice: Notice::new(
+                NoticeKind::Question,
+                format!(
+                    "Agent {agent} asks you to do this yourself:\n{}\n\nSuper+Enter  done      Super+Backspace  I won't",
+                    text.trim()
+                ),
+            ),
+            done: None,
+        });
+        Reply::Asked {
+            ticket: a.next_hand_over,
+        }
+    }
+
+    /// A key press with Super held: Enter or Backspace answer a handed-over step while no
+    /// question is up. Other keys go on to the window, since the step may be typing there.
+    pub fn hand_over_key(&mut self, code: u32) -> bool {
+        const KEY_BACKSPACE: u32 = 14;
+        const KEY_ENTER: u32 = 28;
+        if self.question_shown() || !self.hand_over_shown() {
+            return false;
+        }
+        let done = match code {
+            KEY_ENTER => true,
+            KEY_BACKSPACE => false,
+            _ => return false,
+        };
+        if let Some(h) = &mut self.asking.hand_over {
+            h.done = Some(done);
+        }
+        true
+    }
+
     /// Puts the oldest waiting question on screen, or takes the answered one away.
     pub fn show_question(&mut self) {
         let next = self.asking.questions.shown().cloned();
@@ -188,6 +282,7 @@ impl State {
     pub fn drop_questions(&mut self) {
         self.asking.questions.drop_agent(None);
         self.asking.shown = None;
+        self.asking.hand_over = None;
     }
 }
 
@@ -244,16 +339,46 @@ impl State {
             UserOp::Launch { command } if command.is_empty() => {
                 return error("no program given".into());
             }
+            UserOp::HandOver { text } => return self.hand_over(agent, text, ticket),
             _ => {}
         }
-        let access = match op {
-            UserOp::Desktop | UserOp::Screenshot { .. } => Access::See,
-            _ => Access::Touch,
+        if let UserOp::Screenshot {
+            window: Some(w), ..
+        }
+        | UserOp::Input { window: w, .. } = &op
+            && !users_window(self, *w)
+        {
+            return error(format!("the user has no window {w}"));
+        }
+        if self.needs_relayout {
+            self.relayout();
+        }
+        let info = |state: &State, id: u64| state.window_info().into_iter().find(|w| w.id == id);
+        let app = |state: &State, id: u64| {
+            Target::App(
+                info(state, id)
+                    .and_then(|w| w.app_id)
+                    .filter(|a| !a.is_empty())
+                    .unwrap_or_else(|| "?".into()),
+            )
         };
+        let (access, target) = match &op {
+            UserOp::Screenshot {
+                window: Some(w), ..
+            } => (Access::See, app(self, *w)),
+            UserOp::Input { window, .. } => (Access::Touch, app(self, *window)),
+            UserOp::Desktop | UserOp::Screenshot { .. } => (Access::See, Target::Desktop),
+            _ => (Access::Touch, Target::Desktop),
+        };
+        if matches!(op, UserOp::Input { .. }) && self.banner_shown() {
+            return error(
+                "the user is answering a question on screen; try again in a moment".into(),
+            );
+        }
         let rule = Rule {
             agent: agent.to_string(),
             access,
-            target: Target::Desktop,
+            target,
         };
         if let Err(reply) = self.may(rule, reason, ticket) {
             return reply;
@@ -282,11 +407,42 @@ impl State {
                         .collect(),
                 }
             }
-            UserOp::Screenshot { path, output } => {
+            UserOp::Screenshot {
+                path,
+                output: _,
+                window: Some(id),
+            } => {
+                let Some(w) = info(self, id).filter(|w| w.visible) else {
+                    return error(format!(
+                        "window {id} is not shown now; it can be brought up with user_window"
+                    ));
+                };
+                let Reply::Outputs { outputs } = self.handle_ipc(agentwm_ipc::Request::Outputs)
+                else {
+                    unreachable!("outputs always answer with outputs")
+                };
+                let outputs: Vec<_> = outputs.into_iter().filter(|o| o.name == w.output).collect();
+                match self.screenshot(&path, Some(&w.output)) {
+                    Ok(()) => Reply::Desktop {
+                        outputs,
+                        workspaces: Vec::new(),
+                        windows: vec![w],
+                    },
+                    Err(e) => error(format!("{e:#}")),
+                }
+            }
+            UserOp::Screenshot { path, output, .. } => {
                 let name = output.unwrap_or_else(|| self.workspaces.focused_screen().to_string());
                 match self.screenshot(&path, Some(&name)) {
                     Ok(()) => Reply::Ok,
                     Err(e) => error(format!("{e:#}")),
+                }
+            }
+            UserOp::HandOver { .. } => unreachable!("answered above"),
+            UserOp::Input { window, events } => {
+                match self.user_input(agent, agentwm_layout::WindowId(window), events) {
+                    Ok(()) => Reply::Ok,
+                    Err(message) => error(message),
                 }
             }
             UserOp::Action { .. } => {

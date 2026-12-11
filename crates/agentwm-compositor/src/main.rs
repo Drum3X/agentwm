@@ -18,6 +18,7 @@ mod render;
 mod snapshot;
 mod spawn;
 mod state;
+mod touch;
 mod typing;
 mod xkb;
 mod xwayland;

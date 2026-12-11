@@ -20,6 +20,8 @@ pub enum NoticeKind {
     Info,
     /// An agent's question to the user; it stays until answered.
     Question,
+    /// The small tag naming the agent on a window it works in.
+    Agent,
 }
 
 pub struct Notice {
@@ -157,6 +159,7 @@ fn draw(
         NoticeKind::Error => [0.62, 0.11, 0.13, 0.94],
         NoticeKind::Info => [0.12, 0.45, 0.24, 0.94],
         NoticeKind::Question => [0.13, 0.27, 0.55, 0.97],
+        NoticeKind::Agent => [0.95, 0.55, 0.1, 1.0],
     };
     let Some(font) = font else {
         let (w, h) = (max_width.min(400), 2 * pad);
