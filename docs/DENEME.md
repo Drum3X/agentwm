@@ -362,3 +362,18 @@ Neyle denendi:
 - Ajan programlarının bu protokolü görmediği test ediliyor.
 
 Elle denemen gereken tek şey: gerçek oturumda bir terminalde `wlsunset -T 4001 -t 4000` çalıştır, ekran sararmalı; Ctrl+C ile kapatınca renkler normale dönmeli.
+
+### 5.8 Gerçek oturumda ilk giriş
+
+agentwm, Config reposuna eklendi (`modules/nixos/desktop/agentwm.nix`) ve sistem derlendi. Sistem etkinleştirilince giriş ekranında Plasma'nın yanında "agentwm" çıkacak; Plasma olduğu gibi kalıyor.
+
+Derlenen sistemde kontrol edildi: "agentwm" oturumu var, Plasma'nın ve agentwm'in portal ayarları ikisi de yerinde, bildirim servisi olarak yalnızca Plasma'nınki kayıtlı.
+
+Elle denemen gerekenler (testlerin gösteremediği, gerçek donanım isteyen şeyler):
+1. Plasma'dan çıkış yap, giriş ekranında "agentwm"i seç ve gir. Üstte Waybar görünmeli.
+2. Mod+Space ile fuzzel'i aç, bir program başlat.
+3. Bir tarayıcıda ya da Discord'da ekran paylaşımını dene; ekran seçme penceresi çıkmalı.
+4. Mod+Alt+L ile kilitle, şifrenle aç.
+5. Steam'den bir oyun aç.
+6. İstersen gece ışığı için bir terminalde `wlsunset -T 4001 -t 4000`; ekran sararmalı.
+Bir şey bozulursa çıkış yapıp Plasma'yla gir. HDMI monitör şimdilik bu oturumda çalışmaz (HDMI çıkışı NVIDIA'ya bağlı).

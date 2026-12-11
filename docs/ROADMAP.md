@@ -236,7 +236,8 @@ Parçalar:
 - kwm'den tty backend, multi-GPU, jestler, xwayland-satellite (Steam).
 - Ajan ekranlarının gerçek oturumda iGPU'da ekran dışı çizilmesi.
 - 3.4'teki protokoller ve hazır araçlar; SDDM'de "agentwm" oturumu, systemd servisi, NixOS modülü, Config reposuna ekleme.
-- Durum: oyunlar için işaretçi kilidi ve pano yöneticileri (5.1), kilit ekranı ve boşta kalma (5.2), ekran görüntüsü ve paylaşımı (5.3), giriş ekranı oturumu, systemd birimi, portallar ve NixOS modülü (5.4), paneller için çalışma alanları ve görev çubuğu (5.5), ekran ayarı programları (5.6), gece ışığı (5.7) yapıldı. Kalan: ajan ekranlarının gerçek oturumda çizilmesi, Config reposuna ekleme.
+- Durum: oyunlar için işaretçi kilidi ve pano yöneticileri (5.1), kilit ekranı ve boşta kalma (5.2), ekran görüntüsü ve paylaşımı (5.3), giriş ekranı oturumu, systemd birimi, portallar ve NixOS modülü (5.4), paneller için çalışma alanları ve görev çubuğu (5.5), ekran ayarı programları (5.6), gece ışığı (5.7) yapıldı. Ajan ekranları gerçek oturumda yalnızca gerektiğinde (önizleme, ekran görüntüsü) ana GPU'da çiziliyor; bu makinede ana GPU, dizüstü ekranını süren Intel iGPU, yani ajanlar NVIDIA'yı uyandırmıyor; kare zamanlaması zamanlayıcıyla, çizimsiz. Config reposuna eklendi (Config fbff9dd); sistem derlendi, henüz etkinleştirilmedi.
+- Eksik: ikinci GPU'ya bağlı ekranlar henüz sürülmüyor. Bu makinede HDMI çıkışı NVIDIA'ya bağlı, yani agentwm oturumunda HDMI'ya takılan monitör şimdilik çalışmaz.
 - Plasma oturumu SDDM'de yedek olarak kalıyor; kaldırılması ayrı bir karar.
 
 **Kabul:** "agentwm" oturumuyla giriş yapılıyor; panel, başlatıcı, bildirimler, kilit ekranı, ses ve ağ, ekran paylaşımı (tarayıcı, Discord) ve Steam çalışıyor; bir hafta boyunca günlük işler bu oturumla yapılabiliyor ve ajanlar aynı oturumda çalışıyor.
