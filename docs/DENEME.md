@@ -427,3 +427,19 @@ Kanıt: bütün testler geçiyor. Yeni bir test, programın karesinin ekrana ç�
 Elle denemen gereken: çıkış yapıp (Meta+Shift+E) agentwm'e yeniden gir. Chrome'da ve Claude'da uzun bir sayfayı kaydır, fareyi hızlıca gezdir.
 
 Not: bu sürümü sisteme kurarken NixOS çalışan agentwm oturumunu yeniden başlattı ve açık programlar kapandı. agentwm'in servis dosyasına `X-RestartIfChanged=false` eklendi. Bundan sonra sistem güncellemeleri oturuma dokunmuyor; yeni agentwm bir sonraki girişte devreye giriyor.
+
+### 5.13 Çizim yolunun niri ve Smithay anvil ile karşılaştırılması
+
+Kaydırma düzeldikten sonra agentwm'in ekrana çizim yolu baştan sona niri ve Smithay'in örnek compositor'ı anvil ile karşılaştırıldı. Bulunan farklar ve yapılanlar:
+
+- **Boşta da çiziyordu.** agentwm ekranı saniyede 144 kez yokluyor, boştayken bile bir çekirdeğin yaklaşık %6'sını harcıyordu. Artık yalnızca bir şey değişince çiziyor: bir programın isteği, klavye/fare, `agentwm msg` istekleri, ayar değişikliği, ekran takılması. Animasyon, hareketli imleç ya da süreli bir bildirim varsa onlar bitene kadar her yenilemede çiziyor. niri de böyle çalışıyor. Pil ömrüne etki etmesi beklenir.
+- **Gizli pencereler hiç "çiz" sinyali almıyordu.** Başka çalışma alanındaki bir oyun ya da video bu yüzden tamamen donabiliyordu. Artık ekranda görünen pencereler her yenilemede, görünmeyenler saniyede yaklaşık bir sinyal alıyor (niri gibi). Ajan ekranlarındaki pencereler kullanıcı ekranının hızında sinyal almıyor.
+- **Explicit sync (linux-drm-syncobj-v1) yoktu.** NVIDIA ile çalışan oyunlar ve Vulkan uygulamaları bu protokolle karelerin ne zaman hazır olduğunu bildiriyor. Artık destekleniyor (anvil'deki gibi).
+- **Pencere başına format önerisi (dmabuf feedback) yoktu.** Ekranı kaplayan bir video ya da oyun artık doğrudan ekrana verilebilecek formatı seçebiliyor; agentwm onu kopyalamadan gösterebiliyor.
+- **Overlay katmanları kapatıldı.** niri, bazı makinelerde yarardan çok zarar verdikleri için bunları kapalı tutuyor; agentwm de artık öyle. İmleç katmanı ve tam ekran doğrudan gösterim açık.
+- **Bir hata yolunda çizim döngüsü kalıcı durabiliyordu.** Artık her hatadan sonra bir sonraki yenilemede yeniden deneniyor. Gerekirse karenin GPU'da bitmesi bekleniyor.
+- **Gece ışığı TTY değiştirince kayboluyordu.** Artık geri dönünce yeniden uygulanıyor.
+
+Kanıt: bütün testler geçiyor. Yeni bir test, görünen bir programın her yenilemede bir, gizli çalışma alanındakinin saniyede yaklaşık bir sinyal aldığını gösteriyor. Testlerde kullanılan ekransız agentwm de artık aynı kurallarla çiziyor. Gerçek ekran yolu iç içe çalıştırmada denenemiyor.
+
+Elle denemen gereken: çıkış yapıp (Meta+Shift+E) agentwm'e yeniden gir ve her zamanki gibi kullan. Ekranın bir yerinin güncellenmeden kaldığını görürsen (eski bir görüntü, fare oynatınca düzelen bir şey) söyle.

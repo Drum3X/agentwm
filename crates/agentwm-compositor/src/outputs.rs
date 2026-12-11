@@ -287,18 +287,81 @@ impl State {
 #[derive(Default)]
 struct FrameSent(std::cell::RefCell<Option<(Output, u32)>>);
 
+/// Surfaces not shown anywhere still get a frame callback this often, so a program that waits
+/// for one (a game, a video player) does not stop altogether. As in niri.
+const HIDDEN_FRAME_EVERY: std::time::Duration = std::time::Duration::from_millis(995);
+
 impl State {
-    /// Frame callbacks for everything on `output`, at most once per refresh cycle `cycle`. A
-    /// program that answers a callback with a commit that changes nothing would otherwise be
-    /// woken again at once, many times per refresh.
+    /// The user's windows: those agents' programs opened get frame callbacks from their own
+    /// screens.
+    fn user_windows(&self) -> Vec<smithay::desktop::Window> {
+        self.windows
+            .iter()
+            .filter(|(id, _)| self.window_agent(**id).is_none())
+            .map(|(_, w)| w.clone())
+            .collect()
+    }
+
+    /// Records, for every surface that could be on `output`, whether the frame just drawn
+    /// showed it there: frame callbacks and buffer format hints go to the screen a surface is
+    /// shown on, and surfaces shown nowhere are slowed down.
+    pub fn update_primary_scanout(
+        &self,
+        output: &Output,
+        states: &smithay::backend::renderer::element::RenderElementStates,
+    ) {
+        use smithay::{
+            backend::renderer::element::default_primary_scanout_output_compare,
+            desktop::utils::update_surface_primary_scanout_output,
+            input::pointer::CursorImageStatus,
+        };
+        let update = |surface: &_, data: &_| {
+            update_surface_primary_scanout_output(
+                surface,
+                output,
+                data,
+                None,
+                states,
+                default_primary_scanout_output_compare,
+            );
+        };
+        for window in self.user_windows() {
+            window.with_surfaces(update);
+        }
+        for layer in smithay::desktop::layer_map_for_output(output).layers() {
+            layer.with_surfaces(update);
+        }
+        let mut others = Vec::new();
+        others.extend(self.lock_surface(output));
+        if let CursorImageStatus::Surface(surface) = &self.cursor_status {
+            others.push(surface.clone());
+        }
+        for surface in others {
+            with_surface_tree_downward(
+                &surface,
+                (),
+                |_, _, _| TraversalAction::DoChildren(()),
+                |surface, data, _| update(surface, data),
+                |_, _, _| true,
+            );
+        }
+    }
+
+    /// Frame callbacks for the surfaces shown on `output`, at most once per refresh cycle
+    /// `cycle`: a program that answers a callback with a commit that changes nothing would
+    /// otherwise be woken again at once, many times per refresh.
     pub fn send_frames_once(&self, output: &Output, cycle: u32) {
         use smithay::{
-            desktop::utils::send_frames_surface_tree, input::pointer::CursorImageStatus,
+            desktop::utils::{send_frames_surface_tree, surface_primary_scanout_output},
+            input::pointer::CursorImageStatus,
             reexports::wayland_server::protocol::wl_surface::WlSurface,
             wayland::compositor::SurfaceData,
         };
         let time = self.start_time.elapsed();
-        let once = |_: &WlSurface, states: &SurfaceData| {
+        let once = |surface: &WlSurface, states: &SurfaceData| {
+            if surface_primary_scanout_output(surface, states).as_ref() != Some(output) {
+                return None;
+            }
             states.data_map.insert_if_missing(FrameSent::default);
             let mut sent = states.data_map.get::<FrameSent>()?.0.borrow_mut();
             if sent
@@ -310,8 +373,8 @@ impl State {
             *sent = Some((output.clone(), cycle));
             Some(output.clone())
         };
-        let throttle = Some(std::time::Duration::from_secs(1));
-        for window in self.space.elements() {
+        let throttle = Some(HIDDEN_FRAME_EVERY);
+        for window in self.user_windows() {
             window.send_frame(output, time, throttle, once);
         }
         for layer in smithay::desktop::layer_map_for_output(output).layers() {

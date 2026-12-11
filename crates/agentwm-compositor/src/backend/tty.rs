@@ -16,7 +16,7 @@ use smithay::{
         drm::{
             DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode,
             NodeType,
-            compositor::FrameFlags,
+            compositor::{FrameFlags, PrimaryPlaneElement},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
         },
@@ -49,7 +49,10 @@ use smithay::{
     },
     utils::{Clock, DeviceFd, Monotonic, Scale},
     wayland::dmabuf::{DmabufFeedbackBuilder, DmabufState},
-    wayland::presentation::Refresh,
+    wayland::{
+        drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd},
+        presentation::Refresh,
+    },
 };
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
@@ -82,6 +85,8 @@ pub struct TtyData {
     /// Touchpads, mice and keyboards, to apply settings when the config changes.
     pub devices: Vec<smithay::reexports::input::Device>,
     pub cursors: crate::cursor::Cursors,
+    /// linux-drm-syncobj-v1, when the GPU can signal its timelines through an eventfd.
+    pub syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
 }
 
 struct Device {
@@ -104,8 +109,16 @@ struct Surface {
     waiting_vblank: bool,
     /// Nothing was queued; a timer draws again at the time the next vblank is expected.
     timer: Option<RegistrationToken>,
-    /// Drawing again was asked for and will happen once the event loop is idle.
-    soon: bool,
+    /// Something changed and is drawn at the end of this event loop round.
+    queued: bool,
+    /// Something changed while a frame was waiting for its vblank; drawn on that vblank.
+    redraw: bool,
+    /// The last frame showed an animated cursor, which needs the next frames too.
+    cursor_animated: bool,
+    /// The buffer formats programs should use: for drawing by the GPU and for showing directly.
+    dmabuf_feedback: Option<SurfaceFeedback>,
+    /// The colour tables a night light program set, put back after switching TTYs.
+    gamma: Option<Vec<u16>>,
     /// When the last vblank was, on the monotonic clock.
     last_vblank: Option<Duration>,
     /// Counts refresh cycles, so programs get one frame callback per cycle.
@@ -155,6 +168,7 @@ pub fn init(event_loop: &mut EventLoop<'static, State>, state: &mut State) -> an
         libinput: libinput.clone(),
         devices: Vec::new(),
         cursors: crate::cursor::Cursors::default(),
+        syncobj: None,
     }));
 
     let udev = UdevBackend::new(&seat).map_err(|e| anyhow!("udev: {e}"))?;
@@ -272,6 +286,12 @@ impl State {
             .map_err(|e| anyhow!("opening {}: {e}", path.display()))?;
         let fd = DrmDeviceFd::new(DeviceFd::from(fd));
         let (drm, notifier) = DrmDevice::new(fd.clone(), true).context("DRM device")?;
+        if tty.syncobj.is_none() && supports_syncobj_eventfd(&fd) {
+            tty.syncobj = Some(DrmSyncobjState::new::<State>(
+                &self.display_handle,
+                fd.clone(),
+            ));
+        }
         let gbm = GbmDevice::new(fd).context("GBM device")?;
 
         // SAFETY: the display only lives as long as the GBM device it was made from.
@@ -382,6 +402,7 @@ impl State {
         let Some(tty) = tty_of(&mut self.backend) else {
             return;
         };
+        tty.syncobj = None;
         if let Some(device) = tty.device.take() {
             let primary = tty.primary;
             tty.gpus.as_mut().remove_node(&primary);
@@ -471,6 +492,13 @@ impl State {
                 return;
             }
         };
+        let dmabuf_feedback = surface_feedback(
+            &drm_output,
+            &renderer.dmabuf_formats(),
+            primary,
+            device.node,
+        );
+        drop(renderer);
         tracing::info!(
             name,
             size = ?wl_mode.size,
@@ -487,7 +515,11 @@ impl State {
                 drm_output,
                 waiting_vblank: false,
                 timer: None,
-                soon: false,
+                queued: true,
+                redraw: false,
+                cursor_animated: false,
+                dmabuf_feedback,
+                gamma: None,
                 last_vblank: None,
                 cycle: 0,
             },
@@ -496,8 +528,6 @@ impl State {
         if self.user_outputs().len() == 1 {
             self.center_pointer();
         }
-        self.loop_handle
-            .insert_idle(move |state| state.render_tty(crtc));
     }
 
     fn connector_disconnected(&mut self, crtc: crtc::Handle) {
@@ -583,6 +613,7 @@ impl State {
     /// Sets a screen's red, green and blue tables, one after another; None puts back the
     /// normal ones.
     pub fn set_gamma(&mut self, output: &Output, ramp: Option<&[u16]>) -> bool {
+        let ramp_kept = ramp.map(<[u16]>::to_vec);
         let Some(size) = self.gamma_size(output) else {
             return false;
         };
@@ -602,14 +633,15 @@ impl State {
         };
         let (r, rest) = ramp.split_at(n);
         let (g, b) = rest.split_at(n);
-        match smithay::reexports::drm::control::Device::set_gamma(
-            device.drm.device(),
-            crtc,
-            r,
-            g,
-            b,
-        ) {
-            Ok(()) => true,
+        let set =
+            smithay::reexports::drm::control::Device::set_gamma(device.drm.device(), crtc, r, g, b);
+        match set {
+            Ok(()) => {
+                if let Some(s) = self.tty_surface(crtc) {
+                    s.gamma = ramp_kept;
+                }
+                true
+            }
             Err(e) => {
                 tracing::warn!(name = output.name(), "cannot set the colour tables: {e}");
                 false
@@ -801,15 +833,24 @@ impl State {
             tracing::error!("cannot take the screens back: {e}");
         }
         let node = device.node;
-        let crtcs: Vec<_> = device.surfaces.keys().copied().collect();
         for s in device.surfaces.values_mut() {
             s.waiting_vblank = false;
+            s.queued = true;
         }
         // Screens may have been plugged in or out while away.
         self.device_changed(node);
-        for crtc in crtcs {
-            self.loop_handle
-                .insert_idle(move |state| state.render_tty(crtc));
+        // Another session may have changed the colour tables.
+        let kept: Vec<(Output, Vec<u16>)> = tty_of(&mut self.backend)
+            .and_then(|t| t.device.as_ref())
+            .map(|d| {
+                d.surfaces
+                    .values()
+                    .filter_map(|s| Some((s.output.clone(), s.gamma.clone()?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (output, ramp) in kept {
+            self.set_gamma(&output, Some(&ramp));
         }
     }
 
@@ -824,10 +865,7 @@ impl State {
 
     fn on_vblank(&mut self, crtc: crtc::Handle, meta: Option<DrmEventMetadata>) {
         let now = monotonic_now();
-        let Some(surface) = tty_of(&mut self.backend)
-            .and_then(|t| t.device.as_mut())
-            .and_then(|d| d.surfaces.get_mut(&crtc))
-        else {
+        let Some(surface) = self.tty_surface(crtc) else {
             return;
         };
         let (time, hw_clock) = match meta.map(|m| m.time) {
@@ -851,35 +889,64 @@ impl State {
             Ok(None) => {}
             Err(e) => tracing::warn!("frame not shown: {e:?}"),
         }
-        self.render_tty(crtc);
+        self.next_frame(crtc);
     }
 
-    /// Draws the screens that are waiting for something to change as soon as the event loop is
-    /// idle, instead of at the next expected vblank: a program's new frame or a pointer move
-    /// then reaches the next vblank.
-    pub fn tty_redraw_soon(&mut self) {
-        let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut()) else {
+    /// At a vblank or when one was expected: draws again if something changed or moves on its
+    /// own, otherwise lets the programs draw their next frame and waits for a change.
+    fn next_frame(&mut self, crtc: crtc::Handle) {
+        let animating = self.animating();
+        let Some(surface) = self.tty_surface(crtc) else {
             return;
         };
-        for (&crtc, surface) in device.surfaces.iter_mut() {
-            if surface.timer.is_none() || surface.soon {
-                continue;
-            }
-            surface.soon = true;
-            self.loop_handle.insert_idle(move |state| {
-                if let Some(s) = tty_of(&mut state.backend)
-                    .and_then(|t| t.device.as_mut())
-                    .and_then(|d| d.surfaces.get_mut(&crtc))
-                {
-                    s.soon = false;
-                }
-                state.render_tty(crtc);
-            });
+        if surface.redraw || surface.cursor_animated || animating {
+            self.render_tty(crtc);
+        } else {
+            let (output, cycle) = (surface.output.clone(), surface.cycle);
+            self.send_frames_once(&output, cycle);
         }
     }
 
-    /// Draws a frame on one screen. Without changes on it nothing is sent to the screen and
-    /// drawing is tried again at the time the next vblank is expected.
+    fn tty_surface(&mut self, crtc: crtc::Handle) -> Option<&mut Surface> {
+        tty_of(&mut self.backend)?
+            .device
+            .as_mut()?
+            .surfaces
+            .get_mut(&crtc)
+    }
+
+    /// Something on the screens may have changed: they are drawn at the end of this event loop
+    /// round, or on their vblank if a frame is still waiting for it.
+    pub fn tty_queue_redraw(&mut self) {
+        let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut()) else {
+            return;
+        };
+        for surface in device.surfaces.values_mut() {
+            if surface.waiting_vblank {
+                surface.redraw = true;
+            } else {
+                surface.queued = true;
+            }
+        }
+    }
+
+    pub fn tty_render_queued(&mut self) {
+        let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_ref()) else {
+            return;
+        };
+        let queued: Vec<_> = device
+            .surfaces
+            .iter()
+            .filter(|(_, s)| s.queued)
+            .map(|(c, _)| *c)
+            .collect();
+        for crtc in queued {
+            self.render_tty(crtc);
+        }
+    }
+
+    /// Draws a frame on one screen. Without changes on it nothing is sent to the screen, and
+    /// at the time the next vblank is expected programs get their frame callbacks.
     pub fn render_tty(&mut self, crtc: crtc::Handle) {
         if self.needs_relayout {
             self.relayout();
@@ -887,47 +954,80 @@ impl State {
         let Some(tty) = tty_of(&mut self.backend) else {
             return;
         };
-        if !tty.session.is_active() {
-            return;
-        }
+        let active = tty.session.is_active();
         let Some(surface) = tty.device.as_mut().and_then(|d| d.surfaces.get_mut(&crtc)) else {
             return;
         };
-        if surface.waiting_vblank {
+        surface.queued = false;
+        if surface.waiting_vblank || !active {
             return;
         }
+        surface.redraw = false;
         if let Some(t) = surface.timer.take() {
             self.loop_handle.remove(t);
         }
         let output = surface.output.clone();
-        let Some(geometry) = self.space.output_geometry(&output) else {
+        let queued = self.draw_tty(crtc, &output);
+        let Some(surface) = self.tty_surface(crtc) else {
             return;
         };
+        let cycle = surface.cycle;
+        if !queued {
+            let refresh = refresh_interval(&output);
+            let now = monotonic_now();
+            let wait = next_vblank(now, surface.last_vblank, refresh) - now;
+            let token = self
+                .loop_handle
+                .insert_source(Timer::from_duration(wait), move |_, _, state| {
+                    if let Some(s) = state.tty_surface(crtc) {
+                        s.timer = None;
+                        s.cycle = s.cycle.wrapping_add(1);
+                    }
+                    state.next_frame(crtc);
+                    TimeoutAction::Drop
+                })
+                .ok();
+            if let Some(s) = self.tty_surface(crtc) {
+                s.timer = token;
+            }
+        }
+        self.refresh_snapshots();
+        self.send_frames_once(&output, cycle);
+        self.schedule_expiry();
+    }
+
+    /// Renders the screen and queues the frame; whether a frame was queued.
+    fn draw_tty(&mut self, crtc: crtc::Handle, output: &Output) -> bool {
+        let Some(geometry) = self.space.output_geometry(output) else {
+            return false;
+        };
         let items = self.render_items();
-        let banner = self.overlay(&output);
-        let preview = self.preview_view(&output);
+        let banner = self.overlay(output);
+        let preview = self.preview_view(output);
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let pointer_pos = pointer.current_location();
         let cursor_status = self.cursor_status.clone();
         let time = self.start_time.elapsed();
         let Some(tty) = tty_of(&mut self.backend) else {
-            return;
+            return false;
         };
         let primary = tty.primary;
         let Some(surface) = tty.device.as_mut().and_then(|d| d.surfaces.get_mut(&crtc)) else {
-            return;
+            return false;
         };
         let Ok(mut renderer) = tty.gpus.single_renderer(&primary) else {
-            return;
+            return false;
         };
         let scale = output.current_scale().fractional_scale();
         let mut elements = Vec::new();
+        surface.cursor_animated = false;
         if geometry.to_f64().contains(pointer_pos) {
             let cursor = tty.cursors.render_cursor(
                 &cursor_status,
                 output.current_scale().integer_scale(),
                 time.as_millis() as u32,
             );
+            surface.cursor_animated = cursor.animated();
             elements.extend(crate::render::cursor_elements(
                 &mut renderer,
                 cursor,
@@ -942,32 +1042,35 @@ impl State {
             scale,
             &banner,
             output.current_mode().map_or(0, |m| m.size.w),
-            Some(&output),
+            Some(output),
             preview.as_ref(),
         ));
+        // Overlay planes are left out, as niri does: on some machines they cost more than they
+        // save. A window covering the screen can still be shown directly on the primary plane.
+        let flags =
+            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
         let result = surface
             .drm_output
-            .render_frame(&mut renderer, &elements, CLEAR_COLOR, FrameFlags::DEFAULT)
-            .map(|frame| (!frame.is_empty).then_some(frame.states));
-        drop(renderer);
-        let mut queued = false;
-        match result {
-            Ok(Some(states)) => {
-                let feedback = self.presentation_feedback(&output, &states);
-                if let Some(surface) = tty_of(&mut self.backend)
-                    .and_then(|t| t.device.as_mut())
-                    .and_then(|d| d.surfaces.get_mut(&crtc))
+            .render_frame(&mut renderer, &elements, CLEAR_COLOR, flags)
+            .map(|frame| {
+                if frame.needs_sync()
+                    && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
+                    && let Err(e) = element.sync.wait()
                 {
-                    match surface.drm_output.queue_frame(feedback) {
-                        Ok(()) => {
-                            surface.waiting_vblank = true;
-                            queued = true;
-                        }
-                        Err(e) => tracing::warn!("cannot show the frame: {e}"),
-                    }
+                    tracing::warn!("cannot wait for the frame to be drawn: {e:?}");
                 }
+                (frame.is_empty, frame.states)
+            });
+        drop(renderer);
+        let states = match result {
+            Ok((is_empty, states)) => {
+                self.update_primary_scanout(output, &states);
+                self.tty_send_dmabuf_feedback(crtc, output, &states);
+                if is_empty {
+                    return false;
+                }
+                states
             }
-            Ok(None) => {}
             Err(e) => {
                 let e = match e {
                     smithay::backend::drm::compositor::RenderFrameError::PrepareFrame(e) => {
@@ -987,38 +1090,55 @@ impl State {
                 } else {
                     tracing::warn!("drawing failed: {e:?}");
                 }
+                return false;
+            }
+        };
+        let feedback = self.presentation_feedback(output, &states);
+        let Some(surface) = self.tty_surface(crtc) else {
+            return false;
+        };
+        match surface.drm_output.queue_frame(feedback) {
+            Ok(()) => {
+                surface.waiting_vblank = true;
+                true
+            }
+            Err(e) => {
+                tracing::warn!("cannot show the frame: {e}");
+                false
             }
         }
+    }
 
-        let Some(surface) = tty_of(&mut self.backend)
-            .and_then(|t| t.device.as_mut())
-            .and_then(|d| d.surfaces.get_mut(&crtc))
+    fn tty_send_dmabuf_feedback(
+        &mut self,
+        crtc: crtc::Handle,
+        output: &Output,
+        states: &smithay::backend::renderer::element::RenderElementStates,
+    ) {
+        use smithay::{
+            backend::renderer::element::utils::select_dmabuf_feedback,
+            desktop::utils::surface_primary_scanout_output,
+        };
+        let Some(tty) = tty_of(&mut self.backend) else {
+            return;
+        };
+        let Some(feedback) = tty
+            .device
+            .as_ref()
+            .and_then(|d| d.surfaces.get(&crtc))
+            .and_then(|s| s.dmabuf_feedback.as_ref())
         else {
             return;
         };
-        let cycle = surface.cycle;
-        if !queued {
-            let refresh = refresh_interval(&output);
-            let now = monotonic_now();
-            let wait = next_vblank(now, surface.last_vblank, refresh) - now;
-            surface.timer = self
-                .loop_handle
-                .insert_source(Timer::from_duration(wait), move |_, _, state| {
-                    if let Some(s) = tty_of(&mut state.backend)
-                        .and_then(|t| t.device.as_mut())
-                        .and_then(|d| d.surfaces.get_mut(&crtc))
-                    {
-                        s.timer = None;
-                        s.cycle = s.cycle.wrapping_add(1);
-                    }
-                    state.render_tty(crtc);
-                    TimeoutAction::Drop
-                })
-                .ok();
+        let select = |surface: &_, _: &_| {
+            select_dmabuf_feedback(surface, states, &feedback.render, &feedback.scanout)
+        };
+        for window in self.windows.values() {
+            window.send_dmabuf_feedback(output, surface_primary_scanout_output, select);
         }
-
-        self.refresh_snapshots();
-        self.send_frames_once(&output, cycle);
+        for layer in smithay::desktop::layer_map_for_output(output).layers() {
+            layer.send_dmabuf_feedback(output, surface_primary_scanout_output, select);
+        }
     }
 
     /// Takes a picture of a window with the renderer of the primary GPU.
@@ -1233,4 +1353,62 @@ mod timing_tests {
         output.change_current_state(Some(mode(60_000)), None, None, None);
         assert_eq!(refresh_interval(&output).as_micros(), 16666);
     }
+}
+
+/// Buffer formats for programs on one screen: `render` when they are drawn by the GPU,
+/// `scanout` when they cover the screen and could be shown as they are, without a copy.
+pub struct SurfaceFeedback {
+    render: smithay::wayland::dmabuf::DmabufFeedback,
+    scanout: smithay::wayland::dmabuf::DmabufFeedback,
+}
+
+/// The formats are limited to ones the GPU can also draw, so a buffer that cannot be shown
+/// directly can still be drawn. Taken from niri (github.com/YaLTeR/niri, v26.04,
+/// src/backend/tty.rs `surface_dmabuf_feedback`).
+fn surface_feedback(
+    drm_output: &DrmOutput<Allocator, Exporter, Feedback, DrmDeviceFd>,
+    render_formats: &FormatSet,
+    primary: DrmNode,
+    scanout: DrmNode,
+) -> Option<SurfaceFeedback> {
+    use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
+    let (primary_plane, any_plane) = drm_output.with_compositor(|c| {
+        let surface = c.surface();
+        let primary_plane = surface.plane_info().formats.clone();
+        let any_plane: FormatSet = primary_plane
+            .iter()
+            .chain(
+                surface
+                    .planes()
+                    .overlay
+                    .iter()
+                    .flat_map(|p| p.formats.iter()),
+            )
+            .copied()
+            .collect();
+        (primary_plane, any_plane)
+    });
+    let primary_plane: Vec<_> = primary_plane
+        .intersection(render_formats)
+        .copied()
+        .collect();
+    let any_plane: Vec<_> = any_plane.intersection(render_formats).copied().collect();
+    let builder = DmabufFeedbackBuilder::new(primary.dev_id(), render_formats.clone());
+    let render = builder.clone().build().ok()?;
+    let scanout = builder
+        .add_preference_tranche(
+            scanout.dev_id(),
+            TrancheFlags::Scanout,
+            primary_plane,
+            0..=u32::MAX,
+        )
+        .add_preference_tranche(
+            scanout.dev_id(),
+            TrancheFlags::Scanout,
+            any_plane,
+            0..=u32::MAX,
+        )
+        .build()
+        .ok()?;
+    Some(SurfaceFeedback { render, scanout })
 }

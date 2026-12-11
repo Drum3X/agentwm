@@ -1,16 +1,26 @@
-//! Backend without any display: windows are laid out and get frame callbacks, and are only
-//! drawn (in software) when a screenshot is requested. Used by tests and CI. It can show
-//! several screens, named HEADLESS-1, HEADLESS-2 and so on.
+//! Backend without any display: windows are laid out and drawn (in software) on every frame,
+//! with damage tracking, so frame callbacks and presentation feedback follow what is shown,
+//! as on a real screen. Used by tests and CI. It can show several screens, named HEADLESS-1,
+//! HEADLESS-2 and so on.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use anyhow::anyhow;
 use smithay::{
-    backend::renderer::pixman::PixmanRenderer,
+    backend::{
+        allocator::Fourcc,
+        renderer::{
+            Bind, Offscreen, damage::OutputDamageTracker, element::RenderElementStates,
+            pixman::PixmanRenderer,
+        },
+    },
     output::{Mode, Output, PhysicalProperties, Subpixel},
-    reexports::calloop::{
-        EventLoop,
-        timer::{TimeoutAction, Timer},
+    reexports::{
+        calloop::{
+            EventLoop,
+            timer::{TimeoutAction, Timer},
+        },
+        pixman::Image,
     },
 };
 
@@ -20,6 +30,16 @@ const FRAME: Duration = Duration::from_millis(16);
 
 pub struct HeadlessData {
     pub renderer: PixmanRenderer,
+    screens: HashMap<String, Screen>,
+}
+
+/// What a screen was drawn into, and its refresh cycles.
+struct Screen {
+    buffer: Image<'static, 'static>,
+    damage: OutputDamageTracker,
+    /// The mode size and scale the buffer was made for.
+    size: (smithay::utils::Size<i32, smithay::utils::Physical>, f64),
+    cycle: u32,
 }
 
 pub fn init(
@@ -49,28 +69,17 @@ pub fn init(
         output.set_preferred(mode);
         state.add_output(&output);
     }
-    state.backend = Backend::Headless(HeadlessData { renderer });
+    state.backend = Backend::Headless(HeadlessData {
+        renderer,
+        screens: HashMap::new(),
+    });
     state.needs_relayout = true;
 
     event_loop
         .handle()
         .insert_source(Timer::from_duration(FRAME), |_, _, state| {
-            let time = state.start_time.elapsed();
-            for window in state.space.elements() {
-                let Some(output) = state.space.outputs_for_element(window).into_iter().next()
-                else {
-                    continue;
-                };
-                if state.is_agent_output(&output) {
-                    continue;
-                }
-                window.send_frame(&output, time, Some(Duration::ZERO), |_, _| {
-                    Some(output.clone())
-                });
-            }
             for output in state.user_outputs() {
-                state.send_layer_frames(&output, Some(Duration::ZERO));
-                present(state, &output);
+                state.headless_frame(&output);
             }
             TimeoutAction::ToDuration(FRAME)
         })
@@ -78,29 +87,87 @@ pub fn init(
     Ok(())
 }
 
-/// Tells the programs on `output` that what they committed reached the screen now, as a real
-/// screen's vblank would.
-fn present(state: &State, output: &Output) {
-    use smithay::{
-        desktop::utils::OutputPresentationFeedback,
-        reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
-        utils::{Clock, Monotonic},
-        wayland::presentation::Refresh,
-    };
-    let mut feedback = OutputPresentationFeedback::new(output);
-    for window in state.space.elements() {
-        if state.space.outputs_for_element(window).contains(output) {
-            window.take_presentation_feedback(
-                &mut feedback,
-                |_, _| Some(output.clone()),
-                |_, _| Kind::empty(),
+impl State {
+    /// One refresh of a screen: draw what changed, then tell the programs shown on it that
+    /// their frame is on screen and they may draw the next one.
+    fn headless_frame(&mut self, output: &Output) {
+        use smithay::{
+            reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
+            utils::{Clock, Monotonic},
+            wayland::presentation::Refresh,
+        };
+        if self.needs_relayout {
+            self.relayout();
+        }
+        let Some((states, cycle)) = self.headless_draw(output) else {
+            return;
+        };
+        self.update_primary_scanout(output, &states);
+        self.send_frames_once(output, cycle);
+        self.presentation_feedback(output, &states)
+            .presented::<_, Monotonic>(
+                Clock::<Monotonic>::new().now(),
+                Refresh::Fixed(FRAME),
+                cycle as u64,
+                Kind::Vsync,
+            );
+    }
+
+    fn headless_draw(&mut self, output: &Output) -> Option<(RenderElementStates, u32)> {
+        let mode = output.current_mode()?;
+        let output_loc = self.space.output_geometry(output)?.loc;
+        let items = self.render_items();
+        let overlay = self.overlay(output);
+        let preview = self.preview_view(output);
+        let Backend::Headless(data) = &mut self.backend else {
+            return None;
+        };
+        let scale = output.current_scale().fractional_scale();
+        let name = output.name();
+        if data
+            .screens
+            .get(&name)
+            .is_none_or(|s| s.size != (mode.size, scale))
+        {
+            let buffer = data
+                .renderer
+                .create_buffer(Fourcc::Abgr8888, (mode.size.w, mode.size.h).into())
+                .ok()?;
+            let damage =
+                OutputDamageTracker::new(mode.size, scale, smithay::utils::Transform::Normal);
+            data.screens.insert(
+                name.clone(),
+                Screen {
+                    buffer,
+                    damage,
+                    size: (mode.size, scale),
+                    cycle: 0,
+                },
             );
         }
+        let screen = data.screens.get_mut(&name)?;
+        screen.cycle = screen.cycle.wrapping_add(1);
+        let elements = crate::render::output_elements(
+            &mut data.renderer,
+            &items,
+            output_loc,
+            scale,
+            &overlay,
+            mode.size.w,
+            Some(output),
+            preview.as_ref(),
+        );
+        let mut framebuffer = data.renderer.bind(&mut screen.buffer).ok()?;
+        let result = screen
+            .damage
+            .render_output(
+                &mut data.renderer,
+                &mut framebuffer,
+                0,
+                &elements,
+                crate::backend::winit::CLEAR_COLOR,
+            )
+            .ok()?;
+        Some((result.states, screen.cycle))
     }
-    feedback.presented::<_, Monotonic>(
-        Clock::<Monotonic>::new().now(),
-        Refresh::Fixed(FRAME),
-        0,
-        Kind::Vsync,
-    );
 }

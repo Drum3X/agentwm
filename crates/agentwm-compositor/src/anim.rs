@@ -73,6 +73,17 @@ pub struct RenderItem {
 impl State {
     /// The animation clock; `slowdown` stretches it. It runs on from where it was when the
     /// slowdown changes, so nothing jumps.
+    /// Whether an animation runs; while one does, every refresh is drawn.
+    pub fn animating(&self) -> bool {
+        let now = self.anim_now();
+        self.workspace_switch.is_some()
+            || !self.closing.is_empty()
+            || self
+                .anims
+                .values()
+                .any(|a| !a.rect.is_done(now) || a.open.as_ref().is_some_and(|o| !o.is_done(now)))
+    }
+
     pub fn anim_now(&self) -> Duration {
         let (since, base) = self.anim_epoch;
         base + since.elapsed().div_f64(self.config.animations.slowdown)

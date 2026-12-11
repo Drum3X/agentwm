@@ -152,6 +152,10 @@ pub struct State {
     pub placements: Vec<Placement>,
     next_window_id: u64,
     pub needs_relayout: bool,
+    /// Something from outside (a program, input, a request) may have changed the screens.
+    pub redraw_requested: bool,
+    /// Wakes the loop when a notice or an agent's window frame goes away.
+    expiry_timer: Option<smithay::reexports::calloop::RegistrationToken>,
     /// The pointer image clients asked for; only drawn when agentwm draws the cursor itself.
     pub cursor_status: smithay::input::pointer::CursorImageStatus,
     /// A TTY switch asked for by the key being handled.
@@ -275,6 +279,7 @@ impl State {
                     unsafe {
                         display.get_mut().dispatch_clients(state).unwrap();
                     }
+                    state.redraw_requested = true;
                     Ok(PostAction::Continue)
                 },
             )
@@ -359,6 +364,8 @@ impl State {
             placements: Vec::new(),
             next_window_id: 1,
             needs_relayout: false,
+            redraw_requested: true,
+            expiry_timer: None,
             cursor_status: smithay::input::pointer::CursorImageStatus::default_named(),
             pending_vt: None,
             gesture: crate::gestures::Gesture::None,
@@ -435,12 +442,14 @@ impl State {
     }
 
     pub fn show_notice(&mut self, kind: crate::notice::NoticeKind, text: impl Into<String>) {
+        self.redraw_requested = true;
         self.notice = Some(crate::notice::Notice::new(kind, text));
     }
 
     /// Reads the config file again and applies it. A broken file leaves the current settings
     /// in place and shows the error on screen until it is fixed.
     pub fn reload_config(&mut self) {
+        self.redraw_requested = true;
         use crate::notice::NoticeKind;
         let Some(path) = self.config_path.clone() else {
             return;
@@ -790,16 +799,50 @@ impl State {
         self.send_scales();
     }
 
+    /// Wakes the loop to draw again when the notice or an agent's window frame goes away.
+    pub fn schedule_expiry(&mut self) {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        let notice = self
+            .notice
+            .as_ref()
+            .and_then(crate::notice::Notice::expires_in);
+        let touched = self
+            .touched
+            .values()
+            .map(|t| crate::touch::FRAME_FOR.saturating_sub(t.at.elapsed()))
+            .min();
+        if let Some(t) = self.expiry_timer.take() {
+            self.loop_handle.remove(t);
+        }
+        let Some(next) = notice.into_iter().chain(touched).min() else {
+            return;
+        };
+        let wait = next + std::time::Duration::from_millis(5);
+        self.expiry_timer = self
+            .loop_handle
+            .insert_source(Timer::from_duration(wait), |_, _, state| {
+                state.expiry_timer = None;
+                state.redraw_requested = true;
+                TimeoutAction::Drop
+            })
+            .ok();
+    }
+
     pub fn after_dispatch(&mut self) {
         // First, so a menu's grab has ended by the time relayout gives keyboard focus out.
         self.popups.cleanup();
         if self.needs_relayout {
+            self.redraw_requested = true;
             self.relayout();
         }
         self.space.refresh();
         self.refresh_toplevels();
         self.refresh_panel();
         self.refresh_output_management();
+        if std::mem::take(&mut self.redraw_requested) {
+            self.tty_queue_redraw();
+        }
+        self.tty_render_queued();
         if let Err(e) = self.display_handle.flush_clients() {
             tracing::warn!("flushing clients failed: {e}");
         }

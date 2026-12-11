@@ -42,6 +42,11 @@ impl Notice {
         }
     }
 
+    /// How long until an info notice goes away; None for notices that stay.
+    pub fn expires_in(&self) -> Option<Duration> {
+        (self.kind == NoticeKind::Info).then(|| INFO_FOR.saturating_sub(self.shown_at.elapsed()))
+    }
+
     pub fn expired(&self) -> bool {
         self.kind == NoticeKind::Info && self.shown_at.elapsed() > INFO_FOR
     }

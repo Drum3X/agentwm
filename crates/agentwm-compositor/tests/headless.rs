@@ -3724,3 +3724,48 @@ fn programs_learn_when_their_frames_reach_the_screen_and_its_refresh_rate() {
     // The headless screen refreshes every 16 ms.
     assert!(got.contains("presented refresh=16000000"), "{got}");
 }
+
+/// Frame callbacks the `--frames` client logged within `period`.
+fn frames_during(log: &std::path::Path, period: Duration) -> usize {
+    let count = || {
+        std::fs::read_to_string(log)
+            .map(|l| l.lines().count())
+            .unwrap_or(0)
+    };
+    let before = count();
+    std::thread::sleep(period);
+    count() - before
+}
+
+#[test]
+fn shown_programs_get_a_frame_callback_each_refresh_and_hidden_ones_about_one_a_second() {
+    let agentwm = Agentwm::start("frames", "[animations]\nenabled = false\n");
+    let log = agentwm.dir.join("frames.log");
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id ticking --frames {}",
+        log.display()
+    ));
+    agentwm.wait_for_window("ticking");
+    wait_for(Duration::from_secs(10), || {
+        (frames_during(&log, Duration::from_millis(100)) > 0).then_some(())
+    })
+    .expect("frame callbacks started");
+
+    // The headless screen refreshes every 16 ms: about 60 a second, and never more than one
+    // per refresh although the program answers each with a commit.
+    let shown = frames_during(&log, Duration::from_secs(1));
+    assert!((30..=70).contains(&shown), "{shown} frames while shown");
+
+    agentwm.action("focus-workspace 2");
+    std::thread::sleep(Duration::from_millis(300));
+    let hidden = frames_during(&log, Duration::from_secs(3));
+    assert!(
+        (1..=5).contains(&hidden),
+        "{hidden} frames in 3 s while hidden"
+    );
+
+    agentwm.action("focus-workspace 1");
+    std::thread::sleep(Duration::from_millis(300));
+    let back = frames_during(&log, Duration::from_secs(1));
+    assert!((30..=70).contains(&back), "{back} frames once shown again");
+}

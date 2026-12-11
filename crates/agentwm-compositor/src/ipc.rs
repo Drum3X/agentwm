@@ -77,6 +77,7 @@ impl State {
                             if let Some(end) = buf.iter().position(|b| *b == b'\n') {
                                 let reply = match serde_json::from_slice::<Request>(&buf[..end]) {
                                     Ok(req) => {
+                                        state.redraw_requested = true;
                                         // Looked up per request: the agent may have said hello since.
                                         let agent = peer.and_then(|pid| state.caller_agent(pid));
                                         state.handle_ipc_from(peer, agent.as_deref(), req)

@@ -42,7 +42,15 @@ pub enum RenderCursor {
         buffer: MemoryRenderBuffer,
         /// In the image's own pixels.
         hotspot: Point<i32, Physical>,
+        /// Its image changes over time, so it needs drawing again.
+        animated: bool,
     },
+}
+
+impl RenderCursor {
+    pub fn animated(&self) -> bool {
+        matches!(self, Self::Named { animated: true, .. })
+    }
 }
 
 impl Default for Cursors {
@@ -122,6 +130,7 @@ impl Cursors {
             scale,
             buffer,
             hotspot,
+            animated: cursor.frames().len() > 1,
         }
     }
 

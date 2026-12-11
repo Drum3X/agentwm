@@ -565,6 +565,7 @@ where
             scale: image_scale,
             buffer,
             hotspot,
+            ..
         } => {
             let hotspot = hotspot.to_logical(image_scale);
             let at: Point<f64, smithay::utils::Physical> =

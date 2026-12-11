@@ -65,12 +65,21 @@ impl CompositorHandler for State {
             .compositor_state
     }
 
-    // A new GPU buffer is only taken once the program has finished drawing it. Taken earlier,
-    // drawing the screen waits for the program's GPU work and misses the screen's refresh.
-    // From Smithay's anvil (github.com/Smithay/smithay, 57e6972).
+    // A new GPU buffer is only taken once the program has finished drawing it: at its explicit
+    // sync acquire point if it gave one, otherwise when the buffer's implicit fence signals.
+    // Taken earlier, drawing the screen waits for the program's GPU work and misses the
+    // screen's refresh. From Smithay's anvil (github.com/Smithay/smithay, 57e6972).
     fn new_surface(&mut self, surface: &WlSurface) {
         add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
+            let mut acquire = None;
             let dmabuf = with_states(surface, |data| {
+                acquire.clone_from(
+                    &data
+                        .cached_state
+                        .get::<smithay::wayland::drm_syncobj::DrmSyncobjCachedState>()
+                        .pending()
+                        .acquire_point,
+                );
                 match data
                     .cached_state
                     .get::<SurfaceAttributes>()
@@ -85,15 +94,33 @@ impl CompositorHandler for State {
             let Some(dmabuf) = dmabuf else {
                 return;
             };
+            let Some(client) = surface.client() else {
+                return;
+            };
+            let cleared = move |state: &mut State| {
+                let dh = state.display_handle.clone();
+                state
+                    .client_compositor_state(&client)
+                    .blocker_cleared(state, &dh);
+            };
+            if let Some(point) = acquire
+                && let Ok((blocker, source)) = point.generate_blocker()
+            {
+                let cleared = cleared.clone();
+                let inserted = state.loop_handle.insert_source(source, move |_, _, state| {
+                    cleared(state);
+                    Ok(())
+                });
+                if inserted.is_ok() {
+                    add_blocker(surface, blocker);
+                    return;
+                }
+            }
             if let Ok((blocker, source)) =
                 dmabuf.generate_blocker(smithay::reexports::calloop::Interest::READ)
-                && let Some(client) = surface.client()
             {
                 let inserted = state.loop_handle.insert_source(source, move |_, _, state| {
-                    let dh = state.display_handle.clone();
-                    state
-                        .client_compositor_state(&client)
-                        .blocker_cleared(state, &dh);
+                    cleared(state);
                     Ok(())
                 });
                 if inserted.is_ok() {
@@ -105,9 +132,9 @@ impl CompositorHandler for State {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        self.redraw_requested = true;
         if matches!(self.backend, Backend::Tty(_)) {
             self.tty_early_import(surface);
-            self.tty_redraw_soon();
         }
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();
@@ -491,5 +518,14 @@ impl smithay::wayland::selection::wlr_data_control::DataControlHandler for State
 impl smithay::wayland::xdg_foreign::XdgForeignHandler for State {
     fn xdg_foreign_state(&mut self) -> &mut smithay::wayland::xdg_foreign::XdgForeignState {
         &mut self.xdg_foreign_state
+    }
+}
+
+impl smithay::wayland::drm_syncobj::DrmSyncobjHandler for State {
+    fn drm_syncobj_state(&mut self) -> Option<&mut smithay::wayland::drm_syncobj::DrmSyncobjState> {
+        match &mut self.backend {
+            Backend::Tty(tty) => tty.syncobj.as_mut(),
+            _ => None,
+        }
     }
 }

@@ -3,7 +3,7 @@
 //!   [--fixed WxH] [--fixed-late WxH] [--refuse WxH] [--ignore-close]
 //!   [--maximized] [--log-input PATH] [--menu RRGGBB] [--lock-pointer] [--lock-session RRGGBB]
 //!   [--panel PATH] [--panel-activate NAME] [--panel-raise APP] [--panel-close APP]
-//!   [--gamma PATH] [--screencopy PATH] [--presentation PATH]
+//!   [--gamma PATH] [--screencopy PATH] [--presentation PATH] [--frames PATH]
 //! `--fixed WxH` asks for exactly that size (equal minimum and maximum), like a fixed-size dialog.
 //! `--fixed-late WxH` does so only once it got its first configure, as GTK 4 does.
 //! `--refuse WxH` always draws that size, whatever it is asked for, and says nothing about it.
@@ -30,6 +30,8 @@
 //! "screencopy WxH RRGGBB" with the colour of its middle pixel, or "screencopy failed".
 //! `--presentation PATH` asks with wp_presentation when each frame reached the screen and logs
 //! "presented refresh=NS" (the screen's refresh interval in nanoseconds) or "discarded".
+//! `--frames PATH` keeps asking for frame callbacks, as an animating program does, committing
+//! without changes, and logs "frame" for each one it gets.
 //!
 //! Taken from kwm-compositor (github.com/Drum3X/kwm, 645c13d).
 
@@ -95,6 +97,7 @@ struct App {
     copy: Option<smithay_client_toolkit::shm::slot::Buffer>,
     copy_size: (i32, i32),
     presentation: Option<(WpPresentation, QueueHandle<App>)>,
+    frames: Option<std::fs::File>,
     exit: bool,
 }
 
@@ -116,6 +119,7 @@ fn main() {
     let mut gamma = None;
     let mut screencopy = None;
     let mut presentation = None;
+    let mut frames = None;
     let mut panel_activate = None;
     let mut panel_raise = None;
     let mut panel_close = None;
@@ -146,6 +150,7 @@ fn main() {
             "--gamma" => gamma = Some(value),
             "--screencopy" => screencopy = Some(value),
             "--presentation" => presentation = Some(value),
+            "--frames" => frames = Some(value),
             "--panel-activate" => panel_activate = Some(value),
             "--panel-raise" => panel_raise = Some(value),
             "--panel-close" => panel_close = Some(value),
@@ -212,6 +217,7 @@ fn main() {
         copy: None,
         copy_size: (0, 0),
         presentation: None,
+        frames: None,
         panel_seat: None,
         exit: false,
     };
@@ -263,6 +269,9 @@ fn main() {
             .bind(&qh, 1..=3, PanelData::default())
             .expect("wlr-screencopy");
         manager.capture_output(0, &output, &qh, PanelData::default());
+    }
+    if let Some(path) = frames {
+        app.frames = Some(std::fs::File::create(path).expect("frames log"));
     }
     if let Some(path) = presentation {
         app.panel = Some(std::fs::File::create(path).expect("presentation log"));
@@ -437,6 +446,13 @@ impl WindowHandler for App {
             configure.new_size.0.map_or(300, |v| v.get()),
             configure.new_size.1.map_or(200, |v| v.get()),
         ));
+        if self.frames.is_some() {
+            let surface = window.wl_surface().clone();
+            surface.frame(
+                qh,
+                smithay_client_toolkit::compositor::FrameCallbackData(surface.clone()),
+            );
+        }
         self.draw(w, h);
         let sized = configure.new_size.0.is_some() && configure.new_size.1.is_some();
         if sized && self.popup_color.is_some() && self.popup.is_none() {
@@ -500,12 +516,23 @@ impl CompositorHandler for App {
     fn frame(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         surface: &wl_surface::WlSurface,
         _: u32,
     ) {
         if self.is_dialog(Some(surface)) {
             self.menu = None;
+        }
+        if surface == self.window.wl_surface()
+            && let Some(file) = &mut self.frames
+        {
+            let _ = writeln!(file, "frame");
+            let _ = file.flush();
+            surface.frame(
+                qh,
+                smithay_client_toolkit::compositor::FrameCallbackData(surface.clone()),
+            );
+            surface.commit();
         }
     }
     fn surface_enter(
