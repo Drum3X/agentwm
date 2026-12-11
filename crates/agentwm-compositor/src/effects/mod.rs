@@ -158,6 +158,74 @@ impl Shaders {
     }
 }
 
+/// The effect programs of a context, by their source; None for one that did not compile.
+#[derive(Default)]
+struct Effects(std::cell::RefCell<std::collections::HashMap<String, Option<GlesTexProgram>>>);
+
+impl Shaders {
+    /// The program drawing a window through an opening or closing effect, compiled the first
+    /// time it is asked for.
+    pub fn effect(
+        renderer: &mut GlesRenderer,
+        shader: &agentwm_config::EffectShader,
+    ) -> Option<GlesTexProgram> {
+        use agentwm_config::EffectShader;
+        let (key, body) = match shader {
+            EffectShader::Builtin(name) => (name.to_string(), builtin_effect(name).to_string()),
+            EffectShader::Custom(source) => (format!("custom:{source}"), source.to_string()),
+        };
+        let data = renderer.egl_context().user_data();
+        data.insert_if_missing(Effects::default);
+        if let Some(known) = data
+            .get::<Effects>()
+            .and_then(|e| e.0.borrow().get(&key).cloned())
+        {
+            return known;
+        }
+        let source = include_str!("shaders/rounded.frag")
+            .replace(
+                "//_EFFECT_DECL_",
+                &format!("{}\n{body}", include_str!("shaders/effect_head.frag")),
+            )
+            .replace(
+                "//_EFFECT_CALL_",
+                "color = effect(color, coords_geo.xy, geo_size, progress);",
+            )
+            + include_str!("shaders/rounding_alpha.frag");
+        let f1 = |name| UniformName::new(name, UniformType::_1f);
+        let compiled = renderer
+            .compile_custom_texture_shader(
+                source,
+                &[
+                    f1("scale"),
+                    f1("dim"),
+                    UniformName::new("geo_size", UniformType::_2f),
+                    UniformName::new("corner_radius", UniformType::_4f),
+                    UniformName::new("input_to_geo", UniformType::Matrix3x3),
+                    f1("progress"),
+                    UniformName::new("geo_to_input", UniformType::Matrix3x3),
+                ],
+            )
+            .map_err(|e| tracing::warn!("the window effect shader did not compile: {e:?}"))
+            .ok();
+        if let Some(effects) = renderer.egl_context().user_data().get::<Effects>() {
+            effects.0.borrow_mut().insert(key, compiled.clone());
+        }
+        compiled
+    }
+}
+
+fn builtin_effect(name: &str) -> &'static str {
+    match name {
+        "dissolve" => include_str!("shaders/effects/dissolve.frag"),
+        "wipe" => include_str!("shaders/effects/wipe.frag"),
+        "pixelate" => include_str!("shaders/effects/pixelate.frag"),
+        _ => {
+            "vec4 effect(vec4 color, vec2 coords, vec2 size, float progress) { return color * progress; }"
+        }
+    }
+}
+
 /// A shader drawing in an area, usable with any renderer that has GLES underneath.
 #[derive(Debug, Clone)]
 pub struct ShaderElement(PixelShaderElement);
@@ -310,6 +378,18 @@ impl<R: AsGles> RenderElement<R> for ShaderElement {
     }
 }
 
+/// How a window part is drawn: cut to `clip` (logical, on the output) with rounded corners,
+/// darkened by `dim`, and, while the window opens or closes with a shader effect, through that
+/// effect at the given progress.
+#[derive(Debug, Clone)]
+pub struct Look {
+    pub clip: Rectangle<f64, Logical>,
+    pub radius: f64,
+    pub dim: f32,
+    pub scale: f64,
+    pub effect: Option<(GlesTexProgram, f32)>,
+}
+
 /// A part of a window drawn with its corners rounded and cut to the window's place.
 #[derive(Debug)]
 pub struct Rounded<E> {
@@ -318,84 +398,159 @@ pub struct Rounded<E> {
     uniforms: Vec<Uniform<'static>>,
 }
 
+fn mat3(m: Mat3) -> UniformValue {
+    UniformValue::Matrix3x3 {
+        matrices: vec![m.to_cols_array()],
+        transpose: false,
+    }
+}
+
+/// The matrix taking texture coordinates of a surface to coordinates in the window's place
+/// (0 to 1 across it). The surface's buffer is `buf_size` with `src` shown of it (both
+/// logical), and it is drawn at `elem_geo`. As in niri's clipped surface.
+fn surface_matrix(
+    elem_geo: Rectangle<i32, Physical>,
+    look: &Look,
+    buf_size: Vec2,
+    src: Rectangle<f64, Logical>,
+    transform: Transform,
+    y_inverted: bool,
+) -> Mat3 {
+    let elem_loc = Vec2::new(elem_geo.loc.x as f32, elem_geo.loc.y as f32);
+    let elem_size = Vec2::new(elem_geo.size.w as f32, elem_geo.size.h as f32);
+    let geo = look.clip.to_physical_precise_round(look.scale);
+    let geo_loc = Vec2::new(geo.loc.x, geo.loc.y);
+    let geo_size = Vec2::new(geo.size.w, geo.size.h);
+    let src_loc = Vec2::new(src.loc.x as f32, src.loc.y as f32);
+    let src_size = Vec2::new(src.size.w as f32, src.size.h as f32);
+    // As in niri: 90 and 270 need swapping here, the flipped ones do not.
+    let transform = match transform {
+        Transform::_90 => Transform::_270,
+        Transform::_270 => Transform::_90,
+        t => t,
+    };
+    let transform = Mat3::from_translation(Vec2::new(0.5, 0.5))
+        * Mat3::from(transform.matrix())
+        * Mat3::from_translation(-Vec2::new(0.5, 0.5));
+    let y_invert = if y_inverted {
+        Mat3::from_translation(Vec2::new(0.0, 1.0)) * Mat3::from_scale(Vec2::new(1.0, -1.0))
+    } else {
+        Mat3::IDENTITY
+    };
+    transform
+        * Mat3::from_scale(elem_size / geo_size)
+        * Mat3::from_translation((elem_loc - geo_loc) / elem_size)
+        * Mat3::from_scale(buf_size / src_size)
+        * Mat3::from_translation(-src_loc / buf_size)
+        * y_invert
+}
+
+/// Where a part stretched by `resize` around `origin` ends up, as [`RescaleRenderElement`]
+/// computes it.
+fn rescaled(
+    mut g: Rectangle<i32, Physical>,
+    origin: Point<i32, Physical>,
+    resize: Scale<f64>,
+) -> Rectangle<i32, Physical> {
+    g.loc -= origin;
+    g = g.to_f64().upscale(resize).to_i32_round();
+    g.loc += origin;
+    g
+}
+
+impl<E> Rounded<E> {
+    fn build(inner: E, input_to_geo: Mat3, shaders: &Shaders, look: &Look) -> Self {
+        let r = look.radius as f32;
+        let mut uniforms = vec![
+            Uniform::new("scale", look.scale as f32),
+            Uniform::new("dim", look.dim),
+            Uniform::new(
+                "geo_size",
+                [look.clip.size.w as f32, look.clip.size.h as f32],
+            ),
+            Uniform::new("corner_radius", [r, r, r, r]),
+            Uniform::new("input_to_geo", mat3(input_to_geo)),
+        ];
+        let program = match &look.effect {
+            Some((program, progress)) => {
+                uniforms.push(Uniform::new("progress", *progress));
+                uniforms.push(Uniform::new("geo_to_input", mat3(input_to_geo.inverse())));
+                program.clone()
+            }
+            None => shaders.rounded.clone(),
+        };
+        Rounded {
+            inner,
+            program,
+            uniforms,
+        }
+    }
+}
+
 impl<R: Renderer + ImportAll> Rounded<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>
 where
     R::TextureId: Clone + 'static,
 {
-    /// A part of a window, stretched by `resize` around `origin` as
-    /// [`RescaleRenderElement`] does, and cut to `clip`: the window's place in logical
-    /// coordinates on the output.
-    #[allow(clippy::too_many_arguments)]
+    /// A surface of a window, stretched by `resize` around `origin` as
+    /// [`RescaleRenderElement`] does.
     pub fn new(
         shaders: &Shaders,
         surface: WaylandSurfaceRenderElement<R>,
         origin: Point<i32, Physical>,
         resize: Scale<f64>,
-        clip: Rectangle<f64, Logical>,
-        radius: f64,
-        dim: f32,
-        scale: f64,
+        look: &Look,
     ) -> Self {
-        let s = Scale::from(scale);
-        let elem_geo = {
-            let mut g = surface.geometry(s);
-            g.loc -= origin;
-            g = g.to_f64().upscale(resize).to_i32_round();
-            g.loc += origin;
-            g
-        };
-        let elem_loc = Vec2::new(elem_geo.loc.x as f32, elem_geo.loc.y as f32);
-        let elem_size = Vec2::new(elem_geo.size.w as f32, elem_geo.size.h as f32);
-        let geo = clip.to_physical_precise_round(s);
-        let geo_loc = Vec2::new(geo.loc.x, geo.loc.y);
-        let geo_size = Vec2::new(geo.size.w, geo.size.h);
+        let elem_geo = rescaled(surface.geometry(Scale::from(look.scale)), origin, resize);
+        let buf = surface.buffer_size();
+        let matrix = surface_matrix(
+            elem_geo,
+            look,
+            Vec2::new(buf.w as f32, buf.h as f32),
+            surface.view().src,
+            surface.transform(),
+            buffer_y_inverted(surface.buffer()).unwrap_or(false),
+        );
+        Self::build(
+            RescaleRenderElement::from_element(surface, origin, resize),
+            matrix,
+            shaders,
+            look,
+        )
+    }
+}
 
-        let buf_size = surface.buffer_size();
-        let buf_size = Vec2::new(buf_size.w as f32, buf_size.h as f32);
-        let view = surface.view();
-        let src_loc = Vec2::new(view.src.loc.x as f32, view.src.loc.y as f32);
-        let src_size = Vec2::new(view.src.size.w as f32, view.src.size.h as f32);
-
-        // As in niri: 90 and 270 need swapping here, the flipped ones do not.
-        let transform = match surface.transform() {
-            Transform::_90 => Transform::_270,
-            Transform::_270 => Transform::_90,
-            t => t,
-        };
-        let transform = Mat3::from_translation(Vec2::new(0.5, 0.5))
-            * Mat3::from(transform.matrix())
-            * Mat3::from_translation(-Vec2::new(0.5, 0.5));
-        let y_invert = if buffer_y_inverted(surface.buffer()).unwrap_or(false) {
-            Mat3::from_translation(Vec2::new(0.0, 1.0)) * Mat3::from_scale(Vec2::new(1.0, -1.0))
-        } else {
-            Mat3::IDENTITY
-        };
-        let input_to_geo = transform
-            * Mat3::from_scale(elem_size / geo_size)
-            * Mat3::from_translation((elem_loc - geo_loc) / elem_size)
-            * Mat3::from_scale(buf_size / src_size)
-            * Mat3::from_translation(-src_loc / buf_size)
-            * y_invert;
-
-        let r = radius as f32;
-        let uniforms = vec![
-            Uniform::new("scale", scale as f32),
-            Uniform::new("dim", dim),
-            Uniform::new("geo_size", [clip.size.w as f32, clip.size.h as f32]),
-            Uniform::new("corner_radius", [r, r, r, r]),
-            Uniform::new(
-                "input_to_geo",
-                UniformValue::Matrix3x3 {
-                    matrices: vec![input_to_geo.to_cols_array()],
-                    transpose: false,
-                },
-            ),
-        ];
-        Rounded {
-            inner: RescaleRenderElement::from_element(surface, origin, resize),
-            program: shaders.rounded.clone(),
-            uniforms,
-        }
+impl<T: smithay::backend::renderer::Texture + Clone + 'static>
+    Rounded<
+        RescaleRenderElement<smithay::backend::renderer::element::texture::TextureRenderElement<T>>,
+    >
+{
+    /// A part of a window's snapshot, stretched by `resize` around `origin`.
+    pub fn snapshot(
+        shaders: &Shaders,
+        part: crate::snapshot::PartElement<T>,
+        origin: Point<i32, Physical>,
+        resize: Scale<f64>,
+        look: &Look,
+    ) -> Self {
+        let elem_geo = rescaled(
+            part.element.geometry(Scale::from(look.scale)),
+            origin,
+            resize,
+        );
+        let matrix = surface_matrix(
+            elem_geo,
+            look,
+            Vec2::new(part.buffer_size.w as f32, part.buffer_size.h as f32),
+            part.src,
+            part.transform,
+            false,
+        );
+        Self::build(
+            RescaleRenderElement::from_element(part.element, origin, resize),
+            matrix,
+            shaders,
+            look,
+        )
     }
 }
 
@@ -609,23 +764,28 @@ impl<E: Element> Rounded<E> {
         let src_size = Vec2::new(src.size.w as f32, src.size.h as f32);
         let input_to_geo =
             Mat3::from_scale(buf / src_size) * Mat3::from_translation(-src_loc / buf);
-        let r = radius as f32;
-        Rounded {
-            inner,
-            program: shaders.rounded.clone(),
-            uniforms: vec![
-                Uniform::new("scale", scale as f32),
-                Uniform::new("dim", 0.0f32),
-                Uniform::new("geo_size", [clip.size.w as f32, clip.size.h as f32]),
-                Uniform::new("corner_radius", [r, r, r, r]),
-                Uniform::new(
-                    "input_to_geo",
-                    UniformValue::Matrix3x3 {
-                        matrices: vec![input_to_geo.to_cols_array()],
-                        transpose: false,
-                    },
-                ),
-            ],
+        let look = Look {
+            clip,
+            radius,
+            dim: 0.0,
+            scale,
+            effect: None,
+        };
+        Self::build(inner, input_to_geo, shaders, &look)
+    }
+}
+
+impl Deco {
+    /// No decoration: for a window that only opens or closes through a shader effect.
+    pub fn plain() -> Deco {
+        Deco {
+            key: 0,
+            radius: 0.0,
+            border: None,
+            shadow: None,
+            floating: false,
+            opacity: 1.0,
+            dim: 0.0,
         }
     }
 }

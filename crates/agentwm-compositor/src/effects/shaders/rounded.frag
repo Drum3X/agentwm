@@ -30,6 +30,8 @@ uniform mat3 input_to_geo;
 
 float niri_rounding_alpha(vec2 coords, vec2 size, vec4 corner_radius);
 
+//_EFFECT_DECL_
+
 void main() {
     vec3 coords_geo = input_to_geo * vec3(v_coords, 1.0);
 
@@ -44,6 +46,7 @@ void main() {
         // Clip outside geometry.
         color = vec4(0.0);
     } else {
+        //_EFFECT_CALL_
         // Apply corner rounding inside geometry.
         color = color * niri_rounding_alpha(coords_geo.xy * geo_size, geo_size, corner_radius);
     }

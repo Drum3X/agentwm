@@ -15,7 +15,7 @@ use std::{collections::BTreeMap, fmt, path::Path};
 
 pub use action::Action;
 pub use agents::Agents;
-pub use anim::{Anim, Animations, Style};
+pub use anim::{Anim, Animations, EFFECTS, EffectShader, Style};
 pub use background::{Background, Fit};
 pub use decoration::{Border, Color, Decoration, Paint, Shadow};
 pub use output::{Mode as OutputMode, Output, Transform as OutputTransform};

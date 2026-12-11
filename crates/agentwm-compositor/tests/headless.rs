@@ -1765,6 +1765,41 @@ fn a_wallpaper_shows_behind_windows_and_blurred_through_see_through_ones() {
 }
 
 #[test]
+fn windows_open_through_shader_effects_built_in_or_written_by_the_user() {
+    // A minute-long wipe: right after the window shows only its top rows are uncovered.
+    let agentwm = Agentwm::start(
+        "effect-wipe",
+        "[animations.window_open]\nstyle = \"shader\"\nshader = \"wipe\"\n\
+         duration_ms = 60000\ncurve = \"linear\"\n",
+    );
+    agentwm.spawn_client("red", "ff0000");
+    agentwm.wait_for_window("red");
+    agentwm.wait_for_pixels(&[((300, 9), RED), ((300, 400), CLEAR)]);
+    drop(agentwm);
+
+    // A shader of one's own, read from a file: this one paints the opening window blue.
+    let file = std::env::temp_dir().join(format!("agentwm-effect-{}.frag", std::process::id()));
+    std::fs::write(
+        &file,
+        "vec4 effect(vec4 color, vec2 coords, vec2 size, float progress) {\n\
+         return vec4(0.0, 0.0, 1.0, 1.0);\n}\n",
+    )
+    .unwrap();
+    let agentwm = Agentwm::start(
+        "effect-own",
+        &format!(
+            "[animations.window_open]\nstyle = \"shader\"\nshader = \"{}\"\n\
+             duration_ms = 60000\ncurve = \"linear\"\n",
+            file.display()
+        ),
+    );
+    agentwm.spawn_client("red", "ff0000");
+    agentwm.wait_for_window("red");
+    agentwm.wait_for_pixels(&[((300, 400), BLUE), ((1000, 400), CLEAR)]);
+    let _ = std::fs::remove_file(&file);
+}
+
+#[test]
 fn a_theme_colours_the_background_and_rings_and_changes_live() {
     let agentwm = Agentwm::start(
         "theme",

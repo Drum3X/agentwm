@@ -26,7 +26,7 @@ use smithay::{
 use crate::{
     anim::{RenderItem, Source},
     backend::Backend,
-    effects::{AsGles, Cache, Rounded, ShaderElement, Shaders},
+    effects::{AsGles, Cache, Look, Rounded, ShaderElement, Shaders},
     preview::PreviewView,
     state::State,
 };
@@ -93,6 +93,8 @@ render_elements! {
     PreviewRounded=CropRenderElement<RescaleRenderElement<Rounded<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>>,
     PreviewShader=CropRenderElement<RescaleRenderElement<ShaderElement>>,
     Blur=Rounded<MemoryRenderBufferRenderElement<R>>,
+    RoundedSnapshot=Rounded<RescaleRenderElement<TextureRenderElement<<R as smithay::backend::renderer::RendererSuper>::TextureId>>>,
+    PreviewRoundedSnapshot=CropRenderElement<RescaleRenderElement<Rounded<RescaleRenderElement<TextureRenderElement<<R as smithay::backend::renderer::RendererSuper>::TextureId>>>>>,
     PreviewBlur=CropRenderElement<RescaleRenderElement<Rounded<MemoryRenderBufferRenderElement<R>>>>,
 }
 
@@ -266,6 +268,12 @@ where
             frame,
         )
         .map(OutputElement::PreviewBlur),
+        OutputElement::RoundedSnapshot(e) => CropRenderElement::from_element(
+            RescaleRenderElement::from_element(e, corner, shrink),
+            scale,
+            frame,
+        )
+        .map(OutputElement::PreviewRoundedSnapshot),
         _ => None,
     })
     .collect();
@@ -350,6 +358,28 @@ where
                     x: w / snap.size.w.max(1) as f64,
                     y: h / snap.size.h.max(1) as f64,
                 };
+                let shaped = (item.deco.is_some() || item.effect.is_some())
+                    .then(|| Shaders::get(renderer.gles()))
+                    .flatten();
+                if let Some(shaders) = shaped {
+                    let look = Look {
+                        clip: Rectangle::new(at, (w, h).into()),
+                        radius: item.deco.map_or(0.0, |d| d.radius),
+                        dim: 0.0,
+                        scale: output_scale,
+                        effect: effect_of(renderer, item),
+                    };
+                    windows.extend(
+                        snap.parts(origin.to_f64(), scale, item.alpha)
+                            .into_iter()
+                            .map(|p| {
+                                OutputElement::RoundedSnapshot(Rounded::snapshot(
+                                    &shaders, p, origin, resize, &look,
+                                ))
+                            }),
+                    );
+                    continue;
+                }
                 windows.extend(
                     snap.elements(origin.to_f64(), scale, item.alpha)
                         .into_iter()
@@ -407,6 +437,7 @@ where
         });
         let deco = item
             .deco
+            .or_else(|| item.effect.as_ref().map(|_| crate::effects::Deco::plain()))
             .and_then(|d| Some((d, Shaders::get(renderer.gles())?)));
         let opacity = deco.as_ref().map_or(1.0, |(d, _)| d.opacity);
         let surfaces = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(
@@ -470,18 +501,18 @@ where
                 },
             )));
         }
-        windows.extend(surfaces.into_iter().map(|e| {
-            OutputElement::Rounded(Rounded::new(
-                &shaders,
-                e,
-                origin,
-                resize,
-                place,
-                deco.radius,
-                deco.dim,
-                output_scale,
-            ))
-        }));
+        let look = Look {
+            clip: place,
+            radius: deco.radius,
+            dim: deco.dim,
+            scale: output_scale,
+            effect: effect_of(renderer, item),
+        };
+        windows.extend(
+            surfaces
+                .into_iter()
+                .map(|e| OutputElement::Rounded(Rounded::new(&shaders, e, origin, resize, &look))),
+        );
         // A see-through window shows the wallpaper behind it blurred.
         if deco.opacity < 1.0
             && let Some(e) = backdrop.and_then(|b| {
@@ -822,6 +853,15 @@ where
 }
 
 /// The layer surfaces of `output` on `layers`, and their popups, front to back.
+/// The compiled shader effect an item opens or closes through, and how far it is.
+fn effect_of<R: AsGles>(
+    renderer: &mut R,
+    item: &RenderItem,
+) -> Option<(smithay::backend::renderer::gles::GlesTexProgram, f32)> {
+    let (shader, progress) = item.effect.as_ref()?;
+    Some((Shaders::effect(renderer.gles(), shader)?, *progress))
+}
+
 /// The blurred wallpaper behind a see-through window or panel at `place` (logical, on the
 /// output), cut to its rounded shape.
 fn blur_behind<R>(

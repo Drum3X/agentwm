@@ -49,6 +49,8 @@ pub struct Closing {
     workspace: WorkspaceId,
     /// Screen it was on and that screen's area.
     screen: Option<(String, Rect)>,
+    /// How the window was decorated, for its corners.
+    deco: Option<crate::effects::Deco>,
 }
 
 pub enum Source {
@@ -69,6 +71,8 @@ pub struct RenderItem {
     pub clip: Option<[f64; 4]>,
     /// Rounded corners, ring and shadow; None draws the window as it is.
     pub deco: Option<crate::effects::Deco>,
+    /// A shader effect the window opens or closes through, and how far it is.
+    pub effect: Option<(agentwm_config::EffectShader, f32)>,
 }
 
 impl State {
@@ -173,6 +177,7 @@ impl State {
                 .workspaces
                 .screen_of(id)
                 .and_then(|s| Some((s.to_string(), self.screen_area(s)?))),
+            deco: self.windows.get(&id).and_then(|w| self.deco_of(id, w)),
         });
     }
 
@@ -231,6 +236,7 @@ impl State {
                 ([x + dx * off, y + dy * off, w, h], 1.0)
             }
             Style::Fade | Style::Plain => (rect, p as f32),
+            Style::Shader => (rect, 1.0),
         }
     }
 
@@ -301,6 +307,7 @@ impl State {
                         output: screen_of(id),
                         clip: None,
                         deco: self.deco_of(id, window),
+                        effect: None,
                     });
                 }
             }
@@ -323,6 +330,7 @@ impl State {
                     output: screen_of(p.id),
                     clip: None,
                     deco: self.deco_of(p.id, window),
+                    effect: None,
                 });
             }
         }
@@ -344,6 +352,7 @@ impl State {
                 .and_then(|id| self.anims.get(&id))
                 .filter(|_| id != dragged);
             let mut clip = None;
+            let mut effect = None;
             let (rect, alpha) = match anim {
                 Some(anim) => {
                     let place = anim.rect.value(now);
@@ -353,7 +362,18 @@ impl State {
                         place
                     };
                     match anim.open.filter(|o| !o.is_done(now)) {
-                        Some(open) => self.styled(rect, open.value(now) / FULL, &open_anim, area),
+                        Some(open) => {
+                            let p = open.value(now) / FULL;
+                            if open_anim.style == agentwm_config::Style::Shader {
+                                effect = self
+                                    .config
+                                    .animations
+                                    .open_shader
+                                    .clone()
+                                    .map(|s| (s, p.clamp(0.0, 1.0) as f32));
+                            }
+                            self.styled(rect, p, &open_anim, area)
+                        }
                         None => {
                             let tiled = id.is_some_and(|id| !self.workspaces.is_floating(id));
                             if tiled && (rect[2] > place[2] + 0.5 || rect[3] > place[3] + 0.5) {
@@ -394,6 +414,7 @@ impl State {
                     output: Some(screen.clone()),
                     clip: None,
                     deco: None,
+                    effect: None,
                 });
             }
             let deco = id.and_then(|id| self.deco_of(id, &window));
@@ -404,6 +425,7 @@ impl State {
                 output,
                 clip: clip.map(|c| shifted(c, shift)),
                 deco,
+                effect,
             });
         }
 
@@ -434,7 +456,11 @@ impl State {
             alpha: a * alpha,
             output: c.screen.as_ref().map(|s| s.0.clone()),
             clip: None,
-            deco: None,
+            deco: c.deco,
+            effect: (c.anim.style == agentwm_config::Style::Shader)
+                .then(|| self.config.animations.close_shader.clone())
+                .flatten()
+                .map(|s| (s, (c.progress.value(now) / FULL).clamp(0.0, 1.0) as f32)),
         }
     }
 }

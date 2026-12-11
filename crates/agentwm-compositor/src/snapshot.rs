@@ -86,6 +86,15 @@ where
     })
 }
 
+/// One drawn surface of a snapshot, with what is needed to cut it to the window.
+pub struct PartElement<T: Texture> {
+    pub element: TextureRenderElement<T>,
+    /// The buffer's size and the part of it shown, logical.
+    pub buffer_size: Size<i32, Logical>,
+    pub src: Rectangle<f64, Logical>,
+    pub transform: Transform,
+}
+
 impl Snapshot {
     /// Render elements drawing the snapshot with its geometry's top-left corner at `at`
     /// (physical), front to back. Empty if it was taken with a different kind of renderer.
@@ -98,6 +107,22 @@ impl Snapshot {
     where
         T: Texture + Clone + 'static,
     {
+        self.parts(at, scale, alpha)
+            .into_iter()
+            .map(|p| p.element)
+            .collect()
+    }
+
+    /// As [`Snapshot::elements`], with each surface's buffer and view.
+    pub fn parts<T>(
+        &self,
+        at: Point<f64, Physical>,
+        scale: Scale<f64>,
+        alpha: f32,
+    ) -> Vec<PartElement<T>>
+    where
+        T: Texture + Clone + 'static,
+    {
         let (Some(parts), Some(context)) = (
             self.parts.downcast_ref::<Vec<Part<T>>>(),
             self.context.downcast_ref::<ContextId<T>>(),
@@ -107,8 +132,8 @@ impl Snapshot {
         parts
             .iter()
             .rev()
-            .map(|p| {
-                TextureRenderElement::from_static_texture(
+            .map(|p| PartElement {
+                element: TextureRenderElement::from_static_texture(
                     p.id.clone(),
                     context.clone(),
                     at + p.offset.to_physical(scale),
@@ -120,7 +145,10 @@ impl Snapshot {
                     Some(p.size),
                     None,
                     Kind::Unspecified,
-                )
+                ),
+                buffer_size: p.texture.size().to_logical(p.buffer_scale, p.transform),
+                src: p.src,
+                transform: p.transform,
             })
             .collect()
     }

@@ -109,7 +109,14 @@ enabled = true
 slowdown = 1.0
 
 [animations.window_open]
-# fade, popin (fade while growing from scale) or slide (in from the nearest screen edge).
+# fade, popin (fade while growing from scale), slide (in from the nearest screen edge) or
+# shader: drawn through a shader effect, `shader = "dissolve"`, "wipe", "pixelate", or the
+# path of a GLSL file of your own (window_close takes the same). The file holds a function
+#   vec4 effect(vec4 color, vec2 coords, vec2 size, float progress)
+# that gets the window's colour at a point, the point (0 to 1 across the window), the
+# window's size in logical pixels and how far it is shown (0 to 1; closing goes from 1 to
+# 0), and returns the colour to draw there. `sample_at(vec2 coords)` reads the window at
+# another point.
 style = "popin"
 scale = 0.9
 duration_ms = 150

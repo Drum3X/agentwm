@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::Error;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Animations {
     pub enabled: bool,
     /// Animations take this many times longer; for looking at them closely.
@@ -15,7 +15,22 @@ pub struct Animations {
     pub window_movement: Anim,
     pub window_resize: Anim,
     pub workspace_switch: Anim,
+    /// The effects of the shader style for opening and closing windows.
+    pub open_shader: Option<EffectShader>,
+    pub close_shader: Option<EffectShader>,
 }
+
+/// A shader drawing a window part of the way through opening or closing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EffectShader {
+    /// One of [`EFFECTS`].
+    Builtin(&'static str),
+    /// The GLSL of a file: an `effect` function, see the default config.
+    Custom(std::sync::Arc<str>),
+}
+
+/// The shader effects agentwm comes with.
+pub const EFFECTS: &[&str] = &["dissolve", "wipe", "pixelate"];
 
 /// One kind of animation.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -35,6 +50,8 @@ pub enum Style {
     Popin,
     Slide,
     SlideVertical,
+    /// Drawn by a shader effect (`shader`).
+    Shader,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -58,6 +75,7 @@ struct RawAnim {
     curve: Option<String>,
     style: Option<String>,
     scale: Option<f64>,
+    shader: Option<String>,
 }
 
 #[derive(Deserialize, Default, Clone, Copy)]
@@ -71,6 +89,7 @@ const WINDOW_STYLES: &[(&str, Style)] = &[
     ("fade", Style::Fade),
     ("popin", Style::Popin),
     ("slide", Style::Slide),
+    ("shader", Style::Shader),
 ];
 const WORKSPACE_STYLES: &[(&str, Style)] = &[
     ("slide", Style::Slide),
@@ -148,12 +167,59 @@ fn motion(raw: &RawAnim, fallback: Option<Motion>) -> Result<Motion, String> {
     }
 }
 
+/// The effect `name` (a built-in one, or a file) for a section whose style is shader.
+fn effect(
+    section: &str,
+    style: Style,
+    base: &Option<RawAnim>,
+    user: &Option<RawAnim>,
+) -> Result<Option<EffectShader>, Error> {
+    let err = |m: String| Error(format!("animations.{section}.shader: {m}"));
+    let name = user
+        .as_ref()
+        .and_then(|u| u.shader.clone())
+        .or_else(|| base.as_ref().and_then(|b| b.shader.clone()));
+    if style != Style::Shader {
+        return Ok(None);
+    }
+    let Some(name) = name else {
+        return Err(err(format!(
+            "the shader style needs one: {} or the path of a GLSL file",
+            EFFECTS.join(", ")
+        )));
+    };
+    if let Some(builtin) = EFFECTS.iter().find(|e| **e == name) {
+        return Ok(Some(EffectShader::Builtin(builtin)));
+    }
+    let path = match name.strip_prefix("~/") {
+        Some(rest) => std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default()
+            .join(rest),
+        None => name.clone().into(),
+    };
+    if !path.is_absolute() {
+        return Err(err(format!(
+            "{name:?} is neither a built-in effect ({}) nor an absolute path",
+            EFFECTS.join(", ")
+        )));
+    }
+    let source =
+        std::fs::read_to_string(&path).map_err(|e| err(format!("{}: {e}", path.display())))?;
+    if !source.contains("effect(") {
+        return Err(err(format!("{} has no effect() function", path.display())));
+    }
+    Ok(Some(EffectShader::Custom(source.into())))
+}
+
 pub(crate) fn merge(base: RawAnimations, user: RawAnimations) -> Result<Animations, Error> {
     let slowdown = user.slowdown.or(base.slowdown).unwrap_or(1.0);
     if slowdown <= 0.0 {
         return Err(Error("animations: slowdown must be above 0".into()));
     }
-    Ok(Animations {
+    let open_shader_raw = (base.window_open.clone(), user.window_open.clone());
+    let close_shader_raw = (base.window_close.clone(), user.window_close.clone());
+    let mut a = Animations {
         enabled: user.enabled.or(base.enabled).unwrap_or(true),
         slowdown,
         window_open: section(
@@ -181,5 +247,20 @@ pub(crate) fn merge(base: RawAnimations, user: RawAnimations) -> Result<Animatio
             user.workspace_switch,
             WORKSPACE_STYLES,
         )?,
-    })
+        open_shader: None,
+        close_shader: None,
+    };
+    a.open_shader = effect(
+        "window_open",
+        a.window_open.style,
+        &open_shader_raw.0,
+        &open_shader_raw.1,
+    )?;
+    a.close_shader = effect(
+        "window_close",
+        a.window_close.style,
+        &close_shader_raw.0,
+        &close_shader_raw.1,
+    )?;
+    Ok(a)
 }
