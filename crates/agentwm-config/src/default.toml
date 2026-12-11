@@ -10,7 +10,7 @@ startup = []
 # "agentwm" entry of the login screen): the panel, notifications and locking when idle.
 # `agentwm-defaults PROGRAM` runs it with your own config file if you have one, else with the
 # one agentwm comes with.
-session_startup = ["agentwm-defaults waybar", "swaync", "agentwm-defaults hypridle"]
+session_startup = ["agentwm-defaults waybar", "swaync", "agentwm-defaults hypridle", "agentwm-defaults polkit"]
 
 # Modifier that "Mod" stands for in bindings: "super", "alt", "ctrl" or "auto"
 # (Alt when running nested inside another compositor, Super otherwise).

@@ -22,6 +22,9 @@ waybar)
     fi
     exec waybar -c "$share/waybar/config.jsonc" -s "$share/waybar/style.css"
     ;;
+polkit)
+    exec systemctl --user start hyprpolkitagent.service
+    ;;
 hypridle)
     [ -e "$config/hypr/hypridle.conf" ] && exec hypridle
     exec hypridle -c "$share/hypridle.conf"
@@ -41,7 +44,7 @@ screenshot-region)
     grim -g "$region" "$file" && shot_done "$file"
     ;;
 *)
-    echo "usage: agentwm-defaults waybar|hypridle|hyprlock|screenshot|screenshot-region" >&2
+    echo "usage: agentwm-defaults waybar|hypridle|hyprlock|polkit|screenshot|screenshot-region" >&2
     exit 2
     ;;
 esac

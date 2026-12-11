@@ -148,14 +148,19 @@
           config = lib.mkIf cfg.enable {
             environment.systemPackages = [ cfg.package ] ++ cfg.desktopPrograms;
             services.displayManager.sessionPackages = [ cfg.package ];
-            systemd.packages = [ cfg.package ];
+            # hyprpolkitagent's unit is only started by the agentwm session; Plasma has its own.
+            systemd.packages = [
+              cfg.package
+              pkgs.hyprpolkitagent
+            ];
             xdg.portal = {
               enable = true;
               extraPortals = [
                 pkgs.xdg-desktop-portal-wlr
                 pkgs.xdg-desktop-portal-gtk
               ];
-              configPackages = [ cfg.package ];
+              # mkDefault, like Plasma's, so both desktops' portal settings are kept.
+              configPackages = lib.mkDefault [ cfg.package ];
             };
             # The default Waybar look draws its icons with this font.
             fonts.packages = [ pkgs.nerd-fonts.symbols-only ];
