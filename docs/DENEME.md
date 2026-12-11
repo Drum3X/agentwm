@@ -389,3 +389,17 @@ Bir şey bozulursa çıkış yapıp Plasma'yla gir. HDMI monitör şimdilik bu o
 Testler: istemcilerin `wl_compositor` 6 aldığı, eski protokolle ekranın doğru renk ve boyutla kopyalandığı, ajanların bu protokolü görmediği ve ajan programlarının cüzdan servisini başlatamadığı birer testle gösteriliyor; her biri bilerek bozulunca test başarısız oldu.
 
 Elle denemen gereken: agentwm'e girince Mod+Alt+L ile kilitle ve şifrenle aç; sonra 5.8'in geri kalanı.
+
+### 5.10 KDE'den GNOME + agentwm'e geçiş
+
+Config'te Plasma ve SDDM kaldırıldı; giriş ekranı GDM, yedek oturum GNOME. Yeni sistem bir sonraki açılışta etkin olacak.
+- KDE kısayolları agentwm ayarına taşındı (`Config/modules/home/desktop/agentwm/config.toml`). KDE'dekiler kazandı; çakışan agentwm tuşları Meta+Alt'a geçti (düzenler Meta+Alt+S/T/W/N, geri al Meta+Alt+Z, yinele Meta+Ctrl+Z).
+- KWallet'teki 14 kayıt GNOME Keyring'e taşındı ve her biri karşılaştırılarak doğrulandı. Giriş şifresiyle açılıyor.
+- agentwm oturumu kendini `agentwm:GNOME` olarak tanıtıyor, böylece Chrome ve Claude anahtarlarını iki oturumda da GNOME Keyring'de buluyor.
+- Henüz karşılığı olmayanlar: tam ekran (Meta+Shift+F), ekranı kapatma (Meta+Shift+P), duvar kâğıdı slaytı.
+
+Elle denemen gerekenler:
+1. Yeniden başlat, GDM'de agentwm'i seç ve gir. Chrome ve Claude'un oturumu açık gelmeli (şifre ya da yeniden giriş istememeli).
+2. Mod+Alt+L ile kilitle, şifrenle aç.
+3. Birkaç kısayolu dene: Meta+Q Chrome, Meta+Return Ptyxis, Meta+E Nautilus, Meta+D kapat, Meta+1..6 masaüstleri.
+Bir şey bozulursa GDM'de GNOME'u seç.
