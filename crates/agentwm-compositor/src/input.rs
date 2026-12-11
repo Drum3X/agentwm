@@ -25,6 +25,12 @@ fn matches(bind: &ResolvedBind, mods: &ModifiersState, held: HeldMods, sym: Keys
 
 impl State {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        if !matches!(
+            event,
+            InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
+        ) {
+            self.user_active();
+        }
         match event {
             InputEvent::Keyboard { event } => self.on_key::<I>(event),
             InputEvent::PointerMotion { event } => {
@@ -165,6 +171,10 @@ impl State {
                     state.pending_vt = Some((vt - first + 1) as i32);
                     state.suppressed_keys.insert(raw);
                     return FilterResult::Intercept(None);
+                }
+                // The locker gets every key; no binding runs while locked.
+                if state.locked() {
+                    return FilterResult::Forward;
                 }
                 let Some(sym) = handle.raw_latin_sym_or_raw_current_sym() else {
                     return FilterResult::Forward;
@@ -349,7 +359,7 @@ impl State {
             }
             return;
         }
-        if state == ButtonState::Pressed && !pointer.is_grabbed() {
+        if state == ButtonState::Pressed && !pointer.is_grabbed() && !self.locked() {
             let at = pointer.current_location();
             let clicked = self
                 .space

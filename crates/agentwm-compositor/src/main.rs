@@ -12,6 +12,7 @@ mod handlers;
 mod input;
 mod ipc;
 mod layers;
+mod lock;
 mod notice;
 mod outputs;
 mod preview;

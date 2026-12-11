@@ -82,6 +82,9 @@ pub struct State {
     pub ext_data_control_state: smithay::wayland::selection::ext_data_control::DataControlState,
     pub wlr_data_control_state: smithay::wayland::selection::wlr_data_control::DataControlState,
     pub xdg_foreign_state: smithay::wayland::xdg_foreign::XdgForeignState,
+    pub lock_manager: smithay::wayland::session_lock::SessionLockManagerState,
+    pub lock: crate::lock::Lock,
+    pub idle_notifier: smithay::wayland::idle_notify::IdleNotifierState<State>,
     pub seat: Seat<State>,
     /// Agents with their own screen, seat and socket; see [`crate::agents`].
     pub agents: Vec<crate::agents::Agent>,
@@ -217,6 +220,14 @@ impl State {
             );
         let xdg_foreign_state = smithay::wayland::xdg_foreign::XdgForeignState::new::<Self>(&dh);
         smithay::wayland::single_pixel_buffer::SinglePixelBufferState::new::<Self>(&dh);
+        // Only the user's programs may lock the user's session.
+        let lock_manager = smithay::wayland::session_lock::SessionLockManagerState::new::<Self, _>(
+            &dh,
+            crate::agents::for_user,
+        );
+        let idle_notifier =
+            smithay::wayland::idle_notify::IdleNotifierState::new(&dh, event_loop.handle());
+        smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(&dh);
 
         let mut seat_state = SeatState::new();
         let mut seat: Seat<Self> =
@@ -286,6 +297,9 @@ impl State {
             ext_data_control_state,
             wlr_data_control_state,
             xdg_foreign_state,
+            lock_manager,
+            lock: Default::default(),
+            idle_notifier,
             seat,
             agents: Vec::new(),
             agents_stopped: false,
@@ -738,10 +752,13 @@ impl State {
                 .and_then(|w| w.toplevel())
                 .map(|t| t.wl_surface().clone())
         };
-        let target = self
-            .layer_focus
-            .clone()
-            .or_else(|| focused.and_then(window_surface));
+        let target = if self.locked() {
+            self.lock_focus()
+        } else {
+            self.layer_focus
+                .clone()
+                .or_else(|| focused.and_then(window_surface))
+        };
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
         if keyboard.current_focus() != target {
             keyboard.set_focus(self, target, SERIAL_COUNTER.next_serial());
@@ -769,6 +786,9 @@ impl State {
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
         use smithay::wayland::shell::wlr_layer::Layer;
+        if self.locked() {
+            return self.lock_surface_under(pos);
+        }
         self.layer_surface_under(pos, &[Layer::Overlay, Layer::Top])
             .or_else(|| {
                 self.space

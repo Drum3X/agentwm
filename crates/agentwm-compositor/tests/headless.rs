@@ -3158,6 +3158,8 @@ fn clipboard_managers_reach_only_the_users_clipboard() {
         "zwp_relative_pointer_manager_v1",
         "zxdg_exporter_v2",
         "wp_single_pixel_buffer_manager_v1",
+        "ext_idle_notifier_v1",
+        "zwp_idle_inhibit_manager_v1",
     ] {
         assert!(user.contains(global), "{global} for the user");
         assert!(agent.contains(global), "{global} for agents");
@@ -3169,4 +3171,96 @@ fn clipboard_managers_reach_only_the_users_clipboard() {
         assert!(user.contains(global), "{global} for the user");
         assert!(!agent.contains(global), "no {global} for agents");
     }
+}
+
+#[test]
+fn a_locked_session_shows_only_the_locker_and_keeps_agents_out() {
+    use agentwm_ipc::{SeatEvent, UserOp};
+    let agentwm = Agentwm::start(
+        "session-lock",
+        "[animations]\nenabled = false\n[binds]\n\"Alt+X\" = \"focus-workspace 3\"\n",
+    );
+    let log = |name: &str| agentwm.dir.join(format!("{name}.log"));
+    let read = |name: &str| std::fs::read_to_string(log(name)).unwrap_or_default();
+    let wait_line = |name: &str, line: &str| {
+        wait_for(Duration::from_secs(5), || {
+            read(name).contains(line).then_some(())
+        })
+        .unwrap_or_else(|| panic!("{name} never got {line:?}:\n{}", read(name)));
+    };
+    let tap = |code: u32| {
+        agentwm.key(code, true);
+        agentwm.key(code, false);
+    };
+    let desktop = || {
+        agentwm.send(Request::UserDesktop {
+            agent: "claude".into(),
+            op: UserOp::Desktop,
+            reason: String::new(),
+            ticket: None,
+        })
+    };
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id user --color ff0000 --log-input {}",
+        log("user").display()
+    ));
+    agentwm.wait_for_window("user");
+    let w = agentwm.window("user");
+    let (cx, cy) = ((w.x + w.width / 2) as u32, (w.y + w.height / 2) as u32);
+    let center = |shot: &Image| shot.rgb(cx, cy);
+    wait_line("user", "seat0 focus");
+    let red = || {
+        wait_for(Duration::from_secs(5), || {
+            (center(&agentwm.screenshot()) == [255, 0, 0]).then_some(())
+        })
+    };
+    assert!(
+        red().is_some(),
+        "the user's window shows: {:?}",
+        center(&agentwm.screenshot())
+    );
+
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id locker --color 00ff00 --log-input {} --lock-session 0000ff",
+        log("locker").display()
+    ));
+    wait_line("locker", "session locked");
+    let blue = wait_for(Duration::from_secs(5), || {
+        (center(&agentwm.screenshot()) == [0, 0, 255]).then_some(())
+    });
+    assert!(
+        blue.is_some(),
+        "only the lock surface shows: {:?}",
+        center(&agentwm.screenshot())
+    );
+
+    // Keys go to the locker alone; no binding runs.
+    let user_keys = read("user").matches(" key ").count();
+    tap(30);
+    agentwm.chord(&[56, 45]);
+    wait_line("locker", "seat0 key 45 true");
+    assert_eq!(read("user").matches(" key ").count(), user_keys);
+    assert!(agentwm.window("user").visible, "Alt+X ran nothing");
+
+    // Agents cannot reach the user's desktop, and are not even asked about; their own screen
+    // still works.
+    assert!(
+        matches!(desktop(), Reply::Error { message } if message.contains("locked")),
+        "refused while locked"
+    );
+    let reply = agentwm.send(Request::AgentInput {
+        agent: "claude".into(),
+        event: SeatEvent::Motion { x: 10.0, y: 10.0 },
+    });
+    assert_eq!(reply, Reply::Ok);
+    assert_eq!(
+        center(&agentwm.screenshot()),
+        [0, 0, 255],
+        "no question banner"
+    );
+
+    tap(28);
+    wait_line("locker", "session unlocked");
+    assert!(red().is_some(), "the desktop is back");
+    assert!(matches!(desktop(), Reply::Asked { .. }));
 }

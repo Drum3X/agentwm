@@ -264,3 +264,17 @@ Elle bakılacak bir şey yok. Günlük kullanımda bir programın yavaşladığ�
 - **Küçük protokoller:** `xdg-foreign` (portal dosya pencerelerinin doğru pencereye bağlanması) ve `single-pixel-buffer`.
 
 Bunları testler deniyor: işaretçi kilitlenince yerinde kalıyor ama program göreli hareketi alıyor, başka pencere açılınca kilit kalkıyor, ajan programları pano protokollerini görmüyor. Kilidi bilerek bozduğum denemede test hatayı yakaladı. Gerçek oyunlarla deneme, oturum hazır olunca (5.5) günlük kullanımda olacak.
+
+### 5.2 Kilit ekranı ve boşta kalma
+
+- **Kilit ekranı** (`ext-session-lock`, hyprlock için):
+  - Kilitliyken her ekranda yalnızca kilit ekranı görünüyor; kilit programı henüz çizmediyse ekran siyah.
+  - Tuşlar ve fare yalnızca kilit ekranına gidiyor, hiçbir kısayol çalışmıyor (sanal terminale geçiş tuşları hariç).
+  - Ajanlar kilitliyken senin masaüstüne hiçbir şekilde ulaşamıyor: soru da sorulmuyor, görüntü alınamıyor, girdi gönderilemiyor. Kendi ekranlarında çalışmaya devam ediyorlar.
+  - Önizleme ve devralma kilitlenince kapanıyor.
+  - Kilit programı çökerse oturum kilitli kalıyor.
+  - Ajanların programları ekranını kilitleyemiyor.
+- **Boşta kalma** (`ext-idle-notify`, hypridle için): yalnızca senin gerçek girdin sayılıyor; ajanların yaptıkları ekranı uyanık tutmuyor.
+- **Ekranı uyanık tutma** (`idle-inhibit`): video oynatıcılar ekranın kararmasını engelleyebiliyor. Ajanların programları bunu yapamıyor.
+
+Bunları bir entegrasyon testi deniyor. Test kilit ekranı açan bir program kullanıyor ve şunları gösteriyor: ekranda yalnızca kilit görünüyor, tuşlar yalnızca ona gidiyor, kısayol çalışmıyor, ajan reddediliyor ve soru çıkmıyor, Enter ile kilit açılınca masaüstü geri geliyor. Kilitliyken tuş yönlendirmesini ve ajan reddini ayrı ayrı bilerek bozduğum denemelerde test ikisini de yakaladı. hyprlock ve hypridle ile gerçek deneme oturum hazır olunca (5.5) olacak.

@@ -50,6 +50,9 @@ pub struct Overlay {
     pub banner: Option<Banner>,
     /// Window rectangles in global logical coordinates.
     pub frames: Vec<(Rectangle<i32, Logical>, Banner)>,
+    /// While the session is locked: the screen's lock surface, once there is one. Nothing
+    /// else is drawn then.
+    pub lock: Option<Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>>,
 }
 
 /// Ids for the four sides of each frame.
@@ -98,6 +101,9 @@ where
     R: Renderer + ImportAll + ImportMem,
     R::TextureId: Clone + Texture + Send + 'static,
 {
+    if let Some(lock) = &overlay.lock {
+        return lock_elements(renderer, lock.as_ref(), output_scale, output);
+    }
     let mut out = Vec::new();
     if let Some((buffer, (w, _))) = &overlay.banner {
         let top = (16.0 * output_scale).round();
@@ -350,6 +356,13 @@ impl State {
     /// What to draw over `output`: the notice banner on the focused screen, and frames around
     /// the user's windows agents touched lately.
     pub fn overlay(&mut self, output: &Output) -> Overlay {
+        if self.locked() {
+            return Overlay {
+                banner: None,
+                frames: Vec::new(),
+                lock: Some(self.lock_surface(output)),
+            };
+        }
         let focused =
             self.user_outputs().len() <= 1 || output.name() == self.workspaces.focused_screen();
         let scale = output.current_scale().integer_scale();
@@ -363,6 +376,7 @@ impl State {
             return Overlay {
                 banner,
                 frames: Vec::new(),
+                lock: None,
             };
         };
         let mut frames = Vec::new();
@@ -379,7 +393,11 @@ impl State {
             frames.push((rect, (buffer.clone(), size)));
         }
         frames.truncate(MAX_FRAMES);
-        Overlay { banner, frames }
+        Overlay {
+            banner,
+            frames,
+            lock: None,
+        }
     }
 
     /// Saves screen `output` (the first one by default) as a PNG file.
@@ -659,5 +677,45 @@ where
             )));
         }
     }
+    out
+}
+
+/// A locked screen: its lock surface over black, or only black until the locker draws.
+fn lock_elements<R>(
+    renderer: &mut R,
+    surface: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
+    scale: f64,
+    output: Option<&Output>,
+) -> Vec<OutputElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    static BLACK: std::sync::OnceLock<Id> = std::sync::OnceLock::new();
+    let mut out: Vec<OutputElement<R>> = surface
+        .map(|s| {
+            render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(
+                renderer,
+                s,
+                (0, 0),
+                Scale::from(scale),
+                1.0,
+                Kind::Unspecified,
+            )
+            .into_iter()
+            .map(OutputElement::Surface)
+            .collect()
+        })
+        .unwrap_or_default();
+    let size = output
+        .and_then(|o| o.current_mode())
+        .map_or((16384, 16384).into(), |m| m.size);
+    out.push(OutputElement::Fill(SolidColorRenderElement::new(
+        BLACK.get_or_init(Id::new).clone(),
+        Rectangle::new((0, 0).into(), size),
+        0,
+        [0.0, 0.0, 0.0, 1.0],
+        Kind::Unspecified,
+    )));
     out
 }

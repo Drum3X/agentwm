@@ -301,6 +301,11 @@ impl State {
         if let Err(message) = self.acting(agent) {
             return error(message);
         }
+        if self.locked() {
+            return error(
+                "the user's screen is locked; nothing on their desktop can be reached now".into(),
+            );
+        }
         let user_screens: Vec<String> = self.user_outputs().iter().map(|o| o.name()).collect();
         let users_window = |state: &State, id: u64| {
             state

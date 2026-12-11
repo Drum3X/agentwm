@@ -1,7 +1,7 @@
 //! A Wayland window filled with one colour, redrawn at whatever size the compositor asks for.
 //! Usage: agentwm-test-client [--app-id ID] [--title TITLE] [--color RRGGBB] [--popup RRGGBB]
 //!   [--fixed WxH] [--fixed-late WxH] [--refuse WxH] [--ignore-close]
-//!   [--maximized] [--log-input PATH] [--menu RRGGBB] [--lock-pointer]
+//!   [--maximized] [--log-input PATH] [--menu RRGGBB] [--lock-pointer] [--lock-session RRGGBB]
 //! `--fixed WxH` asks for exactly that size (equal minimum and maximum), like a fixed-size dialog.
 //! `--fixed-late WxH` does so only once it got its first configure, as GTK 4 does.
 //! `--refuse WxH` always draws that size, whatever it is asked for, and says nothing about it.
@@ -16,6 +16,8 @@
 //! is drawn.
 //! `--lock-pointer` (with `--log-input`) locks the pointer on the window as a game does and logs
 //! "locked", "unlocked" and "relative DX DY" lines.
+//! `--lock-session RRGGBB` (with `--log-input`) locks the session as hyprlock does, fills each
+//! screen's lock surface with that colour, logs "session locked", and unlocks on Enter.
 //!
 //! Taken from kwm-compositor (github.com/Drum3X/kwm, 645c13d).
 
@@ -69,6 +71,9 @@ struct App {
     log: Option<std::fs::File>,
     seats: Vec<wl_seat::WlSeat>,
     lock: Option<(Constraints, Relatives)>,
+    session: Option<SessionLock>,
+    session_color: u32,
+    lock_surfaces: Vec<SessionLockSurface>,
     exit: bool,
 }
 
@@ -85,6 +90,7 @@ fn main() {
     let mut maximized = false;
     let mut log_input = None;
     let mut lock_pointer = false;
+    let mut lock_session = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--ignore-close" {
@@ -107,6 +113,7 @@ fn main() {
             "--popup" => popup_color = Some(parse_color(&value)),
             "--menu" => menu_color = Some(parse_color(&value)),
             "--log-input" => log_input = Some(value),
+            "--lock-session" => lock_session = Some(parse_color(&value)),
             "--fixed" => fixed = Some(parse_size(&value)),
             "--fixed-late" => fixed_late = Some(parse_size(&value)),
             "--refuse" => refuse = Some(parse_size(&value)),
@@ -159,6 +166,9 @@ fn main() {
         log: None,
         seats: Vec::new(),
         lock: None,
+        session: None,
+        session_color: lock_session.unwrap_or(0),
+        lock_surfaces: Vec::new(),
         exit: false,
     };
     if let Some(path) = log_input {
@@ -181,6 +191,10 @@ fn main() {
                 app.seats.push(seat);
             }
         }
+    }
+    if lock_session.is_some() {
+        let manager = SessionLockState::new(&globals, &qh);
+        app.session = Some(manager.lock(&qh).expect("ext-session-lock"));
     }
     while !app.exit {
         if queue.blocking_dispatch(&mut app).is_err() {
@@ -602,7 +616,14 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, App> 
                 } else {
                     ""
                 };
-                app.log(format_args!("{seat} key {key} {pressed}{suffix}"))
+                app.log(format_args!("{seat} key {key} {pressed}{suffix}"));
+                if pressed && key == 28 && !app.lock_surfaces.is_empty() {
+                    if let Some(session) = app.session.take() {
+                        session.unlock();
+                        app.lock_surfaces.clear();
+                        app.log(format_args!("session unlocked"));
+                    }
+                }
             }
             _ => {}
         }
@@ -681,5 +702,40 @@ impl
         if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
             app.log(format_args!("relative {dx:.0} {dy:.0}"));
         }
+    }
+}
+
+use smithay_client_toolkit::session_lock::{
+    SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
+    SessionLockSurfaceConfigure,
+};
+
+impl SessionLockHandler for App {
+    fn locked(&mut self, _: &Connection, qh: &QueueHandle<Self>, session_lock: SessionLock) {
+        self.log(format_args!("session locked"));
+        for output in self.outputs.outputs() {
+            let surface = self.compositor.create_surface(qh);
+            self.lock_surfaces
+                .push(session_lock.create_lock_surface(surface, &output, qh));
+        }
+    }
+
+    fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        self.log(format_args!("session lock refused"));
+        self.exit = true;
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: SessionLockSurface,
+        configure: SessionLockSurfaceConfigure,
+        _: u32,
+    ) {
+        let (w, h) = configure.new_size;
+        let wl = surface.wl_surface().clone();
+        self.fill(&wl, w, h, self.session_color);
+        wl.commit();
     }
 }
