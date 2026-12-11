@@ -22,6 +22,8 @@ const DEFAULT: &str = include_str!("default.toml");
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub startup: Vec<Vec<String>>,
+    /// Started too when agentwm is the login session.
+    pub session_startup: Vec<Vec<String>>,
     pub mod_key: ModKey,
     pub keyboard: Keyboard,
     pub touchpad: Pointer,
@@ -113,6 +115,7 @@ impl std::error::Error for Error {}
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     startup: Option<Vec<String>>,
+    session_startup: Option<Vec<String>>,
     mod_key: Option<String>,
     input: Option<RawInput>,
     layout: Option<RawLayout>,
@@ -247,6 +250,15 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
     let startup = startup
         .iter()
         .map(|s| shlex::split(s).ok_or_else(|| Error(format!("startup: cannot parse {s:?}"))))
+        .collect::<Result<Vec<_>, _>>()?;
+    let session_startup = user
+        .session_startup
+        .or(base.session_startup)
+        .unwrap_or_default()
+        .iter()
+        .map(|s| {
+            shlex::split(s).ok_or_else(|| Error(format!("session_startup: cannot parse {s:?}")))
+        })
         .collect::<Result<Vec<_>, _>>()?;
 
     let mod_key = match user.mod_key.or(base.mod_key).as_deref() {
@@ -408,6 +420,7 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
 
     Ok(Config {
         startup,
+        session_startup,
         mod_key,
         keyboard,
         touchpad,

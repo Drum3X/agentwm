@@ -6,6 +6,12 @@
 # Programs started once the compositor is ready.
 startup = []
 
+# Programs started as well when agentwm is the login session (`agentwm --session`, the
+# "agentwm" entry of the login screen): the panel, notifications and locking when idle.
+# `agentwm-defaults PROGRAM` runs it with your own config file if you have one, else with the
+# one agentwm comes with.
+session_startup = ["agentwm-defaults waybar", "swaync", "agentwm-defaults hypridle"]
+
 # Modifier that "Mod" stands for in bindings: "super", "alt", "ctrl" or "auto"
 # (Alt when running nested inside another compositor, Super otherwise).
 mod_key = "auto"
@@ -144,6 +150,11 @@ spring = { stiffness = 1000, damping_ratio = 1.0 }
 # give it back.
 "Mod+A" = "toggle-agent-preview"
 "Mod+Shift+A" = "take-over-agent"
+# The launcher, the lock screen and screenshots (a whole screen; with Shift, a region).
+"Mod+Space" = "spawn fuzzel"
+"Mod+Alt+L" = "spawn agentwm-defaults hyprlock"
+"Print" = "spawn agentwm-defaults screenshot"
+"Shift+Print" = "spawn agentwm-defaults screenshot-region"
 
 "Mod+H" = "focus-left"
 "Mod+L" = "focus-right"

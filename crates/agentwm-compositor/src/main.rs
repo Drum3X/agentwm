@@ -18,6 +18,7 @@ mod outputs;
 mod preview;
 mod render;
 mod screencopy;
+mod session;
 mod snapshot;
 mod spawn;
 mod state;
@@ -68,6 +69,11 @@ struct Cli {
     /// Screen sizes for the headless backend, one per screen: 1920x1080,1280x1024
     #[arg(long, default_value = "1920x1080", value_parser = parse_size, value_delimiter = ',')]
     size: Vec<(i32, i32)>,
+
+    /// Run as the login session: on the real screens, telling D-Bus and systemd where the
+    /// display is and starting `session_startup` too. agentwm-session passes this.
+    #[arg(long)]
+    session: bool,
 
     /// Program to start once the compositor is ready (repeatable).
     #[arg(long = "spawn", value_name = "COMMAND")]
@@ -295,16 +301,19 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
 }
 
 fn run(cli: Cli) -> anyhow::Result<()> {
-    let backend_kind = cli.backend.unwrap_or_else(|| {
-        let graphical = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
-            .iter()
-            .any(|v| std::env::var_os(v).is_some());
-        if graphical {
-            BackendKind::Winit
-        } else {
-            BackendKind::Tty
-        }
-    });
+    let backend_kind = cli
+        .backend
+        .or(cli.session.then_some(BackendKind::Tty))
+        .unwrap_or_else(|| {
+            let graphical = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
+                .iter()
+                .any(|v| std::env::var_os(v).is_some());
+            if graphical {
+                BackendKind::Winit
+            } else {
+                BackendKind::Tty
+            }
+        });
     init_logging(backend_kind == BackendKind::Tty);
     if backend_kind == BackendKind::Tty {
         set_session_env();
@@ -351,6 +360,16 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     for cmd in state.config.startup.clone() {
         state.spawn(&cmd);
     }
+    if cli.session {
+        let vars = session::variables(&state.socket_name, &state.ipc_path);
+        if let Err(e) = session::announce(&vars) {
+            tracing::warn!("cannot tell D-Bus and systemd where the display is: {e}");
+        }
+        session::notify_ready();
+        for cmd in state.config.session_startup.clone() {
+            state.spawn(&cmd);
+        }
+    }
     for cmd in &cli.spawn {
         match shlex_split(cmd) {
             Some(argv) => state.spawn(&argv),
@@ -365,6 +384,9 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     );
     let result = event_loop.run(None, &mut state, |state| state.after_dispatch());
     let _ = std::fs::remove_file(&state.ipc_path);
+    if cli.session {
+        session::withdraw(&["WAYLAND_DISPLAY", "DISPLAY", agentwm_ipc::SOCKET_ENV]);
+    }
     result?;
     Ok(())
 }

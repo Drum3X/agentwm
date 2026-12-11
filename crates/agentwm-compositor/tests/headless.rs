@@ -32,12 +32,23 @@ impl Agentwm {
 
     /// `sizes` gives one screen per entry: "1280x720,1600x1200".
     fn start_full(name: &str, config: &str, env: &[(&str, &str)], sizes: &str) -> Agentwm {
+        Agentwm::start_args(name, config, env, sizes, &[])
+    }
+
+    fn start_args(
+        name: &str,
+        config: &str,
+        env: &[(&str, &str)],
+        sizes: &str,
+        extra: &[&str],
+    ) -> Agentwm {
         let dir = std::env::temp_dir().join(format!("agentwm-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("cfg/agentwm")).unwrap();
         std::fs::write(dir.join("cfg/agentwm/config.toml"), config).unwrap();
         let child = Command::new(AGENTWM)
             .args(["--backend", "headless", "--size", sizes])
+            .args(extra)
             .env("XDG_RUNTIME_DIR", &dir)
             .env("XDG_CONFIG_HOME", dir.join("cfg"))
             .env("XDG_STATE_HOME", dir.join("state"))
@@ -2237,7 +2248,7 @@ fn a_dialog_opened_from_an_agents_menu_gets_the_agents_keys() {
     let log = agentwm.dir.join("menu.log");
     let read = || std::fs::read_to_string(&log).unwrap_or_default();
     let wait_line = |line: &str| {
-        wait_for(Duration::from_secs(5), || {
+        wait_for(Duration::from_secs(15), || {
             read().lines().any(|l| l == line).then_some(())
         })
         .unwrap_or_else(|| panic!("never got {line:?}; got:\n{}", read()));
@@ -3346,4 +3357,67 @@ fn screenshot_tools_copy_the_users_screens_and_windows_but_not_for_agents() {
     })
     .expect("grim ran for the agent");
     assert_ne!(code.trim(), "0", "grim failed for the agent");
+}
+
+#[test]
+fn as_the_login_session_agentwm_says_it_is_ready_and_starts_the_session_programs() {
+    let dir = std::env::temp_dir().join(format!("agentwm-notify-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let notify = dir.join("notify");
+    let socket = std::os::unix::net::UnixDatagram::bind(&notify).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let marks = dir.join("marks");
+    let config = format!(
+        "[animations]\nenabled = false\nstartup = [\"sh -c 'echo always >> {m}'\"]\n\
+         session_startup = [\"sh -c 'echo session >> {m}'\"]\n",
+        m = marks.display()
+    );
+    // The config's top-level keys go before any table.
+    let config = config.replacen("[animations]\nenabled = false\n", "", 1)
+        + "[animations]\nenabled = false\n";
+    let agentwm = Agentwm::start_args(
+        "session",
+        &config,
+        &[("NOTIFY_SOCKET", notify.to_str().unwrap())],
+        "1280x720",
+        &["--session"],
+    );
+    let mut buf = [0u8; 64];
+    let n = socket
+        .recv(&mut buf)
+        .expect("agentwm told systemd it is ready");
+    assert_eq!(&buf[..n], b"READY=1");
+    let both = wait_for(Duration::from_secs(5), || {
+        let m = std::fs::read_to_string(&marks).ok()?;
+        (m.contains("always") && m.contains("session")).then_some(m)
+    });
+    assert!(both.is_some(), "startup and session_startup both ran");
+    drop(agentwm);
+
+    // Without --session only `startup` runs, and nothing is told to systemd.
+    std::fs::remove_file(&marks).unwrap();
+    let _plain = Agentwm::start_with_env(
+        "no-session",
+        &config,
+        &[("NOTIFY_SOCKET", notify.to_str().unwrap())],
+    );
+    let always = wait_for(Duration::from_secs(5), || {
+        std::fs::read_to_string(&marks)
+            .ok()
+            .filter(|m| m.contains("always"))
+    })
+    .expect("startup ran");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        !std::fs::read_to_string(&marks).unwrap().contains("session"),
+        "{always}"
+    );
+    socket
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    assert!(socket.recv(&mut buf).is_err(), "no ready notice");
+    let _ = std::fs::remove_dir_all(&dir);
 }

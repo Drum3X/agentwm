@@ -1,0 +1,47 @@
+#!/bin/sh
+# Runs a program of the agentwm session with the user's own config file when there is one,
+# else with the one agentwm comes with; and takes screenshots.
+share="@share@/agentwm"
+config="${XDG_CONFIG_HOME:-$HOME/.config}"
+
+shot_file() {
+    dir="$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME/Pictures")/Screenshots"
+    mkdir -p "$dir"
+    echo "$dir/$(date +%Y-%m-%d_%H-%M-%S).png"
+}
+
+shot_done() {
+    wl-copy --type image/png < "$1" 2>/dev/null
+    notify-send -i "$1" "Screenshot" "$1" 2>/dev/null
+}
+
+case "$1" in
+waybar)
+    if [ -e "$config/waybar/config" ] || [ -e "$config/waybar/config.jsonc" ]; then
+        exec waybar
+    fi
+    exec waybar -c "$share/waybar/config.jsonc" -s "$share/waybar/style.css"
+    ;;
+hypridle)
+    [ -e "$config/hypr/hypridle.conf" ] && exec hypridle
+    exec hypridle -c "$share/hypridle.conf"
+    ;;
+hyprlock)
+    pidof hyprlock >/dev/null && exit 0
+    [ -e "$config/hypr/hyprlock.conf" ] && exec hyprlock
+    exec hyprlock -c "$share/hyprlock.conf"
+    ;;
+screenshot)
+    file=$(shot_file)
+    grim "$file" && shot_done "$file"
+    ;;
+screenshot-region)
+    region=$(slurp) || exit 0
+    file=$(shot_file)
+    grim -g "$region" "$file" && shot_done "$file"
+    ;;
+*)
+    echo "usage: agentwm-defaults waybar|hypridle|hyprlock|screenshot|screenshot-region" >&2
+    exit 2
+    ;;
+esac

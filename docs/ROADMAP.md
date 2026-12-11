@@ -236,6 +236,7 @@ Parçalar:
 - kwm'den tty backend, multi-GPU, jestler, xwayland-satellite (Steam).
 - Ajan ekranlarının gerçek oturumda iGPU'da ekran dışı çizilmesi.
 - 3.4'teki protokoller ve hazır araçlar; SDDM'de "agentwm" oturumu, systemd servisi, NixOS modülü, Config reposuna ekleme.
+- Durum: oyunlar için işaretçi kilidi ve pano yöneticileri (5.1), kilit ekranı ve boşta kalma (5.2), ekran görüntüsü ve paylaşımı (5.3), giriş ekranı oturumu, systemd birimi, portallar ve NixOS modülü (5.4) yapıldı. Kalan: panel protokolleri (ext-workspace, wlr-foreign-toplevel-management, wlr-output-management, wlr-gamma-control), ajan ekranlarının gerçek oturumda çizilmesi, Config reposuna ekleme.
 - Plasma oturumu SDDM'de yedek olarak kalıyor; kaldırılması ayrı bir karar.
 
 **Kabul:** "agentwm" oturumuyla giriş yapılıyor; panel, başlatıcı, bildirimler, kilit ekranı, ses ve ağ, ekran paylaşımı (tarayıcı, Discord) ve Steam çalışıyor; bir hafta boyunca günlük işler bu oturumla yapılabiliyor ve ajanlar aynı oturumda çalışıyor.

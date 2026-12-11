@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=agentwm
+Comment=A tiling Wayland compositor that AI agents can use
+Exec=agentwm-session
+Type=Application
+DesktopNames=agentwm

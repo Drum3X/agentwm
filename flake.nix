@@ -51,6 +51,7 @@
                 ./Cargo.lock
                 ./crates
                 ./docs/ic-ice.toml
+                ./resources
               ];
             };
             strictDeps = true;
@@ -74,9 +75,22 @@
             AGENTWM_XWAYLAND_SATELLITE = "${pkgs.xwayland-satellite}/bin/xwayland-satellite";
             # Agents read programs' accessibility trees through a bus this launcher starts.
             AGENTWM_AT_SPI_BUS_LAUNCHER = "${pkgs.at-spi2-core}/libexec/at-spi-bus-launcher";
+            postInstall = ''
+              install -Dm755 resources/agentwm-session $out/bin/agentwm-session
+              install -Dm755 resources/agentwm-defaults $out/bin/agentwm-defaults
+              substituteInPlace $out/bin/agentwm-defaults --replace-fail @share@ $out/share
+              install -Dm644 resources/agentwm.service $out/lib/systemd/user/agentwm.service
+              substituteInPlace $out/lib/systemd/user/agentwm.service --replace-fail @bin@ $out/bin
+              install -Dm644 resources/agentwm-shutdown.target $out/lib/systemd/user/agentwm-shutdown.target
+              install -Dm644 resources/agentwm.desktop $out/share/wayland-sessions/agentwm.desktop
+              install -Dm644 resources/agentwm-portals.conf $out/share/xdg-desktop-portal/agentwm-portals.conf
+              mkdir -p $out/share/agentwm
+              cp -r resources/defaults/. $out/share/agentwm/
+            '';
             postFixup = ''
               patchelf --add-rpath ${libPath} $out/bin/agentwm
             '';
+            passthru.providedSessions = [ "agentwm" ];
             meta = {
               description = "Tiling Wayland compositor that agents can use through MCP";
               license = pkgs.lib.licenses.gpl3Plus;
@@ -90,7 +104,6 @@
         default = agentwmFor pkgs;
       });
 
-      # The login screen session comes in stage 5; for now this only installs the program.
       nixosModules.default =
         {
           config,
@@ -98,17 +111,53 @@
           pkgs,
           ...
         }:
+        let
+          cfg = config.programs.agentwm;
+        in
         {
           options.programs.agentwm = {
-            enable = lib.mkEnableOption "the agentwm compositor";
+            enable = lib.mkEnableOption "the agentwm compositor and its login session";
             package = lib.mkOption {
               type = lib.types.package;
               default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
               description = "The agentwm package.";
             };
+            desktopPrograms = lib.mkOption {
+              type = lib.types.listOf lib.types.package;
+              default = with pkgs; [
+                waybar
+                swaynotificationcenter
+                fuzzel
+                hyprlock
+                hypridle
+                grim
+                slurp
+                wl-clipboard
+                libnotify
+                xdg-user-dirs
+              ];
+              description = ''
+                Programs the agentwm session uses in place of Plasma's: panel, notifications,
+                launcher, lock screen, idle locking, screenshots and the clipboard.
+              '';
+            };
           };
-          config = lib.mkIf config.programs.agentwm.enable {
-            environment.systemPackages = [ config.programs.agentwm.package ];
+          config = lib.mkIf cfg.enable {
+            environment.systemPackages = [ cfg.package ] ++ cfg.desktopPrograms;
+            services.displayManager.sessionPackages = [ cfg.package ];
+            systemd.packages = [ cfg.package ];
+            xdg.portal = {
+              enable = true;
+              extraPortals = [
+                pkgs.xdg-desktop-portal-wlr
+                pkgs.xdg-desktop-portal-gtk
+              ];
+              configPackages = [ cfg.package ];
+            };
+            # hyprlock checks the password through PAM.
+            security.pam.services.hyprlock = { };
+            security.polkit.enable = lib.mkDefault true;
+            programs.dconf.enable = lib.mkDefault true;
           };
         };
 

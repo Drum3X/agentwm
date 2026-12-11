@@ -1,0 +1,32 @@
+/* agentwm's Waybar look, used with its default Waybar settings. */
+* {
+    font-family: "Noto Sans", "Symbols Nerd Font", sans-serif;
+    font-size: 13px;
+}
+
+window#waybar {
+    background: rgba(30, 30, 35, 0.92);
+    color: #e6e6eb;
+}
+
+#workspaces button,
+#taskbar button {
+    padding: 0 6px;
+    color: #9a9aa5;
+    border-radius: 4px;
+}
+
+#workspaces button.active,
+#taskbar button.active {
+    color: #e6e6eb;
+    background: rgba(90, 140, 220, 0.35);
+}
+
+#clock,
+#tray,
+#pulseaudio,
+#network,
+#battery,
+#custom-notifications {
+    padding: 0 10px;
+}

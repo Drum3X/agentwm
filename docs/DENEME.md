@@ -288,3 +288,32 @@ Bunları bir entegrasyon testi deniyor. Test kilit ekranı açan bir program kul
 - **Şimdilik sınırlar:** paylaşım ortak bellek üzerinden, saniyede en fazla yaklaşık 60 kare. Yüksek çözünürlükte işlemciye biraz yük olabilir. GPU üzerinden doğrudan paylaşım (dmabuf) gerekirse sonra eklenecek.
 
 Bunları bir test grim'le deniyor: bütün ekranın görüntüsü doğru, tek pencerenin görüntüsü tam o pencerenin boyutunda ve yalnızca onu içeriyor, ajanın çalıştırdığı grim başarısız oluyor. Tarayıcı ve Discord'da paylaşım oturum hazır olunca (5.5) denenecek.
+
+### 5.4 Giriş ekranında "agentwm" oturumu
+
+agentwm artık giriş ekranından seçilebilen bir oturum olarak kurulabiliyor:
+- **Paket:**
+  - `agentwm-session` betiği, `agentwm.service` systemd kullanıcı birimi ve giriş ekranı için `agentwm.desktop` geliyor.
+  - Portal ayarı da geliyor: ekran paylaşımı ve ekran görüntüsü xdg-desktop-portal-wlr'den, dosya seçici ve geri kalanı -gtk'den.
+- **Oturum açılınca agentwm:**
+  - Ekranın yerini D-Bus'a ve systemd'ye bildiriyor; böylece portallar ve sonradan başlayan programlar ekranı buluyor.
+  - systemd'ye hazır olduğunu söylüyor ve `session_startup` listesini çalıştırıyor: Waybar, swaync ve boşta kilit için hypridle.
+- **Hazır ayarlar:** Waybar, hypridle ve hyprlock için kendi ayar dosyan yoksa agentwm'in hazır ayarları kullanılıyor (`agentwm-defaults`). Kendi dosyanı `~/.config/waybar/` ya da `~/.config/hypr/` altına koyarsan o kullanılıyor.
+  - hypridle 10 dakika girdi olmayınca kilitliyor.
+  - Waybar'da çalışma alanları, görev çubuğu, saat, tepsi, ses, ağ, pil ve bildirim düğmesi var. Çalışma alanları ve görev çubuğu sonraki parçada eklenecek protokollerle dolacak.
+- **Yeni kısayollar:**
+  - **Mod+Space** başlatıcı (fuzzel).
+  - **Mod+Alt+L** ekranı kilitler.
+  - **Print** bütün ekranın görüntüsünü alır; **Shift+Print** bir bölgenin görüntüsünü alır. Görüntü `~/Pictures/Screenshots`'a kaydediliyor ve panoya kopyalanıyor.
+- **NixOS modülü (`programs.agentwm.enable = true`):**
+  - Oturumu giriş ekranına ekliyor, portalları kuruyor.
+  - hyprlock'un şifre kontrolü için PAM ayarını yapıyor.
+  - Plasma'nın yerine geçen programları kuruyor: waybar, swaync, fuzzel, hyprlock, hypridle, grim, slurp, wl-clipboard.
+  - Plasma oturumu yerinde kalıyor.
+
+Neyle denendi:
+- Bir test, `--session` ile açılan agentwm'in systemd'ye "hazırım" dediğini ve oturum programlarını başlattığını gösteriyor. `--session` olmadan bunların hiçbiri olmuyor.
+- Modül bir NixOS sistemine eklenip sistem değerlendirildi: oturum listesinde "agentwm" çıkıyor, portallar ve hyprlock PAM ayarı yerinde.
+- Paket derlendi; betikler ve birimler doğru yerlere kuruluyor.
+
+Henüz senin sistemine eklenmedi; Config reposuna eklemek ayrı bir adım.
