@@ -113,6 +113,13 @@
         }:
         let
           cfg = config.programs.agentwm;
+          # Without its D-Bus and systemd files: installed system-wide they would compete with
+          # Plasma's notification service. The agentwm session starts swaync itself.
+          swaync = pkgs.symlinkJoin {
+            name = "swaync-agentwm";
+            paths = [ pkgs.swaynotificationcenter ];
+            postBuild = "rm -rf $out/share/dbus-1 $out/lib/systemd $out/share/systemd";
+          };
         in
         {
           options.programs.agentwm = {
@@ -126,7 +133,7 @@
               type = lib.types.listOf lib.types.package;
               default = with pkgs; [
                 waybar
-                swaynotificationcenter
+                swaync
                 fuzzel
                 hyprlock
                 hypridle

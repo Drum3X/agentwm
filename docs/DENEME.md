@@ -311,6 +311,7 @@ agentwm artık giriş ekranından seçilebilen bir oturum olarak kurulabiliyor:
   - Plasma'nın yerine geçen programları kuruyor: waybar, swaync, fuzzel, hyprlock, hypridle, grim, slurp, wl-clipboard.
   - Plasma oturumu yerinde kalıyor.
   - Sonradan düzeltme: portal ayarı Plasma'nınkini ezmeyecek şekilde eklendi (önce Plasma'nın portal ayarını düşürüyordu). Oturum, şifre isteyen işlemler için hyprpolkitagent'i başlatıyor; Plasma'da o çalışmıyor, Plasma kendi aracını kullanıyor.
+  - swaync, bildirim servisi olarak Plasma'nınkiyle yarışmasın diye D-Bus etkinleştirme dosyası olmadan kuruluyor; agentwm oturumu onu kendisi başlatıyor.
 
 Neyle denendi:
 - Bir test, `--session` ile açılan agentwm'in systemd'ye "hazırım" dediğini ve oturum programlarını başlattığını gösteriyor. `--session` olmadan bunların hiçbiri olmuyor.
