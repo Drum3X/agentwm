@@ -493,3 +493,13 @@ Elle denemen gerekenler (yeniden giriş yaptıktan sonra):
 1. Mod+Shift+P'ye bas: ekran kararmalı; fareyi oynatınca geri gelmeli.
 2. HDMI'ya bir monitör tak: birkaç saniye içinde görüntü gelmeli, dizüstü ekranının yanına eklenmeli. Çıkarınca pencereler dizüstü ekranına dönmeli.
 3. Chrome açıkken çalışma alanları arasında birkaç kez geç ve bir pencereyi kapat: bir an boş görünen pencere olmamalı.
+
+### 5.19 Küçülemeyen pencereler düzenlerden taşmıyor
+
+- Düzenler artık her pencerenin en küçük boyunu biliyor (GNOME/libadwaita pencereleri en az yaklaşık 360x294 istiyor). Master, dwindle, kaydırma ve şerit düzenleri pencereler arasındaki sınırı, sığdığı sürece her pencere en küçük boyunu alacak şekilde kaydırıyor.
+- Master düzeninde yığın tek sütuna sığmayınca yan yana ikinci, gerekirse üçüncü sütuna geçiyor. 1920x1080 ekranda 7 GNOME penceresi: solda ana pencere, sağda 3'erli iki sütun. Sağ/sol odak aynı sıradaki komşu sütuna gidiyor, yukarı/aşağı yığın boyunca ilerliyor.
+- Hiçbir şekilde sığmadığında (örneğin ekrandan uzun bir pencerede) pencere kendi yerine kırpılıyor: komşusunun üstüne ya da ekran kenarındaki boşluğa taşmıyor, kırpılan kısmı fareyi de almıyor.
+
+Kanıt: bütün düzenler için en küçük boyutların korunduğunu ve pencerelerin üst üste binmediğini gösteren özellik testleri; iç içe çalıştırmada 1920x1080 ekranda 7 pencerelik ekran görüntüsü (yığın iki sütun); kırpmanın gerçek çizimde çalıştığını gösteren test (kırpma kapatılınca kırılıyor).
+
+Elle denemen gereken: yeniden girişten sonra master düzeninde 6-7 Konsol penceresi aç; hepsi tam görünmeli, yığın iki sütun olmalı.

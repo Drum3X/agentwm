@@ -1,7 +1,8 @@
 //! Master and stack: one or more main windows in a column on the left, the rest stacked on
-//! the right.
+//! the right. When the stacked windows cannot all be as short as their share, the stack
+//! spreads over as many columns as it takes for each to get its smallest height.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 use crate::{Command, Direction, Layout, MinSizes, Placement, Rect, Settings, WindowId};
 
@@ -23,6 +24,8 @@ pub struct Master {
     /// Share of its column's height each window takes, relative to the others; 1 when absent.
     weights: HashMap<WindowId, f64>,
     mins: MinSizes,
+    /// The windows of each column, from the last arrange: the masters, then the stack.
+    columns: Vec<Range<usize>>,
 }
 
 impl Master {
@@ -37,6 +40,7 @@ impl Master {
             last_height: 0.0,
             weights: HashMap::new(),
             mins: MinSizes::new(),
+            columns: Vec::new(),
         }
     }
 
@@ -74,11 +78,13 @@ impl Master {
     /// Moves the edge between the focused window and its neighbour above (`from_top`) or
     /// below by `dy` pixels, within the focused window's column.
     fn resize_height(&mut self, dy: f64, from_top: bool) -> bool {
-        let (n, m, a) = (self.windows.len(), self.masters(), self.active);
+        let (n, a) = (self.windows.len(), self.active);
         if dy == 0.0 || a >= n || self.last_height <= 0.0 {
             return false;
         }
-        let group = if a < m { 0..m } else { m..n };
+        let Some(group) = self.column_ranges().into_iter().find(|c| c.contains(&a)) else {
+            return false;
+        };
         let b = if from_top {
             a.checked_sub(1)
         } else {
@@ -109,6 +115,48 @@ impl Master {
         true
     }
 
+    /// The columns of the last arrange, or the plain master and stack columns before one.
+    fn column_ranges(&self) -> Vec<Range<usize>> {
+        let n = self.windows.len();
+        if self.columns.last().is_some_and(|c| c.end == n) {
+            return self.columns.clone();
+        }
+        let m = self.masters();
+        [0..m, m..n].into_iter().filter(|c| !c.is_empty()).collect()
+    }
+
+    /// Splits the stack into as few columns as lets every window have its smallest height
+    /// in `height`; earlier columns take the extra window when they do not come out even.
+    fn stack_columns(&self, stack: Range<usize>, height: f64) -> Vec<Range<usize>> {
+        let gap = self.settings.gap;
+        let fits = |c: &Range<usize>| {
+            let mins: Vec<f64> = self.windows[c.clone()]
+                .iter()
+                .map(|id| self.min(*id).1)
+                .collect();
+            mins.iter().all(|h| *h <= 0.0)
+                || mins.iter().sum::<f64>() + (c.len() as f64 - 1.0) * gap <= height + 1e-6
+        };
+        (1..=stack.len())
+            .map(|k| chunks(stack.clone(), k))
+            .find(|cols| cols.iter().all(fits))
+            .unwrap_or_else(|| vec![stack])
+    }
+
+    /// Focus moves to the column beside, to the window at the same place in it.
+    fn focus_beside(&mut self, step: isize) -> bool {
+        let cols = self.column_ranges();
+        let a = self.active;
+        let Some(c) = cols.iter().position(|c| c.contains(&a)) else {
+            return false;
+        };
+        let Some(to) = c.checked_add_signed(step).and_then(|t| cols.get(t)) else {
+            return false;
+        };
+        self.active = (to.start + (a - cols[c].start)).min(to.end - 1);
+        true
+    }
+
     fn swap_to(&mut self, j: usize) -> bool {
         if j >= self.windows.len() || j == self.active {
             return false;
@@ -117,6 +165,20 @@ impl Master {
         self.active = j;
         true
     }
+}
+
+/// `r` cut into `k` runs, as even as can be, longer ones first.
+fn chunks(r: Range<usize>, k: usize) -> Vec<Range<usize>> {
+    let len = r.len();
+    let mut start = r.start;
+    (0..k)
+        .map(|i| {
+            let size = len / k + usize::from(i < len % k);
+            let c = start..start + size;
+            start += size;
+            c
+        })
+        .collect()
 }
 
 /// Stacks windows in a column, each as tall as its share of the weights and at least its
@@ -217,10 +279,8 @@ impl Layout for Master {
         match cmd {
             Command::Focus(Direction::Up) if a > 0 => self.active -= 1,
             Command::Focus(Direction::Down) if a + 1 < n => self.active += 1,
-            Command::Focus(Direction::Left) if !self.in_master(a) => self.active = 0,
-            Command::Focus(Direction::Right) if self.in_master(a) && stack_start < n => {
-                self.active = stack_start
-            }
+            Command::Focus(Direction::Left) => return self.focus_beside(-1),
+            Command::Focus(Direction::Right) => return self.focus_beside(1),
             Command::FocusFirst if a != 0 => self.active = 0,
             Command::FocusLast if a + 1 != n => self.active = n - 1,
             Command::Move(Direction::Up) if a > 0 => return self.swap_to(a - 1),
@@ -244,40 +304,56 @@ impl Layout for Master {
         let work = area.shrink(self.settings.outer_gap);
         let n = self.windows.len();
         self.last_width = work.w + gap;
-        let m = self.masters();
         self.last_height = work.h;
-        let wts: Vec<f64> = self.windows.iter().map(|id| self.weight(*id)).collect();
-        let rects = if m == 0 || m == n {
-            let (mins, _) = self.column_mins(&self.windows);
-            split(work.x, work.y, work.w, work.h, &wts, &mins, gap)
+        let m = self.masters();
+        let mut columns = Vec::new();
+        if m > 0 {
+            columns.push(0..m);
+        }
+        let stack = if m < n {
+            self.stack_columns(m..n, work.h)
         } else {
-            let (master_h, master_w) = self.column_mins(&self.windows[..m]);
-            let (stack_h, stack_w) = self.column_mins(&self.windows[m..]);
-            let mw = (self.ratio * (work.w + gap) - gap).max(1.0);
-            let sw = (work.w - mw - gap).max(1.0);
-            let fitted = crate::fit(&[mw, sw], &[master_w, stack_w], work.w - gap);
-            let (mw, sw) = (fitted[0].max(1.0), fitted[1].max(1.0));
-            let mut r = split(work.x, work.y, mw, work.h, &wts[..m], &master_h, gap);
-            r.extend(split(
-                work.x + mw + gap,
-                work.y,
-                sw,
-                work.h,
-                &wts[m..],
-                &stack_h,
-                gap,
-            ));
-            r
+            Vec::new()
         };
-        self.windows
+        // The master ratio sets the master column apart from the whole stack, whose columns
+        // share the rest evenly.
+        let mut want = Vec::new();
+        if m > 0 && m < n {
+            let mw = (self.ratio * (work.w + gap) - gap).max(1.0);
+            let sw = work.w - mw - gap;
+            let k = stack.len() as f64;
+            want.push(mw);
+            want.extend(stack.iter().map(|_| (sw - (k - 1.0) * gap) / k));
+        }
+        columns.extend(stack);
+        let count = columns.len() as f64;
+        let room = work.w - (count - 1.0) * gap;
+        if want.len() != columns.len() {
+            want = vec![room / count; columns.len()];
+        }
+        let widest: Vec<f64> = columns
             .iter()
-            .zip(rects)
-            .map(|(id, rect)| Placement {
+            .map(|c| self.column_mins(&self.windows[c.clone()]).1)
+            .collect();
+        let widths = crate::fit(&want, &widest, room);
+
+        let mut placements = Vec::with_capacity(n);
+        let mut x = work.x;
+        for (c, w) in columns.iter().zip(widths) {
+            let w = w.max(1.0);
+            let ids = &self.windows[c.clone()];
+            let weights: Vec<f64> = ids.iter().map(|id| self.weight(*id)).collect();
+            let (heights, _) = self.column_mins(ids);
+            let rects = split(x, work.y, w, work.h, &weights, &heights, gap);
+            placements.extend(ids.iter().zip(rects).map(|(id, rect)| Placement {
                 id: *id,
                 rect,
                 visible: true,
-            })
-            .collect()
+            }));
+            x += w + gap;
+        }
+        self.columns = columns;
+        placements
     }
 
     fn set_settings(&mut self, settings: Settings) {
@@ -431,5 +507,72 @@ mod tests {
         assert_eq!(l.focused(), Some(WindowId(3)));
         l.remove_window(WindowId(3));
         assert_eq!(l.focused(), Some(WindowId(1)));
+    }
+
+    #[test]
+    fn a_stack_too_tall_for_one_column_spreads_over_more() {
+        // Six GNOME windows (at least 360x294 each) in the stack of a 1920x1080 screen.
+        let mut l = layout(7);
+        l.set_min_sizes(&(1..=7).map(|i| (WindowId(i), (360.0, 294.0))).collect());
+        let area = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let p = l.arrange(area);
+        assert_eq!(rect(&p, 1), Rect::new(8.0, 8.0, 948.0, 1064.0));
+        let xs = [2, 3, 4].map(|i| rect(&p, i).x);
+        assert_eq!(xs, [964.0; 3]);
+        assert_eq!([5, 6, 7].map(|i| rect(&p, i).x), [1442.0; 3]);
+        for i in 2..=7 {
+            let r = rect(&p, i);
+            assert_eq!((r.w, r.h), (470.0, 349.3333333333333));
+        }
+
+        // Sideways focus keeps the row; up and down run through the stack in order.
+        l.focus_window(WindowId(3));
+        assert!(l.apply(Command::Focus(Direction::Right)));
+        assert_eq!(l.focused(), Some(WindowId(6)));
+        assert!(!l.apply(Command::Focus(Direction::Right)));
+        assert!(l.apply(Command::Focus(Direction::Left)));
+        assert!(l.apply(Command::Focus(Direction::Left)));
+        assert_eq!(l.focused(), Some(WindowId(1)));
+        l.focus_window(WindowId(4));
+        assert!(l.apply(Command::Focus(Direction::Down)));
+        assert_eq!(l.focused(), Some(WindowId(5)));
+
+        // Windows that need no room of their own keep the one column.
+        l.set_min_sizes(&MinSizes::new());
+        let p = l.arrange(area);
+        assert!((2..=7).all(|i| rect(&p, i).x == 964.0));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn stacked_windows_get_their_smallest_height(
+            heights in proptest::collection::vec(0.0f64..1.0, 1..12),
+            count in 0usize..3,
+            w in 1000.0f64..4000.0,
+            h in 300.0f64..2500.0,
+        ) {
+            let mut l = Master::new(Settings { master_count: count, ..Settings::default() });
+            let work_h = h - 16.0;
+            let mins: MinSizes = heights
+                .iter()
+                .enumerate()
+                .map(|(i, f)| (WindowId(i as u64 + 1), (0.0, f * work_h)))
+                .collect();
+            for i in 1..=heights.len() {
+                l.add_window(WindowId(i as u64));
+            }
+            l.set_min_sizes(&mins);
+            let p = l.arrange(Rect::new(0.0, 0.0, w, h));
+            for (i, a) in p.iter().enumerate() {
+                if l.windows.iter().position(|id| *id == a.id).unwrap() >= l.masters() {
+                    proptest::prop_assert!(a.rect.h >= mins[&a.id].1 - 1e-6, "{a:?}");
+                }
+                for b in &p[i + 1..] {
+                    let ow = a.rect.right().min(b.rect.right()) - a.rect.x.max(b.rect.x);
+                    let oh = a.rect.bottom().min(b.rect.bottom()) - a.rect.y.max(b.rect.y);
+                    proptest::prop_assert!(ow <= 1e-6 || oh <= 1e-6, "{a:?} overlaps {b:?}");
+                }
+            }
+        }
     }
 }
