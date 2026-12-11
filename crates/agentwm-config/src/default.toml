@@ -238,8 +238,9 @@ inactive_color = "#00000048"
 # give it back.
 "Mod+A" = "toggle-agent-preview"
 "Mod+Shift+A" = "take-over-agent"
-# What agents may do on your desktop, and taking all of it back ("always" answers too).
-"Mod+Ctrl+A" = "show-permissions"
+# The agents at a glance: running or stopped, their windows, last action and permissions; and
+# taking back everything they may do on your desktop ("always" answers too).
+"Mod+Ctrl+A" = "show-agents"
 "Mod+Ctrl+Shift+A" = "revoke-permissions"
 # Plays back in the browser what the agent in the preview (or the last one) did this session.
 "Mod+Ctrl+P" = "open-agent-replay"

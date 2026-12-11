@@ -3033,7 +3033,7 @@ fn agents_reach_the_users_desktop_only_after_the_user_says_yes() {
             && listed.contains(&(s("see"), s("desktop"), s("session"), None)),
         "{listed:?}"
     );
-    agentwm.action("show-permissions");
+    agentwm.action("show-agents");
     let [r, g, b] = agentwm.screenshot().rgb(640, 24);
     assert!(
         g > 80 && g > r + 30 && g > b + 20,

@@ -537,7 +537,7 @@ Elle denemen gereken bir şey yok.
 ### 5.22 İzinleri görme, geri alma ve süreli izin
 
 - İzin sorusunun cevapları artık süreye göre sıralı: `1` bir kez, `2` 10 dakika (yeni), `3` bu oturumda, `4` her zaman, `Esc` hayır. Önceden "bu oturumda" 2, "her zaman" 3'tü. 10 dakikalık izin dosyaya yazılmıyor, süresi dolunca ajana yeniden soruluyor.
-- `Mod+Ctrl+A`: hangi ajanın neye, ne kadar süreyle izni olduğunu 8 saniye ekranda gösteriyor (süreli izinlerde kalan dakika).
+- `Mod+Ctrl+A`: ajanlara genel bakış (5.27); içinde hangi ajanın neye, ne kadar süreyle izni olduğu da var (süreli izinlerde kalan dakika).
 - `Mod+Ctrl+Shift+A`: bütün ajanların bütün izinlerini geri alıyor, `permissions.toml`'daki "her zaman" cevapları dahil.
 - Komut satırından: `agentwm msg permissions` listeliyor; `agentwm msg revoke claude` bir ajanın, `agentwm msg revoke claude --target firefox` yalnızca bir uygulama için verilenleri geri alıyor.
 - Ajan yalnızca kendi izinlerini görebiliyor ve yalnızca kendi izinlerinden vazgeçebiliyor; başka bir ajanın izinlerine dokunamıyor, iki kısayolu da çalıştıramıyor.
@@ -586,3 +586,13 @@ Elle denemen gereken: bir ajana küçük bir iş yaptır, sonra `Mod+Ctrl+P`'ye 
 Kanıt: iç içe çalıştırmada ekranı paylaşan bir test programının listelendiği, köşede kırmızı etiketin çıktığı (ekran görüntüsü sohbette), kısa süreli yakalamanın sayılmadığı, durdurma tuşundan sonra programın durduğunu duyduğu ve etiketin kalktığı test.
 
 Elle denemen gereken: Discord'da ya da tarayıcıda ekranını paylaş; köşede kırmızı etiket çıkmalı. `Mod+Ctrl+S`'ye bas: paylaşım durmalı, etiket kalkmalı.
+
+### 5.27 Ajanlara genel bakış
+
+- `Mod+Ctrl+A` 10 saniye boyunca her ajan için bir satır gösteriyor: çalışabiliyor mu, durduruldu mu, ekranı sende mi; ekranında hangi programlar açık; son yaptığı işlem ve ne kadar önce; altında senin masaüstündeki izinleri. En altta ilgili kısayollar (ekranını gör, durdur, oturumu izle, izinleri geri al) yazıyor.
+- 5.22'deki izin listesi bu genel bakışın içine taşındı; eylemin adı `show-agents` oldu.
+- Sınır: bilgi bir anlık; açıkken değişmiyor. Genel bakışı ajanın ekranının küçük canlı görüntüleriyle bir arada gösteren daha büyük bir ekran (yol haritasında Aşama 8'deki genel bakış) ayrı bir iş.
+
+Kanıt: iç içe çalıştırmada genel bakışın ajanın durumunu, ekranındaki pencereyi ve izinlerini gösterdiği test ve ekran görüntüsü (sohbette).
+
+Elle denemen gereken: bir ajan çalışırken `Mod+Ctrl+A`'ya bas.

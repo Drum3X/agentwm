@@ -31,7 +31,7 @@ Kullanıcının isteğiyle, görünüm işlerinden sonra kod güvenlik ve mantı
 3. **Verilen izinleri görme ve geri alma.** (Yapıldı: DENEME 5.22.) `agentwm msg permissions` ve ekranda bir liste: hangi ajan neye, ne zamana kadar izinli. Süreli izin ("10 dakika"). Windows'un yaklaşımı da bu.
 4. **Ajan oturumunu tekrar izleme.** (Yapıldı: DENEME 5.25.) Eylem günlüğü var. Her eyleme küçük bir ekran görüntüsü eklenirse ajanın ne yaptığı sonradan film gibi izlenebilir (yol haritasında Aşama 6'nın kabul ölçütü).
 5. **Ajan başına renkli işaretçi.** Ajan kullanıcının bir penceresinde çalışırken kendi işaretçisi o renkte görünsün; çerçeve zaten var.
-6. **Pano izni.** Ajan seat'lerinin panoları zaten ayrı. Kullanıcının panosunu okumak ya da ona yazmak ayrı bir izin olabilir.
+6. **Pano izni.** Ajan seat'lerinin panoları zaten ayrı. Kullanıcının panosunu okumak ya da ona yazmak ayrı bir izin olabilir. (Yapılmadı, bilerek: ajanın kabuk komutları kullanıcının hesabında ve kullanıcının Wayland soketiyle çalıştığı için ajan `wl-paste` ile panoyu zaten okuyabiliyor; compositor'da bir pano izni gerçek bir koruma olmazdı. Ajan ayrı bir hesapta ya da sandbox'ta çalıştığında anlam kazanır; o zaman yapılmalı.)
 7. **Ayar dosyasına include.** (Yapıldı: DENEME 5.24.) niri 26.04'teki gibi `include = ["tema.toml"]`; temaları ayrı dosyada tutmak ve paylaşmak kolaylaşır.
 8. **Canlı önizlemeli Alt-Tab ve genel bakış.** Genel bakış yol haritasında Aşama 8'de; Alt-Tab niri'de çok seviliyor.
 9. **Ekran paylaşımı göstergesi ve durdurma.** (Yapıldı: DENEME 5.26.) Kim paylaşıyor, `agentwm msg casts` ile görme ve durdurma (niri 26.04).

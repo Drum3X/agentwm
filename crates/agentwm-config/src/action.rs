@@ -25,8 +25,9 @@ pub enum Action {
     /// mouse go to it while the agent waits. From a key binding it also gives it back; from
     /// `agentwm msg action` it only takes over.
     TakeOverAgent,
-    /// Shows what each agent may do on the user's desktop and for how long.
-    ShowPermissions,
+    /// Shows each agent: whether it runs, the windows on its screen, what it did last and
+    /// what it may do on the user's desktop.
+    ShowAgents,
     /// Takes back everything agents were allowed on the user's desktop, "always" answers too.
     RevokePermissions,
     /// Opens in the browser the replay of the agent in the preview, or of the one that acted
@@ -74,7 +75,7 @@ impl FromStr for Action {
             "stop-agents" => no_arg(Action::StopAgents),
             "toggle-agent-preview" => no_arg(Action::ToggleAgentPreview),
             "take-over-agent" => no_arg(Action::TakeOverAgent),
-            "show-permissions" => no_arg(Action::ShowPermissions),
+            "show-agents" => no_arg(Action::ShowAgents),
             "revoke-permissions" => no_arg(Action::RevokePermissions),
             "open-agent-replay" => no_arg(Action::OpenAgentReplay),
             "stop-casts" => no_arg(Action::StopCasts),
@@ -213,7 +214,7 @@ impl fmt::Display for Action {
             Action::StopAgents => f.write_str("stop-agents"),
             Action::ToggleAgentPreview => f.write_str("toggle-agent-preview"),
             Action::TakeOverAgent => f.write_str("take-over-agent"),
-            Action::ShowPermissions => f.write_str("show-permissions"),
+            Action::ShowAgents => f.write_str("show-agents"),
             Action::RevokePermissions => f.write_str("revoke-permissions"),
             Action::OpenAgentReplay => f.write_str("open-agent-replay"),
             Action::StopCasts => f.write_str("stop-casts"),
@@ -272,7 +273,7 @@ mod tests {
             "stop-agents",
             "toggle-agent-preview",
             "take-over-agent",
-            "show-permissions",
+            "show-agents",
             "revoke-permissions",
             "open-agent-replay",
             "stop-casts",

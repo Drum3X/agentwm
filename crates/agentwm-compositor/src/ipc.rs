@@ -457,7 +457,7 @@ mod tests {
             agent_may("claude", None, &replay).is_err(),
             "only the user watches"
         );
-        for action in ["show-permissions", "revoke-permissions"] {
+        for action in ["show-agents", "revoke-permissions"] {
             let request = Request::Action {
                 action: action.into(),
             };
