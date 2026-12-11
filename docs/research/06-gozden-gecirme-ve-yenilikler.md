@@ -32,7 +32,7 @@ Kullanıcının isteğiyle, görünüm işlerinden sonra kod güvenlik ve mantı
 4. **Ajan oturumunu tekrar izleme.** Eylem günlüğü var. Her eyleme küçük bir ekran görüntüsü eklenirse ajanın ne yaptığı sonradan film gibi izlenebilir (yol haritasında Aşama 6'nın kabul ölçütü).
 5. **Ajan başına renkli işaretçi.** Ajan kullanıcının bir penceresinde çalışırken kendi işaretçisi o renkte görünsün; çerçeve zaten var.
 6. **Pano izni.** Ajan seat'lerinin panoları zaten ayrı. Kullanıcının panosunu okumak ya da ona yazmak ayrı bir izin olabilir.
-7. **Ayar dosyasına include.** niri 26.04'teki gibi `include = ["tema.toml"]`; temaları ayrı dosyada tutmak ve paylaşmak kolaylaşır.
+7. **Ayar dosyasına include.** (Yapıldı: DENEME 5.24.) niri 26.04'teki gibi `include = ["tema.toml"]`; temaları ayrı dosyada tutmak ve paylaşmak kolaylaşır.
 8. **Canlı önizlemeli Alt-Tab ve genel bakış.** Genel bakış yol haritasında Aşama 8'de; Alt-Tab niri'de çok seviliyor.
 9. **Ekran paylaşımı göstergesi ve durdurma.** Kim paylaşıyor, `agentwm msg casts` ile görme ve durdurma (niri 26.04).
 

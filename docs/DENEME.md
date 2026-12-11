@@ -554,3 +554,13 @@ Elle denemen gereken: bir ajan senin masaüstünde izin isterken `2`ye bas, sonr
 Kanıt: farkın birim testi; iç içe çalıştırmada GTK demo uygulamasına yazı yazıldıktan sonra farkın yalnızca metin kutusunu, imleç durumunu ve durum çubuğundaki yeni etiketi verdiği, ikinci bakışta "değişmedi" dediği test.
 
 Elle denemen gereken bir şey yok.
+
+### 5.24 Ayar dosyasına başka dosya ekleme (include)
+
+- `config.toml`'un başına `include = ["theme.toml"]` yazınca o dosya önce okunuyor; `config.toml`'daki ayarlar onun üstüne geliyor. Böylece temayı, kuralları ya da kısayolları ayrı dosyalarda tutup paylaşabilirsin. Yollar dosyanın bulunduğu klasöre göre; `~/` de olur. Eklenen dosya kendisi de başka dosya ekleyebilir.
+- `[[rules]]` gibi tekrarlanan bölümler birleşiyor: iki dosyadaki kuralların hepsi geçerli. Diğer ayarlarda ekleyen dosya kazanıyor.
+- Eklenen dosyayı kaydetmek de ayarları hemen uyguluyor. Eklenen dosyada bir hata varsa ekranda o dosyanın adıyla gösteriliyor; kendini ekleyen dosyalar ve bulunamayan dosyalar da hata veriyor.
+
+Kanıt: birleştirme, kuralların toplanması, iç içe ekleme, hata durumları için birim testleri; iç içe çalıştırmada tema ayrı bir dosyaya taşınıp o dosya değiştirildiğinde renklerin canlı değiştiğini gösteren test.
+
+Elle denemen gereken: istersen temayı `~/.config/agentwm/theme.toml`'a taşı, `config.toml`'a `include = ["theme.toml"]` yaz; tema aynı kalmalı.

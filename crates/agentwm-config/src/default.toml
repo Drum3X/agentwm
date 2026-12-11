@@ -2,6 +2,10 @@
 # this one: set a value to change it, bind a key to "none" to remove a default binding.
 # agentwm applies the user file as soon as it is saved; errors show at the top of the screen and
 # the old settings stay. `agentwm check-config` checks a file without starting agentwm.
+#
+# Other files can be read first with `include = ["theme.toml", "~/rules.toml"]` (paths relative
+# to the file naming them). The including file wins; [[rules]] of all of them are kept. Saving
+# an included file applies it too.
 
 # Programs started once the compositor is ready.
 startup = []

@@ -1848,6 +1848,24 @@ fn a_theme_colours_the_background_and_rings_and_changes_live() {
     )
     .unwrap();
     agentwm.wait_for_pixels(&[((1000, 360), [40, 40, 40]), ((6, 300), RED)]);
+
+    // The theme can live in a file of its own; editing that file applies it as well.
+    let theme = agentwm.dir.join("cfg/agentwm/theme.toml");
+    std::fs::write(&theme, "[theme]\npreset = \"nord\"\n").unwrap();
+    std::fs::write(
+        &cfg,
+        "include = \"theme.toml\"\n[animations]\nenabled = false\n\
+         [decoration]\ncorner_radius = 0\n[decoration.shadow]\noff = true\n",
+    )
+    .unwrap();
+    agentwm.wait_for_pixels(&[((1000, 360), [46, 52, 64]), ((6, 300), [136, 192, 208])]);
+    std::thread::sleep(Duration::from_millis(1100));
+    std::fs::write(
+        &theme,
+        "[theme]\npreset = \"gruvbox-dark\"\naccent = \"#ff0000\"\n",
+    )
+    .unwrap();
+    agentwm.wait_for_pixels(&[((1000, 360), [40, 40, 40]), ((6, 300), RED)]);
 }
 
 /// Workspaces on the user's screens; every test run also has the default agent's screen.

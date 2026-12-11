@@ -7,6 +7,7 @@ mod agents;
 mod anim;
 mod background;
 mod decoration;
+mod include;
 mod output;
 mod rule;
 mod theme;
@@ -18,6 +19,7 @@ pub use agents::Agents;
 pub use anim::{Anim, Animations, EFFECTS, EffectShader, Style};
 pub use background::{Background, Fit};
 pub use decoration::{Border, Color, Decoration, Paint, Shadow};
+pub use include::files as config_files;
 pub use output::{Mode as OutputMode, Output, Transform as OutputTransform};
 pub use rule::{Rule, WindowSettings, settings_for};
 use serde::Deserialize;
@@ -256,8 +258,21 @@ impl Config {
         merge(base, user)
     }
 
-    /// Reads `path`; a missing file gives the defaults.
+    /// Reads `path` and the files it includes; a missing file gives the defaults.
     pub fn load(path: &Path) -> Result<Self, Error> {
+        if let Some((text, files)) = include::read(path)? {
+            for file in &files[1..] {
+                let own = std::fs::read_to_string(file).unwrap_or_default();
+                let own = own.parse::<toml::Table>().map(|mut t| {
+                    t.remove("include");
+                    t.to_string()
+                });
+                if let Ok(own) = own {
+                    Self::parse(&own).map_err(|e| Error(format!("{}: {e}", file.display())))?;
+                }
+            }
+            return Self::parse(&text).map_err(|e| Error(format!("{}: {e}", path.display())));
+        }
         match std::fs::read_to_string(path) {
             Ok(text) => Self::parse(&text).map_err(|e| Error(format!("{}: {e}", path.display()))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),

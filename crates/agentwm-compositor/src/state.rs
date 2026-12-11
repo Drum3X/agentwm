@@ -145,7 +145,7 @@ pub struct State {
     pub touched: HashMap<WindowId, crate::touch::Touched>,
     pub fonts: crate::notice::Fonts,
     /// Modification time and length of the config file when last read, to notice edits.
-    pub config_stamp: Option<(std::time::SystemTime, u64)>,
+    pub config_stamp: Vec<Option<(std::time::SystemTime, u64)>>,
     /// When the animation clock last restarted, and its reading then.
     pub anim_epoch: (Instant, std::time::Duration),
     pub windows: HashMap<WindowId, Window>,
@@ -373,7 +373,7 @@ impl State {
             user_a11y: Default::default(),
             touched: HashMap::new(),
             fonts: crate::notice::Fonts::default(),
-            config_stamp: None,
+            config_stamp: Vec::new(),
             anim_epoch: (Instant::now(), std::time::Duration::ZERO),
             windows: HashMap::new(),
             placements: Vec::new(),
@@ -449,9 +449,18 @@ impl State {
             .collect()
     }
 
-    pub fn config_file_stamp(&self) -> Option<(std::time::SystemTime, u64)> {
-        let meta = std::fs::metadata(self.config_path.as_ref()?).ok()?;
-        Some((meta.modified().ok()?, meta.len()))
+    /// When the config file and every file it includes last changed, and their sizes.
+    pub fn config_file_stamp(&self) -> Vec<Option<(std::time::SystemTime, u64)>> {
+        let Some(path) = &self.config_path else {
+            return Vec::new();
+        };
+        agentwm_config::config_files(path)
+            .iter()
+            .map(|file| {
+                let meta = std::fs::metadata(file).ok()?;
+                Some((meta.modified().ok()?, meta.len()))
+            })
+            .collect()
     }
 
     /// Reloads the config when its file changed since it was last read. Called on a timer:
