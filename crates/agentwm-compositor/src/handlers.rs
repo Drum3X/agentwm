@@ -141,6 +141,12 @@ impl CompositorHandler for State {
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
+            // A menu drawing counts as its window drawing, so waiting for idle waits for menus.
+            if let Some(popup) = self.popups.find_popup(&root)
+                && let Ok(owner) = find_popup_root_surface(&popup)
+            {
+                root = owner;
+            }
             if let Some((id, window)) = self.window_for_surface(&root) {
                 window.on_commit();
                 self.last_commit.insert(id, std::time::Instant::now());

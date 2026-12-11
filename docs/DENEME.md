@@ -524,3 +524,12 @@ Elle denemen gerekenler (yeniden girişten sonra):
 2. `config.toml`'a `[theme]` altında `preset = "catppuccin-mocha"` yaz, kaydet: kenar rengi hemen değişmeli; GTK programları (Nautilus gibi) yeniden açılınca koyu kalmalı.
 3. `[background]` altında `image = "/run/current-system/sw/share/backgrounds/gnome/adwaita-d.jxl"` ve `[decoration]` altında `inactive_opacity = 0.85` dene: odaksız pencerelerin arkasında bulanık duvar kağıdı görünmeli. Waybar saydamsa arkası da bulanık olmalı.
 4. İstersen `[cursor]` altında `hide_when_typing = true`: yazarken imleç kaybolmalı, fare oynayınca geri gelmeli.
+
+### 5.21 Ajan için "neler değişti" aracı ve menüleri beklemek
+
+- Yeni MCP aracı `screen_changes`: ajan bir şey yaptıktan sonra bütün ekranı yeniden almak yerine son bakışından beri değişen yerleri alıyor; her biri küçük bir görüntü, ekrandaki yeri ve üstünde durduğu pencereyle. Hiçbir şey değişmediyse yalnızca bunu söylüyor, ekranın çoğu değiştiyse bütün ekranı veriyor. Bir menü açıldığında ajana 1280x800'lük ekran yerine yalnızca menünün olduğu küçük parça gidiyor; ajanın harcadığı token ve süre buna göre azalıyor. Ajana verilen talimatlar da bu aracı anlatıyor.
+- Hata düzeltmesi: bir programın açılır menüsü çizilirken pencere "boşta" sayılmaya devam ediyordu; `wait_for_idle` menünün çizilmesini beklemeden dönebiliyordu. Artık menünün çizimi penceresinin çizimi sayılıyor.
+
+Kanıt: karşılaştırmanın birim testleri (her değişen piksel bir parçanın içinde, parçalar birbirine değmiyor, 300 rastgele durum); iç içe çalıştırmada ajanın bir menü açıp yalnızca menüyü içeren küçük parçayı aldığı test; menü çizilince pencerenin boşta sayılmadığını gösteren test (düzeltme kaldırılınca kırılıyor).
+
+Elle denemen gereken bir şey yok.

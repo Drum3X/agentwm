@@ -98,6 +98,96 @@ impl Picture {
     }
 }
 
+/// A rectangle in image pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Region {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Region {
+    fn right(&self) -> u32 {
+        self.x + self.width
+    }
+
+    fn bottom(&self) -> u32 {
+        self.y + self.height
+    }
+
+    pub fn area(&self) -> u64 {
+        self.width as u64 * self.height as u64
+    }
+
+    pub fn union(&self, other: &Region) -> Region {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        Region {
+            x,
+            y,
+            width: self.right().max(other.right()) - x,
+            height: self.bottom().max(other.bottom()) - y,
+        }
+    }
+
+    /// Whether the two come within `gap` pixels of each other.
+    fn near(&self, other: &Region, gap: u32) -> bool {
+        self.x <= other.right() + gap
+            && other.x <= self.right() + gap
+            && self.y <= other.bottom() + gap
+            && other.y <= self.bottom() + gap
+    }
+}
+
+/// Where `new` differs from `old`, as rectangles that do not come within `tile` pixels of each
+/// other. The images are compared in square tiles of `tile` pixels, so a rectangle covers whole
+/// tiles (clipped to the image). Images of different sizes differ everywhere.
+pub fn changes(old: &Picture, new: &Picture, tile: u32) -> Vec<Region> {
+    if (old.width, old.height) != (new.width, new.height) {
+        let whole = Region {
+            x: 0,
+            y: 0,
+            width: new.width,
+            height: new.height,
+        };
+        return if whole.area() == 0 {
+            vec![]
+        } else {
+            vec![whole]
+        };
+    }
+    let tile = tile.max(1);
+    let row_bytes = new.width as usize * 3;
+    let mut merged: Vec<Region> = Vec::new();
+    for ty in (0..new.height).step_by(tile as usize) {
+        let th = tile.min(new.height - ty);
+        for tx in (0..new.width).step_by(tile as usize) {
+            let tw = tile.min(new.width - tx);
+            let differs = (ty..ty + th).any(|y| {
+                let start = y as usize * row_bytes + tx as usize * 3;
+                let end = start + tw as usize * 3;
+                old.rgb[start..end] != new.rgb[start..end]
+            });
+            if !differs {
+                continue;
+            }
+            let mut region = Region {
+                x: tx,
+                y: ty,
+                width: tw,
+                height: th,
+            };
+            while let Some(i) = merged.iter().position(|m| m.near(&region, tile)) {
+                region = region.union(&merged.swap_remove(i));
+            }
+            merged.push(region);
+        }
+    }
+    merged.sort_by_key(|r| (r.y, r.x));
+    merged
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +241,66 @@ mod tests {
         assert_eq!(p.fit(100, 100), p);
         let f = p.fit(100, 1);
         assert_eq!((f.width, f.height), (2, 1));
+    }
+
+    #[test]
+    fn changes_finds_separate_spots_and_joins_close_ones() {
+        let old = picture(100, 60, |_, _| [10, 10, 10]);
+        assert!(changes(&old, &old, 8).is_empty());
+        let mut new = old.clone();
+        for (x, y) in [(3, 3), (99, 59), (40, 20), (50, 20)] {
+            new.rgb[((y * 100 + x) * 3) as usize] = 255;
+        }
+        let r = |x, y, width, height| Region {
+            x,
+            y,
+            width,
+            height,
+        };
+        assert_eq!(
+            changes(&old, &new, 8),
+            [r(0, 0, 8, 8), r(40, 16, 16, 8), r(96, 56, 4, 4)]
+        );
+        let resized = picture(50, 60, |_, _| [10, 10, 10]);
+        assert_eq!(changes(&resized, &new, 8), [r(0, 0, 100, 60)]);
+    }
+
+    #[test]
+    fn changes_cover_every_changed_pixel_and_stay_apart() {
+        let mut seed = 7u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as u32
+        };
+        for _ in 0..300 {
+            let (w, h) = (1 + next() % 90, 1 + next() % 70);
+            let old = picture(w, h, |_, _| [0, 0, 0]);
+            let mut new = old.clone();
+            for _ in 0..next() % 12 {
+                let (x, y) = (next() % w, next() % h);
+                new.rgb[((y * w + x) * 3 + next() % 3) as usize] = 1;
+            }
+            let tile = 1 + next() % 16;
+            let found = changes(&old, &new, tile);
+            for y in 0..h {
+                for x in 0..w {
+                    if at(&old, x, y) != at(&new, x, y) {
+                        assert!(
+                            found
+                                .iter()
+                                .any(|r| x >= r.x && x < r.right() && y >= r.y && y < r.bottom())
+                        );
+                    }
+                }
+            }
+            for (i, a) in found.iter().enumerate() {
+                assert!(a.right() <= w && a.bottom() <= h);
+                for b in &found[i + 1..] {
+                    assert!(!a.near(b, tile), "{a:?} {b:?} tile {tile}");
+                }
+            }
+        }
     }
 }

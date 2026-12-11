@@ -27,7 +27,7 @@ use rmcp::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::picture::Picture;
+use crate::picture::{Picture, Region};
 
 /// Serves MCP on stdin and stdout until the client goes away. Without `socket`, the compositor
 /// is found through `$AGENTWM_SOCKET`, or as the only agentwm running for this user.
@@ -90,11 +90,12 @@ reason. In their windows, user_ui_tree and user_find_element read the tree and u
 clicks and types; element_action works on those elements too. When a step needs the user \
 themselves (a password, a payment, a captcha), use hand_over and wait.
 
-Start programs with launch, then wait_for_window. Look with screenshot. Coordinates are \
-logical pixels: relative to a window's top-left corner when you pass its id as `window`, \
-otherwise relative to your screen. A screenshot says how its pixels map to those coordinates. \
-Type text with type_text (any character of the keyboard layout, Turkish included) and press \
-shortcuts with key (`ctrl+s`, `alt+F4`, `ctrl+a Delete`). After an action that changes the \
+Start programs with launch, then wait_for_window. Look with screenshot; after an \
+action, screen_changes shows only what changed since your last look, which costs far less. \
+Coordinates are logical pixels: relative to a window's top-left corner when you pass its id \
+as `window`, otherwise relative to your screen. A screenshot says how its pixels map to those \
+coordinates. Type text with type_text (any character of the keyboard layout, Turkish \
+included) and press shortcuts with key (`ctrl+s`, `alt+F4`, `ctrl+a Delete`). After an action that changes the \
 screen, wait_for_idle before the next screenshot. Windows on your screen are tiled; wm_action \
 changes the layout (`set-layout monocle` gives the focused window the whole screen).
 
@@ -121,6 +122,8 @@ pub struct Server {
     /// The accessibility bus of the user's session, likewise.
     user_a11y: A11yCache,
     elements: Arc<std::sync::Mutex<Elements>>,
+    /// The last picture of the agent's screen, which screen_changes compares against.
+    last_look: Arc<std::sync::Mutex<Option<(String, Picture)>>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -244,6 +247,17 @@ struct ScreenshotArgs {
     /// Largest image height in pixels. Default 1280.
     max_height: Option<u32>,
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ChangesArgs {
+    /// Largest width of each image in pixels; bigger parts are shrunk to fit. Default 1280.
+    max_width: Option<u32>,
+    /// Largest height of each image in pixels. Default 1280.
+    max_height: Option<u32>,
+}
+
+/// More changed parts than this come back as one picture around all of them.
+const MAX_CHANGES: usize = 6;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct ReasonArgs {
@@ -515,6 +529,7 @@ impl Server {
             a11y: Arc::default(),
             user_a11y: Arc::default(),
             elements: Arc::default(),
+            last_look: Arc::default(),
             tool_router: Self::tool_router(),
         }
     }
@@ -581,22 +596,7 @@ impl Server {
             Some(id) => Some(self.shown_window(&screen, id).await?),
             None => None,
         };
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        let path = runtime.join(format!(
-            "agentwm-mcp-{}-{}.png",
-            std::process::id(),
-            self.shots.fetch_add(1, Ordering::Relaxed)
-        ));
-        self.call(Request::Screenshot {
-            path: path.clone(),
-            output: Some(screen.output.clone()),
-        })
-        .await?;
-        let bytes = tokio::fs::read(&path).await.map_err(|e| e.to_string());
-        let _ = tokio::fs::remove_file(&path).await;
-        let full = Picture::decode_png(&bytes?)?;
+        let full = self.look(&screen).await?;
         let scale = full.width as f64 / screen.width.max(1) as f64;
         let (picture, what) = match &window {
             Some(w) => (
@@ -642,6 +642,112 @@ impl Server {
             ContentBlock::image(png, "image/png"),
             ContentBlock::text(text),
         ]))
+    }
+
+    #[tool(
+        description = "What changed on your screen since your last screenshot or screen_changes: \
+                       only the changed parts, each as a small PNG with its place, so checking \
+                       the result of an action costs far less than a new screenshot. The first \
+                       call, or a change of most of the screen, gives the whole screen."
+    )]
+    async fn screen_changes(
+        &self,
+        Parameters(args): Parameters<ChangesArgs>,
+    ) -> Result<CallToolResult, String> {
+        let screen = self.screen().await?;
+        let before = self
+            .last_look
+            .lock()
+            .unwrap()
+            .take()
+            .filter(|(output, _)| *output == screen.output)
+            .map(|(_, picture)| picture);
+        let now = self.look(&screen).await?;
+        let scale = now.width as f64 / screen.width.max(1) as f64;
+        let (max_width, max_height) = (
+            args.max_width.unwrap_or(1280).max(16),
+            args.max_height.unwrap_or(1280).max(16),
+        );
+        let whole = Region {
+            x: 0,
+            y: 0,
+            width: now.width,
+            height: now.height,
+        };
+        let mut regions = match &before {
+            Some(before) => picture::changes(before, &now, (16.0 * scale).round() as u32),
+            None => vec![whole],
+        };
+        if regions.is_empty() {
+            return Ok(CallToolResult::success(vec![ContentBlock::text(
+                "Nothing changed on your screen since your last look.",
+            )]));
+        }
+        if regions.len() > MAX_CHANGES {
+            let all = regions.iter().fold(regions[0], |a, r| a.union(r));
+            regions = vec![all];
+        }
+        let changed: u64 = regions.iter().map(Region::area).sum();
+        if before.is_none() || changed * 10 > whole.area() * 6 {
+            regions = vec![whole];
+        }
+        let (_, windows) = self.windows().await?;
+        let windows: Vec<Window> = windows
+            .into_iter()
+            .map(|w| Window::new(&screen, w))
+            .filter(|w| w.visible)
+            .collect();
+        let mut content = Vec::new();
+        let mut notes = vec![if before.is_none() {
+            "No earlier look at this screen: here is all of it.".to_string()
+        } else if regions == [whole] {
+            "Most of your screen changed: here is all of it.".to_string()
+        } else {
+            format!(
+                "{} part(s) of your screen changed; the rest is as you last saw it.",
+                regions.len()
+            )
+        }];
+        for (i, region) in regions.iter().enumerate() {
+            let shrunk = now
+                .crop(
+                    region.x as i64,
+                    region.y as i64,
+                    region.width as i64,
+                    region.height as i64,
+                )
+                .fit(max_width, max_height);
+            let (x, y) = (region.x as f64 / scale, region.y as f64 / scale);
+            let (width, height) = (region.width as f64 / scale, region.height as f64 / scale);
+            let per_pixel = region.width as f64 / shrunk.width.max(1) as f64 / scale;
+            let inside: Vec<String> = windows
+                .iter()
+                .filter(|w| {
+                    (w.x as f64) < x + width
+                        && x < (w.x + w.width) as f64
+                        && (w.y as f64) < y + height
+                        && y < (w.y + w.height) as f64
+                })
+                .map(|w| format!("{} ({})", w.id, w.app_id.as_deref().unwrap_or("-")))
+                .collect();
+            notes.push(format!(
+                "Image {}: x={x:.0} y={y:.0} width={width:.0} height={height:.0} on your \
+                 screen{}. Image {}x{}: screen x = {x:.0} + image x * {per_pixel:.3}, likewise \
+                 y; pass no window to click there.",
+                i + 1,
+                if inside.is_empty() {
+                    String::new()
+                } else {
+                    format!(", over window {}", inside.join(", "))
+                },
+                shrunk.width,
+                shrunk.height,
+            ));
+            let png = base64::engine::general_purpose::STANDARD.encode(shrunk.encode_png());
+            content.push(ContentBlock::image(png, "image/png"));
+        }
+        content.push(ContentBlock::text(notes.join("\n")));
+        Ok(CallToolResult::success(content))
     }
 
     #[tool(
@@ -1340,6 +1446,28 @@ impl Server {
             width: me.width,
             height: me.height,
         })
+    }
+
+    /// A picture of the agent's whole screen, kept as the one screen_changes compares with.
+    async fn look(&self, screen: &Screen) -> Result<Picture, String> {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let path = runtime.join(format!(
+            "agentwm-mcp-{}-{}.png",
+            std::process::id(),
+            self.shots.fetch_add(1, Ordering::Relaxed)
+        ));
+        self.call(Request::Screenshot {
+            path: path.clone(),
+            output: Some(screen.output.clone()),
+        })
+        .await?;
+        let bytes = tokio::fs::read(&path).await.map_err(|e| e.to_string());
+        let _ = tokio::fs::remove_file(&path).await;
+        let picture = Picture::decode_png(&bytes?)?;
+        *self.last_look.lock().unwrap() = Some((screen.output.clone(), picture.clone()));
+        Ok(picture)
     }
 
     async fn windows(&self) -> Result<(Screen, Vec<WindowInfo>), String> {

@@ -2036,6 +2036,7 @@ fn the_mcp_server_drives_only_the_agents_screen() {
             "list_workspaces",
             "move_pointer",
             "notify_user",
+            "screen_changes",
             "screenshot",
             "scroll",
             "type_text",
@@ -4184,4 +4185,86 @@ fn screens_turn_off_until_the_user_moves() {
     std::thread::sleep(Duration::from_millis(300));
     let back = frames_during(&log, Duration::from_secs(1));
     assert!((30..=70).contains(&back), "{back} frames once on again");
+}
+
+#[test]
+fn screen_changes_give_the_agent_only_what_changed() {
+    use serde_json::json;
+    let agentwm = Agentwm::start("changes", "[animations]\nenabled = false\n");
+    let log = agentwm.dir.join("target.log");
+    let read = || std::fs::read_to_string(&log).unwrap_or_default();
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    let started = mcp.ok(
+        "launch",
+        json!({ "command": [CLIENT, "--app-id", "target", "--color", "00ff00", "--menu", "0000ff", "--log-input", log] }),
+    );
+    let pid: i32 = started.rsplit(' ').next().unwrap().parse().unwrap();
+    let found: serde_json::Value =
+        serde_json::from_str(&mcp.ok("wait_for_window", json!({ "app_id": "target", "pid": pid })))
+            .unwrap();
+    let id = found["id"].as_u64().unwrap();
+    wait_for(Duration::from_secs(5), || {
+        read().contains("agent-claude focus").then_some(())
+    })
+    .expect("the window never got the agent's focus");
+    mcp.ok("wait_for_idle", json!({ "quiet_ms": 200 }));
+
+    let first = mcp.call_raw("screen_changes", json!({}));
+    let content = first["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2, "{first}");
+    let (width, height, _) = decode_png(content[0]["data"].as_str().unwrap());
+    assert_eq!((width, height), (1280, 800));
+    assert!(
+        content[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("No earlier look")
+    );
+    let same = mcp.ok("screen_changes", json!({}));
+    assert!(same.contains("Nothing changed"), "{same}");
+
+    // The menu drawing counts as its window drawing.
+    std::thread::sleep(Duration::from_millis(700));
+    mcp.ok("click", json!({ "window": id, "x": 300, "y": 200 }));
+    wait_for(Duration::from_secs(5), || {
+        read()
+            .contains("agent-claude button 272 false")
+            .then_some(())
+    })
+    .expect("the click never arrived");
+    std::thread::sleep(Duration::from_millis(200));
+    let windows: serde_json::Value =
+        serde_json::from_str(&mcp.ok("list_windows", json!({}))).unwrap();
+    let idle = windows[0]["idle_ms"].as_u64().unwrap();
+    assert!(
+        idle < 600,
+        "the window counts as idle for {idle} ms with a new menu"
+    );
+    mcp.ok("wait_for_idle", json!({ "quiet_ms": 200 }));
+    let changed = mcp.call_raw("screen_changes", json!({}));
+    let content = changed["content"].as_array().unwrap();
+    let text = content.last().unwrap()["text"].as_str().unwrap();
+    assert!(text.contains("part(s) of your screen changed"), "{text}");
+    assert!(
+        text.contains(&format!("over window {id} (target)")),
+        "{text}"
+    );
+    let images: Vec<_> = content
+        .iter()
+        .filter(|c| c["type"] == "image")
+        .map(|c| decode_png(c["data"].as_str().unwrap()))
+        .collect();
+    assert!(!images.is_empty());
+    let blue = images.iter().any(|(_, _, rgb)| {
+        rgb.chunks(3)
+            .any(|px| close([px[0], px[1], px[2]], [0, 0, 255]))
+    });
+    assert!(blue, "the opened menu is not in the changed parts: {text}");
+    let pixels: u64 = images.iter().map(|(w, h, _)| *w as u64 * *h as u64).sum();
+    assert!(
+        pixels * 4 < 1280 * 800,
+        "{pixels} pixels for a menu: {text}"
+    );
+    let again = mcp.ok("screen_changes", json!({}));
+    assert!(again.contains("Nothing changed"), "{again}");
 }
