@@ -252,3 +252,15 @@ Ajan artık senin pencerelerinin düğmelerini, menülerini ve yazı alanların�
 Bunları bir entegrasyon testi deniyor. Test senin oturumun yerine kendi geçici D-Bus oturumunu kullanıyor; gerçek oturumuna dokunulmadı. Test bir GTK 4 programının ağacını okuyor, yazı alanını buluyor ve ona basıyor. Ayrıca şunları gösteriyor: izin yokken soru çıkıyor, görme izni dokunma izni sayılmıyor, çerçeve çiziliyor. Dokunma izni kontrolünü bilerek bozduğum denemede test hatayı yakaladı.
 
 Elle bakılacak bir şey yok. Günlük kullanımda bir programın yavaşladığını ya da tuhaf davrandığını görürsen söyle; ilk şüpheli bu ayar olur.
+
+## Aşama 5
+
+### 5.1 Oyunlar ve uygulamalar için protokoller
+
+- **İşaretçi kilidi ve göreli hareket** (`pointer-constraints`, `relative-pointer`): oyunlar ve 3B programlar fareyi pencerede tutup fareyle bakışı göreli hareketten okuyabiliyor.
+  - Kilit yalnızca klavyenin olduğu pencerede ve işaretçi onun üstündeyken tutuyor.
+  - Başka bir pencere klavyeyi alınca kilit kalkıyor; işaretçi bir oyunda takılı kalmıyor.
+- **Pano yöneticileri** (`ext-data-control`, `wlr-data-control`): cliphist ve `wl-paste --watch` gibi araçlar senin panonu izleyebiliyor. Ajanların programları bu protokolleri görmüyor, yani senin panonu okuyamıyorlar.
+- **Küçük protokoller:** `xdg-foreign` (portal dosya pencerelerinin doğru pencereye bağlanması) ve `single-pixel-buffer`.
+
+Bunları testler deniyor: işaretçi kilitlenince yerinde kalıyor ama program göreli hareketi alıyor, başka pencere açılınca kilit kalkıyor, ajan programları pano protokollerini görmüyor. Kilidi bilerek bozduğum denemede test hatayı yakaladı. Gerçek oyunlarla deneme, oturum hazır olunca (5.5) günlük kullanımda olacak.

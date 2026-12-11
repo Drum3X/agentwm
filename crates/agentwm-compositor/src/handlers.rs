@@ -302,7 +302,15 @@ impl XdgDecorationHandler for State {
     fn decoration_destroyed(&mut self, _toplevel: ToplevelSurface) {}
 }
 
-impl smithay::wayland::pointer_constraints::PointerConstraintsHandler for State {}
+impl smithay::wayland::pointer_constraints::PointerConstraintsHandler for State {
+    fn new_constraint(
+        &mut self,
+        _surface: &WlSurface,
+        _pointer: &smithay::input::pointer::PointerHandle<Self>,
+    ) {
+        self.activate_constraint();
+    }
+}
 
 impl KdeDecorationHandler for State {
     fn kde_decoration_state(&self) -> &KdeDecorationState {
@@ -330,7 +338,10 @@ impl SeatHandler for State {
         let dh = &self.display_handle;
         let client = focused.and_then(|s| dh.get_client(s.id()).ok());
         set_data_device_focus(dh, seat, client.clone());
-        set_primary_focus(dh, seat, client);
+        set_primary_focus(dh, seat, client.clone());
+        if *seat == self.seat {
+            self.release_constraint(client.as_ref());
+        }
     }
 }
 
@@ -418,5 +429,27 @@ impl smithay::wayland::xdg_activation::XdgActivationHandler for State {
         self.layer_focus = None;
         self.workspaces.focus_window(id);
         self.needs_relayout = true;
+    }
+}
+
+impl smithay::wayland::selection::ext_data_control::DataControlHandler for State {
+    fn data_control_state(
+        &mut self,
+    ) -> &mut smithay::wayland::selection::ext_data_control::DataControlState {
+        &mut self.ext_data_control_state
+    }
+}
+
+impl smithay::wayland::selection::wlr_data_control::DataControlHandler for State {
+    fn data_control_state(
+        &mut self,
+    ) -> &mut smithay::wayland::selection::wlr_data_control::DataControlState {
+        &mut self.wlr_data_control_state
+    }
+}
+
+impl smithay::wayland::xdg_foreign::XdgForeignHandler for State {
+    fn xdg_foreign_state(&mut self) -> &mut smithay::wayland::xdg_foreign::XdgForeignState {
+        &mut self.xdg_foreign_state
     }
 }

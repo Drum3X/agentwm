@@ -52,6 +52,12 @@ pub enum Request {
         x: f64,
         y: f64,
     },
+    /// Moves the pointer by a distance, as a mouse does; programs reading relative motion
+    /// (games) see it even while they hold the pointer in place.
+    PointerMove {
+        dx: f64,
+        dy: f64,
+    },
     /// Presses or releases a mouse button (Linux code: BTN_LEFT is 272, BTN_RIGHT 273).
     PointerButton {
         button: u32,

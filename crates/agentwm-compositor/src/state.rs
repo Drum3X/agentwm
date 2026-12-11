@@ -79,6 +79,9 @@ pub struct State {
     pub seat_state: SeatState<State>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
+    pub ext_data_control_state: smithay::wayland::selection::ext_data_control::DataControlState,
+    pub wlr_data_control_state: smithay::wayland::selection::wlr_data_control::DataControlState,
+    pub xdg_foreign_state: smithay::wayland::xdg_foreign::XdgForeignState,
     pub seat: Seat<State>,
     /// Agents with their own screen, seat and socket; see [`crate::agents`].
     pub agents: Vec<crate::agents::Agent>,
@@ -197,6 +200,23 @@ impl State {
         let _cursor_shape_state =
             smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+        smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(&dh);
+        smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(&dh);
+        // Clipboard managers; agents' programs have clipboards of their own and never see these.
+        let ext_data_control_state =
+            smithay::wayland::selection::ext_data_control::DataControlState::new::<Self, _>(
+                &dh,
+                Some(&primary_selection_state),
+                crate::agents::for_user,
+            );
+        let wlr_data_control_state =
+            smithay::wayland::selection::wlr_data_control::DataControlState::new::<Self, _>(
+                &dh,
+                Some(&primary_selection_state),
+                crate::agents::for_user,
+            );
+        let xdg_foreign_state = smithay::wayland::xdg_foreign::XdgForeignState::new::<Self>(&dh);
+        smithay::wayland::single_pixel_buffer::SinglePixelBufferState::new::<Self>(&dh);
 
         let mut seat_state = SeatState::new();
         let mut seat: Seat<Self> =
@@ -263,6 +283,9 @@ impl State {
             seat_state,
             data_device_state,
             primary_selection_state,
+            ext_data_control_state,
+            wlr_data_control_state,
+            xdg_foreign_state,
             seat,
             agents: Vec::new(),
             agents_stopped: false,

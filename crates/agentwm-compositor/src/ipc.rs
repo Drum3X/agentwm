@@ -259,6 +259,14 @@ impl State {
                 }
                 Reply::Ok
             }
+            Request::PointerMove { dx, dy } => {
+                let d = (dx, dy).into();
+                self.relative_pointer_motion(d, d, InputTime::now());
+                if self.needs_relayout {
+                    self.relayout();
+                }
+                Reply::Ok
+            }
             Request::PointerButton { button, pressed } => {
                 let state = if pressed {
                     ButtonState::Pressed
@@ -368,6 +376,7 @@ fn agent_may(name: &str, own: Option<&str>, request: &Request) -> Result<(), Str
         | Request::Swipe { .. }
         | Request::Key { .. }
         | Request::PointerMotion { .. }
+        | Request::PointerMove { .. }
         | Request::PointerButton { .. } => refused(),
     }
 }

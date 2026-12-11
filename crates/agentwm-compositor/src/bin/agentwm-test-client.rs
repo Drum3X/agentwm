@@ -1,7 +1,7 @@
 //! A Wayland window filled with one colour, redrawn at whatever size the compositor asks for.
 //! Usage: agentwm-test-client [--app-id ID] [--title TITLE] [--color RRGGBB] [--popup RRGGBB]
 //!   [--fixed WxH] [--fixed-late WxH] [--refuse WxH] [--ignore-close]
-//!   [--maximized] [--log-input PATH] [--menu RRGGBB]
+//!   [--maximized] [--log-input PATH] [--menu RRGGBB] [--lock-pointer]
 //! `--fixed WxH` asks for exactly that size (equal minimum and maximum), like a fixed-size dialog.
 //! `--fixed-late WxH` does so only once it got its first configure, as GTK 4 does.
 //! `--refuse WxH` always draws that size, whatever it is asked for, and says nothing about it.
@@ -14,6 +14,8 @@
 //! popup of that colour that grabs the seat; a click on the popup opens a dialog (a child window
 //! titled "dialog", whose key lines end with " dialog") and closes the popup once the dialog
 //! is drawn.
+//! `--lock-pointer` (with `--log-input`) locks the pointer on the window as a game does and logs
+//! "locked", "unlocked" and "relative DX DY" lines.
 //!
 //! Taken from kwm-compositor (github.com/Drum3X/kwm, 645c13d).
 
@@ -66,6 +68,7 @@ struct App {
     refuse: Option<(u32, u32)>,
     log: Option<std::fs::File>,
     seats: Vec<wl_seat::WlSeat>,
+    lock: Option<(Constraints, Relatives)>,
     exit: bool,
 }
 
@@ -81,6 +84,7 @@ fn main() {
     let mut ignore_close = false;
     let mut maximized = false;
     let mut log_input = None;
+    let mut lock_pointer = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--ignore-close" {
@@ -89,6 +93,10 @@ fn main() {
         }
         if arg == "--maximized" {
             maximized = true;
+            continue;
+        }
+        if arg == "--lock-pointer" {
+            lock_pointer = true;
             continue;
         }
         let value = args.next().unwrap_or_default();
@@ -150,10 +158,18 @@ fn main() {
         refuse,
         log: None,
         seats: Vec::new(),
+        lock: None,
         exit: false,
     };
     if let Some(path) = log_input {
         app.log = Some(std::fs::File::create(path).expect("input log"));
+        if lock_pointer {
+            let constraints: Constraints = globals
+                .bind(&qh, 1..=1, Quiet)
+                .expect("pointer constraints");
+            let relatives: Relatives = globals.bind(&qh, 1..=1, Quiet).expect("relative pointer");
+            app.lock = Some((constraints, relatives));
+        }
         for global in globals.contents().clone_list() {
             if global.interface == "wl_seat" {
                 let seat: wl_seat::WlSeat = globals.registry().bind(
@@ -485,7 +501,18 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_seat::WlSeat, App> for Seat
             wl_seat::Event::Capabilities { capabilities } => {
                 let caps = wl_seat::Capability::from_bits_truncate(capabilities.into());
                 if caps.contains(wl_seat::Capability::Pointer) {
-                    seat.get_pointer(qh, self.clone());
+                    let pointer = seat.get_pointer(qh, self.clone());
+                    if let Some((constraints, relatives)) = &app.lock {
+                        constraints.lock_pointer(
+                            app.window.wl_surface(),
+                            &pointer,
+                            None,
+                            zwp_pointer_constraints_v1::Lifetime::Persistent,
+                            qh,
+                            self.clone(),
+                        );
+                        relatives.get_relative_pointer(&pointer, qh, self.clone());
+                    }
                 }
                 if caps.contains(wl_seat::Capability::Keyboard) {
                     seat.get_keyboard(qh, self.clone());
@@ -578,6 +605,81 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, App> 
                 app.log(format_args!("{seat} key {key} {pressed}{suffix}"))
             }
             _ => {}
+        }
+    }
+}
+
+use smithay_client_toolkit::reexports::protocols::wp::{
+    pointer_constraints::zv1::client::{
+        zwp_locked_pointer_v1, zwp_pointer_constraints_v1,
+        zwp_pointer_constraints_v1::ZwpPointerConstraintsV1 as Constraints,
+    },
+    relative_pointer::zv1::client::{
+        zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1 as Relatives,
+        zwp_relative_pointer_v1,
+    },
+};
+
+/// Data for objects whose events say nothing the client needs.
+struct Quiet;
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<Constraints, App> for Quiet {
+    fn event(
+        &self,
+        _: &mut App,
+        _: &Constraints,
+        _: zwp_pointer_constraints_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+    }
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<Relatives, App> for Quiet {
+    fn event(
+        &self,
+        _: &mut App,
+        _: &Relatives,
+        _: <Relatives as wayland_client::Proxy>::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+    }
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<zwp_locked_pointer_v1::ZwpLockedPointerV1, App>
+    for SeatName
+{
+    fn event(
+        &self,
+        app: &mut App,
+        _: &zwp_locked_pointer_v1::ZwpLockedPointerV1,
+        event: zwp_locked_pointer_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        match event {
+            zwp_locked_pointer_v1::Event::Locked => app.log(format_args!("locked")),
+            zwp_locked_pointer_v1::Event::Unlocked => app.log(format_args!("unlocked")),
+            _ => {}
+        }
+    }
+}
+
+impl
+    smithay_client_toolkit::dispatch2::Dispatch2<zwp_relative_pointer_v1::ZwpRelativePointerV1, App>
+    for SeatName
+{
+    fn event(
+        &self,
+        app: &mut App,
+        _: &zwp_relative_pointer_v1::ZwpRelativePointerV1,
+        event: zwp_relative_pointer_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
+            app.log(format_args!("relative {dx:.0} {dy:.0}"));
         }
     }
 }

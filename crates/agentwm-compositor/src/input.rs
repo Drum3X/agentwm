@@ -28,11 +28,19 @@ impl State {
         match event {
             InputEvent::Keyboard { event } => self.on_key::<I>(event),
             InputEvent::PointerMotion { event } => {
-                let pointer = self.seat.get_pointer().expect("seat has a pointer");
-                let from = pointer.current_location();
-                let to = from + event.delta();
-                let (x, y) = self.clamp_to_outputs((from.x, from.y), (to.x, to.y));
-                self.pointer_motion((x, y).into(), event.time());
+                if self.taken_over().is_some() {
+                    let pointer = self.seat.get_pointer().expect("seat has a pointer");
+                    let from = pointer.current_location();
+                    let to = from + event.delta();
+                    let (x, y) = self.clamp_to_outputs((from.x, from.y), (to.x, to.y));
+                    self.pointer_motion((x, y).into(), event.time());
+                } else {
+                    self.relative_pointer_motion(
+                        event.delta(),
+                        event.delta_unaccel(),
+                        event.time(),
+                    );
+                }
             }
             InputEvent::PointerMotionAbsolute { event } => {
                 let Some(output) = self.user_outputs().into_iter().next() else {

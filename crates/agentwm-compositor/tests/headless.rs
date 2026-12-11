@@ -3087,3 +3087,86 @@ fn agents_read_and_press_the_users_windows_through_accessibility_with_permission
     drop(session);
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+#[test]
+fn games_lock_the_pointer_on_the_focused_window_and_read_relative_motion() {
+    let agentwm = Agentwm::start("lock", "[animations]\nenabled = false\n");
+    let log = agentwm.dir.join("game.log");
+    let read = || std::fs::read_to_string(&log).unwrap_or_default();
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id game --color 00ff00 --log-input {} --lock-pointer",
+        log.display()
+    ));
+    agentwm.wait_for_window("game");
+    let game = agentwm.window("game");
+    let (cx, cy) = (
+        (game.x + game.width / 2) as f64,
+        (game.y + game.height / 2) as f64,
+    );
+    agentwm.send(Request::PointerMotion { x: cx, y: cy });
+    agentwm.send(Request::PointerMove { dx: 1.0, dy: 0.0 });
+    let locked = wait_for(Duration::from_secs(3), || {
+        read().contains("locked").then_some(())
+    });
+    assert!(locked.is_some(), "the lock took hold: {}", read());
+
+    let motions = |l: &str| l.lines().filter(|l| l.starts_with("seat0 motion")).count();
+    let before = motions(&read());
+    for _ in 0..5 {
+        agentwm.send(Request::PointerMove { dx: 40.0, dy: -7.0 });
+    }
+    let relative = wait_for(Duration::from_secs(3), || {
+        let l = read();
+        (l.matches("relative 40 -7").count() >= 5).then_some(l)
+    })
+    .unwrap_or_else(|| panic!("no relative motion: {}", read()));
+    assert_eq!(motions(&relative), before, "the pointer stayed put");
+
+    // Another window taking the keyboard lifts the lock.
+    agentwm.spawn_client("other", "0000ff");
+    agentwm.wait_for_window("other");
+    let unlocked = wait_for(Duration::from_secs(3), || {
+        read().contains("unlocked").then_some(())
+    });
+    assert!(unlocked.is_some(), "{}", read());
+}
+
+#[test]
+fn clipboard_managers_reach_only_the_users_clipboard() {
+    let agentwm = Agentwm::start("globals", "[animations]\nenabled = false\n");
+    let user = agentwm.dir.join("user-globals.txt");
+    let agent = agentwm.dir.join("agent-globals.txt");
+    agentwm.action(&format!("spawn sh -c 'wayland-info > {}'", user.display()));
+    let reply = agentwm.send(Request::Launch {
+        agent: "claude".into(),
+        command: vec![
+            "sh".into(),
+            "-c".into(),
+            format!("wayland-info > {}", agent.display()),
+        ],
+    });
+    assert!(matches!(reply, Reply::Launched { .. }), "{reply:?}");
+    let done = |p: &std::path::Path| {
+        std::fs::read_to_string(p)
+            .ok()
+            .filter(|s| s.contains("wl_compositor"))
+    };
+    let user = wait_for(Duration::from_secs(10), || done(&user)).expect("user wayland-info");
+    let agent = wait_for(Duration::from_secs(10), || done(&agent)).expect("agent wayland-info");
+    for global in [
+        "zwp_pointer_constraints_v1",
+        "zwp_relative_pointer_manager_v1",
+        "zxdg_exporter_v2",
+        "wp_single_pixel_buffer_manager_v1",
+    ] {
+        assert!(user.contains(global), "{global} for the user");
+        assert!(agent.contains(global), "{global} for agents");
+    }
+    for global in [
+        "ext_data_control_manager_v1",
+        "zwlr_data_control_manager_v1",
+    ] {
+        assert!(user.contains(global), "{global} for the user");
+        assert!(!agent.contains(global), "no {global} for agents");
+    }
+}
