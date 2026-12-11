@@ -235,3 +235,20 @@ Henüz yok: senin pencerelerinin erişilebilirlik ağacı (`ui_tree`). Bunun iç
 Elle bakılacak bir şey yok. Günlük kullanımda ajan bir pencerende çalışırken çerçeve ve etiket göze batıyor ya da yetersiz kalıyorsa söylemen yeter.
 
 Görev testlerine `user-layout` eklendi: ajandan senin masaüstündeki çalışma alanını master düzenine alması isteniyor. İzin önceden dosyaya yazılı, çünkü testte soruyu cevaplayacak kimse yok. Gerçek ajan işi iki adımda yaptı (`user_desktop`, sonra `user_action`). Senin pencerene giden tuşların hiçbiri kaybolmadı.
+
+### 4.4 Senin pencerelerinin erişilebilirlik ağacı
+
+Ajan artık senin pencerelerinin düğmelerini, menülerini ve yazı alanlarını yapısal olarak okuyabiliyor (`user_ui_tree`, `user_find_element`). Bu öğelere `element_action` ile basabiliyor.
+- **İzinler:** okumak için o uygulamayı görme izni, basmak için dokunma izni soruluyor; ikisi ayrı.
+- **Çerçeve:** basarken pencerede yine turuncu çerçeve çıkıyor.
+- **Veri yolu:** agentwm açılırken senin oturumunda bir erişilebilirlik veri yolu yoksa kendisi başlatıyor.
+  - Ayar yalnızca bellekte tutuluyor; dconf'a ya da masaüstü ayarlarına hiçbir şey yazılmıyor.
+  - agentwm kapanınca veri yolu da kapanıyor.
+  - Masaüstünün zaten bir veri yolu çalıştırıyorsa ona dokunulmuyor.
+- **NixOS ortam değişkenleri:** NixOS her programda erişilebilirliği ortam değişkenleriyle kapatıyor (`NO_AT_BRIDGE=1`, `GTK_A11Y=none`; `/etc/set-environment`). agentwm'in başlattığı programlarda (kısayollar, başlangıç programları, `spawn`) bu değişkenler kaldırılıyor ve Qt'ye ağacını her zaman kurması söyleniyor. Programlar bu yüzden biraz daha fazla iş yapabilir.
+- **Kapatmak istersen:** config'e `[agents]` altında `user_accessibility = false` yaz.
+- **Ağacı olmayan programlar:** agentwm'den önce açılmış ya da başka yoldan başlatılmış programların ağacı olmayabilir. Ajan o zaman ekran görüntüsüyle çalışıyor.
+
+Bunları bir entegrasyon testi deniyor. Test senin oturumun yerine kendi geçici D-Bus oturumunu kullanıyor; gerçek oturumuna dokunulmadı. Test bir GTK 4 programının ağacını okuyor, yazı alanını buluyor ve ona basıyor. Ayrıca şunları gösteriyor: izin yokken soru çıkıyor, görme izni dokunma izni sayılmıyor, çerçeve çiziliyor. Dokunma izni kontrolünü bilerek bozduğum denemede test hatayı yakaladı.
+
+Elle bakılacak bir şey yok. Günlük kullanımda bir programın yavaşladığını ya da tuhaf davrandığını görürsen söyle; ilk şüpheli bu ayar olur.

@@ -86,7 +86,9 @@ keeps working on their own screens meanwhile and does not see yours unless they 
 preview. Their own desktop (screens, workspaces, windows) is reachable only through the user_* \
 tools, and only after the user says yes to a question on their screen; the tool waits for the \
 answer. Use them only when the user asked for something on their desktop, and say why in \
-reason.
+reason. In their windows, user_ui_tree and user_find_element read the tree and user_input \
+clicks and types; element_action works on those elements too. When a step needs the user \
+themselves (a password, a payment, a captcha), use hand_over and wait.
 
 Start programs with launch, then wait_for_window. Look with screenshot. Coordinates are \
 logical pixels: relative to a window's top-left corner when you pass its id as `window`, \
@@ -116,6 +118,8 @@ pub struct Server {
     hello: Arc<std::sync::atomic::AtomicBool>,
     /// The accessibility bus, with the session address it was found through.
     a11y: A11yCache,
+    /// The accessibility bus of the user's session, likewise.
+    user_a11y: A11yCache,
     elements: Arc<std::sync::Mutex<Elements>>,
     tool_router: ToolRouter<Self>,
 }
@@ -132,11 +136,13 @@ struct Elements {
 struct Seen {
     r: a11y::Ref,
     window: u64,
+    /// In a window of the user's, read through their session.
+    user: bool,
     rect: Option<(i32, i32, i32, i32)>,
 }
 
 impl Elements {
-    fn id(&mut self, n: &a11y::Node, window: u64) -> u64 {
+    fn id(&mut self, n: &a11y::Node, window: u64, user: bool) -> u64 {
         let Some(r) = n.r.as_ref() else {
             return 0;
         };
@@ -147,6 +153,7 @@ impl Elements {
             Seen {
                 r: r.clone(),
                 window,
+                user,
                 rect: n.rect,
             },
         );
@@ -240,6 +247,32 @@ struct ScreenshotArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct ReasonArgs {
+    /// Why you need it, shown to the user when they are asked.
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UserTreeArgs {
+    /// A window id from user_desktop.
+    window: u64,
+    /// An element id from an earlier answer: show only the part under it.
+    element: Option<u64>,
+    /// Most lines in the answer. Default 300.
+    max_lines: Option<usize>,
+    /// Why you need it, shown to the user when they are asked.
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UserFindArgs {
+    /// A window id from user_desktop.
+    window: u64,
+    /// Part of the element's name or description (case ignored).
+    name: Option<String>,
+    /// Its role, e.g. "push button", "menu item", "text".
+    role: Option<String>,
+    /// Part of the text it shows or holds.
+    text: Option<String>,
     /// Why you need it, shown to the user when they are asked.
     reason: Option<String>,
 }
@@ -480,6 +513,7 @@ impl Server {
             shots: Arc::new(AtomicU64::new(0)),
             hello: Default::default(),
             a11y: Arc::default(),
+            user_a11y: Arc::default(),
             elements: Arc::default(),
             tool_router: Self::tool_router(),
         }
@@ -698,6 +732,42 @@ impl Server {
             ContentBlock::image(png, "image/png"),
             ContentBlock::text(format!("{what}, image {}x{}.", shrunk.width, shrunk.height)),
         ]))
+    }
+
+    #[tool(
+        description = "Shows the accessibility tree of one of the user's windows, like ui_tree. \
+                       Asks the user first, for that app. Act on its elements with \
+                       element_action (which asks to touch that app)."
+    )]
+    async fn user_ui_tree(&self, Parameters(args): Parameters<UserTreeArgs>) -> ToolResult {
+        let max = args.max_lines.unwrap_or(300).clamp(10, 2000);
+        let (title, root, popups) = self
+            .user_window_tree(args.window, max * 4, args.reason)
+            .await?;
+        self.outline(args.window, true, &title, root, &popups, args.element, max)
+    }
+
+    #[tool(
+        description = "Finds elements in one of the user's windows by name, role or text, like \
+                       find_element. Asks the user first, for that app."
+    )]
+    async fn user_find_element(&self, Parameters(args): Parameters<UserFindArgs>) -> ToolResult {
+        let query = a11y::Query {
+            name: args.name,
+            role: args.role,
+            text: args.text,
+        };
+        if query.is_empty() {
+            return Err("give at least one of name, role or text".into());
+        }
+        let (_, root, popups) = self
+            .user_window_tree(args.window, 2000, args.reason)
+            .await?;
+        let lines = self.hits(args.window, true, &query, &root, &popups);
+        if lines.is_empty() {
+            return Ok("no such element is shown; see user_ui_tree".into());
+        }
+        Ok(lines.join("\n"))
     }
 
     #[tool(
@@ -1039,38 +1109,8 @@ impl Server {
     async fn ui_tree(&self, Parameters(args): Parameters<TreeArgs>) -> ToolResult {
         let max = args.max_lines.unwrap_or(300).clamp(10, 2000);
         let (window, root, popups) = self.window_tree(args.window, max * 4).await?;
-        let root = match args.element {
-            Some(id) => {
-                let r = self.element(id)?.r;
-                find_by_ref(&root, &r)
-                    .or_else(|| popups.iter().find_map(|p| find_by_ref(p, &r)))
-                    .ok_or_else(|| format!("element {id} is not shown in window {}", args.window))?
-                    .clone()
-            }
-            None => root,
-        };
-        let mut elements = self.elements.lock().expect("not poisoned");
-        let mut id = |n: &a11y::Node| elements.id(n, window.id);
-        let (mut lines, mut complete) = a11y::outline(&root, max, &mut id);
-        if args.element.is_none() {
-            for popup in &popups {
-                let left = max.saturating_sub(lines.len());
-                let (more, done) = a11y::outline(popup, left, &mut id);
-                lines.extend(more);
-                complete &= done;
-            }
-        }
-        let mut text = format!(
-            "Window {} ({}): {} elements shown.\n{}",
-            window.id,
-            window.title.as_deref().unwrap_or(""),
-            lines.len(),
-            lines.join("\n")
-        );
-        if !complete {
-            text += "\n(cut short: pass element=<id> to see one part, or a larger max_lines)";
-        }
-        Ok(text)
+        let title = window.title.clone().unwrap_or_default();
+        self.outline(args.window, false, &title, root, &popups, args.element, max)
     }
 
     #[tool(
@@ -1100,9 +1140,13 @@ impl Server {
                        is clicked in its middle instead. Follow with wait_for_idle."
     )]
     async fn element_action(&self, Parameters(args): Parameters<ElementArgs>) -> ToolResult {
-        self.screen().await?;
         let seen = self.element(args.element)?;
-        let bus = self.a11y_bus().await?;
+        let bus = if seen.user {
+            self.user_element_bus(seen.window).await?
+        } else {
+            self.screen().await?;
+            self.a11y_bus().await?
+        };
         match bus.act(&seen.r, args.action.as_deref()).await {
             a11y::Act::Done(done) => Ok(format!("{done}: done on element {}", args.element)),
             a11y::Act::Failed(why) => Err(why),
@@ -1115,8 +1159,28 @@ impl Server {
                     );
                 };
                 let (cx, cy) = (x as f64 + w as f64 / 2.0, y as f64 + h as f64 / 2.0);
-                self.move_to(Some(seen.window), cx, cy).await?;
-                self.press(Button::Left).await?;
+                if seen.user {
+                    let button = Button::Left.code();
+                    let events = vec![
+                        SeatEvent::Motion { x: cx, y: cy },
+                        SeatEvent::Button {
+                            button,
+                            pressed: true,
+                        },
+                        SeatEvent::Button {
+                            button,
+                            pressed: false,
+                        },
+                    ];
+                    let op = UserOp::Input {
+                        window: seen.window,
+                        events,
+                    };
+                    self.on_user_desktop(op, None).await?;
+                } else {
+                    self.move_to(Some(seen.window), cx, cy).await?;
+                    self.press(Button::Left).await?;
+                }
                 Ok(format!(
                     "clicked the middle of element {} ({cx:.0},{cy:.0} in window {}): it \
                      offers no action for that",
@@ -1348,6 +1412,50 @@ impl Server {
             .ok_or_else(|| format!("no element {id}; get ids from ui_tree or find_element"))
     }
 
+    /// ui_tree's answer: the tree, or the part under `element`, as numbered lines.
+    #[allow(clippy::too_many_arguments)]
+    fn outline(
+        &self,
+        window: u64,
+        user: bool,
+        title: &str,
+        root: a11y::Node,
+        popups: &[a11y::Node],
+        element: Option<u64>,
+        max: usize,
+    ) -> ToolResult {
+        let root = match element {
+            Some(id) => {
+                let r = self.element(id)?.r;
+                find_by_ref(&root, &r)
+                    .or_else(|| popups.iter().find_map(|p| find_by_ref(p, &r)))
+                    .ok_or_else(|| format!("element {id} is not shown in window {window}"))?
+                    .clone()
+            }
+            None => root,
+        };
+        let mut elements = self.elements.lock().expect("not poisoned");
+        let mut id = |n: &a11y::Node| elements.id(n, window, user);
+        let (mut lines, mut complete) = a11y::outline(&root, max, &mut id);
+        if element.is_none() {
+            for popup in popups {
+                let left = max.saturating_sub(lines.len());
+                let (more, done) = a11y::outline(popup, left, &mut id);
+                lines.extend(more);
+                complete &= done;
+            }
+        }
+        let mut text = format!(
+            "Window {window} ({title}): {} elements shown.\n{}",
+            lines.len(),
+            lines.join("\n")
+        );
+        if !complete {
+            text += "\n(cut short: pass element=<id> to see one part, or a larger max_lines)";
+        }
+        Ok(text)
+    }
+
     /// The shown part of a window's accessibility tree, and the program's open popups (menus)
     /// that are not windows of their own. Reads at most about `budget` elements.
     async fn window_tree(
@@ -1361,64 +1469,116 @@ impl Server {
             .pid
             .ok_or("this window's process is unknown; use screenshot")?;
         let bus = self.a11y_bus().await?;
-        let apps: Vec<a11y::Ref> = bus
-            .programs()
-            .await?
-            .into_iter()
-            .filter(|(_, p)| *p == Some(pid as u32))
-            .map(|(r, _)| r)
-            .collect();
-        let mut frames = Vec::new();
-        for app in &apps {
-            for frame in bus.children(app).await.unwrap_or_default() {
-                let (name, states) = tokio::join!(bus.name(&frame), bus.states(&frame));
-                frames.push((frame, name, states));
-            }
-        }
-        if frames.is_empty() {
-            return Err(format!(
-                "window {id}'s program has no accessibility tree (it may still be starting, \
-                 or it does not support one); use screenshot"
-            ));
-        }
-        let named: Vec<(String, a11y::States)> =
-            frames.iter().map(|(_, n, s)| (n.clone(), *s)).collect();
-        let title = window.title.clone().unwrap_or_default();
-        let main = a11y::pick_frame(&named, &title)
-            .ok_or_else(|| format!("found no part of the tree for window {id}; use screenshot"))?;
-        let mut budget = budget;
-        let root = bus.tree(&frames[main].0, true, &mut budget).await;
         let (_, windows) = self.windows().await?;
-        let other_titles: Vec<String> = windows
+        let others: Vec<String> = windows
             .iter()
             .filter(|w| w.id != id && w.pid == Some(pid))
             .filter_map(|w| w.title.clone())
             .collect();
-        let mut popups = Vec::new();
-        for (i, (frame, name, states)) in frames.iter().enumerate() {
-            if i == main
-                || !states.has(a11y::state::SHOWING)
-                || other_titles.iter().any(|t| t.trim() == name.trim())
-            {
-                continue;
-            }
-            popups.push(bus.tree(frame, false, &mut budget).await);
-        }
+        let title = window.title.clone().unwrap_or_default();
+        let (root, popups) = read_tree(&bus, id, pid, &title, &others, budget).await?;
         Ok((window, root, popups))
+    }
+
+    /// The accessibility bus of the user's session at `address`, opened once.
+    async fn user_bus(&self, address: String) -> Result<Arc<a11y::Bus>, String> {
+        let mut cached = self.user_a11y.lock().await;
+        if let Some((a, bus)) = cached.as_ref()
+            && *a == address
+        {
+            return Ok(bus.clone());
+        }
+        let bus = Arc::new(a11y::Bus::open(&address).await.map_err(|e| {
+            format!("the user's session has no accessibility bus ({e}); use user_screenshot")
+        })?);
+        *cached = Some((address, bus.clone()));
+        Ok(bus)
+    }
+
+    /// Asks to touch the user's window an element is in, and answers the bus to act through.
+    async fn user_element_bus(&self, window: u64) -> Result<Arc<a11y::Bus>, String> {
+        let reply = self
+            .on_user_desktop(
+                UserOp::A11y {
+                    window,
+                    touch: true,
+                },
+                None,
+            )
+            .await?;
+        let Reply::UserA11y {
+            address: Some(address),
+            ..
+        } = reply
+        else {
+            return Err(unexpected(reply));
+        };
+        self.user_bus(address).await
+    }
+
+    /// Like window_tree, for a window of the user's, after asking them. Answers its title too.
+    async fn user_window_tree(
+        &self,
+        id: u64,
+        budget: usize,
+        reason: Option<String>,
+    ) -> Result<(String, a11y::Node, Vec<a11y::Node>), String> {
+        let reply = self
+            .on_user_desktop(
+                UserOp::A11y {
+                    window: id,
+                    touch: false,
+                },
+                reason,
+            )
+            .await?;
+        let Reply::UserA11y {
+            address,
+            window,
+            others,
+        } = reply
+        else {
+            return Err(unexpected(reply));
+        };
+        let address = address.ok_or("the user's session has no D-Bus; use user_screenshot")?;
+        let pid = window
+            .pid
+            .ok_or("this window's process is unknown; use user_screenshot")?;
+        let bus = self.user_bus(address).await?;
+        let title = window.title.unwrap_or_default();
+        let (root, popups) = read_tree(&bus, id, pid, &title, &others, budget)
+            .await
+            .map_err(|e| {
+                format!(
+                    "{e}. Programs the user started before agentwm, or while accessibility was \
+                     off in their session, have none."
+                )
+            })?;
+        Ok((title, root, popups))
     }
 
     async fn find_lines(&self, window: u64, query: &a11y::Query) -> Result<Vec<String>, String> {
         let (_, root, popups) = self.window_tree(window, 2000).await?;
+        Ok(self.hits(window, false, query, &root, &popups))
+    }
+
+    fn hits(
+        &self,
+        window: u64,
+        user: bool,
+        query: &a11y::Query,
+        root: &a11y::Node,
+        popups: &[a11y::Node],
+    ) -> Vec<String> {
         let mut hits = Vec::new();
-        for tree in std::iter::once(&root).chain(&popups) {
+        for tree in std::iter::once(root).chain(popups) {
             a11y::find(tree, query, &mut hits);
         }
         let mut elements = self.elements.lock().expect("not poisoned");
-        Ok(hits
-            .into_iter()
+        hits.into_iter()
             .take(50)
-            .map(|n| a11y::line(elements.id(n, window), n))
-            .collect())
+            .map(|n| a11y::line(elements.id(n, window, user), n))
+            .collect()
     }
 
     /// Moves the pointer to a point given relative to a window or the screen, and returns it
@@ -1478,4 +1638,53 @@ impl ServerHandler for Server {
             .await;
         response
     }
+}
+
+/// The tree of the window titled `title` of process `pid`, and that program's shown popups,
+/// leaving out its other windows (titled as in `others`).
+async fn read_tree(
+    bus: &a11y::Bus,
+    id: u64,
+    pid: i32,
+    title: &str,
+    others: &[String],
+    budget: usize,
+) -> Result<(a11y::Node, Vec<a11y::Node>), String> {
+    let apps: Vec<a11y::Ref> = bus
+        .programs()
+        .await?
+        .into_iter()
+        .filter(|(_, p)| *p == Some(pid as u32))
+        .map(|(r, _)| r)
+        .collect();
+    let mut frames = Vec::new();
+    for app in &apps {
+        for frame in bus.children(app).await.unwrap_or_default() {
+            let (name, states) = tokio::join!(bus.name(&frame), bus.states(&frame));
+            frames.push((frame, name, states));
+        }
+    }
+    if frames.is_empty() {
+        return Err(format!(
+            "window {id}'s program has no accessibility tree (it may still be starting, \
+             or it does not support one); use a screenshot"
+        ));
+    }
+    let named: Vec<(String, a11y::States)> =
+        frames.iter().map(|(_, n, s)| (n.clone(), *s)).collect();
+    let main = a11y::pick_frame(&named, title)
+        .ok_or_else(|| format!("found no part of the tree for window {id}; use a screenshot"))?;
+    let mut budget = budget;
+    let root = bus.tree(&frames[main].0, true, &mut budget).await;
+    let mut popups = Vec::new();
+    for (i, (frame, name, states)) in frames.iter().enumerate() {
+        if i == main
+            || !states.has(a11y::state::SHOWING)
+            || others.iter().any(|t| t.trim() == name.trim())
+        {
+            continue;
+        }
+        popups.push(bus.tree(frame, false, &mut budget).await);
+    }
+    Ok((root, popups))
 }

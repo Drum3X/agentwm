@@ -102,7 +102,7 @@ fn for_agent(name: Arc<str>) -> impl Fn(&Client) -> bool + Send + Sync + 'static
 
 /// at-spi-bus-launcher: $AGENTWM_AT_SPI_BUS_LAUNCHER, then the one the Nix package was built
 /// with, then next to the programs on PATH, then the usual places.
-fn a11y_launcher() -> Option<std::path::PathBuf> {
+pub(crate) fn a11y_launcher() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     if let Some(path) = std::env::var_os("AGENTWM_AT_SPI_BUS_LAUNCHER") {
         return Some(PathBuf::from(path)).filter(|p| p.is_file());
@@ -235,6 +235,9 @@ fn start_bus(agent: &str, wayland: &std::ffi::OsStr) -> anyhow::Result<Bus> {
 impl State {
     /// Opens a screen, a seat and a socket for every agent in the config.
     pub fn setup_agents(&mut self) {
+        if self.config.agents.user_accessibility {
+            self.user_a11y = crate::user_a11y::start();
+        }
         let names = self.config.agents.names.clone();
         let (w, h) = self.config.agents.screen;
         for (i, name) in names.into_iter().enumerate() {

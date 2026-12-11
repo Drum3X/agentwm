@@ -10,6 +10,8 @@ pub struct Agents {
     pub screen: (i32, i32),
     /// Starting layout of the workspaces on agents' screens.
     pub layout: agentwm_layout::LayoutKind,
+    /// Whether agentwm starts an accessibility bus in the user's session if it has none.
+    pub user_accessibility: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -18,6 +20,7 @@ pub(crate) struct RawAgents {
     names: Option<Vec<String>>,
     screen: Option<String>,
     layout: Option<String>,
+    user_accessibility: Option<bool>,
 }
 
 pub(crate) fn merge(base: RawAgents, user: RawAgents) -> Result<Agents, Error> {
@@ -58,5 +61,9 @@ pub(crate) fn merge(base: RawAgents, user: RawAgents) -> Result<Agents, Error> {
         names,
         screen: size,
         layout,
+        user_accessibility: user
+            .user_accessibility
+            .or(base.user_accessibility)
+            .unwrap_or(true),
     })
 }

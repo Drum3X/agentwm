@@ -225,7 +225,7 @@ Parçalar:
 - Kullanıcının pencerelerine izinle girdi (tıklama, yazma, tuş, kaydırma) ve pencere görüntüsü, uygulama başına izinle (`user_input`, `user_screenshot` window ile; yapıldı, 4.3). Girdi kullanıcının imleci ve klavyesiyle gidiyor ama kısayolları çalıştırmıyor.
 - Kullanıcının penceresine dokunan ajan için renkli çerçeve ve ajanın adını taşıyan etiket (yapıldı, 4.3).
 - `hand_over`: ajan bir adımı kullanıcıya bırakıyor, kullanıcı Super+Enter ile bitti diyor (yapıldı, 4.3). Ayrı bir `request_access` aracına gerek kalmadı: `user_*` araçları gerekince kendileri soruyor.
-- Kalan: kullanıcının pencerelerinin erişilebilirlik ağacı (`ui_tree`). Kullanıcının oturumunda erişilebilirliği açmak onun masaüstü ayarlarına dokunduğu için ayrıca konuşulacak.
+- Kullanıcının pencerelerinin erişilebilirlik ağacı, uygulama başına izinle (`user_ui_tree`, `user_find_element`; `element_action` bu öğelerde dokunma izni istiyor; yapıldı, 4.4). agentwm kullanıcının oturumunda erişilebilirlik veri yolu yoksa kendisi başlatıyor; ayar yalnızca bellekte, dconf'a yazılmıyor. NixOS erişilebilirliği ortam değişkenleriyle kapattığı için agentwm'in başlattığı programlarda bu değişkenler kaldırılıyor. `[agents] user_accessibility = false` ile kapatılabiliyor.
 
 **Kabul:** ajan Firefox penceresine girmek isteyince ekranda soru çıkıyor; reddedilince ne görüyor ne dokunabiliyor; "her zaman" seçilince dosyaya yazılıyor ve bir sonraki seferde sorulmuyor; ajan izin penceresine tıklayamıyor.
 

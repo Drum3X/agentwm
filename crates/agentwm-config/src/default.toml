@@ -74,6 +74,10 @@ screen = "1280x800"
 # Starting layout of the workspaces on an agent's screen. With monocle each program fills the
 # screen, which agents find easier to read and click than half-width columns.
 layout = "monocle"
+# Lets agents read the accessibility tree of your own windows (with your permission): when
+# your session has no accessibility bus, agentwm starts one and turns accessibility on there,
+# in memory only, for as long as it runs. A bus your desktop already runs is left alone.
+user_accessibility = true
 
 [workspaces]
 # Every screen has its own workspaces, made and removed as needed: the last one is always

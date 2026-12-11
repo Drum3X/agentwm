@@ -51,6 +51,8 @@ impl Agentwm {
             .env_remove("XKB_DEFAULT_LAYOUT")
             .env_remove("XKB_DEFAULT_VARIANT")
             .env_remove("XKB_DEFAULT_OPTIONS")
+            // Never the user's real session: agentwm would start an accessibility bus there.
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .envs(env.iter().copied())
             .spawn()
             .expect("start agentwm");
@@ -1782,9 +1784,11 @@ fn the_mcp_server_drives_only_the_agents_screen() {
             "ui_tree",
             "user_action",
             "user_desktop",
+            "user_find_element",
             "user_input",
             "user_launch",
             "user_screenshot",
+            "user_ui_tree",
             "user_window",
             "wait_for_element",
             "wait_for_idle",
@@ -2914,4 +2918,172 @@ fn agents_type_into_the_users_windows_with_permission_framed_and_without_key_bin
     // The same keys from the user do run the binding.
     agentwm.chord(&[56, 45]);
     assert!(!agentwm.window("user").visible, "Alt+X is bound");
+}
+
+/// A D-Bus session of the test's own, standing in for the user's.
+struct TestSession {
+    child: std::process::Child,
+    address: String,
+}
+
+impl TestSession {
+    fn start(dir: &std::path::Path) -> TestSession {
+        use std::io::BufRead;
+        std::fs::create_dir_all(dir).unwrap();
+        // No service directories: nothing of the real desktop (a wallet, portals) is started.
+        let config = dir.join("session.conf");
+        std::fs::write(
+            &config,
+            format!(
+                "<busconfig><type>session</type><listen>unix:dir={}</listen>\
+                 <auth>EXTERNAL</auth><policy context=\"default\"><allow send_destination=\"*\" \
+                 eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/></policy>\
+                 </busconfig>",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        let mut child = Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", config.display()))
+            .args(["--nofork", "--nopidfile", "--print-address"])
+            .env("XDG_RUNTIME_DIR", dir)
+            .env("GSETTINGS_BACKEND", "memory")
+            .env_remove("LD_LIBRARY_PATH")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("dbus-daemon");
+        let mut address = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        let address = address.trim().to_string();
+        assert!(!address.is_empty(), "dbus-daemon gave no address");
+        TestSession { child, address }
+    }
+}
+
+impl Drop for TestSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn agents_read_and_press_the_users_windows_through_accessibility_with_permission() {
+    use agentwm_ipc::UserOp;
+    use serde_json::json;
+    let demo = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|d| d.join("gtk4-demo-application"))
+        .find(|p| p.is_file())
+        .expect("gtk4-demo-application is in the dev shell; run the tests in `nix develop`");
+    let scratch = std::env::temp_dir().join(format!("agentwm-user-session-{}", std::process::id()));
+    let session = TestSession::start(&scratch.join("session"));
+    let agentwm = Agentwm::start_with_env(
+        "user-a11y",
+        "[animations]\nenabled = false\n",
+        &[("DBUS_SESSION_BUS_ADDRESS", &session.address)],
+    );
+    // agentwm put an accessibility bus of its own in the session, since it had none.
+    let bus = wait_for(Duration::from_secs(10), || {
+        let out = Command::new("busctl")
+            .args(["--address", &session.address, "status", "org.a11y.Bus"])
+            .output()
+            .ok()?;
+        out.status.success().then_some(())
+    });
+    assert!(bus.is_some(), "no accessibility bus in the session");
+    std::thread::sleep(Duration::from_millis(500));
+
+    let home = agentwm.dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    agentwm.action(&format!(
+        "spawn env HOME={} XDG_CONFIG_HOME={} GSETTINGS_BACKEND=memory GSK_RENDERER=cairo {}",
+        home.display(),
+        home.join(".config").display(),
+        demo.display()
+    ));
+    let window = wait_for(Duration::from_secs(20), || {
+        agentwm
+            .windows()
+            .into_iter()
+            .find(|w| w.app_id.as_deref() == Some("org.gtk.Demo4.App"))
+    })
+    .expect("the demo opened");
+    assert_eq!(window.agent, None, "a window of the user's");
+
+    // Without permission the agent is asked about; nothing is read.
+    let reply = agentwm.send(Request::UserDesktop {
+        agent: "claude".into(),
+        op: UserOp::A11y {
+            window: window.id,
+            touch: false,
+        },
+        reason: String::new(),
+        ticket: None,
+    });
+    assert!(matches!(reply, Reply::Asked { .. }), "{reply:?}");
+    std::thread::sleep(Duration::from_millis(700));
+    agentwm.key(1, true);
+    agentwm.key(1, false);
+
+    let permissions = agentwm.dir.join("cfg/agentwm/permissions.toml");
+    std::fs::write(
+        &permissions,
+        "[[allow]]\nagent = \"claude\"\naccess = \"see\"\ntarget = \"org.gtk.Demo4.App\"\n",
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    let tree = wait_for(Duration::from_secs(10), || {
+        let answer = mcp.call_raw("user_ui_tree", json!({ "window": window.id }));
+        let text = answer["content"][0]["text"].as_str()?.to_string();
+        text.contains("menu bar").then_some(text)
+    })
+    .expect("the tree of the user's window");
+    assert!(tree.starts_with(&format!("Window {}", window.id)), "{tree}");
+    let found = mcp.ok(
+        "user_find_element",
+        json!({ "window": window.id, "role": "text box" }),
+    );
+    let (field, _) = element(found.lines().next().unwrap());
+
+    // Seeing is not touching: acting on an element is asked about first.
+    let reply = agentwm.send(Request::UserDesktop {
+        agent: "claude".into(),
+        op: UserOp::A11y {
+            window: window.id,
+            touch: true,
+        },
+        reason: String::new(),
+        ticket: None,
+    });
+    assert!(matches!(reply, Reply::Asked { .. }), "{reply:?}");
+    std::thread::sleep(Duration::from_millis(700));
+    agentwm.key(1, true);
+    agentwm.key(1, false);
+    std::fs::write(
+        &permissions,
+        "[[allow]]\nagent = \"claude\"\naccess = \"touch\"\ntarget = \"org.gtk.Demo4.App\"\n",
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    let done = mcp.ok(
+        "element_action",
+        json!({ "element": field, "action": "focus" }),
+    );
+    assert!(done.contains(&format!("element {field}")), "{done}");
+    let shot = agentwm.screenshot();
+    let [r, g, b] = shot.rgb(
+        (window.x + window.width / 2) as u32,
+        (window.y - 2).max(0) as u32,
+    );
+    assert!(
+        r > 200 && (100..180).contains(&g) && b < 60,
+        "framed: {r},{g},{b}"
+    );
+    drop(session);
+    let _ = std::fs::remove_dir_all(&scratch);
 }

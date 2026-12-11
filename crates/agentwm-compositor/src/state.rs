@@ -126,6 +126,8 @@ pub struct State {
     pub snapshots: HashMap<WindowId, crate::snapshot::Snapshot>,
     pub notice: Option<crate::notice::Notice>,
     pub asking: crate::ask::Asking,
+    /// The accessibility bus agentwm runs in the user's session, if it had none.
+    pub user_a11y: crate::user_a11y::UserA11y,
     /// The user's windows agents touched lately, framed in the agent colour.
     pub touched: HashMap<WindowId, crate::touch::Touched>,
     pub fonts: crate::notice::Fonts,
@@ -289,6 +291,7 @@ impl State {
             snapshots: HashMap::new(),
             notice: None,
             asking,
+            user_a11y: Default::default(),
             touched: HashMap::new(),
             fonts: crate::notice::Fonts::default(),
             config_stamp: None,

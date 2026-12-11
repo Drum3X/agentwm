@@ -20,6 +20,7 @@ mod spawn;
 mod state;
 mod touch;
 mod typing;
+mod user_a11y;
 mod xkb;
 mod xwayland;
 
@@ -191,6 +192,7 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
     match reply {
         Reply::Ok => {}
         Reply::Asked { ticket } => println!("asked the user (ticket {ticket})"),
+        Reply::UserA11y { .. } => println!("{}", serde_json::to_string_pretty(&reply)?),
         Reply::Desktop { .. } => println!("{}", serde_json::to_string_pretty(&reply)?),
         Reply::Version { version } => println!("{version}"),
         Reply::Windows { windows } => {

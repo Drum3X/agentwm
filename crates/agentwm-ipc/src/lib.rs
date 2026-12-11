@@ -149,6 +149,9 @@ pub enum UserOp {
     HandOver { text: String },
     /// Starts a program on the user's focused screen, as their own key bindings would.
     Launch { command: Vec<String> },
+    /// Leave to read (or, with `touch`, act on) the accessibility tree of a user's window.
+    /// Replies `user-a11y` with the user's D-Bus session and the window.
+    A11y { window: u64, touch: bool },
     /// Input into a window of the user through their own pointer and keyboard, after
     /// focusing it; positions are relative to the window. Key bindings do not run.
     Input { window: u64, events: Vec<SeatEvent> },
@@ -228,6 +231,13 @@ pub enum Reply {
         outputs: Vec<OutputInfo>,
         workspaces: Vec<WorkspaceInfo>,
         windows: Vec<WindowInfo>,
+    },
+    UserA11y {
+        /// The user's D-Bus session, whose accessibility bus has the window's tree.
+        address: Option<String>,
+        window: Box<WindowInfo>,
+        /// Titles of the other windows of the same process, to tell its popups apart.
+        others: Vec<String>,
     },
     /// The user was asked; repeat the request with this ticket to learn the answer.
     Asked {

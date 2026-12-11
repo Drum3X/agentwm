@@ -57,6 +57,14 @@ impl State {
                         .as_ref()
                         .map(|s| ("DISPLAY", s.display_name.as_str())),
                 );
+            // NixOS turns accessibility off for every program unless at-spi is enabled
+            // system-wide; agents reading the user's windows need it on.
+            if self.config.agents.user_accessibility {
+                for var in agentwm_agent::access::ENV_REMOVED {
+                    cmd.env_remove(var);
+                }
+                cmd.envs(agentwm_agent::access::ENV.iter().copied());
+            }
         });
         if let Err(e) = started {
             tracing::warn!("{e}");

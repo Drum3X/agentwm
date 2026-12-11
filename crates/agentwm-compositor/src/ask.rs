@@ -345,7 +345,8 @@ impl State {
         if let UserOp::Screenshot {
             window: Some(w), ..
         }
-        | UserOp::Input { window: w, .. } = &op
+        | UserOp::Input { window: w, .. }
+        | UserOp::A11y { window: w, .. } = &op
             && !users_window(self, *w)
         {
             return error(format!("the user has no window {w}"));
@@ -367,10 +368,16 @@ impl State {
                 window: Some(w), ..
             } => (Access::See, app(self, *w)),
             UserOp::Input { window, .. } => (Access::Touch, app(self, *window)),
+            UserOp::A11y { window, touch } => (
+                if *touch { Access::Touch } else { Access::See },
+                app(self, *window),
+            ),
             UserOp::Desktop | UserOp::Screenshot { .. } => (Access::See, Target::Desktop),
             _ => (Access::Touch, Target::Desktop),
         };
-        if matches!(op, UserOp::Input { .. }) && self.banner_shown() {
+        if matches!(op, UserOp::Input { .. } | UserOp::A11y { touch: true, .. })
+            && self.banner_shown()
+        {
             return error(
                 "the user is answering a question on screen; try again in a moment".into(),
             );
@@ -439,6 +446,26 @@ impl State {
                 }
             }
             UserOp::HandOver { .. } => unreachable!("answered above"),
+            UserOp::A11y { window, touch } => {
+                if touch {
+                    if let Err(message) = self.mark_touched(agent, agentwm_layout::WindowId(window))
+                    {
+                        return error(message);
+                    }
+                }
+                let w = info(self, window).expect("checked above");
+                let others = self
+                    .window_info()
+                    .into_iter()
+                    .filter(|o| o.id != w.id && o.pid.is_some() && o.pid == w.pid)
+                    .filter_map(|o| o.title)
+                    .collect();
+                Reply::UserA11y {
+                    address: std::env::var("DBUS_SESSION_BUS_ADDRESS").ok(),
+                    window: Box::new(w),
+                    others,
+                }
+            }
             UserOp::Input { window, events } => {
                 match self.user_input(agent, agentwm_layout::WindowId(window), events) {
                     Ok(()) => Reply::Ok,

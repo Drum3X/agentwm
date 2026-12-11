@@ -37,6 +37,20 @@ pub struct Touched {
 impl State {
     /// Replays `events` into the user's window `id` for `agent`; the window is focused and
     /// shown first. Motion positions are relative to the window and stay inside it.
+    /// Frames a user's window as worked in by this agent, for a while.
+    pub fn mark_touched(&mut self, agent: &str, id: WindowId) -> Result<(), String> {
+        let name: Arc<str> = self.agent(agent)?.name.clone();
+        let tag = Notice::new(NoticeKind::Agent, name.to_string());
+        self.touched.insert(
+            id,
+            Touched {
+                at: Instant::now(),
+                tag,
+            },
+        );
+        Ok(())
+    }
+
     pub fn user_input(
         &mut self,
         agent: &str,
@@ -65,15 +79,7 @@ impl State {
         if keyboard.current_focus() != surface {
             keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
         }
-        let name: Arc<str> = self.agent(agent)?.name.clone();
-        let tag = Notice::new(NoticeKind::Agent, name.to_string());
-        self.touched.insert(
-            id,
-            Touched {
-                at: Instant::now(),
-                tag,
-            },
-        );
+        self.mark_touched(agent, id)?;
         let time = smithay::backend::input::InputTime::now();
         for event in events {
             let serial = SERIAL_COUNTER.next_serial();
