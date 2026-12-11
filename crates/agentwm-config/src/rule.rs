@@ -15,6 +15,9 @@ pub struct Rule {
     /// Floating size in logical pixels.
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub corner_radius: Option<f64>,
+    pub border: Option<bool>,
+    pub shadow: Option<bool>,
 }
 
 impl PartialEq for Rule {
@@ -26,16 +29,22 @@ impl PartialEq for Rule {
             && self.workspace == other.workspace
             && self.width == other.width
             && self.height == other.height
+            && self.corner_radius == other.corner_radius
+            && self.border == other.border
+            && self.shadow == other.shadow
     }
 }
 
 /// What the matching rules decided for one window.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct WindowSettings {
     pub floating: Option<bool>,
     pub workspace: Option<usize>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub corner_radius: Option<f64>,
+    pub border: Option<bool>,
+    pub shadow: Option<bool>,
 }
 
 impl Rule {
@@ -52,6 +61,9 @@ pub fn settings_for(rules: &[Rule], app_id: &str, title: &str) -> WindowSettings
         s.workspace = r.workspace.or(s.workspace);
         s.width = r.width.or(s.width);
         s.height = r.height.or(s.height);
+        s.corner_radius = r.corner_radius.or(s.corner_radius);
+        s.border = r.border.or(s.border);
+        s.shadow = r.shadow.or(s.shadow);
     }
     s
 }
@@ -65,6 +77,9 @@ pub(crate) struct RawRule {
     workspace: Option<usize>,
     width: Option<u32>,
     height: Option<u32>,
+    corner_radius: Option<f64>,
+    border: Option<bool>,
+    shadow: Option<bool>,
 }
 
 impl RawRule {
@@ -83,6 +98,12 @@ impl RawRule {
         if self.width == Some(0) || self.height == Some(0) {
             return Err(err("width and height must be above 0".into()));
         }
+        if self
+            .corner_radius
+            .is_some_and(|r| !(r.is_finite() && r >= 0.0))
+        {
+            return Err(err("corner_radius must be 0 or more".into()));
+        }
         Ok(Rule {
             app_id: re(self.app_id, "app_id")?,
             title: re(self.title, "title")?,
@@ -90,6 +111,9 @@ impl RawRule {
             workspace: self.workspace,
             width: self.width,
             height: self.height,
+            corner_radius: self.corner_radius,
+            border: self.border,
+            shadow: self.shadow,
         })
     }
 }

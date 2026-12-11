@@ -54,6 +54,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "fontdb",
+ "glam",
  "libc",
  "png",
  "serde",

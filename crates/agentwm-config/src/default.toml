@@ -132,6 +132,30 @@ spring = { stiffness = 800, damping_ratio = 1.0 }
 style = "slide"
 spring = { stiffness = 1000, damping_ratio = 1.0 }
 
+[decoration]
+# Rounds the corners of windows, in logical pixels; 0 keeps them square. A window's own
+# shadow and rounded corners outside its edges are cut away then.
+corner_radius = 10
+
+[decoration.border]
+# A ring around each window, drawn outside it in the gap; 0 turns it off. Colours are
+# "#rrggbb" or "#rrggbbaa" (alpha last). A clear inactive colour rings only the focused window.
+width = 3
+active = "#7aa2f7"
+inactive = "#00000000"
+# A gradient instead of one colour, along an angle in degrees (0 left to right, 90 top to
+# bottom):
+# active_gradient = { from = "#7aa2f7", to = "#bb9af7", angle = 45 }
+
+[decoration.shadow]
+off = false
+# How far it fades out, how much larger than the window it is, and where it falls.
+softness = 30
+spread = 2
+offset = { x = 0, y = 6 }
+color = "#00000070"
+inactive_color = "#00000048"
+
 # Window rules, checked when a window opens. app_id and title are regular expressions;
 # a window must match every one given. Later rules override earlier ones.
 #
@@ -141,9 +165,12 @@ spring = { stiffness = 1000, damping_ratio = 1.0 }
 # width = 400
 # height = 500
 # workspace = 2
+# corner_radius = 0               # decoration settings for these windows only
+# border = false
+# shadow = false
 
 [binds]
-"Mod+Return" = "spawn konsole"
+"Mod+Return" = "spawn ptyxis --new-window"
 "Mod+Q" = "close-window"
 "Mod+Shift+E" = "quit"
 # Stops every agent at once: their input is cut and whatever they ask is refused. Press again

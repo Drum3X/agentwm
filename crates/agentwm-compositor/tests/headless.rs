@@ -45,6 +45,13 @@ impl Agentwm {
         let dir = std::env::temp_dir().join(format!("agentwm-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("cfg/agentwm")).unwrap();
+        // Pixel checks expect plain windows; tests of the decorations give their own settings.
+        let plain = "\n[decoration]\ncorner_radius = 0\n[decoration.border]\nwidth = 0\n[decoration.shadow]\noff = true\n";
+        let config = if config.contains("decoration") {
+            config.to_string()
+        } else {
+            format!("{config}{plain}")
+        };
         std::fs::write(dir.join("cfg/agentwm/config.toml"), config).unwrap();
         let child = Command::new(AGENTWM)
             .args(["--backend", "headless", "--size", sizes])
@@ -1640,6 +1647,60 @@ fn windows_that_cannot_shrink_get_room_and_never_cover_their_neighbours() {
     spawn(&agentwm, "tall", "0000ff", "0x800");
     agentwm.expect_geometry("tall", (8, 8, 1264, 800));
     agentwm.wait_for_pixels(&[((640, 700), BLUE), ((640, 716), CLEAR)]);
+}
+
+#[test]
+fn windows_get_rounded_corners_rings_and_shadows() {
+    const MAGENTA: [u8; 3] = [255, 0, 255];
+    const CYAN: [u8; 3] = [0, 255, 255];
+    const BLACK: [u8; 3] = [0, 0, 0];
+    let agentwm = Agentwm::start(
+        "decoration",
+        "[layout]\ndefault = \"master\"\ngap = 16\nouter_gap = 16\n\
+         [animations]\nenabled = false\n\
+         [decoration]\ncorner_radius = 20\n\
+         [decoration.border]\nwidth = 4\nactive = \"#ff00ff\"\ninactive = \"#00ffff\"\n\
+         [decoration.shadow]\nsoftness = 0\nspread = 0\noffset = { x = 0, y = 12 }\n\
+         color = \"#000000\"\ninactive_color = \"#000000\"\n\
+         [[rules]]\napp_id = \"^float$\"\nfloating = true\nwidth = 300\nheight = 200\n\
+         [[rules]]\napp_id = \"^plain$\"\nborder = false\nshadow = false\ncorner_radius = 0\n",
+    );
+    agentwm.spawn_client("red", "ff0000");
+    agentwm.wait_for_window("red");
+    agentwm.spawn_client("green", "00ff00");
+    agentwm.wait_for_window("green");
+    let (r, g) = (agentwm.window("red"), agentwm.window("green"));
+    let at = |w: &agentwm_ipc::WindowInfo, dx: i32, dy: i32| ((w.x + dx) as u32, (w.y + dy) as u32);
+    agentwm.wait_for_pixels(&[
+        // The focused window has the active ring, the other the inactive one, outside them.
+        (at(&g, -2, 100), MAGENTA),
+        (at(&r, -2, 100), CYAN),
+        // Corners are cut round; the window shows a little further in.
+        (at(&r, 1, 1), CLEAR),
+        (at(&r, 20, 20), RED),
+        (at(&r, r.width - 2, 1), CLEAR),
+        // A tiled window's shadow falls only on the background, not on its neighbour.
+        (at(&r, r.width - 3, 300), RED),
+        (at(&r, 300, r.height + 10), BLACK),
+    ]);
+
+    // A floating window casts its shadow on the window under it.
+    agentwm.spawn_client("float", "0000ff");
+    agentwm.wait_for_window("float");
+    let f = agentwm.window("float");
+    assert!(f.floating);
+    agentwm.wait_for_pixels(&[
+        (at(&f, 150, 100), BLUE),
+        (at(&f, 150, f.height + 8), BLACK),
+        (at(&f, -2, 100), MAGENTA),
+    ]);
+
+    // A rule turns it all off for one program.
+    agentwm.action("close-window");
+    agentwm.spawn_client("plain", "0000ff");
+    agentwm.wait_for_window("plain");
+    let p = agentwm.window("plain");
+    agentwm.wait_for_pixels(&[(at(&p, 0, 0), BLUE), (at(&p, -2, 100), CLEAR)]);
 }
 
 /// Workspaces on the user's screens; every test run also has the default agent's screen.

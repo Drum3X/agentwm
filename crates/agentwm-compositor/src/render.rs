@@ -26,6 +26,7 @@ use smithay::{
 use crate::{
     anim::{RenderItem, Source},
     backend::{Backend, winit::CLEAR_COLOR},
+    effects::{AsGles, Cache, Rounded, ShaderElement, Shaders},
     preview::PreviewView,
     state::State,
 };
@@ -66,7 +67,7 @@ fn frame_ids() -> &'static [[Id; 4]; MAX_FRAMES] {
 const MAX_FRAMES: usize = 8;
 
 render_elements! {
-    pub OutputElement<R> where R: ImportAll + ImportMem;
+    pub OutputElement<R> where R: ImportAll + ImportMem + AsGles;
     Notice=MemoryRenderBufferRenderElement<R>,
     Window=RescaleRenderElement<WaylandSurfaceRenderElement<R>>,
     Snapshot=RescaleRenderElement<TextureRenderElement<<R as smithay::backend::renderer::RendererSuper>::TextureId>>,
@@ -78,6 +79,10 @@ render_elements! {
     Cropped=CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>,
     PreviewFill=CropRenderElement<RescaleRenderElement<SolidColorRenderElement>>,
     PreviewCropped=CropRenderElement<RescaleRenderElement<CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>>,
+    Rounded=Rounded<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>,
+    Shader=ShaderElement,
+    PreviewRounded=CropRenderElement<RescaleRenderElement<Rounded<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>>,
+    PreviewShader=CropRenderElement<RescaleRenderElement<ShaderElement>>,
 }
 
 /// An id per plain-colour fill of the preview, which are drawn in the same frame.
@@ -102,12 +107,13 @@ pub fn output_elements<R>(
     preview: Option<&PreviewView>,
 ) -> Vec<OutputElement<R>>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + AsGles,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     if let Some(lock) = &overlay.lock {
         return lock_elements(renderer, lock.as_ref(), output_scale, output);
     }
+    Cache::of(renderer.gles()).borrow_mut().next_frame();
     let mut out = Vec::new();
     if let Some((buffer, (w, _))) = &overlay.banner {
         let top = (16.0 * output_scale).round();
@@ -150,7 +156,7 @@ fn preview_elements<R>(
     output_scale: f64,
 ) -> Vec<OutputElement<R>>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + AsGles,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let scale = Scale::from(output_scale);
@@ -202,6 +208,18 @@ where
             frame,
         )
         .map(OutputElement::PreviewCropped),
+        OutputElement::Rounded(e) => CropRenderElement::from_element(
+            RescaleRenderElement::from_element(e, corner, shrink),
+            scale,
+            frame,
+        )
+        .map(OutputElement::PreviewRounded),
+        OutputElement::Shader(e) => CropRenderElement::from_element(
+            RescaleRenderElement::from_element(e, corner, shrink),
+            scale,
+            frame,
+        )
+        .map(OutputElement::PreviewShader),
         _ => None,
     })
     .collect();
@@ -246,7 +264,7 @@ fn elements_at<R>(
     covered: bool,
 ) -> Vec<OutputElement<R>>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + AsGles,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     use smithay::wayland::shell::wlr_layer::Layer;
@@ -255,6 +273,7 @@ where
     let scale = Scale::from(output_scale);
     let mut popups = Vec::new();
     let mut windows = Vec::new();
+    let mut shadows = Vec::new();
     for item in items.iter().rev() {
         if let (Some(only), Some(name)) = (&item.output, output_name)
             && only != name
@@ -338,17 +357,19 @@ where
                 Size::<f64, Logical>::from((cw, ch)).to_physical_precise_round(scale),
             )
         });
-        windows.extend(
-            render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(
-                renderer,
-                surface,
-                location,
-                scale,
-                item.alpha,
-                Kind::Unspecified,
-            )
-            .into_iter()
-            .filter_map(|e| {
+        let surfaces = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(
+            renderer,
+            surface,
+            location,
+            scale,
+            item.alpha,
+            Kind::Unspecified,
+        );
+        let deco = item
+            .deco
+            .and_then(|d| Some((d, Shaders::get(renderer.gles())?)));
+        let Some((deco, shaders)) = deco else {
+            windows.extend(surfaces.into_iter().filter_map(|e| {
                 let e = RescaleRenderElement::from_element(e, origin, resize);
                 match clip {
                     Some(clip) => {
@@ -356,8 +377,94 @@ where
                     }
                     None => Some(OutputElement::Window(e)),
                 }
-            }),
+            }));
+            continue;
+        };
+        // The window's place: where the layout put it, or its own size when it keeps that.
+        let [px, py, pw, ph] = item.clip.unwrap_or(item.rect);
+        let place = Rectangle::<f64, Logical>::new(
+            (px - output_loc.x as f64, py - output_loc.y as f64).into(),
+            (pw, ph).into(),
         );
+        let cache = Cache::of(renderer.gles());
+        let mut cache = cache.borrow_mut();
+        let common = [
+            place.loc.x,
+            place.loc.y,
+            pw,
+            ph,
+            deco.radius,
+            output_scale,
+            f64::from(item.alpha),
+        ];
+        if let Some((width, paint)) = deco.border {
+            let [f, t] = [paint.from, paint.to];
+            let params = [
+                &common[..],
+                &[width, paint.angle],
+                &[f.r, f.g, f.b, f.a, t.r, t.g, t.b, t.a].map(f64::from),
+            ]
+            .concat();
+            windows.push(OutputElement::Shader(cache.get(
+                (deco.key, 0),
+                &params,
+                || {
+                    ShaderElement::border(
+                        &shaders,
+                        place,
+                        width,
+                        deco.radius,
+                        &paint,
+                        output_scale,
+                        item.alpha,
+                    )
+                },
+            )));
+        }
+        windows.extend(surfaces.into_iter().map(|e| {
+            OutputElement::Rounded(Rounded::new(
+                &shaders,
+                e,
+                origin,
+                resize,
+                place,
+                deco.radius,
+                output_scale,
+            ))
+        }));
+        if let Some(shadow) = deco.shadow {
+            let c = shadow.color;
+            let params = [
+                &common[..],
+                &[
+                    shadow.softness,
+                    shadow.spread,
+                    shadow.offset.0,
+                    shadow.offset.1,
+                ],
+                &[c.r, c.g, c.b, c.a].map(f64::from),
+            ]
+            .concat();
+            let under = if deco.floating {
+                &mut windows
+            } else {
+                &mut shadows
+            };
+            under.push(OutputElement::Shader(cache.get(
+                (deco.key, 1),
+                &params,
+                || {
+                    ShaderElement::shadow(
+                        &shaders,
+                        place,
+                        deco.radius,
+                        &shadow,
+                        output_scale,
+                        item.alpha,
+                    )
+                },
+            )));
+        }
     }
     if let Some(output) = output {
         popups.extend(layer_elements(
@@ -373,6 +480,7 @@ where
         ));
     }
     popups.extend(windows);
+    popups.extend(shadows);
     if let Some(output) = output {
         popups.extend(layer_elements(
             renderer,
@@ -516,7 +624,7 @@ fn capture<R, T>(
     preview: Option<&PreviewView>,
 ) -> anyhow::Result<(u32, u32, Vec<u8>)>
 where
-    R: Renderer + ImportAll + ImportMem + Offscreen<T> + Bind<T> + ExportMem,
+    R: Renderer + ImportAll + ImportMem + Offscreen<T> + Bind<T> + ExportMem + AsGles,
     R::TextureId: Clone + Texture + Send + 'static,
     R::Error: Send + Sync + 'static,
 {
@@ -582,7 +690,7 @@ pub fn cursor_elements<R>(
     scale: Scale<f64>,
 ) -> Vec<OutputElement<R>>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + AsGles,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     use crate::cursor::RenderCursor;
@@ -639,7 +747,7 @@ fn layer_elements<R>(
     offset: Point<i32, Physical>,
 ) -> Vec<OutputElement<R>>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + AsGles,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let map = smithay::desktop::layer_map_for_output(output);
@@ -691,7 +799,7 @@ fn frame_elements<R>(
     scale: f64,
 ) -> Vec<OutputElement<R>>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + AsGles,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let mut out = Vec::new();
@@ -737,7 +845,7 @@ fn lock_elements<R>(
     output: Option<&Output>,
 ) -> Vec<OutputElement<R>>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + AsGles,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     static BLACK: std::sync::OnceLock<Id> = std::sync::OnceLock::new();

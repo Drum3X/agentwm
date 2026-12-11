@@ -5,6 +5,7 @@
 mod action;
 mod agents;
 mod anim;
+mod decoration;
 mod output;
 mod rule;
 
@@ -13,6 +14,7 @@ use std::{collections::BTreeMap, fmt, path::Path};
 pub use action::Action;
 pub use agents::Agents;
 pub use anim::{Anim, Animations, Style};
+pub use decoration::{Border, Color, Decoration, Paint, Shadow};
 pub use output::{Mode as OutputMode, Output, Transform as OutputTransform};
 pub use rule::{Rule, WindowSettings, settings_for};
 use serde::Deserialize;
@@ -36,6 +38,7 @@ pub struct Config {
     pub workspaces: Workspaces,
     pub rules: Vec<Rule>,
     pub animations: Animations,
+    pub decoration: Decoration,
     pub outputs: Vec<Output>,
     pub xwayland: Xwayland,
     pub agents: Agents,
@@ -126,6 +129,7 @@ struct RawConfig {
     workspaces: Option<RawWorkspaces>,
     rules: Option<Vec<rule::RawRule>>,
     animations: Option<anim::RawAnimations>,
+    decoration: Option<decoration::RawDecoration>,
     outputs: Option<BTreeMap<String, output::RawOutput>>,
     xwayland: Option<RawXwayland>,
     agents: Option<agents::RawAgents>,
@@ -418,6 +422,10 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
     }
     let workspaces = Workspaces { layouts };
 
+    let decoration = decoration::merge(
+        base.decoration.unwrap_or_default(),
+        user.decoration.unwrap_or_default(),
+    )?;
     let animations = anim::merge(
         base.animations.unwrap_or_default(),
         user.animations.unwrap_or_default(),
@@ -484,6 +492,7 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
         workspaces,
         rules,
         animations,
+        decoration,
         outputs,
         xwayland,
         agents,
@@ -555,7 +564,7 @@ mod tests {
         );
         assert_eq!(
             bind(&c, MOD, "return"),
-            Some(&Action::Spawn(vec!["konsole".into()]))
+            Some(&Action::Spawn(vec!["ptyxis".into(), "--new-window".into()]))
         );
     }
 

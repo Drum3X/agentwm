@@ -70,6 +70,8 @@ pub struct RenderItem {
     pub output: Option<String>,
     /// A tiled window larger than its place, because it cannot get smaller, is cut to it.
     pub clip: Option<[f64; 4]>,
+    /// Rounded corners, ring and shadow; None draws the window as it is.
+    pub deco: Option<crate::effects::Deco>,
 }
 
 impl State {
@@ -301,6 +303,7 @@ impl State {
                         alpha,
                         output: screen_of(id),
                         clip: None,
+                        deco: self.deco_of(id, window),
                     });
                 }
             }
@@ -322,6 +325,7 @@ impl State {
                     alpha,
                     output: screen_of(p.id),
                     clip: None,
+                    deco: self.deco_of(p.id, window),
                 });
             }
         }
@@ -389,14 +393,17 @@ impl State {
                     alpha: 1.0,
                     output: Some(screen.clone()),
                     clip: None,
+                    deco: None,
                 });
             }
+            let deco = id.and_then(|id| self.deco_of(id, &window));
             items.push(RenderItem {
                 source: Source::Window(window),
                 rect: shifted(rect, shift),
                 alpha: alpha * switch_alpha,
                 output,
                 clip: clip.map(|c| shifted(c, shift)),
+                deco,
             });
         }
 
@@ -427,6 +434,7 @@ impl State {
             alpha: a * alpha,
             output: c.screen.as_ref().map(|s| s.0.clone()),
             clip: None,
+            deco: None,
         }
     }
 }
