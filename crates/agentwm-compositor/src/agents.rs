@@ -130,46 +130,109 @@ pub(crate) fn a11y_launcher() -> Option<std::path::PathBuf> {
         )
         .find(|p| p.is_file())
 }
+/// D-Bus names an agent's session must never start: password stores and desktop portals.
+/// They would run with the user's real home and could read the user's keyrings, or write
+/// the keyring files under the user's own store (several wallet daemons on one file lose
+/// each other's entries).
+fn activatable(name: &str) -> bool {
+    !(name == "org.freedesktop.secrets"
+        || name.starts_with("org.freedesktop.impl.portal.")
+        || name.starts_with("org.freedesktop.portal.")
+        || name.starts_with("org.kde.kwalletd")
+        || name.starts_with("org.kde.secret")
+        || name == "org.kde.kwalletmanager"
+        || name.starts_with("org.gnome.keyring")
+        || name == "org.gnome.seahorse"
+        || name.starts_with("org.keepassxc"))
+}
 
-/// A data directory whose D-Bus service starts the AT-SPI bus launcher when a program first
-/// asks for the accessibility bus.
-fn a11y_services(agent: &str) -> Option<std::path::PathBuf> {
-    let Some(launcher) = a11y_launcher() else {
-        tracing::warn!(
-            "at-spi-bus-launcher not found: agents cannot read accessibility trees \
-             (install at-spi2-core or set AGENTWM_AT_SPI_BUS_LAUNCHER)"
-        );
-        return None;
-    };
-    let env = find_on_path("env").unwrap_or_else(|| "/usr/bin/env".into());
+fn service_name(file: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(file).ok()?;
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix("Name="))
+        .map(|n| n.trim().to_string())
+}
+
+/// A directory with the bus config of an agent's D-Bus session and the services it may
+/// start: the system's ones less those `activatable` refuses, and one that starts the AT-SPI
+/// bus launcher when a program first asks for the accessibility bus.
+fn bus_dir(agent: &str, data_dirs: &std::ffi::OsStr) -> anyhow::Result<std::path::PathBuf> {
+    use anyhow::Context;
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let dir = runtime.join(format!("agentwm-{}-{agent}-a11y", std::process::id()));
-    let services = dir.join("dbus-1/services");
-    // GSettings in memory: the launcher keeps "accessibility is on" there, and that must never
-    // reach the user's own desktop settings. dbus-daemon: dbus-broker would ask systemd to
-    // start the registry, which an agent's session cannot reach. XDG_RUNTIME_DIR: the bus
-    // socket goes into this agent's directory instead of one path shared by every agent.
-    let written = std::fs::create_dir_all(&services).and_then(|()| {
-        std::fs::write(
-            services.join("org.a11y.Bus.service"),
-            format!(
-                "[D-BUS Service]\nName=org.a11y.Bus\nExec={} GSETTINGS_BACKEND=memory \
-                 ATSPI_DBUS_IMPLEMENTATION=dbus-daemon XDG_RUNTIME_DIR={} {}\n",
-                quote(&env),
-                quote(&dir),
-                quote(&launcher)
-            ),
-        )
-    });
-    match written {
-        Ok(()) => Some(dir),
-        Err(e) => {
-            tracing::warn!(?dir, "writing the AT-SPI service: {e}");
-            None
+    let dir = runtime.join(format!("agentwm-{}-{agent}-bus", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let services = dir.join("services");
+    std::fs::create_dir_all(&services).context("creating the bus directory")?;
+    let mut seen = std::collections::HashSet::new();
+    for data in std::env::split_paths(data_dirs) {
+        let Ok(entries) = std::fs::read_dir(data.join("dbus-1/services")) else {
+            continue;
+        };
+        let mut files: Vec<_> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+        files.sort();
+        for file in files {
+            let Some(name) = service_name(&file) else {
+                continue;
+            };
+            if !activatable(&name) || name == "org.a11y.Bus" || !seen.insert(name.clone()) {
+                continue;
+            }
+            let _ = std::os::unix::fs::symlink(&file, services.join(format!("{name}.service")));
         }
     }
+    match a11y_launcher() {
+        Some(launcher) => {
+            let env = find_on_path("env").unwrap_or_else(|| "/usr/bin/env".into());
+            let a11y = dir.join("a11y");
+            std::fs::create_dir_all(&a11y).context("creating the AT-SPI directory")?;
+            // GSettings in memory: the launcher keeps "accessibility is on" there, and that
+            // must never reach the user's own desktop settings. dbus-daemon: dbus-broker would
+            // ask systemd to start the registry, which an agent's session cannot reach.
+            // XDG_RUNTIME_DIR: the bus socket goes into this agent's directory instead of one
+            // path shared by every agent.
+            std::fs::write(
+                services.join("org.a11y.Bus.service"),
+                format!(
+                    "[D-BUS Service]\nName=org.a11y.Bus\nExec={} GSETTINGS_BACKEND=memory \
+                     ATSPI_DBUS_IMPLEMENTATION=dbus-daemon XDG_RUNTIME_DIR={} {}\n",
+                    quote(&env),
+                    quote(&a11y),
+                    quote(&launcher)
+                ),
+            )
+            .context("writing the AT-SPI service")?;
+        }
+        None => tracing::warn!(
+            "at-spi-bus-launcher not found: agents cannot read accessibility trees \
+             (install at-spi2-core or set AGENTWM_AT_SPI_BUS_LAUNCHER)"
+        ),
+    }
+    std::fs::write(
+        dir.join("bus.conf"),
+        format!(
+            "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\"\n \
+             \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n\
+             <busconfig>\n  <type>session</type>\n  <keep_umask/>\n  \
+             <listen>unix:dir={}</listen>\n  <auth>EXTERNAL</auth>\n  \
+             <servicedir>{}</servicedir>\n  <policy context=\"default\">\n    \
+             <allow send_destination=\"*\" eavesdrop=\"true\"/>\n    \
+             <allow eavesdrop=\"true\"/>\n    <allow own=\"*\"/>\n  </policy>\n</busconfig>\n",
+            xml(&dir),
+            xml(&services)
+        ),
+    )
+    .context("writing the bus config")?;
+    Ok(dir)
+}
+
+fn xml(path: &std::path::Path) -> String {
+    path.display()
+        .to_string()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn find_on_path(name: &str) -> Option<std::path::PathBuf> {
@@ -185,19 +248,13 @@ fn quote(path: &std::path::Path) -> String {
 
 fn start_bus(agent: &str, wayland: &std::ffi::OsStr) -> anyhow::Result<Bus> {
     use anyhow::Context;
-    let services = a11y_services(agent);
-    let mut data_dirs = std::env::var_os("XDG_DATA_DIRS")
+    let data_dirs = std::env::var_os("XDG_DATA_DIRS")
         .filter(|d| !d.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    if let Some(dir) = &services {
-        let mut joined = dir.clone().into_os_string();
-        joined.push(":");
-        joined.push(&data_dirs);
-        data_dirs = joined;
-    }
+    let dir = bus_dir(agent, &data_dirs)?;
     let mut cmd = Command::new("dbus-daemon");
-    cmd.args(["--session", "--nofork", "--nopidfile", "--print-address"])
-        .env("XDG_DATA_DIRS", data_dirs)
+    cmd.arg(format!("--config-file={}", dir.join("bus.conf").display()))
+        .args(["--nofork", "--nopidfile", "--print-address"])
         .env("WAYLAND_DISPLAY", wayland)
         .env_remove("DISPLAY")
         // The compositor's own library path (set in the dev shell) would break the system
@@ -228,7 +285,7 @@ fn start_bus(agent: &str, wayland: &std::ffi::OsStr) -> anyhow::Result<Bus> {
     Ok(Bus {
         address,
         child,
-        services,
+        services: Some(dir),
     })
 }
 
@@ -911,4 +968,31 @@ fn log_file(name: &str) -> Option<std::path::PathBuf> {
             std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/state"))
         })?;
     Some(state.join("agentwm/agents").join(format!("{name}.jsonl")))
+}
+
+#[cfg(test)]
+mod bus_tests {
+    use super::activatable;
+
+    #[test]
+    fn agents_sessions_never_start_password_stores_or_portals() {
+        for name in [
+            "org.freedesktop.secrets",
+            "org.kde.kwalletd6",
+            "org.kde.kwalletd5",
+            "org.kde.secretservicecompat",
+            "org.kde.secretprompter",
+            "org.kde.kwalletmanager",
+            "org.freedesktop.impl.portal.desktop.kwallet",
+            "org.freedesktop.impl.portal.desktop.kde",
+            "org.freedesktop.portal.Desktop",
+            "org.gnome.keyring.SystemPrompter",
+            "org.keepassxc.KeePassXC.MainWindow",
+        ] {
+            assert!(!activatable(name), "{name}");
+        }
+        for name in ["ca.desrt.dconf", "org.gtk.vfs.Daemon", "org.a11y.Bus"] {
+            assert!(activatable(name), "{name}");
+        }
+    }
 }

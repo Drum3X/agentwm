@@ -2282,6 +2282,9 @@ fn a_dialog_opened_from_an_agents_menu_gets_the_agents_keys() {
     });
     assert!(matches!(reply, Reply::Launched { .. }), "{reply:?}");
     agentwm.wait_for_window("menu");
+    // Placed and focused before the first click: under load the window may still move.
+    wait_line("agent-claude focus");
+    std::thread::sleep(Duration::from_millis(300));
     let Reply::Outputs { outputs } = agentwm.send(Request::Outputs) else {
         panic!("no outputs");
     };
@@ -2294,6 +2297,12 @@ fn a_dialog_opened_from_an_agents_menu_gets_the_agents_keys() {
     // the window the menu belonged to.
     click(x + 100.0, y + 200.0);
     wait_line("agent-claude button 272 false");
+    // The menu is drawn before its entry is picked.
+    let shown = wait_for(Duration::from_secs(10), || {
+        let shot = agentwm.screenshot_of(Some(&screen.name));
+        close(shot.rgb((x + 60.0) as u32, (y + 60.0) as u32), [0, 0, 255]).then_some(())
+    });
+    assert!(shown.is_some(), "the menu never showed");
     click(x + 60.0, y + 60.0);
     wait_for(Duration::from_secs(5), || {
         agentwm
@@ -3592,4 +3601,64 @@ fn night_light_programs_are_told_when_a_screen_has_no_colour_tables() {
     })
     .expect("the program got an answer");
     assert_eq!(got.trim(), "gamma failed");
+}
+
+#[test]
+fn agents_programs_cannot_start_the_users_password_stores() {
+    let dir = std::env::temp_dir().join(format!("agentwm-wallet-services-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let services = dir.join("share/dbus-1/services");
+    std::fs::create_dir_all(&services).unwrap();
+    let service = |name: &str| {
+        let mark = dir.join(format!("{name}.started"));
+        std::fs::write(
+            services.join(format!("{name}.service")),
+            format!(
+                "[D-BUS Service]\nName={name}\nExec=/bin/sh -c 'touch {}'\n",
+                mark.display()
+            ),
+        )
+        .unwrap();
+        mark
+    };
+    let secrets = service("org.freedesktop.secrets");
+    let wallet = service("org.kde.kwalletd6");
+    let allowed = service("org.example.Allowed");
+    let data_dirs = format!(
+        "{}:{}",
+        dir.join("share").display(),
+        std::env::var("XDG_DATA_DIRS").unwrap_or_default()
+    );
+    let agentwm = Agentwm::start_with_env(
+        "wallet",
+        "[animations]\nenabled = false\n",
+        &[("XDG_DATA_DIRS", &data_dirs)],
+    );
+    let done = dir.join("done");
+    let ping = |name: &str| {
+        format!(
+            "dbus-send --session --print-reply --reply-timeout=2000 --dest={name} / org.freedesktop.DBus.Peer.Ping;"
+        )
+    };
+    let reply = agentwm.send(Request::Launch {
+        agent: "claude".into(),
+        command: vec![
+            "sh".into(),
+            "-c".into(),
+            format!(
+                "{}{}{} touch {}",
+                ping("org.freedesktop.secrets"),
+                ping("org.kde.kwalletd6"),
+                ping("org.example.Allowed"),
+                done.display()
+            ),
+        ],
+    });
+    assert!(matches!(reply, Reply::Launched { .. }), "{reply:?}");
+    wait_for(Duration::from_secs(20), || done.exists().then_some(()))
+        .expect("the agent's program finished");
+    assert!(allowed.exists(), "other services still start");
+    assert!(!secrets.exists(), "the secret service did not start");
+    assert!(!wallet.exists(), "the wallet did not start");
+    let _ = std::fs::remove_dir_all(&dir);
 }
