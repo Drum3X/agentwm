@@ -38,6 +38,14 @@ fn to_rect(g: smithay::utils::Rectangle<i32, smithay::utils::Logical>) -> Rect {
 }
 
 impl State {
+    /// A screen's settings: what a screen setting program applied, else the config's.
+    pub fn output_settings(&self, name: &str) -> Option<agentwm_config::Output> {
+        self.output_overrides
+            .get(name)
+            .or_else(|| self.config.output(name))
+            .cloned()
+    }
+
     /// Starts showing a new screen with its settings from the config.
     pub fn add_output(&mut self, output: &Output) {
         self.space.map_output(output, (0, 0));
@@ -52,10 +60,10 @@ impl State {
 
     /// Scale and rotation from the config. The window in a session keeps its own rotation.
     fn configure_output(&self, output: &Output) {
-        let config = self.config.output(&output.name());
-        let scale = config.and_then(|c| c.scale).unwrap_or(1.0);
+        let config = self.output_settings(&output.name());
+        let scale = config.as_ref().and_then(|c| c.scale).unwrap_or(1.0);
         let rotation = (self.backend_kind != BackendKind::Winit)
-            .then(|| transform(config.map(|c| c.transform).unwrap_or_default()));
+            .then(|| transform(config.as_ref().map(|c| c.transform).unwrap_or_default()));
         output.change_current_state(None, rotation, Some(Scale::Fractional(scale)), None);
     }
 
@@ -82,7 +90,7 @@ impl State {
                 .to_i32_round::<i32>()
         };
         for o in &outputs {
-            if let Some(pos) = self.config.output(&o.name()).and_then(|c| c.position) {
+            if let Some(pos) = self.output_settings(&o.name()).and_then(|c| c.position) {
                 placed.push((o.clone(), pos));
             }
         }

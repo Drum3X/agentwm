@@ -385,7 +385,7 @@ impl State {
             connector.interface().as_str(),
             connector.interface_id()
         );
-        let config = self.config.output(&name).cloned();
+        let config = self.output_settings(&name);
         if config.as_ref().is_some_and(|c| c.off) {
             tracing::info!(name, "screen turned off in the config");
             if let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut()) {
@@ -409,7 +409,15 @@ impl State {
             },
         );
         let wl_mode = Mode::from(mode);
-        output.set_preferred(wl_mode);
+        for m in connector.modes() {
+            output.add_mode(Mode::from(*m));
+        }
+        let preferred = connector
+            .modes()
+            .iter()
+            .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
+            .map_or(wl_mode, |m| Mode::from(*m));
+        output.set_preferred(preferred);
         output.change_current_state(Some(wl_mode), None, None, None);
         let global = output
             .create_global_with_filter::<State, _>(&self.display_handle, crate::agents::for_user);
@@ -537,6 +545,45 @@ impl State {
         }
     }
 
+    /// Connected screens that are turned off, for screen setting programs.
+    pub fn screens_turned_off(&self) -> Vec<crate::output_management::Head> {
+        let Backend::Tty(tty) = &self.backend else {
+            return Vec::new();
+        };
+        let Some(device) = tty.device.as_ref() else {
+            return Vec::new();
+        };
+        let mut heads: Vec<_> = device
+            .disabled
+            .values()
+            .map(|c| {
+                let modes: Vec<Mode> = c.modes().iter().map(|m| Mode::from(*m)).collect();
+                let (w, h) = c.size().unwrap_or((0, 0));
+                crate::output_management::Head {
+                    name: format!("{}-{}", c.interface().as_str(), c.interface_id()),
+                    description: String::new(),
+                    make: "Unknown".into(),
+                    model: "Unknown".into(),
+                    serial: "Unknown".into(),
+                    physical: (w as i32, h as i32),
+                    preferred: c
+                        .modes()
+                        .iter()
+                        .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
+                        .map(|m| Mode::from(*m)),
+                    modes,
+                    enabled: false,
+                    current: None,
+                    position: (0, 0),
+                    transform: smithay::utils::Transform::Normal.into(),
+                    scale: 1.0,
+                }
+            })
+            .collect();
+        heads.sort_by(|a, b| a.name.cmp(&b.name));
+        heads
+    }
+
     /// Applies the screen modes and on/off settings of a reloaded config.
     pub fn apply_output_modes(&mut self) {
         let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_ref()) else {
@@ -553,7 +600,7 @@ impl State {
             .map(|(c, i)| (*c, i.clone()))
             .collect();
         for (crtc, connector, current, name) in surfaces {
-            let config = self.config.output(&name).cloned();
+            let config = self.output_settings(&name);
             if config.as_ref().is_some_and(|c| c.off) {
                 self.connector_disconnected(crtc);
                 if let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut()) {
@@ -601,7 +648,7 @@ impl State {
                 connector.interface().as_str(),
                 connector.interface_id()
             );
-            if !self.config.output(&name).is_some_and(|c| c.off) {
+            if !self.output_settings(&name).is_some_and(|c| c.off) {
                 if let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut()) {
                     device.disabled.remove(&crtc);
                 }

@@ -14,6 +14,7 @@ mod ipc;
 mod layers;
 mod lock;
 mod notice;
+mod output_management;
 mod outputs;
 mod panel;
 mod preview;

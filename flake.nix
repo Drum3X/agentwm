@@ -131,6 +131,7 @@
                 hyprlock
                 hypridle
                 grim
+                wlr-randr
                 slurp
                 wl-clipboard
                 libnotify
@@ -181,8 +182,9 @@
             foot
             xwayland-satellite
             at-spi2-core
-            # grim, a screenshot program for the screen copy tests.
+            # grim and wlr-randr, for the screen copy and screen setting tests.
             grim
+            wlr-randr
             # gtk4-demo-application, a GTK program for the accessibility tests.
             gtk4.dev
           ];

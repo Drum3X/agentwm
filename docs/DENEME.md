@@ -332,3 +332,17 @@ Neyle denendi:
 - Gerçek Waybar, agentwm'in hazır ayarlarıyla ekransız bir agentwm'de çalıştırılıp ekran görüntüsü alındı: üç çalışma alanı ve üç pencere doğru görünüyor.
 
 Elle denemen gereken bir şey yok; gerçek oturumda günlük kullanımda göreceksin.
+
+### 5.6 Ekran ayarı programları
+
+kanshi, wdisplays ve wlr-randr gibi programlar artık ekranları ayarlayabiliyor:
+- Ekranların yeri, ölçeği, döndürülmesi ve çözünürlüğü değiştirilebiliyor; gerçek oturumda bir ekran kapatılıp açılabiliyor.
+- Programın yaptığı ayar, config dosyasındaki `[outputs]` ayarının üstüne geçiyor. Config dosyasını değiştirip kaydedince config'deki ayarlar geri geliyor.
+- Ekranın yapamadığı bir çözünürlük ya da bütün ekranları kapatan bir ayar reddediliyor, hiçbir şey değişmiyor.
+- Ajanların ekranları listede görünmüyor. Ajanların programları ekran ayarına hiç ulaşamıyor.
+
+Neyle denendi:
+- Bir test wlr-randr ile şunları gösteriyor: iki ekranın yeri değişiyor ve biri 2 kat ölçekleniyor; program değişikliği görüyor; olmayan bir çözünürlük reddediliyor; config kaydedilince eski ayar geri geliyor.
+- Ajan programlarının bu protokolü görmediği de test ediliyor.
+
+Gerçek ekranda çözünürlük değiştirme ve ekran kapatma ekransız denenemiyor; ilk oturumda istersen `wdisplays` ile bir kez bak.

@@ -86,6 +86,9 @@ pub struct State {
     pub lock: crate::lock::Lock,
     pub idle_notifier: smithay::wayland::idle_notify::IdleNotifierState<State>,
     pub screencopy: crate::screencopy::Screencopy,
+    pub output_management: crate::output_management::OutputManagement,
+    /// Screen settings programs applied, kept over the config's until it is reloaded.
+    pub output_overrides: std::collections::HashMap<String, agentwm_config::Output>,
     pub panel: crate::panel::Panel,
     pub seat: Seat<State>,
     /// Agents with their own screen, seat and socket; see [`crate::agents`].
@@ -229,6 +232,7 @@ impl State {
         );
         let screencopy = crate::screencopy::Screencopy::new(&dh);
         crate::panel::create_globals(&dh);
+        crate::output_management::create_global(&dh);
         let idle_notifier =
             smithay::wayland::idle_notify::IdleNotifierState::new(&dh, event_loop.handle());
         smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(&dh);
@@ -306,6 +310,8 @@ impl State {
             idle_notifier,
             screencopy,
             panel: Default::default(),
+            output_management: Default::default(),
+            output_overrides: Default::default(),
             seat,
             agents: Vec::new(),
             agents_stopped: false,
@@ -451,6 +457,7 @@ impl State {
         }
         self.config = config;
         self.apply_input_settings();
+        self.output_overrides.clear();
         self.reconfigure_outputs();
         self.apply_output_modes();
         self.binds = self.resolve_binds();
@@ -782,6 +789,7 @@ impl State {
         self.space.refresh();
         self.refresh_toplevels();
         self.refresh_panel();
+        self.refresh_output_management();
         if let Err(e) = self.display_handle.flush_clients() {
             tracing::warn!("flushing clients failed: {e}");
         }

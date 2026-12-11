@@ -3180,6 +3180,7 @@ fn clipboard_managers_reach_only_the_users_clipboard() {
         "zwlr_data_control_manager_v1",
         "ext_workspace_manager_v1",
         "zwlr_foreign_toplevel_manager_v1",
+        "zwlr_output_manager_v1",
     ] {
         assert!(user.contains(global), "{global} for the user");
         assert!(!agent.contains(global), "no {global} for agents");
@@ -3492,4 +3493,86 @@ fn panels_show_the_users_workspaces_and_windows_and_act_on_them() {
     ));
     wait_workspaces(&log2, "workspaces 1* 2 3");
     wait_workspaces(&log, "workspaces 1* 2 3");
+}
+
+#[test]
+fn screen_setting_programs_change_the_users_screens_until_the_config_is_reloaded() {
+    let config_text = "[animations]\nenabled = false\n";
+    let agentwm = Agentwm::start_full("randr", config_text, &[], "1280x720,1600x1200");
+    let randr = |args: &str, name: &str| {
+        let out = agentwm.dir.join(format!("{name}.txt"));
+        agentwm.action(&format!(
+            "spawn sh -c 'wlr-randr {args} > {o}.tmp 2>&1; echo $? >> {o}.tmp; mv {o}.tmp {o}'",
+            o = out.display()
+        ));
+        wait_for(Duration::from_secs(10), || {
+            std::fs::read_to_string(&out).ok()
+        })
+        .unwrap_or_else(|| panic!("wlr-randr {args} never finished"))
+    };
+    let screens = || {
+        let Reply::Outputs { outputs } = agentwm.send(Request::Outputs) else {
+            panic!("no outputs");
+        };
+        outputs
+            .into_iter()
+            .filter(|o| o.name.starts_with("HEADLESS"))
+            .map(|o| (o.name, o.x, o.y, o.width, o.height, o.scale))
+            .collect::<Vec<_>>()
+    };
+
+    let list = randr("", "list");
+    assert!(
+        list.contains("HEADLESS-1") && list.contains("HEADLESS-2"),
+        "{list}"
+    );
+    assert!(list.contains("1600x1200"), "{list}");
+    assert!(
+        !list.contains("AGENT"),
+        "agent screens are not listed: {list}"
+    );
+    assert_eq!(
+        screens(),
+        vec![
+            ("HEADLESS-1".into(), 0, 0, 1280, 720, 1.0),
+            ("HEADLESS-2".into(), 1280, 0, 1600, 1200, 1.0),
+        ]
+    );
+
+    // Swap the screens and make the big one sharper.
+    let out = randr(
+        "--output HEADLESS-2 --pos 0,0 --scale 2 --output HEADLESS-1 --pos 800,0",
+        "set",
+    );
+    assert_eq!(out.trim(), "0", "{out}");
+    assert_eq!(
+        screens(),
+        vec![
+            ("HEADLESS-1".into(), 800, 0, 1280, 720, 1.0),
+            ("HEADLESS-2".into(), 0, 0, 800, 600, 2.0),
+        ]
+    );
+    // The program hears the change too.
+    let list = randr("", "after");
+    assert!(list.contains("Scale: 2.0"), "{list}");
+
+    // A mode the screen does not have is refused and changes nothing.
+    let out = randr("--output HEADLESS-1 --mode 640x480", "bad");
+    assert_ne!(out.trim().lines().last(), Some("0"), "{out}");
+    assert_eq!(screens()[0].3, 1280);
+
+    // Reloading the config puts the config's settings back.
+    std::fs::write(
+        agentwm.dir.join("cfg/agentwm/config.toml"),
+        format!("{config_text}# reloaded\n"),
+    )
+    .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(10), || {
+            (screens()[1] == ("HEADLESS-2".into(), 1280, 0, 1600, 1200, 1.0)).then_some(())
+        })
+        .is_some(),
+        "{:?}",
+        screens()
+    );
 }
