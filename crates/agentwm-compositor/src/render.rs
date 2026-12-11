@@ -413,6 +413,13 @@ impl State {
                 .next()
                 .ok_or_else(|| anyhow!("no screen"))?,
         };
+        let (width, height, rgba) = self.capture_output(&output)?;
+        write_png(path, width, height, &rgba)
+    }
+
+    /// Screen `output` as it is shown now, as RGBA rows.
+    pub fn capture_output(&mut self, output: &Output) -> anyhow::Result<(u32, u32, Vec<u8>)> {
+        let output = output.clone();
         let items = self.render_items();
         let banner = self.overlay(&output);
         let preview = self.preview_view(&output);
@@ -455,7 +462,7 @@ impl State {
             Backend::None => bail!("no output yet"),
         };
         self.refresh_snapshots();
-        write_png(path, width, height, &rgba)
+        Ok((width, height, rgba))
     }
 }
 

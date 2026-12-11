@@ -3264,3 +3264,86 @@ fn a_locked_session_shows_only_the_locker_and_keeps_agents_out() {
     assert!(red().is_some(), "the desktop is back");
     assert!(matches!(desktop(), Reply::Asked { .. }));
 }
+
+/// A binary PPM picture: width, height and RGB rows.
+fn read_ppm(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut fields = Vec::new();
+    let mut at = 0;
+    while fields.len() < 4 {
+        while bytes.get(at)?.is_ascii_whitespace() {
+            at += 1;
+        }
+        let start = at;
+        while !bytes.get(at)?.is_ascii_whitespace() {
+            at += 1;
+        }
+        fields.push(String::from_utf8_lossy(&bytes[start..at]).to_string());
+    }
+    let (w, h): (usize, usize) = (fields[1].parse().ok()?, fields[2].parse().ok()?);
+    let data = bytes.get(at + 1..at + 1 + w * h * 3)?.to_vec();
+    Some((w, h, data))
+}
+
+#[test]
+fn screenshot_tools_copy_the_users_screens_and_windows_but_not_for_agents() {
+    let agentwm = Agentwm::start("screencopy", "[animations]\nenabled = false\n");
+    agentwm.spawn_client("left", "ff0000");
+    agentwm.wait_for_window("left");
+    agentwm.spawn_client("right", "0000ff");
+    agentwm.wait_for_window("right");
+    agentwm.wait_for(
+        |shot| {
+            let r = agentwm.window("right");
+            shot.rgb((r.x + r.width / 2) as u32, (r.y + r.height / 2) as u32) == [0, 0, 255]
+        },
+        "both windows drawn",
+    );
+    let grim = |args: &str, name: &str| {
+        let out = agentwm.dir.join(format!("{name}.ppm"));
+        let _ = std::fs::remove_file(&out);
+        agentwm.action(&format!(
+            "spawn sh -c 'grim -t ppm {args} {}'",
+            out.display()
+        ));
+        wait_for(Duration::from_secs(10), || read_ppm(&out))
+    };
+
+    // A whole screen, as it shows.
+    let (w, h, rgb) = grim("", "screen").expect("grim took the screen");
+    assert_eq!((w, h), (1280, 720));
+    let left = agentwm.window("left");
+    let at = |x: i32, y: i32| {
+        let i = (y as usize * w + x as usize) * 3;
+        [rgb[i], rgb[i + 1], rgb[i + 2]]
+    };
+    assert_eq!(at(left.x + 20, left.y + 20), [255, 0, 0]);
+
+    // One window, by the identifier the window list gives it.
+    let right = agentwm.window("right");
+    let (w, h, rgb) =
+        grim(&format!("-T agentwm-{}", right.id), "window").expect("grim took the window");
+    assert_eq!((w as i32, h as i32), (right.width, right.height));
+    assert!(rgb.chunks(3).all(|p| p == [0, 0, 255]), "only that window");
+
+    // Agents' programs find nothing to copy.
+    let out = agentwm.dir.join("agent.txt");
+    let reply = agentwm.send(Request::Launch {
+        agent: "claude".into(),
+        command: vec![
+            "sh".into(),
+            "-c".into(),
+            format!(
+                "grim -t ppm {}.ppm; echo $? > {}",
+                out.display(),
+                out.display()
+            ),
+        ],
+    });
+    assert!(matches!(reply, Reply::Launched { .. }), "{reply:?}");
+    let code = wait_for(Duration::from_secs(10), || {
+        std::fs::read_to_string(&out).ok().filter(|s| !s.is_empty())
+    })
+    .expect("grim ran for the agent");
+    assert_ne!(code.trim(), "0", "grim failed for the agent");
+}

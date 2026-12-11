@@ -278,3 +278,13 @@ Bunları testler deniyor: işaretçi kilitlenince yerinde kalıyor ama program g
 - **Ekranı uyanık tutma** (`idle-inhibit`): video oynatıcılar ekranın kararmasını engelleyebiliyor. Ajanların programları bunu yapamıyor.
 
 Bunları bir entegrasyon testi deniyor. Test kilit ekranı açan bir program kullanıyor ve şunları gösteriyor: ekranda yalnızca kilit görünüyor, tuşlar yalnızca ona gidiyor, kısayol çalışmıyor, ajan reddediliyor ve soru çıkmıyor, Enter ile kilit açılınca masaüstü geri geliyor. Kilitliyken tuş yönlendirmesini ve ajan reddini ayrı ayrı bilerek bozduğum denemelerde test ikisini de yakaladı. hyprlock ve hypridle ile gerçek deneme oturum hazır olunca (5.5) olacak.
+
+### 5.3 Ekran görüntüsü ve ekran paylaşımı
+
+- **Pencere listesi** (`ext-foreign-toplevel-list`): senin pencerelerin, ekran paylaşımı ve görüntü araçlarına listeleniyor. Her pencerenin kimliği `agentwm-<pencere numarası>`.
+- **Ekran ve pencere kopyalama** (`ext-image-copy-capture`): grim ile ekran görüntüsü alınabiliyor (`grim`, tek ekran için `grim -o EKRAN`, tek pencere için `grim -T agentwm-<numara>`). xdg-desktop-portal-wlr de aynı yolla tarayıcıda ve Discord'da ekran ya da pencere paylaşımı yapıyor.
+- **Görüntüde ne var:** ekranda ne görüyorsan o: ajan çerçeveleri ve soru bandı dahil. Kilitliyken kilit ekranı.
+- **Ajanlar:** ajanların programları bu protokolleri görmüyor; senin ekranını kopyalayamıyor, pencerelerini listeleyemiyorlar.
+- **Şimdilik sınırlar:** paylaşım ortak bellek üzerinden, saniyede en fazla yaklaşık 60 kare. Yüksek çözünürlükte işlemciye biraz yük olabilir. GPU üzerinden doğrudan paylaşım (dmabuf) gerekirse sonra eklenecek.
+
+Bunları bir test grim'le deniyor: bütün ekranın görüntüsü doğru, tek pencerenin görüntüsü tam o pencerenin boyutunda ve yalnızca onu içeriyor, ajanın çalıştırdığı grim başarısız oluyor. Tarayıcı ve Discord'da paylaşım oturum hazır olunca (5.5) denenecek.

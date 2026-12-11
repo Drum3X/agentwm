@@ -17,6 +17,7 @@ mod notice;
 mod outputs;
 mod preview;
 mod render;
+mod screencopy;
 mod snapshot;
 mod spawn;
 mod state;

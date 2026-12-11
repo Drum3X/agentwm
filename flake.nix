@@ -130,6 +130,8 @@
             foot
             xwayland-satellite
             at-spi2-core
+            # grim, a screenshot program for the screen copy tests.
+            grim
             # gtk4-demo-application, a GTK program for the accessibility tests.
             gtk4.dev
           ];
