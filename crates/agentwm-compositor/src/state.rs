@@ -989,6 +989,14 @@ impl State {
             Action::StopAgents => self.set_agents_stopped(!self.agents_stopped),
             Action::ToggleAgentPreview => self.cycle_preview(),
             Action::TakeOverAgent => self.toggle_takeover(true),
+            Action::ShowPermissions => self.show_permissions(),
+            Action::RevokePermissions => {
+                let count = self.revoke_grants(None, None);
+                self.show_notice(
+                    crate::notice::NoticeKind::Info,
+                    format!("Ajanların bütün izinleri geri alındı ({count})."),
+                );
+            }
             Action::PowerOffMonitors => self.power_off_monitors(),
             Action::ToggleFullscreen => {
                 if let Some(id) = self.workspaces.focused() {

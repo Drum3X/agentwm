@@ -234,6 +234,9 @@ inactive_color = "#00000048"
 # give it back.
 "Mod+A" = "toggle-agent-preview"
 "Mod+Shift+A" = "take-over-agent"
+# What agents may do on your desktop, and taking all of it back ("always" answers too).
+"Mod+Ctrl+A" = "show-permissions"
+"Mod+Ctrl+Shift+A" = "revoke-permissions"
 # The launcher, the lock screen and screenshots (a whole screen; with Shift, a region).
 "Mod+Space" = "spawn fuzzel"
 "Mod+Alt+L" = "spawn agentwm-defaults hyprlock"

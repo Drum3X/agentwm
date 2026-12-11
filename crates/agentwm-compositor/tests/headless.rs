@@ -2827,6 +2827,7 @@ fn agents_reach_the_users_desktop_only_after_the_user_says_yes() {
     const KEY_1: u32 = 2;
     const KEY_2: u32 = 3;
     const KEY_3: u32 = 4;
+    const KEY_4: u32 = 5;
     let agentwm = Agentwm::start("ask", "[animations]\nenabled = false\n");
     agentwm.spawn_client("user", "ff0000");
     agentwm.wait_for_window("user");
@@ -2948,7 +2949,7 @@ fn agents_reach_the_users_desktop_only_after_the_user_says_yes() {
     agentwm.wait_for_window("agents");
     let t = asked(ask(UserOp::Desktop, None));
     std::thread::sleep(Duration::from_millis(700));
-    tap(KEY_2);
+    tap(KEY_3);
     let Reply::Desktop {
         outputs,
         workspaces,
@@ -2969,7 +2970,7 @@ fn agents_reach_the_users_desktop_only_after_the_user_says_yes() {
     // "Always": written to permissions.toml; touching includes seeing.
     let t = asked(ask(UserOp::Focus { window: user.id }, None));
     std::thread::sleep(Duration::from_millis(700));
-    tap(KEY_3);
+    tap(KEY_4);
     assert_eq!(ask(UserOp::Focus { window: user.id }, Some(t)), Reply::Ok);
     let after = agentwm.window("user");
     assert!(after.visible && after.focused);
@@ -2981,6 +2982,61 @@ fn agents_reach_the_users_desktop_only_after_the_user_says_yes() {
         "{written}"
     );
     assert_eq!(ask(to_ws2(), None), Reply::Ok, "no question any more");
+
+    // The user lists the grants and takes some back.
+    let grants = |agentwm: &Agentwm| match agentwm.send(Request::Permissions) {
+        Reply::Permissions { grants } => grants
+            .into_iter()
+            .map(|g| (g.access, g.target, g.lasts, g.seconds_left))
+            .collect::<Vec<_>>(),
+        other => panic!("unexpected reply {other:?}"),
+    };
+    let s = |v: &str| v.to_string();
+    let listed = grants(&agentwm);
+    assert!(
+        listed.contains(&(s("touch"), s("desktop"), s("always"), None))
+            && listed.contains(&(s("see"), s("desktop"), s("session"), None)),
+        "{listed:?}"
+    );
+    agentwm.action("show-permissions");
+    let [r, g, b] = agentwm.screenshot().rgb(640, 24);
+    assert!(
+        g > 80 && g > r + 30 && g > b + 20,
+        "the green list is on screen"
+    );
+    let revoked = agentwm.send(Request::Revoke {
+        agent: Some("claude".into()),
+        target: Some("desktop".into()),
+    });
+    assert!(
+        matches!(revoked, Reply::Revoked { count } if count >= 2),
+        "{revoked:?}"
+    );
+    assert!(
+        !std::fs::read_to_string(&file).unwrap().contains("claude"),
+        "taken out of the file too"
+    );
+    let t = asked(ask(to_ws2(), None));
+
+    // "10 minutes": allowed until the time is up, listed with the time it has left.
+    std::thread::sleep(Duration::from_millis(700));
+    tap(KEY_2);
+    assert_eq!(ask(to_ws2(), Some(t)), Reply::Ok);
+    let listed = grants(&agentwm);
+    assert!(
+        listed.iter().any(|(a, t, l, left)| a == "touch"
+            && t == "desktop"
+            && l == "timed"
+            && left.is_some_and(|s| (590..=600).contains(&s))),
+        "{listed:?}"
+    );
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("claude"));
+    agentwm.action("revoke-permissions");
+    assert!(grants(&agentwm).is_empty());
+    let t = asked(ask(to_ws2(), None));
+    std::thread::sleep(Duration::from_millis(700));
+    tap(KEY_4);
+    assert_eq!(ask(to_ws2(), Some(t)), Reply::Ok);
 
     // The user takes it back by editing the file; the agent is asked again.
     std::thread::sleep(Duration::from_millis(1100));
@@ -3084,7 +3140,7 @@ fn agents_type_into_the_users_windows_with_permission_framed_and_without_key_bin
     };
 
     // Asked for this app; "this session".
-    assert_eq!(answer(typing.clone(), 3), Reply::Ok);
+    assert_eq!(answer(typing.clone(), 4), Reply::Ok);
     let said = wait_for(Duration::from_secs(3), || {
         let l = read("user");
         l.contains("seat0 key 45 false").then_some(l)

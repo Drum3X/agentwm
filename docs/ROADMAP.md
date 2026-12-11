@@ -20,7 +20,7 @@ Kodu yapay zeka ajanları yazıyor. Kullanıcı koda dokunmuyor; kararları veri
 | Shell | Önce hazır, bağımsız parçalar (panel, bildirim, kilit ekranı, portal); zamanla kendi parçalarımız onların yerini alıyor. |
 | Ajan istemcileri | Her MCP istemcisi: Claude Code, Codex, Hermes, yerel modeller. |
 | Ajanın alanı | Her ajanın kendi görünmez sanal ekranı ve kendi seat'i (imleç ve klavye odağı) var. Kullanıcı isterse önizlemeyi izliyor ya da o ekrana geçip kontrolü alıyor. |
-| Kullanıcının pencereleri | Ajan ancak izinle giriyor. İzin ekranda soruluyor: bir kez, bu oturum, her zaman ya da reddet. "Her zaman" cevapları dosyaya yazılıyor. |
+| Kullanıcının pencereleri | Ajan ancak izinle giriyor. İzin ekranda soruluyor: bir kez, 10 dakika, bu oturum, her zaman ya da reddet. Verilen izinler listelenip geri alınabiliyor. "Her zaman" cevapları dosyaya yazılıyor. |
 | Algılama | Pencere başına ekran görüntüsü ve AT-SPI erişilebilirlik ağacı birlikte. |
 | Öncelik | Önce iç içe (mevcut oturumun içinde pencere olarak) çalışan compositor ve ajan API'si. Plasma'yı bırakmak sonraki aşamalarda. |
 | Repo | Public, GPL-3.0-or-later (kwm ve niri'den uyarlanan kodla uyumlu). Commit ve push kwm'deki gibi sormadan. |
@@ -107,7 +107,7 @@ Koordinatlar her zaman pencereye göre ve mantıksal piksel cinsinden; ekran gö
 **İzin sistemi**
 
 - İzin penceresini uygulama değil, compositor kendisi çiziyor ve yalnızca kullanıcının gerçek klavye ve faresinden girdi kabul ediyor. Ajanın girdisi bu pencereye hiçbir şekilde ulaşamıyor; ajan kendi iznini kendisi veremez.
-- Cevaplar: bir kez, bu oturum, her zaman, reddet. "Her zaman" cevapları `~/.config/agentwm/permissions.toml` dosyasına ajan adı ve app_id ile yazılıyor; elle düzenlenebiliyor.
+- Cevaplar: bir kez, 10 dakika, bu oturum, her zaman, reddet. "Her zaman" cevapları `~/.config/agentwm/permissions.toml` dosyasına ajan adı ve app_id ile yazılıyor; elle düzenlenebiliyor.
 - Ajan kullanıcının bir penceresine dokunurken o pencerenin etrafında ajana özel renkli bir çerçeve ve köşede küçük bir gösterge çıkıyor.
 - Tek tuşla durdurma (varsayılan `Mod+Escape`): bütün ajanların girdisi anında kesiliyor, bekleyen istekleri reddediliyor. Tekrar basınca devam ediyor.
 - Ekran kilidi açıkken ve izin penceresi açıkken ajanların girdisi kapalı.

@@ -160,6 +160,9 @@ impl State {
                     .filter(|w| Some(&w.output) == own.as_ref())
                     .collect(),
             },
+            Reply::Permissions { grants } => Reply::Permissions {
+                grants: grants.into_iter().filter(|g| g.agent == name).collect(),
+            },
             reply => reply,
         }
     }
@@ -172,6 +175,12 @@ impl State {
                 reason,
                 ticket,
             } => self.user_desktop(&agent, op, &reason, ticket),
+            Request::Permissions => Reply::Permissions {
+                grants: self.grant_info(None),
+            },
+            Request::Revoke { agent, target } => Reply::Revoked {
+                count: self.revoke_grants(agent.as_deref(), target.as_deref()),
+            },
             Request::AgentHello { .. } => Reply::Error {
                 message: "hello needs the calling process".into(),
             },
@@ -374,7 +383,12 @@ fn agent_may(name: &str, own: Option<&str>, request: &Request) -> Result<(), Str
         | Request::Agents
         | Request::Outputs
         | Request::Windows
-        | Request::Workspaces => Ok(()),
+        | Request::Workspaces
+        | Request::Permissions => Ok(()),
+        // An agent may give up its own grants, never touch another's.
+        Request::Revoke {
+            agent: Some(agent), ..
+        } if agent == name => Ok(()),
         Request::AgentHello { agent }
         | Request::AgentBus { agent }
         | Request::Launch { agent, .. }
@@ -403,6 +417,31 @@ fn agent_may(name: &str, own: Option<&str>, request: &Request) -> Result<(), Str
         | Request::Key { .. }
         | Request::PointerMotion { .. }
         | Request::PointerMove { .. }
-        | Request::PointerButton { .. } => refused(),
+        | Request::PointerButton { .. }
+        | Request::Revoke { .. } => refused(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_sees_and_gives_up_only_its_own_grants() {
+        let revoke = |agent: Option<&str>, target: Option<&str>| Request::Revoke {
+            agent: agent.map(str::to_string),
+            target: target.map(str::to_string),
+        };
+        assert!(agent_may("claude", None, &Request::Permissions).is_ok());
+        assert!(agent_may("claude", None, &revoke(Some("claude"), None)).is_ok());
+        assert!(agent_may("claude", None, &revoke(Some("claude"), Some("desktop"))).is_ok());
+        assert!(agent_may("claude", None, &revoke(Some("codex"), None)).is_err());
+        assert!(agent_may("claude", None, &revoke(None, None)).is_err());
+        for action in ["show-permissions", "revoke-permissions"] {
+            let request = Request::Action {
+                action: action.into(),
+            };
+            assert!(agent_may("claude", None, &request).is_err(), "{action}");
+        }
     }
 }

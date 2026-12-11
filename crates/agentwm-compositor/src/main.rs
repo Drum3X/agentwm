@@ -153,6 +153,15 @@ enum MsgCmd {
         #[arg(long)]
         output: Option<String>,
     },
+    /// What agents may do on your desktop, and for how long.
+    Permissions,
+    /// Take back what an agent (every agent, without one) may do on your desktop, "always"
+    /// answers included; with --target only for `desktop` or one app id.
+    Revoke {
+        agent: Option<String>,
+        #[arg(long)]
+        target: Option<String>,
+    },
     /// Press or release a key by its Linux evdev code, e.g. `agentwm msg key 31 down` for S.
     Key {
         code: u32,
@@ -197,6 +206,8 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
             path: std::path::absolute(&path)?,
             output,
         },
+        MsgCmd::Permissions => Request::Permissions,
+        MsgCmd::Revoke { agent, target } => Request::Revoke { agent, target },
         MsgCmd::Key { code, state } => Request::Key {
             code,
             pressed: state == "down",
@@ -287,6 +298,16 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
             }
         }
         Reply::Launched { pid } => println!("{pid}"),
+        Reply::Revoked { count } => println!("took back {count}"),
+        Reply::Permissions { grants } => {
+            for g in grants {
+                let lasts = match g.seconds_left {
+                    Some(s) => format!("{s} more seconds"),
+                    None => g.lasts,
+                };
+                println!("{} {} {} {lasts}", g.agent, g.access, g.target);
+            }
+        }
         Reply::AgentBus { address } => println!("{}", address.unwrap_or_default()),
         Reply::AgentLog { entries } => {
             for e in entries {

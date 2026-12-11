@@ -7,7 +7,8 @@
 //! Touching includes seeing, and seeing the desktop includes seeing every app on it.
 //!
 //! "Always" answers are kept in `permissions.toml`, which the user may edit; "this session"
-//! ones until agentwm stops; "once" ones for the one request they were asked for.
+//! ones until agentwm stops; timed ones until their time is up; "once" ones for the one request
+//! they were asked for. The user can list every grant and take any of them back.
 
 use std::time::{Duration, Instant};
 
@@ -68,9 +69,20 @@ impl Rule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
     Once,
+    /// Until agentwm stops or this much time has passed, whichever comes first.
+    For(Duration),
     Session,
     Always,
     Deny,
+}
+
+/// How long a grant lasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lasts {
+    Always,
+    Session,
+    /// This much longer.
+    Left(Duration),
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -87,7 +99,8 @@ const HEADER: &str = "\
 #[derive(Debug, Default)]
 pub struct Permissions {
     always: Vec<Rule>,
-    session: Vec<Rule>,
+    /// With the moment a timed grant runs out.
+    session: Vec<(Rule, Option<Instant>)>,
 }
 
 impl Permissions {
@@ -114,19 +127,20 @@ impl Permissions {
         self.always = other.always;
     }
 
-    pub fn allows(&self, wanted: &Rule) -> bool {
-        self.always
-            .iter()
-            .chain(&self.session)
-            .any(|r| r.covers(wanted))
+    pub fn allows(&self, wanted: &Rule, now: Instant) -> bool {
+        self.grants(now).any(|(r, _)| r.covers(wanted))
     }
 
     /// Records an answer; true when the file has to be written.
-    pub fn answer(&mut self, rule: Rule, answer: Answer) -> bool {
+    pub fn answer(&mut self, rule: Rule, answer: Answer, now: Instant) -> bool {
         match answer {
             Answer::Once | Answer::Deny => false,
             Answer::Session => {
-                self.session.push(rule);
+                self.session.push((rule, None));
+                false
+            }
+            Answer::For(time) => {
+                self.session.push((rule, Some(now + time)));
                 false
             }
             Answer::Always => {
@@ -140,8 +154,29 @@ impl Permissions {
         }
     }
 
-    pub fn rules(&self) -> impl Iterator<Item = &Rule> {
-        self.always.iter().chain(&self.session)
+    /// Every grant still in force, "always" ones first.
+    pub fn grants(&self, now: Instant) -> impl Iterator<Item = (&Rule, Lasts)> {
+        let always = self.always.iter().map(|r| (r, Lasts::Always));
+        let session = self
+            .session
+            .iter()
+            .filter_map(move |(r, until)| match until {
+                None => Some((r, Lasts::Session)),
+                Some(until) => (*until > now).then(|| (r, Lasts::Left(*until - now))),
+            });
+        always.chain(session)
+    }
+
+    /// Takes back the grants of `agent` (every agent's without one), only those for `target`
+    /// when given. Returns how many went and whether the file has to be written.
+    pub fn revoke(&mut self, agent: Option<&str>, target: Option<&Target>) -> (usize, bool) {
+        let goes =
+            |r: &Rule| agent.is_none_or(|a| r.agent == a) && target.is_none_or(|t| r.target == *t);
+        let (always, session) = (self.always.len(), self.session.len());
+        self.always.retain(|r| !goes(r));
+        self.session.retain(|(r, _)| !goes(r));
+        let from_file = always - self.always.len();
+        (from_file + session - self.session.len(), from_file > 0)
     }
 }
 
@@ -268,52 +303,62 @@ mod tests {
     #[test]
     fn grants_cover_less_and_never_another_agent() {
         use Access::*;
+        let t = Instant::now();
         let mut p = Permissions::default();
-        p.answer(rule("claude", Touch, app("firefox")), Answer::Session);
-        p.answer(rule("claude", See, Target::Desktop), Answer::Session);
-        assert!(p.allows(&rule("claude", See, app("firefox"))));
-        assert!(p.allows(&rule("claude", Touch, app("firefox"))));
+        p.answer(rule("claude", Touch, app("firefox")), Answer::Session, t);
+        p.answer(rule("claude", See, Target::Desktop), Answer::Session, t);
+        assert!(p.allows(&rule("claude", See, app("firefox")), t));
+        assert!(p.allows(&rule("claude", Touch, app("firefox")), t));
         assert!(
-            p.allows(&rule("claude", See, app("kate"))),
+            p.allows(&rule("claude", See, app("kate")), t),
             "seeing the desktop shows every app"
         );
-        assert!(!p.allows(&rule("claude", Touch, app("kate"))));
-        assert!(!p.allows(&rule("claude", Touch, Target::Desktop)));
-        assert!(!p.allows(&rule("codex", See, app("firefox"))));
+        assert!(!p.allows(&rule("claude", Touch, app("kate")), t));
+        assert!(!p.allows(&rule("claude", Touch, Target::Desktop), t));
+        assert!(!p.allows(&rule("codex", See, app("firefox")), t));
 
         let mut q = Permissions::default();
-        q.answer(rule("claude", Touch, Target::Desktop), Answer::Session);
-        assert!(q.allows(&rule("claude", See, Target::Desktop)));
+        q.answer(rule("claude", Touch, Target::Desktop), Answer::Session, t);
+        assert!(q.allows(&rule("claude", See, Target::Desktop), t));
         assert!(
-            !q.allows(&rule("claude", Touch, app("firefox"))),
+            !q.allows(&rule("claude", Touch, app("firefox")), t),
             "arranging the desktop is not typing into an app"
         );
     }
 
     #[test]
     fn only_always_reaches_the_file_and_it_reads_back() {
+        let t = Instant::now();
         let mut p = Permissions::default();
-        assert!(!p.answer(rule("claude", Access::See, app("kate")), Answer::Once));
-        assert!(!p.answer(rule("claude", Access::See, app("kate")), Answer::Deny));
-        assert!(!p.allows(&rule("claude", Access::See, app("kate"))));
-        assert!(!p.answer(rule("claude", Access::See, app("dolphin")), Answer::Session));
-        assert!(p.answer(rule("claude", Access::See, app("kate")), Answer::Always));
-        assert!(p.answer(rule("claude", Access::Touch, app("kate")), Answer::Always));
+        assert!(!p.answer(rule("claude", Access::See, app("kate")), Answer::Once, t));
+        assert!(!p.answer(rule("claude", Access::See, app("kate")), Answer::Deny, t));
+        assert!(!p.allows(&rule("claude", Access::See, app("kate")), t));
+        assert!(!p.answer(
+            rule("claude", Access::See, app("dolphin")),
+            Answer::Session,
+            t
+        ));
+        assert!(p.answer(rule("claude", Access::See, app("kate")), Answer::Always, t));
+        assert!(p.answer(
+            rule("claude", Access::Touch, app("kate")),
+            Answer::Always,
+            t
+        ));
         assert!(
-            !p.answer(rule("claude", Access::See, app("kate")), Answer::Always),
+            !p.answer(rule("claude", Access::See, app("kate")), Answer::Always, t),
             "already covered"
         );
         let text = p.to_file();
         assert!(text.starts_with("# What agents may do"));
         let back = Permissions::parse(&text).unwrap();
         assert_eq!(
-            back.rules().cloned().collect::<Vec<_>>(),
+            back.grants(t).map(|(r, _)| r.clone()).collect::<Vec<_>>(),
             [rule("claude", Access::Touch, app("kate"))],
             "the narrower rule went away, the session one stayed out: {text}"
         );
         p.reload(Permissions::parse("").unwrap());
-        assert!(!p.allows(&rule("claude", Access::See, app("kate"))));
-        assert!(p.allows(&rule("claude", Access::See, app("dolphin"))));
+        assert!(!p.allows(&rule("claude", Access::See, app("kate")), t));
+        assert!(p.allows(&rule("claude", Access::See, app("dolphin")), t));
         assert!(
             Permissions::parse(
                 "[[allow]]\nagent = \"x\"\naccess = \"everything\"\ntarget = \"desktop\""
@@ -363,5 +408,59 @@ mod tests {
         q.drop_agent(Some("claude"));
         assert!(q.shown().is_none());
         assert_eq!(q.collect("claude", d, t0), (Status::Expired, false));
+    }
+
+    #[test]
+    fn timed_grants_run_out_and_any_grant_can_be_taken_back() {
+        use Access::*;
+        let t = Instant::now();
+        let minute = Duration::from_secs(60);
+        let mut p = Permissions::default();
+        assert!(!p.answer(
+            rule("claude", Touch, app("kate")),
+            Answer::For(10 * minute),
+            t
+        ));
+        assert!(p.allows(&rule("claude", See, app("kate")), t + 9 * minute));
+        assert!(!p.allows(&rule("claude", See, app("kate")), t + 10 * minute));
+        assert_eq!(
+            p.grants(t + minute).map(|(_, l)| l).collect::<Vec<_>>(),
+            [Lasts::Left(9 * minute)]
+        );
+        assert!(p.grants(t + 11 * minute).next().is_none());
+        assert!(
+            !p.to_file().contains("kate"),
+            "timed grants stay out of the file"
+        );
+
+        p.answer(rule("claude", See, Target::Desktop), Answer::Always, t);
+        p.answer(rule("claude", Touch, app("kate")), Answer::Session, t);
+        p.answer(rule("codex", See, app("kate")), Answer::Session, t);
+        p.answer(rule("codex", Touch, app("firefox")), Answer::Always, t);
+        assert_eq!(
+            p.grants(t)
+                .map(|(r, l)| (r.agent.as_str(), l))
+                .collect::<Vec<_>>(),
+            [
+                ("claude", Lasts::Always),
+                ("codex", Lasts::Always),
+                ("claude", Lasts::Left(10 * minute)),
+                ("claude", Lasts::Session),
+                ("codex", Lasts::Session),
+            ]
+        );
+        assert_eq!(p.revoke(Some("nobody"), None), (0, false));
+        assert_eq!(p.revoke(Some("claude"), Some(&app("kate"))), (2, false));
+        assert!(
+            p.allows(&rule("claude", See, app("kate")), t),
+            "the desktop grant stays"
+        );
+        assert!(p.allows(&rule("codex", See, app("kate")), t));
+        assert_eq!(p.revoke(Some("claude"), None), (1, true));
+        assert!(!p.allows(&rule("claude", See, app("kate")), t));
+        assert!(p.allows(&rule("codex", Touch, app("firefox")), t));
+        assert_eq!(p.revoke(None, None), (2, true));
+        assert!(p.grants(t).next().is_none());
+        assert!(!p.to_file().contains("[[allow]]"));
     }
 }

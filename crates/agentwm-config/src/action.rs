@@ -25,6 +25,10 @@ pub enum Action {
     /// mouse go to it while the agent waits. From a key binding it also gives it back; from
     /// `agentwm msg action` it only takes over.
     TakeOverAgent,
+    /// Shows what each agent may do on the user's desktop and for how long.
+    ShowPermissions,
+    /// Takes back everything agents were allowed on the user's desktop, "always" answers too.
+    RevokePermissions,
     /// Shows the focused window over its whole screen, panels included, or back in the layout.
     ToggleFullscreen,
     /// Turns the screens off until the next key press, click or pointer movement.
@@ -65,6 +69,8 @@ impl FromStr for Action {
             "stop-agents" => no_arg(Action::StopAgents),
             "toggle-agent-preview" => no_arg(Action::ToggleAgentPreview),
             "take-over-agent" => no_arg(Action::TakeOverAgent),
+            "show-permissions" => no_arg(Action::ShowPermissions),
+            "revoke-permissions" => no_arg(Action::RevokePermissions),
             "toggle-fullscreen" => no_arg(Action::ToggleFullscreen),
             "power-off-monitors" => no_arg(Action::PowerOffMonitors),
             "focus-output-left" => no_arg(Action::FocusOutput(Left)),
@@ -200,6 +206,8 @@ impl fmt::Display for Action {
             Action::StopAgents => f.write_str("stop-agents"),
             Action::ToggleAgentPreview => f.write_str("toggle-agent-preview"),
             Action::TakeOverAgent => f.write_str("take-over-agent"),
+            Action::ShowPermissions => f.write_str("show-permissions"),
+            Action::RevokePermissions => f.write_str("revoke-permissions"),
             Action::ToggleFullscreen => f.write_str("toggle-fullscreen"),
             Action::PowerOffMonitors => f.write_str("power-off-monitors"),
             Action::FocusOutput(d) => write!(f, "focus-output-{}", dir(d)),
@@ -255,6 +263,8 @@ mod tests {
             "stop-agents",
             "toggle-agent-preview",
             "take-over-agent",
+            "show-permissions",
+            "revoke-permissions",
             "toggle-fullscreen",
             "power-off-monitors",
             "focus-left",

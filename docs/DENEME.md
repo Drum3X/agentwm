@@ -533,3 +533,16 @@ Elle denemen gerekenler (yeniden girişten sonra):
 Kanıt: karşılaştırmanın birim testleri (her değişen piksel bir parçanın içinde, parçalar birbirine değmiyor, 300 rastgele durum); iç içe çalıştırmada ajanın bir menü açıp yalnızca menüyü içeren küçük parçayı aldığı test; menü çizilince pencerenin boşta sayılmadığını gösteren test (düzeltme kaldırılınca kırılıyor).
 
 Elle denemen gereken bir şey yok.
+
+### 5.22 İzinleri görme, geri alma ve süreli izin
+
+- İzin sorusunun cevapları artık süreye göre sıralı: `1` bir kez, `2` 10 dakika (yeni), `3` bu oturumda, `4` her zaman, `Esc` hayır. Önceden "bu oturumda" 2, "her zaman" 3'tü. 10 dakikalık izin dosyaya yazılmıyor, süresi dolunca ajana yeniden soruluyor.
+- `Mod+Ctrl+A`: hangi ajanın neye, ne kadar süreyle izni olduğunu 8 saniye ekranda gösteriyor (süreli izinlerde kalan dakika).
+- `Mod+Ctrl+Shift+A`: bütün ajanların bütün izinlerini geri alıyor, `permissions.toml`'daki "her zaman" cevapları dahil.
+- Komut satırından: `agentwm msg permissions` listeliyor; `agentwm msg revoke claude` bir ajanın, `agentwm msg revoke claude --target firefox` yalnızca bir uygulama için verilenleri geri alıyor.
+- Ajan yalnızca kendi izinlerini görebiliyor ve yalnızca kendi izinlerinden vazgeçebiliyor; başka bir ajanın izinlerine dokunamıyor, iki kısayolu da çalıştıramıyor.
+- Bilinen sınır: ajana daha önce senin bir pencerenin erişilebilirlik ağacı için izin verildiyse, geri alma yeni istekleri durduruyor ama ajanın o ana kadar açtığı erişilebilirlik bağlantısını kesmiyor.
+
+Kanıt: süreli iznin dolduğunu, listeyi ve geri almayı denetleyen birim testleri; ajanın başkasının izinlerine dokunamadığını gösteren birim testi; iç içe çalıştırmada soru, 10 dakikalık cevap, liste (ekran görüntüsü sohbette), seçerek ve toptan geri alma, dosyanın güncellenmesi.
+
+Elle denemen gereken: bir ajan senin masaüstünde izin isterken `2`ye bas, sonra `Mod+Ctrl+A` ile listede "10 dakika daha" yazdığını gör; `Mod+Ctrl+Shift+A` ile geri al.

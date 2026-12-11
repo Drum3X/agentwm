@@ -9,8 +9,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use agentwm_agent::permissions::{Access, Answer, Permissions, Rule, Status, Target};
-use agentwm_ipc::Reply;
+use agentwm_agent::permissions::{Access, Answer, Lasts, Permissions, Rule, Status, Target};
+use agentwm_ipc::{GrantInfo, Reply};
 
 use crate::{
     notice::{Notice, NoticeKind},
@@ -25,6 +25,10 @@ const KEY_ESC: u32 = 1;
 const KEY_1: u32 = 2;
 const KEY_2: u32 = 3;
 const KEY_3: u32 = 4;
+const KEY_4: u32 = 5;
+
+/// How long the "for a while" answer lasts.
+pub const TIMED: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Default)]
 pub struct Asking {
@@ -126,7 +130,7 @@ impl State {
     pub fn may(&mut self, rule: Rule, reason: &str, ticket: Option<u64>) -> Result<(), Reply> {
         let now = Instant::now();
         self.asking.reread();
-        if self.asking.permissions.allows(&rule) {
+        if self.asking.permissions.allows(&rule, now) {
             return Ok(());
         }
         if let Some(ticket) = ticket {
@@ -244,7 +248,7 @@ impl State {
                 format!("\nGerekçesi: {}", q.reason.trim())
             };
             let text = format!(
-                "{} ajanı izin istiyor: {}.{reason}\n\n1  bir kez      2  bu oturumda      3  her zaman      Esc  hayır",
+                "{} ajanı izin istiyor: {}.{reason}\n\n1  bir kez      2  10 dakika      3  bu oturumda      4  her zaman      Esc  hayır",
                 q.rule.agent,
                 describe(&q.rule)
             );
@@ -263,13 +267,15 @@ impl State {
         }
         let answer = match code {
             KEY_1 => Answer::Once,
-            KEY_2 => Answer::Session,
-            KEY_3 => Answer::Always,
+            KEY_2 => Answer::For(TIMED),
+            KEY_3 => Answer::Session,
+            KEY_4 => Answer::Always,
             KEY_ESC => Answer::Deny,
             _ => return true,
         };
-        if let Some((rule, answer)) = self.asking.questions.answer_shown(answer, Instant::now())
-            && self.asking.permissions.answer(rule, answer)
+        let now = Instant::now();
+        if let Some((rule, answer)) = self.asking.questions.answer_shown(answer, now)
+            && self.asking.permissions.answer(rule, answer, now)
         {
             self.asking.write();
         }
@@ -278,6 +284,84 @@ impl State {
         true
     }
 
+    /// What agents may do on the user's desktop now; with `agent`, only its own.
+    pub fn grant_info(&mut self, agent: Option<&str>) -> Vec<GrantInfo> {
+        self.asking.reread();
+        self.asking
+            .permissions
+            .grants(Instant::now())
+            .filter(|(r, _)| agent.is_none_or(|a| r.agent == a))
+            .map(|(r, lasts)| GrantInfo {
+                agent: r.agent.clone(),
+                access: match r.access {
+                    Access::See => "see",
+                    Access::Touch => "touch",
+                }
+                .into(),
+                target: match &r.target {
+                    Target::Desktop => "desktop".into(),
+                    Target::App(id) => id.clone(),
+                },
+                lasts: match lasts {
+                    Lasts::Always => "always",
+                    Lasts::Session => "session",
+                    Lasts::Left(_) => "timed",
+                }
+                .into(),
+                seconds_left: match lasts {
+                    Lasts::Left(left) => Some(left.as_secs()),
+                    _ => None,
+                },
+            })
+            .collect()
+    }
+
+    /// Takes back grants of `agent` (all agents' without one), only those for `target` when
+    /// given; returns how many went.
+    pub fn revoke_grants(&mut self, agent: Option<&str>, target: Option<&str>) -> usize {
+        self.asking.reread();
+        let target = target.map(|t| match t {
+            "desktop" => Target::Desktop,
+            id => Target::App(id.to_string()),
+        });
+        let (count, write) = self.asking.permissions.revoke(agent, target.as_ref());
+        if write {
+            self.asking.write();
+        }
+        count
+    }
+
+    /// The grants on screen for a while, in the user's words.
+    pub fn show_permissions(&mut self) {
+        let grants = self.grant_info(None);
+        let text = if grants.is_empty() {
+            "Hiçbir ajanın masaüstünde izni yok.".to_string()
+        } else {
+            let lines: Vec<String> = grants
+                .iter()
+                .map(|g| {
+                    let what = match (g.access.as_str(), g.target.as_str()) {
+                        ("see", "desktop") => "masaüstünü görebilir".to_string(),
+                        (_, "desktop") => "masaüstünü düzenleyebilir".to_string(),
+                        ("see", app) => format!("{app} pencerelerini görebilir"),
+                        (_, app) => format!("{app} pencerelerinde tıklayıp yazabilir"),
+                    };
+                    let how_long = match (g.lasts.as_str(), g.seconds_left) {
+                        ("always", _) => "her zaman".to_string(),
+                        ("timed", Some(s)) => format!("{} dakika daha", s.div_ceil(60)),
+                        _ => "bu oturumda".to_string(),
+                    };
+                    format!("{}: {what} ({how_long})", g.agent)
+                })
+                .collect();
+            format!(
+                "Ajanların izinleri:\n{}\n\nMod+Ctrl+Shift+A  hepsini geri al",
+                lines.join("\n")
+            )
+        };
+        self.redraw_requested = true;
+        self.notice = Some(Notice::new(NoticeKind::Info, text).lasting(Duration::from_secs(8)));
+    }
     /// Questions of stopped agents are dropped unanswered.
     pub fn drop_questions(&mut self) {
         self.asking.questions.drop_agent(None);
@@ -322,6 +406,8 @@ impl State {
                     | Action::StopAgents
                     | Action::ToggleAgentPreview
                     | Action::TakeOverAgent
+                    | Action::ShowPermissions
+                    | Action::RevokePermissions
                     | Action::PowerOffMonitors,
                 ) => {
                     return error(format!(

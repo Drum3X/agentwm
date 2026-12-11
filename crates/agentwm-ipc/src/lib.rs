@@ -127,6 +127,16 @@ pub enum Request {
         #[serde(default)]
         ticket: Option<u64>,
     },
+    /// What agents may do on the user's desktop now; an agent sees only its own grants.
+    Permissions,
+    /// Takes back grants of `agent` (every agent's without one), only those for `target`
+    /// (`desktop` or an app id) when given. An agent can only give up its own.
+    Revoke {
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        target: Option<String>,
+    },
 }
 
 /// What an agent may do on the user's desktop, with the user's permission.
@@ -209,6 +219,21 @@ pub struct AgentInfo {
     pub taken_over: bool,
 }
 
+/// Something an agent may do on the user's desktop.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GrantInfo {
+    pub agent: String,
+    /// `see` or `touch`.
+    pub access: String,
+    /// `desktop` or an app id.
+    pub target: String,
+    /// `always` (kept in permissions.toml), `session` (until agentwm stops) or `timed`.
+    pub lasts: String,
+    /// For a timed grant, the seconds it has left.
+    #[serde(default)]
+    pub seconds_left: Option<u64>,
+}
+
 /// One thing an agent did.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LogEntry {
@@ -273,6 +298,12 @@ pub enum Reply {
     },
     AgentLog {
         entries: Vec<LogEntry>,
+    },
+    Permissions {
+        grants: Vec<GrantInfo>,
+    },
+    Revoked {
+        count: usize,
     },
     Error {
         message: String,
