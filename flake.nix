@@ -151,9 +151,22 @@
                 and night light.
               '';
             };
+            currentDesktop = lib.mkOption {
+              type = lib.types.str;
+              default = "agentwm";
+              example = "agentwm:GNOME";
+              description = ''
+                XDG_CURRENT_DESKTOP in the agentwm session. Chrome and Electron programs pick their
+                password store by it and fall back to an unencrypted one for a desktop they do not
+                know; "agentwm:GNOME" makes them use GNOME Keyring, as they do in a GNOME session.
+              '';
+            };
           };
           config = lib.mkIf cfg.enable {
             environment.systemPackages = [ cfg.package ] ++ cfg.desktopPrograms;
+            environment.sessionVariables = lib.mkIf (cfg.currentDesktop != "agentwm") {
+              AGENTWM_CURRENT_DESKTOP = cfg.currentDesktop;
+            };
             services.displayManager.sessionPackages = [ cfg.package ];
             # hyprpolkitagent's unit is only started by the agentwm session; Plasma has its own.
             systemd.packages = [

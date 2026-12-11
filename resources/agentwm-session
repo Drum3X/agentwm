@@ -12,7 +12,8 @@ if [ -n "$SHELL" ] && grep -qx "$SHELL" /etc/shells 2>/dev/null \
     shift
 fi
 
-export XDG_CURRENT_DESKTOP=agentwm XDG_SESSION_DESKTOP=agentwm XDG_SESSION_TYPE=wayland
+# AGENTWM_CURRENT_DESKTOP: see the NixOS module's currentDesktop option.
+export XDG_CURRENT_DESKTOP="${AGENTWM_CURRENT_DESKTOP:-agentwm}" XDG_SESSION_DESKTOP=agentwm XDG_SESSION_TYPE=wayland
 display_vars="WAYLAND_DISPLAY DISPLAY AGENTWM_SOCKET"
 
 if ! command -v systemctl >/dev/null || ! systemctl --user show-environment >/dev/null 2>&1; then
