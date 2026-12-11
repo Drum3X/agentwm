@@ -215,6 +215,8 @@ Parçalar:
 
 **Zorluk:** yüksek. AT-SPI her uygulamada aynı kalitede değil ve Wayland'de pencereyle eşleştirmek uğraştırıcı.
 
+**Durum (2026-12-11):** AT-SPI köprüsü ve erişilebilirliğin kendiliğinden açılması bitti (ayrıntılar `docs/research/02-at-spi.md` ve `docs/DENEME.md` › 3.1). Görev testlerinin genişletilmesi sürüyor.
+
 ### Aşama 4: İzinler ve kullanıcının pencereleri
 
 - Compositor'ın çizdiği izin penceresi; "görme" ve "dokunma" izinleri; `permissions.toml`.

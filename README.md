@@ -28,7 +28,7 @@ Claude Code'a bağlamak:
 claude mcp add -s user agentwm -- ~/Projects/agentwm/target/run/agentwm mcp --agent claude
 ```
 
-`agentwm mcp` çalışan agentwm'i kendisi buluyor (birden çok varsa `--socket` ya da `AGENTWM_SOCKET`). Ajanın araçları: pencere, ekran ve çalışma alanı listesi, pencere ya da ekran görüntüsü, program başlatma, tıklama, sürükleme, kaydırma, tuş ve Türkçe metin yazma, odak, kapatma, pencere yöneticisi eylemleri, pencere ve sakinlik bekleme, kullanıcıya bildirim.
+`agentwm mcp` çalışan agentwm'i kendisi buluyor (birden çok varsa `--socket` ya da `AGENTWM_SOCKET`). Ajanın araçları: pencere, ekran ve çalışma alanı listesi, pencere ya da ekran görüntüsü, program başlatma, tıklama, sürükleme, kaydırma, tuş ve Türkçe metin yazma, odak, kapatma, pencere yöneticisi eylemleri, pencere ve sakinlik bekleme, kullanıcıya bildirim. Erişilebilirlik ağacından da okuyabiliyor: pencerenin düğmeleri, menüleri ve metin alanları adları ve konumlarıyla (`ui_tree`, `find_element`), öğeye imleci oynatmadan basma (`element_action`) ve öğe bekleme (`wait_for_element`).
 
 - `Mod+Escape`: bütün ajanları anında durdurur; tekrar basınca devam ederler. Devam ettirmeyi yalnızca senin klavyen yapabilir.
 - `Mod+A`: ajanın ekranını sağ alt köşede küçük gösterir; tekrar basınca sıradaki ajana geçer, sonra kapanır.

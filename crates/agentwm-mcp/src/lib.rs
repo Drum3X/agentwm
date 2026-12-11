@@ -90,6 +90,12 @@ shortcuts with key (`ctrl+s`, `alt+F4`, `ctrl+a Delete`). After an action that c
 screen, wait_for_idle before the next screenshot. Windows on your screen are tiled; wm_action \
 changes the layout (`set-layout monocle` gives the focused window the whole screen).
 
+Most programs also describe themselves: ui_tree lists a window's buttons, menus and text \
+fields with their names and places, often cheaper and more exact than a screenshot. Act on an \
+element with element_action (its main action, a named one, or `focus`), or click the middle \
+of its place; inside open menus prefer element_action. find_element and wait_for_element \
+search by name, role or text. Icon buttons often have no name: use a screenshot for those.
+
 The user can stop you at any moment with a key; then every call fails saying so. Do not retry: \
 tell the user where you are and wait for them. Everything you do is logged for the user.";
 
