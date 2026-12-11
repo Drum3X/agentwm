@@ -153,3 +153,15 @@ Elle bakılacaklar (iç içe çalışırken):
 1. `scripts/run --config docs/ic-ice.toml` ile agentwm'i aç. Claude Code'da yeni bir oturumda şunu iste: "agentwm'de Kate'i aç ve ui_tree ile pencereye bak; menüden Tools › Sort ile bir şey yap ya da ayarlar penceresini aç. Koordinat tahmin etmek yerine element_action kullan."
 2. `Mod+A` önizlemesinden izle: ajan menülere imleci oynatmadan basıyor mu?
 3. Senin kendi Kate'in ya da başka KDE programların bu sırada erişilebilirlik yüzünden yavaşladı mı, ayarların değişti mi? (Değişmemesi gerekiyor.)
+
+### 3.2 Görev testleri genişledi
+
+`scripts/agent-tasks`'a iki görev eklendi:
+- `kate-sort`: Kate'te bir dosyanın satırları Kate'in kendi sıralama komutuyla (menüden) sıralanıyor ve dosya kaydediliyor.
+- `chrome-form`: Chrome'da bir formda ad yazılıyor, onay kutusu işaretleniyor, listeden şehir seçiliyor ve Gönder'e basılıyor.
+
+Beş görev (kate-save, dolphin-folder, konsole-read, kate-sort, chrome-form) iki tur, yeni iki görev bir tur daha koşturuldu: **12 koşunun 12'si başarılı**. Senin pencerene giden tuşların hiçbiri kaybolmadı. Koşu başına maliyet 0,05–0,40 dolar.
+
+Ajan Kate ve Dolphin'de ağacı kendiliğinden kullandı. Chrome'da ekran görüntüleri yetti. Bir kate-sort koşusu 61 adım sürdü: menüde sıralama komutunu bulmak zaman aldı. Ayrıntılar `tests/agent-tasks/results.jsonl` dosyasında.
+
+Elle bir şey yapman gerekmiyor; bu testleri ben koşturuyorum.

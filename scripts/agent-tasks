@@ -5,7 +5,7 @@
 # steps (tool calls), time and cost are added to tests/agent-tasks/results.jsonl.
 #
 # Usage: scripts/agent-tasks [--screen WxH] [--model MODEL] [--budget USD] [--layout NAME] [--keep] [TASK...]
-# Tasks: kate-save dolphin-folder konsole-read (default: all of them).
+# Tasks: kate-save dolphin-folder konsole-read kate-sort chrome-form (default: all of them).
 #
 # Everything but Claude Code runs in a temporary home with its own XDG folders and D-Bus.
 # Claude Code uses the caller's login, but none of their settings, hooks or CLAUDE.md
@@ -29,7 +29,7 @@ while [ $# -gt 0 ]; do
     *) tasks+=("$1"); shift ;;
   esac
 done
-[ ${#tasks[@]} -gt 0 ] || tasks=(kate-save dolphin-folder konsole-read)
+[ ${#tasks[@]} -gt 0 ] || tasks=(kate-save dolphin-folder konsole-read kate-sort chrome-form)
 command -v claude >/dev/null || { echo "claude (Claude Code) is not on PATH" >&2; exit 2; }
 
 # Binaries that run outside the dev shell, as scripts/run makes them.
@@ -134,6 +134,21 @@ user_untouched() {
 
 text='Merhaba agentwm! Çağrı, ışık, öğüş: İĞÜŞÖÇ'
 secret=$(printf 'kelime-%04d' $((RANDOM % 10000)))
+list=(zeytin elma kiraz armut muz incir)
+
+# A form whose title tells whether it was filled in right; the city list starts on another city
+# and the box is off, so the agent has to change both.
+form() {
+  cat <<EOF
+<!doctype html><meta charset=utf-8><title>form</title>
+<body style="font: 20px sans-serif">
+<label>Name <input id=name></label><br><br>
+<label><input type=checkbox id=agree> I agree to the terms</label><br><br>
+<label>City <select id=city><option>Bursa<option>Ankara<option>İzmir</select></label><br><br>
+<button onclick="const v = id => document.getElementById(id); document.title = v('agree').checked ? 'sent ' + v('name').value + ' ' + v('city').value : 'not agreed'">Send</button>
+</body>
+EOF
+}
 
 prompt_for() {
   case "$1" in
@@ -142,6 +157,9 @@ Then save it as $dir/home/test/a.txt. Do nothing else. Reply DONE when the file 
     dolphin-folder) echo "Open Dolphin showing the folder $dir/home/test and create a new folder named agentwm-klasör in it. Reply DONE when it exists." ;;
     konsole-read) echo "Open Konsole on your screen, run the command: cat $dir/home/test/secret.txt
 Then reply with only the word that the command printed." ;;
+    kate-sort) echo "Open the file $dir/home/test/list.txt in Kate, sort its lines with Kate's own sort command (in its menus), and save the file. Do not type the lines yourself. Reply DONE when it is saved." ;;
+    chrome-form) echo "Start Chrome with exactly this command: google-chrome-stable --no-first-run --password-store=basic --user-data-dir=$dir/home/chrome file://$dir/home/test/form.html
+In the page, write $secret into the Name field, tick the box that agrees to the terms, choose Ankara as the city and press Send. Reply DONE when the page says it was sent." ;;
     *) echo "unknown task $1" >&2; exit 2 ;;
   esac
 }
@@ -151,6 +169,8 @@ check() {
     kate-save) [ -f "$dir/home/test/a.txt" ] && [ "$(cat "$dir/home/test/a.txt")" = "$text" ] ;;
     dolphin-folder) [ -d "$dir/home/test/agentwm-klasör" ] ;;
     konsole-read) jq -r '.result // ""' "$dir/out/claude.json" | grep -qx "\s*$secret\s*" ;;
+    kate-sort) [ "$(cat "$dir/home/test/list.txt")" = "$(printf '%s\n' "${list[@]}" | LC_ALL=C sort)" ] ;;
+    chrome-form) ipc '{"request":"windows"}' | jq -e --arg t "sent $secret Ankara" 'any(.windows[]; .title | startswith($t))' >/dev/null ;;
   esac
 }
 
@@ -160,6 +180,8 @@ app_for() {
     kate-save) echo kate ;;
     dolphin-folder) echo dolphin ;;
     konsole-read) echo konsole ;;
+    kate-sort) echo kate ;;
+    chrome-form) echo google-chrome-stable ;;
   esac
 }
 
@@ -167,6 +189,8 @@ trap 'stop_run' EXIT
 for task in "${tasks[@]}"; do
   start_run
   printf '%s\n' "$secret" > "$dir/home/test/secret.txt"
+  printf '%s\n' "${list[@]}" > "$dir/home/test/list.txt"
+  form > "$dir/home/test/form.html"
   started=$(date +%s)
   ( cd "$dir/work" && timeout 900 claude -p "$(prompt_for "$task")" \
       --mcp-config "$dir/mcp.json" --strict-mcp-config --tools "" --allowedTools mcp__agentwm \
