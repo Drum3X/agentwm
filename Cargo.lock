@@ -29,7 +29,9 @@ name = "agentwm-agent"
 version = "0.0.1"
 dependencies = [
  "agentwm-ipc",
+ "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
