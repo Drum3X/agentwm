@@ -14,7 +14,8 @@ use smithay::{
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
-            DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmNode, NodeType,
+            DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode,
+            NodeType,
             compositor::FrameFlags,
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
@@ -30,7 +31,9 @@ use smithay::{
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
+    desktop::utils::OutputPresentationFeedback as Feedback,
     output::{Mode, Output, PhysicalProperties},
+    reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
     reexports::{
         calloop::{
             EventLoop, RegistrationToken,
@@ -44,8 +47,9 @@ use smithay::{
         rustix::fs::OFlags,
         wayland_server::backend::GlobalId,
     },
-    utils::{DeviceFd, Scale},
+    utils::{Clock, DeviceFd, Monotonic, Scale},
     wayland::dmabuf::{DmabufFeedbackBuilder, DmabufState},
+    wayland::presentation::Refresh,
 };
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
@@ -82,7 +86,7 @@ pub struct TtyData {
 
 struct Device {
     node: DrmNode,
-    drm: DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>,
+    drm: DrmOutputManager<Allocator, Exporter, Feedback, DrmDeviceFd>,
     scanner: DrmScanner,
     surfaces: HashMap<crtc::Handle, Surface>,
     /// Connected screens turned off in the config.
@@ -95,11 +99,17 @@ struct Surface {
     connector: connector::Info,
     mode: DrmMode,
     global: GlobalId,
-    drm_output: DrmOutput<Allocator, Exporter, (), DrmDeviceFd>,
+    drm_output: DrmOutput<Allocator, Exporter, Feedback, DrmDeviceFd>,
     /// A frame was queued and its vblank has not come yet.
     waiting_vblank: bool,
-    /// A timer to try drawing again is set.
+    /// Nothing was queued; a timer draws again at the time the next vblank is expected.
     timer: Option<RegistrationToken>,
+    /// Drawing again was asked for and will happen once the event loop is idle.
+    soon: bool,
+    /// When the last vblank was, on the monotonic clock.
+    last_vblank: Option<Duration>,
+    /// Counts refresh cycles, so programs get one frame callback per cycle.
+    cycle: u32,
 }
 
 pub fn init(event_loop: &mut EventLoop<'static, State>, state: &mut State) -> anyhow::Result<()> {
@@ -304,8 +314,8 @@ impl State {
 
         let token = self
             .loop_handle
-            .insert_source(notifier, move |event, _, state| match event {
-                DrmEvent::VBlank(crtc) => state.on_vblank(crtc),
+            .insert_source(notifier, move |event, meta, state| match event {
+                DrmEvent::VBlank(crtc) => state.on_vblank(crtc, meta.take()),
                 DrmEvent::Error(e) => tracing::error!("DRM error: {e}"),
             })
             .map_err(|e| anyhow!("DRM source: {e}"))?;
@@ -477,6 +487,9 @@ impl State {
                 drm_output,
                 waiting_vblank: false,
                 timer: None,
+                soon: false,
+                last_vblank: None,
+                cycle: 0,
             },
         );
         self.add_output(&output);
@@ -809,22 +822,64 @@ impl State {
         }
     }
 
-    fn on_vblank(&mut self, crtc: crtc::Handle) {
+    fn on_vblank(&mut self, crtc: crtc::Handle, meta: Option<DrmEventMetadata>) {
+        let now = monotonic_now();
         let Some(surface) = tty_of(&mut self.backend)
             .and_then(|t| t.device.as_mut())
             .and_then(|d| d.surfaces.get_mut(&crtc))
         else {
             return;
         };
+        let (time, hw_clock) = match meta.map(|m| m.time) {
+            Some(DrmEventTime::Monotonic(t)) if !t.is_zero() => (t, true),
+            _ => (now, false),
+        };
         surface.waiting_vblank = false;
-        if let Err(e) = surface.drm_output.frame_submitted() {
-            tracing::warn!("frame not shown: {e:?}");
+        surface.last_vblank = Some(time);
+        surface.cycle = surface.cycle.wrapping_add(1);
+        let refresh = refresh_interval(&surface.output);
+        match surface.drm_output.frame_submitted() {
+            Ok(Some(mut feedback)) => {
+                let mut flags = wp_presentation_feedback::Kind::Vsync
+                    | wp_presentation_feedback::Kind::HwCompletion;
+                if hw_clock {
+                    flags |= wp_presentation_feedback::Kind::HwClock;
+                }
+                let seq = meta.map_or(0, |m| m.sequence as u64);
+                feedback.presented::<_, Monotonic>(time, Refresh::Fixed(refresh), seq, flags);
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!("frame not shown: {e:?}"),
         }
         self.render_tty(crtc);
     }
 
+    /// Draws the screens that are waiting for something to change as soon as the event loop is
+    /// idle, instead of at the next expected vblank: a program's new frame or a pointer move
+    /// then reaches the next vblank.
+    pub fn tty_redraw_soon(&mut self) {
+        let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut()) else {
+            return;
+        };
+        for (&crtc, surface) in device.surfaces.iter_mut() {
+            if surface.timer.is_none() || surface.soon {
+                continue;
+            }
+            surface.soon = true;
+            self.loop_handle.insert_idle(move |state| {
+                if let Some(s) = tty_of(&mut state.backend)
+                    .and_then(|t| t.device.as_mut())
+                    .and_then(|d| d.surfaces.get_mut(&crtc))
+                {
+                    s.soon = false;
+                }
+                state.render_tty(crtc);
+            });
+        }
+    }
+
     /// Draws a frame on one screen. Without changes on it nothing is sent to the screen and
-    /// drawing is tried again after one refresh.
+    /// drawing is tried again at the time the next vblank is expected.
     pub fn render_tty(&mut self, crtc: crtc::Handle) {
         if self.needs_relayout {
             self.relayout();
@@ -890,23 +945,29 @@ impl State {
             Some(&output),
             preview.as_ref(),
         ));
-        let result = surface.drm_output.render_frame(
-            &mut renderer,
-            &elements,
-            CLEAR_COLOR,
-            FrameFlags::DEFAULT,
-        );
+        let result = surface
+            .drm_output
+            .render_frame(&mut renderer, &elements, CLEAR_COLOR, FrameFlags::DEFAULT)
+            .map(|frame| (!frame.is_empty).then_some(frame.states));
         drop(renderer);
-        let mut retry = true;
+        let mut queued = false;
         match result {
-            Ok(frame) if !frame.is_empty => match surface.drm_output.queue_frame(()) {
-                Ok(()) => {
-                    surface.waiting_vblank = true;
-                    retry = false;
+            Ok(Some(states)) => {
+                let feedback = self.presentation_feedback(&output, &states);
+                if let Some(surface) = tty_of(&mut self.backend)
+                    .and_then(|t| t.device.as_mut())
+                    .and_then(|d| d.surfaces.get_mut(&crtc))
+                {
+                    match surface.drm_output.queue_frame(feedback) {
+                        Ok(()) => {
+                            surface.waiting_vblank = true;
+                            queued = true;
+                        }
+                        Err(e) => tracing::warn!("cannot show the frame: {e}"),
+                    }
                 }
-                Err(e) => tracing::warn!("cannot show the frame: {e}"),
-            },
-            Ok(_) => {}
+            }
+            Ok(None) => {}
             Err(e) => {
                 let e = match e {
                     smithay::backend::drm::compositor::RenderFrameError::PrepareFrame(e) => {
@@ -919,7 +980,7 @@ impl State {
                         cause.downcast_ref::<DrmError>(),
                         Some(DrmError::TestFailed(_))
                     )
-                    && let Some(device) = tty.device.as_mut()
+                    && let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut())
                 {
                     tracing::warn!("screen state lost, resetting it");
                     let _ = device.drm.device_mut().reset_state();
@@ -929,38 +990,35 @@ impl State {
             }
         }
 
-        let refresh = output
-            .current_mode()
-            .map_or(60_000, |m| m.refresh.max(1000));
-        let frame = Duration::from_micros(1_000_000_000 / refresh as u64);
-        if retry {
-            let token = self
+        let Some(surface) = tty_of(&mut self.backend)
+            .and_then(|t| t.device.as_mut())
+            .and_then(|d| d.surfaces.get_mut(&crtc))
+        else {
+            return;
+        };
+        let cycle = surface.cycle;
+        if !queued {
+            let refresh = refresh_interval(&output);
+            let now = monotonic_now();
+            let wait = next_vblank(now, surface.last_vblank, refresh) - now;
+            surface.timer = self
                 .loop_handle
-                .insert_source(Timer::from_duration(frame), move |_, _, state| {
+                .insert_source(Timer::from_duration(wait), move |_, _, state| {
                     if let Some(s) = tty_of(&mut state.backend)
                         .and_then(|t| t.device.as_mut())
                         .and_then(|d| d.surfaces.get_mut(&crtc))
                     {
                         s.timer = None;
+                        s.cycle = s.cycle.wrapping_add(1);
                     }
                     state.render_tty(crtc);
                     TimeoutAction::Drop
                 })
                 .ok();
-            if let Some(s) = tty_of(&mut self.backend)
-                .and_then(|t| t.device.as_mut())
-                .and_then(|d| d.surfaces.get_mut(&crtc))
-            {
-                s.timer = token;
-            }
         }
 
         self.refresh_snapshots();
-        let time = self.start_time.elapsed();
-        for window in self.space.elements() {
-            window.send_frame(&output, time, Some(frame), |_, _| Some(output.clone()));
-        }
-        self.send_layer_frames(&output, Some(frame));
+        self.send_frames_once(&output, cycle);
     }
 
     /// Takes a picture of a window with the renderer of the primary GPU.
@@ -1104,5 +1162,75 @@ mod tests {
         let unmarked = [m(1366, 768, 60.0, false)];
         assert_eq!(choose_mode(&unmarked, None), Ok(Some(0)));
         assert_eq!(choose_mode(&[], None), Ok(None));
+    }
+}
+
+fn monotonic_now() -> Duration {
+    Clock::<Monotonic>::new().now().into()
+}
+
+fn refresh_interval(output: &Output) -> Duration {
+    let refresh = output
+        .current_mode()
+        .map_or(60_000, |m| m.refresh.max(1000));
+    Duration::from_nanos(1_000_000_000_000 / refresh as u64)
+}
+
+/// The time of the first vblank after `now`, counting whole refresh intervals from the last
+/// one seen, so a frame drawn on that timer lines up with the screen.
+fn next_vblank(now: Duration, last: Option<Duration>, refresh: Duration) -> Duration {
+    match last {
+        Some(last) if last <= now && !refresh.is_zero() => {
+            let passed = (now - last).as_nanos() / refresh.as_nanos();
+            last + refresh * (passed as u32 + 1)
+        }
+        _ => now + refresh,
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    const HZ144: Duration = Duration::from_nanos(6_944_444);
+
+    #[test]
+    fn the_timer_lands_on_the_next_vblank_counted_from_the_last_one() {
+        let last = Duration::from_millis(1000);
+        let now = last + Duration::from_millis(3);
+        assert_eq!(next_vblank(now, Some(last), HZ144), last + HZ144);
+        let now = last + HZ144 * 5 + Duration::from_millis(1);
+        assert_eq!(next_vblank(now, Some(last), HZ144), last + HZ144 * 6);
+        assert_eq!(next_vblank(last, Some(last), HZ144), last + HZ144);
+    }
+
+    #[test]
+    fn without_a_vblank_yet_the_timer_waits_one_refresh() {
+        let now = Duration::from_millis(50);
+        assert_eq!(next_vblank(now, None, HZ144), now + HZ144);
+        let future = now + Duration::from_millis(5);
+        assert_eq!(next_vblank(now, Some(future), HZ144), now + HZ144);
+    }
+
+    #[test]
+    fn refresh_rates_turn_into_frame_lengths() {
+        let mode = |refresh| Mode {
+            size: (1920, 1080).into(),
+            refresh,
+        };
+        let output = Output::new(
+            "test".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: smithay::output::Subpixel::Unknown,
+                make: String::new(),
+                model: String::new(),
+                serial_number: String::new(),
+            },
+        );
+        output.change_current_state(Some(mode(144_002)), None, None, None);
+        assert_eq!(refresh_interval(&output).as_micros(), 6944);
+        output.change_current_state(Some(mode(60_000)), None, None, None);
+        assert_eq!(refresh_interval(&output).as_micros(), 16666);
     }
 }

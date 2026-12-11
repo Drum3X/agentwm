@@ -70,9 +70,37 @@ pub fn init(
             }
             for output in state.user_outputs() {
                 state.send_layer_frames(&output, Some(Duration::ZERO));
+                present(state, &output);
             }
             TimeoutAction::ToDuration(FRAME)
         })
         .map_err(|e| anyhow!("frame timer: {e}"))?;
     Ok(())
+}
+
+/// Tells the programs on `output` that what they committed reached the screen now, as a real
+/// screen's vblank would.
+fn present(state: &State, output: &Output) {
+    use smithay::{
+        desktop::utils::OutputPresentationFeedback,
+        reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
+        utils::{Clock, Monotonic},
+        wayland::presentation::Refresh,
+    };
+    let mut feedback = OutputPresentationFeedback::new(output);
+    for window in state.space.elements() {
+        if state.space.outputs_for_element(window).contains(output) {
+            window.take_presentation_feedback(
+                &mut feedback,
+                |_, _| Some(output.clone()),
+                |_, _| Kind::empty(),
+            );
+        }
+    }
+    feedback.presented::<_, Monotonic>(
+        Clock::<Monotonic>::new().now(),
+        Refresh::Fixed(FRAME),
+        0,
+        Kind::Vsync,
+    );
 }

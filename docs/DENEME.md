@@ -413,3 +413,15 @@ Kanıt: bütün testler geçiyor; iç içe agentwm'de GPU ile çizen bir GTK uyg
 Elle denemen gereken: çıkış yapıp agentwm'e yeniden gir, Chrome'da ve Claude'da uzun bir sayfayı dokunmatik yüzeyle ve fareyle kaydır.
 
 Ayrı bir bulgu: çalışma alanı değiştirirken gizli bir pencere yaklaşık 140 ms çizilemiyor (günlükte "import for wrong devices"). Kaydırmayla ilgisi yok, sonra bakılacak.
+
+### 5.12 Kaydırırken takılma (ikinci düzeltme)
+
+İlk düzeltmeden sonra takılma sürdü. agentwm'in çizim döngüsü niri'ninkiyle adım adım karşılaştırıldı, üç fark bulundu:
+
+- agentwm `wp_presentation` protokolünü sunmuyordu. Chrome ve Electron uygulamaları ekranın yenilenme hızını ve karenin ekrana çıktığı anı bu protokolden öğreniyor. Bilgi gelmeyince 60 Hz varsayıyorlar. Laptop ekranı 144 Hz olduğu için kareler düzensiz aralıklarla değişiyordu (bir 2, bir 3 yenilemede bir). Artık her kare ekrana çıkınca programa gerçek zaman ve yenilenme süresi bildiriliyor.
+- Yeni kare yokken agentwm, ekranın yenilenme anına hizalı olmayan bir zamanlayıcıyla yeniden deniyordu. Program yeni kareyi gönderdiğinde de bu zamanlayıcıyı bekliyordu. Artık zamanlayıcı bir sonraki yenilenme anına kuruluyor. Program yeni kare gönderdiğinde ya da fare oynadığında ekran hemen çiziliyor.
+- Programlara "sıradaki kareyi çiz" sinyali bir yenilemede birden fazla kez gidebiliyordu. Artık her yenilemede en fazla bir kez gidiyor (niri'nin yaptığı gibi).
+
+Kanıt: bütün testler geçiyor. Yeni bir test, programın karesinin ekrana çıktığını ve ekranın yenilenme süresini öğrendiğini gösteriyor. Zamanlayıcının bir sonraki yenilenme anına denk geldiği birim testlerle doğrulandı. Gerçek ekran yolu iç içe çalıştırmada denenemiyor.
+
+Elle denemen gereken: çıkış yapıp (Meta+Shift+E) agentwm'e yeniden gir. Chrome'da ve Claude'da uzun bir sayfayı kaydır, fareyi hızlıca gezdir.

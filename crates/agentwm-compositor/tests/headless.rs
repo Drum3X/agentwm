@@ -3705,3 +3705,22 @@ fn older_screen_copy_programs_copy_the_users_screen() {
         format!("screencopy {}x{} 2080c0", screen.width, screen.height)
     );
 }
+
+#[test]
+fn programs_learn_when_their_frames_reach_the_screen_and_its_refresh_rate() {
+    let agentwm = Agentwm::start("presentation", "[animations]\nenabled = false\n");
+    let log = agentwm.dir.join("presented.log");
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id timed --presentation {}",
+        log.display()
+    ));
+    agentwm.wait_for_window("timed");
+    let got = wait_for(Duration::from_secs(10), || {
+        std::fs::read_to_string(&log)
+            .ok()
+            .filter(|l| l.contains("presented"))
+    })
+    .expect("the frame was presented");
+    // The headless screen refreshes every 16 ms.
+    assert!(got.contains("presented refresh=16000000"), "{got}");
+}

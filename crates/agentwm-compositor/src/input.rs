@@ -291,6 +291,7 @@ impl Drag {
 
 impl State {
     pub fn pointer_motion(&mut self, pos: Point<f64, Logical>, time: InputTime) {
+        self.tty_redraw_soon();
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         if self.taken_over().is_some() {
             // The user's pointer still moves and is drawn, but rests on none of their windows.

@@ -107,6 +107,7 @@ impl CompositorHandler for State {
         on_commit_buffer_handler::<Self>(surface);
         if matches!(self.backend, Backend::Tty(_)) {
             self.tty_early_import(surface);
+            self.tty_redraw_soon();
         }
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();

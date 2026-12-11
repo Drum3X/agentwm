@@ -282,3 +282,87 @@ impl State {
         }
     }
 }
+
+/// The screen and refresh cycle a surface last got a frame callback in.
+#[derive(Default)]
+struct FrameSent(std::cell::RefCell<Option<(Output, u32)>>);
+
+impl State {
+    /// Frame callbacks for everything on `output`, at most once per refresh cycle `cycle`. A
+    /// program that answers a callback with a commit that changes nothing would otherwise be
+    /// woken again at once, many times per refresh.
+    pub fn send_frames_once(&self, output: &Output, cycle: u32) {
+        use smithay::{
+            desktop::utils::send_frames_surface_tree, input::pointer::CursorImageStatus,
+            reexports::wayland_server::protocol::wl_surface::WlSurface,
+            wayland::compositor::SurfaceData,
+        };
+        let time = self.start_time.elapsed();
+        let once = |_: &WlSurface, states: &SurfaceData| {
+            states.data_map.insert_if_missing(FrameSent::default);
+            let mut sent = states.data_map.get::<FrameSent>()?.0.borrow_mut();
+            if sent
+                .as_ref()
+                .is_some_and(|(o, c)| o == output && *c == cycle)
+            {
+                return None;
+            }
+            *sent = Some((output.clone(), cycle));
+            Some(output.clone())
+        };
+        let throttle = Some(std::time::Duration::from_secs(1));
+        for window in self.space.elements() {
+            window.send_frame(output, time, throttle, once);
+        }
+        for layer in smithay::desktop::layer_map_for_output(output).layers() {
+            layer.send_frame(output, time, throttle, once);
+        }
+        if let Some(surface) = self.lock_surface(output) {
+            send_frames_surface_tree(&surface, output, time, throttle, once);
+        }
+        if let CursorImageStatus::Surface(surface) = &self.cursor_status {
+            send_frames_surface_tree(surface, output, time, throttle, once);
+        }
+    }
+
+    /// The presentation feedback of every surface drawn in a frame of `output`, to be told
+    /// when the frame reaches the screen.
+    pub fn presentation_feedback(
+        &self,
+        output: &Output,
+        states: &smithay::backend::renderer::element::RenderElementStates,
+    ) -> smithay::desktop::utils::OutputPresentationFeedback {
+        use smithay::{
+            backend::renderer::element::Id,
+            desktop::utils::{
+                OutputPresentationFeedback, surface_presentation_feedback_flags_from_states,
+                take_presentation_feedback_surface_tree,
+            },
+            input::pointer::CursorImageStatus,
+            reexports::wayland_server::protocol::wl_surface::WlSurface,
+            wayland::compositor::SurfaceData,
+        };
+        let mut feedback = OutputPresentationFeedback::new(output);
+        let drawn = |surface: &WlSurface, _: &SurfaceData| {
+            states
+                .element_render_state(Id::from(surface))
+                .map(|_| output.clone())
+        };
+        let flags = |surface: &WlSurface, _: &SurfaceData| {
+            surface_presentation_feedback_flags_from_states(surface, None, states)
+        };
+        for window in self.space.elements() {
+            window.take_presentation_feedback(&mut feedback, drawn, flags);
+        }
+        for layer in smithay::desktop::layer_map_for_output(output).layers() {
+            layer.take_presentation_feedback(&mut feedback, drawn, flags);
+        }
+        if let Some(surface) = self.lock_surface(output) {
+            take_presentation_feedback_surface_tree(&surface, &mut feedback, drawn, flags);
+        }
+        if let CursorImageStatus::Surface(surface) = &self.cursor_status {
+            take_presentation_feedback_surface_tree(surface, &mut feedback, drawn, flags);
+        }
+        feedback
+    }
+}

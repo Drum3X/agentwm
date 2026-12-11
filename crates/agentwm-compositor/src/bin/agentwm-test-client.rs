@@ -3,7 +3,7 @@
 //!   [--fixed WxH] [--fixed-late WxH] [--refuse WxH] [--ignore-close]
 //!   [--maximized] [--log-input PATH] [--menu RRGGBB] [--lock-pointer] [--lock-session RRGGBB]
 //!   [--panel PATH] [--panel-activate NAME] [--panel-raise APP] [--panel-close APP]
-//!   [--gamma PATH] [--screencopy PATH]
+//!   [--gamma PATH] [--screencopy PATH] [--presentation PATH]
 //! `--fixed WxH` asks for exactly that size (equal minimum and maximum), like a fixed-size dialog.
 //! `--fixed-late WxH` does so only once it got its first configure, as GTK 4 does.
 //! `--refuse WxH` always draws that size, whatever it is asked for, and says nothing about it.
@@ -28,6 +28,8 @@
 //! logs "gamma size N" or "gamma failed".
 //! `--screencopy PATH` copies the first screen with wlr-screencopy, as hyprlock does, and logs
 //! "screencopy WxH RRGGBB" with the colour of its middle pixel, or "screencopy failed".
+//! `--presentation PATH` asks with wp_presentation when each frame reached the screen and logs
+//! "presented refresh=NS" (the screen's refresh interval in nanoseconds) or "discarded".
 //!
 //! Taken from kwm-compositor (github.com/Drum3X/kwm, 645c13d).
 
@@ -92,6 +94,7 @@ struct App {
     panel_seat: Option<wl_seat::WlSeat>,
     copy: Option<smithay_client_toolkit::shm::slot::Buffer>,
     copy_size: (i32, i32),
+    presentation: Option<(WpPresentation, QueueHandle<App>)>,
     exit: bool,
 }
 
@@ -112,6 +115,7 @@ fn main() {
     let mut panel = None;
     let mut gamma = None;
     let mut screencopy = None;
+    let mut presentation = None;
     let mut panel_activate = None;
     let mut panel_raise = None;
     let mut panel_close = None;
@@ -141,6 +145,7 @@ fn main() {
             "--panel" => panel = Some(value),
             "--gamma" => gamma = Some(value),
             "--screencopy" => screencopy = Some(value),
+            "--presentation" => presentation = Some(value),
             "--panel-activate" => panel_activate = Some(value),
             "--panel-raise" => panel_raise = Some(value),
             "--panel-close" => panel_close = Some(value),
@@ -206,6 +211,7 @@ fn main() {
         panel_close,
         copy: None,
         copy_size: (0, 0),
+        presentation: None,
         panel_seat: None,
         exit: false,
     };
@@ -258,6 +264,13 @@ fn main() {
             .expect("wlr-screencopy");
         manager.capture_output(0, &output, &qh, PanelData::default());
     }
+    if let Some(path) = presentation {
+        app.panel = Some(std::fs::File::create(path).expect("presentation log"));
+        let presentation: WpPresentation = globals
+            .bind(&qh, 1..=2, PanelData::default())
+            .expect("wp_presentation");
+        app.presentation = Some((presentation, qh.clone()));
+    }
     if lock_session.is_some() {
         let manager = SessionLockState::new(&globals, &qh);
         app.session = Some(manager.lock(&qh).expect("ext-session-lock"));
@@ -282,6 +295,9 @@ impl App {
     fn draw(&mut self, width: u32, height: u32) {
         let surface = self.window.wl_surface().clone();
         self.fill(&surface, width, height, self.color);
+        if let Some((presentation, qh)) = &self.presentation {
+            presentation.feedback(&surface, qh, PanelData::default());
+        }
         self.window.commit();
     }
 
@@ -1098,6 +1114,42 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<ZwlrScreencopyFrameV1, App> fo
             zwlr_screencopy_frame_v1::Event::Failed => {
                 app.panel_log(format_args!("screencopy failed"))
             }
+            _ => {}
+        }
+    }
+}
+
+use smithay_client_toolkit::reexports::protocols::wp::presentation_time::client::{
+    wp_presentation::{self, WpPresentation},
+    wp_presentation_feedback::{self, WpPresentationFeedback},
+};
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<WpPresentation, App> for PanelData {
+    fn event(
+        &self,
+        _: &mut App,
+        _: &WpPresentation,
+        _: wp_presentation::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+    }
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<WpPresentationFeedback, App> for PanelData {
+    fn event(
+        &self,
+        app: &mut App,
+        _: &WpPresentationFeedback,
+        event: wp_presentation_feedback::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        match event {
+            wp_presentation_feedback::Event::Presented { refresh, .. } => {
+                app.panel_log(format_args!("presented refresh={refresh}"))
+            }
+            wp_presentation_feedback::Event::Discarded => app.panel_log(format_args!("discarded")),
             _ => {}
         }
     }

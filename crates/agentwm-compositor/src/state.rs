@@ -227,6 +227,10 @@ impl State {
             );
         let xdg_foreign_state = smithay::wayland::xdg_foreign::XdgForeignState::new::<Self>(&dh);
         smithay::wayland::single_pixel_buffer::SinglePixelBufferState::new::<Self>(&dh);
+        smithay::wayland::presentation::PresentationState::new::<Self>(
+            &dh,
+            <smithay::utils::Monotonic as smithay::utils::ClockSource>::ID as u32,
+        );
         // Only the user's programs may lock the user's session.
         let lock_manager = smithay::wayland::session_lock::SessionLockManagerState::new::<Self, _>(
             &dh,
