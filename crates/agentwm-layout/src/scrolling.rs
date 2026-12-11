@@ -125,12 +125,11 @@ impl Scrolling {
             self.last_active = None;
             return;
         }
-        let xs = self.column_xs(usable);
         if let Some(v) = self.gesture {
-            let (lo, hi) = Self::scroll_range(&xs, usable);
-            self.view_offset = v.clamp(lo, hi);
+            self.view_offset = v;
             return;
         }
+        let xs = self.column_xs(usable);
         if let Some((i, kept)) = self.pin
             && let Some(&(cx, cw)) = xs.get(i)
         {
@@ -181,13 +180,6 @@ impl Scrolling {
     fn centering(&self) -> bool {
         self.settings.center_focused_column == CenterColumn::Always
             || (self.settings.always_center_single_column && self.columns.len() <= 1)
-    }
-
-    /// How far a gesture may scroll the view: a little past either end.
-    fn scroll_range(xs: &[(f64, f64)], usable: f64) -> (f64, f64) {
-        let total = xs.last().map_or(0.0, |(x, w)| x + w);
-        let slack = usable * 0.25;
-        (-slack, (total - usable).max(0.0) + slack)
     }
 
     /// Ends a gesture as niri does: the view settles on the snapping point (a column's left
@@ -252,6 +244,8 @@ impl Scrolling {
         self.active = col;
         self.last_active = Some(col);
         self.view_offset = view;
+        // Where a gesture settles is chosen, like a centred column: not pulled back to an end.
+        self.free_view = true;
         true
     }
 
@@ -499,11 +493,10 @@ impl Layout for Scrolling {
         let n = self.columns.len();
         match cmd {
             Command::ScrollView(dx) => {
+                // Not limited while the fingers move, as in niri: a limit narrower than where
+                // the view can settle made it jump at the start of the next gesture.
                 self.pin = None;
-                let usable = self.last_usable_width;
-                let (lo, hi) = Self::scroll_range(&self.column_xs(usable), usable);
-                let v = self.gesture.unwrap_or(self.view_offset) + dx;
-                self.gesture = Some(v.clamp(lo, hi));
+                self.gesture = Some(self.gesture.unwrap_or(self.view_offset) + dx);
                 return true;
             }
             Command::EndScrollView(velocity) => {
@@ -783,6 +776,29 @@ mod tests {
     }
 
     #[test]
+    fn a_gesture_starts_where_the_last_one_settled() {
+        let mut l = layout();
+        l.add_window(WindowId(1));
+        l.apply(Command::CenterFocused);
+        l.arrange(AREA);
+        l.apply(Command::ScrollView(-300.0));
+        l.apply(Command::EndScrollView(-3000.0));
+        let settled = rect_of(&l.arrange(AREA), 1);
+        assert_eq!(
+            settled.right(),
+            1912.0,
+            "a swipe to the right settles on the right edge"
+        );
+        l.apply(Command::ScrollView(10.0));
+        let moved = rect_of(&l.arrange(AREA), 1);
+        assert_eq!(
+            moved.x,
+            settled.x - 10.0,
+            "pulling back moves it only as far as the fingers"
+        );
+    }
+
+    #[test]
     fn a_gesture_scrolls_the_view_and_settles_on_a_column() {
         let mut l = layout();
         for i in 1..=4 {
@@ -794,13 +810,15 @@ mod tests {
         l.apply(Command::ScrollView(300.0));
         assert_eq!(rect_of(&l.arrange(AREA), 1).x, x1 - 300.0);
         assert_eq!(l.focused(), Some(WindowId(1)));
-        // It goes only a little past the ends.
+        // The fingers move it freely; released past the last column it settles at the
+        // nearest snapping point, as in niri: here the last column at the left edge.
         l.apply(Command::ScrollView(-5000.0));
-        assert_eq!(rect_of(&l.arrange(AREA), 1).x, 8.0 + 476.0);
-        l.apply(Command::ScrollView(5000.0));
+        assert_eq!(rect_of(&l.arrange(AREA), 1).x, x1 + 4700.0);
+        l.apply(Command::ScrollView(10000.0));
         assert!(l.apply(Command::EndScrollView(0.0)));
         assert_eq!(l.focused(), Some(WindowId(4)));
-        assert_eq!(rect_of(&l.arrange(AREA), 4).right(), 1912.0);
+        let r4 = rect_of(&l.arrange(AREA), 4);
+        assert_eq!(r4.x, 8.0);
         assert!(!l.apply(Command::EndScrollView(0.0)));
         // Speed carries it on past the nearest column.
         l.apply(Command::FocusFirst);

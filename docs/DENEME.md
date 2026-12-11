@@ -462,3 +462,11 @@ Elle denemen gereken: yeniden girişten sonra Mod+N ve Mod+Shift+N ile düzenler
 Kanıt: iç içe testte pencere tuşla ve kendi isteğiyle ekranın tamamını kaplıyor, diğer pencere gizleniyor, ekran görüntüsünde köşe pencerenin rengi, odak değişince tam ekran bitiyor. Panelin altta kalması testte denenmedi (test ortamında panel yok).
 
 Elle denemen gereken: yeniden girişten sonra Mod+Shift+F'ye bas, Waybar'ın da kapandığına bak; Chrome'da F11 ve bir videoyu tam ekran yapmayı dene.
+
+### 5.16 Üç parmakla kaydırırken ortaya sıçrama
+
+Üç parmakla pencereyi sağ kenara kaydırıp bırakınca, ters yöne çekmeye başlar başlamaz pencere bir anda ortaya sıçrıyordu. Nedeni: hareket sırasında görünüm dar bir aralıkta tutuluyordu, bırakınca oturduğu sağ kenar ise bu aralığın dışındaydı. niri'deki gibi artık hareket sırasında sınır yok; sınır yalnızca bırakınca oturulacak noktayı seçerken uygulanıyor. Ayrıca kaydırıp bıraktığın yer, ortalanmış bir pencere gibi, sonraki bir tuşla kenara geri çekilmiyor.
+
+Kanıt: tek pencereyi sağ kenara kaydırıp geri çeken yeni test, pencerenin yalnızca parmak kadar kaydığını gösteriyor.
+
+Elle denemen gereken: yeniden girişten sonra videodaki hareketi tekrarla.
