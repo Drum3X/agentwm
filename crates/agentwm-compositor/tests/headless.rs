@@ -3815,3 +3815,101 @@ fn windows_go_fullscreen_from_a_key_and_on_their_own_request() {
     agentwm.wait_for_window("game");
     agentwm.expect_geometry("game", whole);
 }
+
+#[test]
+fn two_agents_work_at_once_each_on_its_own_screen() {
+    use serde_json::json;
+    let agentwm = Agentwm::start(
+        "twoagents",
+        "[animations]\nenabled = false\n[input.keyboard]\nlayout = \"us\"\n\
+         [agents]\nnames = [\"claude\", \"codex\"]\n",
+    );
+    let log = |app: &str| agentwm.dir.join(format!("{app}.log"));
+    let read = |app: &str| std::fs::read_to_string(log(app)).unwrap_or_default();
+    let mut a = McpClient::start(&agentwm, "claude");
+    let mut b = McpClient::start(&agentwm, "codex");
+
+    let screens = |mcp: &mut McpClient| -> serde_json::Value {
+        serde_json::from_str(&mcp.ok("list_outputs", json!({}))).unwrap()
+    };
+    assert_eq!(screens(&mut a)[0]["name"], "AGENT-claude");
+    assert_eq!(screens(&mut b)[0]["name"], "AGENT-codex");
+
+    let launch = |mcp: &mut McpClient, app: &str, color: &str| -> u64 {
+        let started = mcp.ok(
+            "launch",
+            json!({ "command": [CLIENT, "--app-id", app, "--color", color, "--log-input", log(app)] }),
+        );
+        let pid: i32 = started.rsplit(' ').next().unwrap().parse().unwrap();
+        let found: serde_json::Value =
+            serde_json::from_str(&mcp.ok("wait_for_window", json!({ "app_id": app, "pid": pid })))
+                .unwrap();
+        found["id"].as_u64().unwrap()
+    };
+    let wa = launch(&mut a, "first", "ff0000");
+    let wb = launch(&mut b, "second", "00ff00");
+
+    let ids = |mcp: &mut McpClient| -> Vec<u64> {
+        let w: serde_json::Value =
+            serde_json::from_str(&mcp.ok("list_windows", json!({}))).unwrap();
+        w.as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["id"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(ids(&mut a), [wa]);
+    assert_eq!(ids(&mut b), [wb]);
+    assert!(
+        a.fails("close", json!({ "window": wb }))
+            .contains("not on AGENT-claude")
+    );
+    let refused = b.fails("click", json!({ "window": wa, "x": 1, "y": 1 }));
+    assert!(refused.contains("no window"), "{refused}");
+
+    // Both type at the same time; each window gets only its own agent's keys.
+    a.ok("type_text", json!({ "text": "aaaa" }));
+    b.ok("type_text", json!({ "text": "bbbb" }));
+    let pressed = |app: &str, seat: &str| {
+        read(app)
+            .lines()
+            .filter(|l| l.starts_with(&format!("{seat} key ")) && l.ends_with("true"))
+            .count()
+    };
+    wait_for(Duration::from_secs(5), || {
+        (pressed("first", "agent-claude") == 4 && pressed("second", "agent-codex") == 4)
+            .then_some(())
+    })
+    .unwrap_or_else(|| panic!("first:\n{}\nsecond:\n{}", read("first"), read("second")));
+    assert!(
+        !read("first").contains("agent-codex key"),
+        "{}",
+        read("first")
+    );
+    assert!(
+        !read("second").contains("agent-claude key"),
+        "{}",
+        read("second")
+    );
+
+    // One agent's layout action leaves the other's screen alone.
+    a.ok("wm_action", json!({ "action": "set-layout floating" }));
+    let shots = |mcp: &mut McpClient| mcp.call_raw("screenshot", json!({}));
+    let (w, h, rgb) = decode_png(shots(&mut b)["content"][0]["data"].as_str().unwrap());
+    let i = (((h / 2) * w + w / 2) * 3) as usize;
+    assert!(
+        close([rgb[i], rgb[i + 1], rgb[i + 2]], GREEN),
+        "codex's screen shows its window"
+    );
+
+    // The stop key stops both.
+    agentwm.action("stop-agents");
+    assert!(
+        a.fails("type_text", json!({ "text": "x" }))
+            .contains("stop")
+    );
+    assert!(
+        b.fails("type_text", json!({ "text": "x" }))
+            .contains("stop")
+    );
+}

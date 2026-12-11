@@ -470,3 +470,13 @@ Elle denemen gereken: yeniden girişten sonra Mod+Shift+F'ye bas, Waybar'ın da 
 Kanıt: tek pencereyi sağ kenara kaydırıp geri çeken yeni test, pencerenin yalnızca parmak kadar kaydığını gösteriyor.
 
 Elle denemen gereken: yeniden girişten sonra videodaki hareketi tekrarla.
+
+### 5.17 Küçük düzeltmeler
+
+- Programlar (ajanlarınki de) artık ev klasöründe başlıyor; önceden agentwm'in kendi klasöründe başlıyordu.
+- Ekrandaki yazılar Türkçe: ajan izin sorusu, "bunu sen yap" adımı, ajanları durdurma, ekran devralma ve ayar bildirimleri. Ayar hatasının ayrıntısı İngilizce kalıyor.
+- İki ajan aynı anda deneniyor: yeni bir test iki ajanı (claude ve codex) aynı anda çalıştırıyor. Her biri yalnızca kendi ekranını ve penceresini görüyor; aynı anda yazdıklarında her pencereye yalnızca kendi ajanının tuşları gidiyor; birinin düzen değişikliği diğerinin ekranına dokunmuyor; durdurma tuşu ikisini birden durduruyor. İkinci bir ajanı Claude Code'a eklemek için ayarda `[agents] names`'e adını ve Claude Code'a `agentwm mcp --agent AD` girdisini eklemek yeterli.
+
+Kanıt: bütün testler geçiyor; izin sorusunun ekran görüntüsünde Türkçe karakterler düzgün.
+
+Elle denemen gereken: yok; bir ajan izin istediğinde sorunun Türkçe geldiğini göreceksin.
