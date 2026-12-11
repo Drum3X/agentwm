@@ -403,3 +403,13 @@ Elle denemen gerekenler:
 2. Mod+Alt+L ile kilitle, şifrenle aç.
 3. Birkaç kısayolu dene: Meta+Q Chrome, Meta+Return Ptyxis, Meta+E Nautilus, Meta+D kapat, Meta+1..6 masaüstleri.
 Bir şey bozulursa GDM'de GNOME'u seç.
+
+### 5.11 Kaydırırken takılma
+
+Neden: agentwm, bir program GPU ile çizdiği yeni kareyi gönderdiğinde, program çizimi bitirmeden o kareyi alıp ekrana çizmeye çalışıyordu. Ekranın çizimi programın GPU işini beklediği için ekran yenilemesi kaçıyor, kare atlanıyordu. Chrome ve Claude gibi uygulamalarda kaydırırken bu takılma olarak görünüyordu. agentwm artık bir kareyi program çizimi bitirince alıyor (KWin ve niri'nin yaptığı gibi).
+
+Kanıt: bütün testler geçiyor; iç içe agentwm'de GPU ile çizen bir GTK uygulaması düzgün görünüyor. Akıcılığın kendisi ancak gerçek ekranda görülebiliyor.
+
+Elle denemen gereken: çıkış yapıp agentwm'e yeniden gir, Chrome'da ve Claude'da uzun bir sayfayı dokunmatik yüzeyle ve fareyle kaydır.
+
+Ayrı bir bulgu: çalışma alanı değiştirirken gizli bir pencere yaklaşık 140 ms çizilemiyor (günlükte "import for wrong devices"). Kaydırmayla ilgisi yok, sonra bakılacak.

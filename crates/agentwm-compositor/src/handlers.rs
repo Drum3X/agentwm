@@ -20,10 +20,11 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            CompositorClientState, CompositorHandler, CompositorState, get_parent,
-            is_sync_subsurface,
+            BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
+            SurfaceAttributes, add_blocker, add_pre_commit_hook, get_parent, is_sync_subsurface,
+            with_states,
         },
-        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf},
         output::OutputHandler,
         selection::{
             SelectionHandler,
@@ -62,6 +63,44 @@ impl CompositorHandler for State {
             .get_data::<ClientState>()
             .expect("every client is inserted with ClientState")
             .compositor_state
+    }
+
+    // A new GPU buffer is only taken once the program has finished drawing it. Taken earlier,
+    // drawing the screen waits for the program's GPU work and misses the screen's refresh.
+    // From Smithay's anvil (github.com/Smithay/smithay, 57e6972).
+    fn new_surface(&mut self, surface: &WlSurface) {
+        add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
+            let dmabuf = with_states(surface, |data| {
+                match data
+                    .cached_state
+                    .get::<SurfaceAttributes>()
+                    .pending()
+                    .buffer
+                    .as_ref()
+                {
+                    Some(BufferAssignment::NewBuffer(buffer)) => get_dmabuf(buffer).cloned().ok(),
+                    _ => None,
+                }
+            });
+            let Some(dmabuf) = dmabuf else {
+                return;
+            };
+            if let Ok((blocker, source)) =
+                dmabuf.generate_blocker(smithay::reexports::calloop::Interest::READ)
+                && let Some(client) = surface.client()
+            {
+                let inserted = state.loop_handle.insert_source(source, move |_, _, state| {
+                    let dh = state.display_handle.clone();
+                    state
+                        .client_compositor_state(&client)
+                        .blocker_cleared(state, &dh);
+                    Ok(())
+                });
+                if inserted.is_ok() {
+                    add_blocker(surface, blocker);
+                }
+            }
+        });
     }
 
     fn commit(&mut self, surface: &WlSurface) {
