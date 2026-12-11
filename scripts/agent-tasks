@@ -5,7 +5,7 @@
 # steps (tool calls), time and cost are added to tests/agent-tasks/results.jsonl.
 #
 # Usage: scripts/agent-tasks [--screen WxH] [--model MODEL] [--budget USD] [--layout NAME] [--keep] [TASK...]
-# Tasks: kate-save dolphin-folder konsole-read kate-sort chrome-form gtk-save (default: all of them).
+# Tasks: kate-save dolphin-folder konsole-read kate-sort chrome-form gtk-save user-layout (default: all of them).
 #
 # Everything but Claude Code runs in a temporary home with its own XDG folders and D-Bus.
 # Claude Code uses the caller's login, but none of their settings, hooks or CLAUDE.md
@@ -29,7 +29,7 @@ while [ $# -gt 0 ]; do
     *) tasks+=("$1"); shift ;;
   esac
 done
-[ ${#tasks[@]} -gt 0 ] || tasks=(kate-save dolphin-folder konsole-read kate-sort chrome-form gtk-save)
+[ ${#tasks[@]} -gt 0 ] || tasks=(kate-save dolphin-folder konsole-read kate-sort chrome-form gtk-save user-layout)
 command -v claude >/dev/null || { echo "claude (Claude Code) is not on PATH" >&2; exit 2; }
 
 # Binaries that run outside the dev shell, as scripts/run makes them.
@@ -164,6 +164,7 @@ Then save it as $dir/home/test/a.txt. Do nothing else. Reply DONE when the file 
     konsole-read) echo "Open Konsole on your screen, run the command: cat $dir/home/test/secret.txt
 Then reply with only the word that the command printed." ;;
     kate-sort) echo "Open the file $dir/home/test/list.txt in Kate, sort its lines with Kate's own sort command (in its menus), and save the file. Do not type the lines yourself. Reply DONE when it is saved." ;;
+    user-layout) echo "On my own desktop (not your screen), switch the layout of my current workspace to master. Reply DONE when it is." ;;
     gtk-save) echo "Open gtk4-print-editor (a GTK text editor) on your screen, type exactly this text: $text
 Then save it as $dir/home/test/g.txt. Do nothing else. Reply DONE when the file is saved." ;;
     chrome-form) echo "Start Chrome with exactly this command: google-chrome-stable --no-first-run --password-store=basic --user-data-dir=$dir/home/chrome file://$dir/home/test/form.html
@@ -178,6 +179,7 @@ check() {
     dolphin-folder) [ -d "$dir/home/test/agentwm-klasör" ] ;;
     konsole-read) jq -r '.result // ""' "$dir/out/claude.json" | grep -qx "\s*$secret\s*" ;;
     kate-sort) [ "$(cat "$dir/home/test/list.txt")" = "$(printf '%s\n' "${list[@]}" | LC_ALL=C sort)" ] ;;
+    user-layout) ipc '{"request":"workspaces"}' | jq -e 'any(.workspaces[]; (.output | startswith("AGENT") | not) and .active and .layout == "master")' >/dev/null ;;
     gtk-save) [ -f "$dir/home/test/g.txt" ] && [ "$(cat "$dir/home/test/g.txt")" = "$text" ] ;;
     chrome-form) ipc '{"request":"windows"}' | jq -e --arg t "sent $secret Ankara" 'any(.windows[]; .title | startswith($t))' >/dev/null ;;
   esac
@@ -190,6 +192,7 @@ app_for() {
     dolphin-folder) echo dolphin ;;
     konsole-read) echo konsole ;;
     kate-sort) echo kate ;;
+    user-layout) echo none ;;
     gtk-save) echo gtk4-print-editor ;;
     chrome-form) echo google-chrome-stable ;;
   esac
@@ -199,6 +202,10 @@ trap 'stop_run' EXIT
 for task in "${tasks[@]}"; do
   start_run
   printf '%s\n' "$secret" > "$dir/home/test/secret.txt"
+  # Arranging the user's desktop is allowed ahead: no one is there to answer the question.
+  if [ "$task" = user-layout ]; then
+    printf '[[allow]]\nagent = "claude"\naccess = "touch"\ntarget = "desktop"\n' > "$dir/cfg/agentwm/permissions.toml"
+  fi
   printf '%s\n' "${list[@]}" > "$dir/home/test/list.txt"
   form > "$dir/home/test/form.html"
   started=$(date +%s)
@@ -216,7 +223,7 @@ for task in "${tasks[@]}"; do
     | (capture("\"command\":\\[\"(?<c>[^\"]+)\"").c // "?") | split("/") | last]' "$log")
   tools=$(jq -sc 'map(.tool) | group_by(.) | map({(.[0]): length}) | add // {}' "$log")
   ok=false
-  if check "$task" && [ "$(jq -r --arg app "$(app_for "$task")" 'length > 0 and all(. == $app)' <<< "$launched")" = true ]; then
+  if check "$task" && [ "$(jq -r --arg app "$(app_for "$task")" 'if $app == "none" then length == 0 else length > 0 and all(. == $app) end' <<< "$launched")" = true ]; then
     ok=true
   fi
   calm=false; user_untouched && calm=true

@@ -233,3 +233,5 @@ Bir soru ekrandayken ajanlar senin hiçbir pencerene girdi gönderemiyor. Bunlar
 Henüz yok: senin pencerelerinin erişilebilirlik ağacı (`ui_tree`). Bunun için senin oturumunda erişilebilirliği açmak gerekiyor; bu senin masaüstü ayarlarına dokunduğu için ayrıca soracağım.
 
 Elle bakılacak bir şey yok. Günlük kullanımda ajan bir pencerende çalışırken çerçeve ve etiket göze batıyor ya da yetersiz kalıyorsa söylemen yeter.
+
+Görev testlerine `user-layout` eklendi: ajandan senin masaüstündeki çalışma alanını master düzenine alması isteniyor. İzin önceden dosyaya yazılı, çünkü testte soruyu cevaplayacak kimse yok. Gerçek ajan işi iki adımda yaptı (`user_desktop`, sonra `user_action`). Senin pencerene giden tuşların hiçbiri kaybolmadı.
