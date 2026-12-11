@@ -59,6 +59,11 @@ pub enum Request {
     },
     /// The agents from the config, each with its own screen, seat and Wayland socket.
     Agents,
+    /// The D-Bus session of an agent's programs, started if it is not running yet, so that
+    /// `agentwm mcp` can prepare it (accessibility) before the first program starts.
+    AgentBus {
+        agent: String,
+    },
     /// Starts a program on an agent's screen. It and its children see only that agent's
     /// screen and seat.
     Launch {
@@ -171,14 +176,34 @@ pub struct LogEntry {
 #[serde(tag = "reply", rename_all = "kebab-case")]
 pub enum Reply {
     Ok,
-    Version { version: String },
-    Windows { windows: Vec<WindowInfo> },
-    Outputs { outputs: Vec<OutputInfo> },
-    Workspaces { workspaces: Vec<WorkspaceInfo> },
-    Agents { agents: Vec<AgentInfo> },
-    Launched { pid: u32 },
-    AgentLog { entries: Vec<LogEntry> },
-    Error { message: String },
+    Version {
+        version: String,
+    },
+    Windows {
+        windows: Vec<WindowInfo>,
+    },
+    Outputs {
+        outputs: Vec<OutputInfo>,
+    },
+    Workspaces {
+        workspaces: Vec<WorkspaceInfo>,
+    },
+    Agents {
+        agents: Vec<AgentInfo>,
+    },
+    Launched {
+        pid: u32,
+    },
+    /// `None` when the agent's programs share the user's session because no daemon could start.
+    AgentBus {
+        address: Option<String>,
+    },
+    AgentLog {
+        entries: Vec<LogEntry>,
+    },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

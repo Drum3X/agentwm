@@ -58,16 +58,22 @@ pub struct Agent {
     pub held_buttons: Vec<u32>,
 }
 
-/// A D-Bus session daemon of an agent's own; it is stopped with agentwm.
+/// A D-Bus session daemon of an agent's own; it is stopped with agentwm. Its services start
+/// on the agent's screen, and it starts the AT-SPI bus launcher when a program first asks
+/// for the accessibility bus.
 pub struct Bus {
     pub address: String,
     child: Child,
+    services: Option<std::path::PathBuf>,
 }
 
 impl Drop for Bus {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(dir) = &self.services {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 
@@ -85,10 +91,110 @@ fn for_agent(name: Arc<str>) -> impl Fn(&Client) -> bool + Send + Sync + 'static
     move |client| client_agent(client) == Some(&*name)
 }
 
-fn start_bus() -> anyhow::Result<Bus> {
+/// at-spi-bus-launcher: $AGENTWM_AT_SPI_BUS_LAUNCHER, then the one the Nix package was built
+/// with, then next to the programs on PATH, then the usual places.
+fn a11y_launcher() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    if let Some(path) = std::env::var_os("AGENTWM_AT_SPI_BUS_LAUNCHER") {
+        return Some(PathBuf::from(path)).filter(|p| p.is_file());
+    }
+    let built = option_env!("AGENTWM_AT_SPI_BUS_LAUNCHER").map(PathBuf::from);
+    let path_dirs = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .unwrap_or_default();
+    built
+        .into_iter()
+        .chain(path_dirs.into_iter().flat_map(|d| {
+            [
+                d.join("at-spi-bus-launcher"),
+                d.join("../libexec/at-spi-bus-launcher"),
+            ]
+        }))
+        .chain(
+            [
+                "/run/current-system/sw/libexec/at-spi-bus-launcher",
+                "/usr/libexec/at-spi-bus-launcher",
+                "/usr/lib/at-spi2-core/at-spi-bus-launcher",
+                "/usr/lib/at-spi-bus-launcher",
+            ]
+            .map(PathBuf::from),
+        )
+        .find(|p| p.is_file())
+}
+
+/// A data directory whose D-Bus service starts the AT-SPI bus launcher when a program first
+/// asks for the accessibility bus.
+fn a11y_services(agent: &str) -> Option<std::path::PathBuf> {
+    let Some(launcher) = a11y_launcher() else {
+        tracing::warn!(
+            "at-spi-bus-launcher not found: agents cannot read accessibility trees \
+             (install at-spi2-core or set AGENTWM_AT_SPI_BUS_LAUNCHER)"
+        );
+        return None;
+    };
+    let env = find_on_path("env").unwrap_or_else(|| "/usr/bin/env".into());
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = runtime.join(format!("agentwm-{}-{agent}-a11y", std::process::id()));
+    let services = dir.join("dbus-1/services");
+    // GSettings in memory: the launcher keeps "accessibility is on" there, and that must never
+    // reach the user's own desktop settings. dbus-daemon: dbus-broker would ask systemd to
+    // start the registry, which an agent's session cannot reach. XDG_RUNTIME_DIR: the bus
+    // socket goes into this agent's directory instead of one path shared by every agent.
+    let written = std::fs::create_dir_all(&services).and_then(|()| {
+        std::fs::write(
+            services.join("org.a11y.Bus.service"),
+            format!(
+                "[D-BUS Service]\nName=org.a11y.Bus\nExec={} GSETTINGS_BACKEND=memory \
+                 ATSPI_DBUS_IMPLEMENTATION=dbus-daemon XDG_RUNTIME_DIR={} {}\n",
+                quote(&env),
+                quote(&dir),
+                quote(&launcher)
+            ),
+        )
+    });
+    match written {
+        Ok(()) => Some(dir),
+        Err(e) => {
+            tracing::warn!(?dir, "writing the AT-SPI service: {e}");
+            None
+        }
+    }
+}
+
+fn find_on_path(name: &str) -> Option<std::path::PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+/// A path as a single-quoted word, as D-Bus reads the Exec line.
+fn quote(path: &std::path::Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
+}
+
+fn start_bus(agent: &str, wayland: &std::ffi::OsStr) -> anyhow::Result<Bus> {
     use anyhow::Context;
+    let services = a11y_services(agent);
+    let mut data_dirs = std::env::var_os("XDG_DATA_DIRS")
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    if let Some(dir) = &services {
+        let mut joined = dir.clone().into_os_string();
+        joined.push(":");
+        joined.push(&data_dirs);
+        data_dirs = joined;
+    }
     let mut cmd = Command::new("dbus-daemon");
     cmd.args(["--session", "--nofork", "--nopidfile", "--print-address"])
+        .env("XDG_DATA_DIRS", data_dirs)
+        .env("WAYLAND_DISPLAY", wayland)
+        .env_remove("DISPLAY")
+        // The compositor's own library path (set in the dev shell) would break the system
+        // programs this daemon starts, such as the AT-SPI bus.
+        .env_remove("LD_LIBRARY_PATH")
+        .env_remove(agentwm_ipc::SOCKET_ENV)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -110,7 +216,11 @@ fn start_bus() -> anyhow::Result<Bus> {
         let _ = child.kill();
         anyhow::bail!("dbus-daemon gave no address");
     }
-    Ok(Bus { address, child })
+    Ok(Bus {
+        address,
+        child,
+        services,
+    })
 }
 
 impl State {
@@ -282,25 +392,45 @@ impl State {
     }
 
     /// Starts a program on an agent's screen and returns its process id.
-    pub fn launch(&mut self, name: &str, argv: &[String]) -> Result<u32, String> {
+    /// The address of the agent's D-Bus session, started on first use.
+    pub fn agent_bus(&mut self, name: &str) -> Result<Option<String>, String> {
         self.acting(name)?;
-        let i = self
-            .agents
+        let i = self.agent_index(name)?;
+        Ok(self.ensure_bus(i))
+    }
+
+    fn agent_index(&self, name: &str) -> Result<usize, String> {
+        self.agents
             .iter()
             .position(|a| &*a.name == name)
-            .ok_or_else(|| format!("there is no agent called {name:?}"))?;
+            .ok_or_else(|| format!("there is no agent called {name:?}"))
+    }
+
+    fn ensure_bus(&mut self, i: usize) -> Option<String> {
         if self.agents[i].bus.is_none() {
-            match start_bus() {
+            match start_bus(&self.agents[i].name, &self.agents[i].socket_name) {
                 Ok(bus) => self.agents[i].bus = Some(bus),
                 Err(e) => tracing::warn!(
-                    agent = name,
+                    agent = &*self.agents[i].name,
                     "the agent's programs share the user's D-Bus session: {e:#}"
                 ),
             }
         }
+        self.agents[i].bus.as_ref().map(|b| b.address.clone())
+    }
+
+    pub fn launch(&mut self, name: &str, argv: &[String]) -> Result<u32, String> {
+        self.acting(name)?;
+        let i = self.agent_index(name)?;
+        self.ensure_bus(i);
         let agent = &self.agents[i];
-        crate::spawn::spawn(argv, |cmd| {
-            cmd.env("WAYLAND_DISPLAY", &agent.socket_name)
+        let argv = agentwm_agent::access::command(argv);
+        crate::spawn::spawn(&argv, |cmd| {
+            for var in agentwm_agent::access::ENV_REMOVED {
+                cmd.env_remove(var);
+            }
+            cmd.envs(agentwm_agent::access::ENV.iter().copied())
+                .env("WAYLAND_DISPLAY", &agent.socket_name)
                 .env("AGENTWM_AGENT", &*agent.name)
                 .env_remove(agentwm_ipc::SOCKET_ENV)
                 .env_remove("XDG_ACTIVATION_TOKEN")

@@ -72,6 +72,8 @@
             cargoExtraArgs = "--locked --bin agentwm";
             # X11 programs: agentwm starts this xwayland-satellite when the first one opens.
             AGENTWM_XWAYLAND_SATELLITE = "${pkgs.xwayland-satellite}/bin/xwayland-satellite";
+            # Agents read programs' accessibility trees through a bus this launcher starts.
+            AGENTWM_AT_SPI_BUS_LAUNCHER = "${pkgs.at-spi2-core}/libexec/at-spi-bus-launcher";
             postFixup = ''
               patchelf --add-rpath ${libPath} $out/bin/agentwm
             '';
@@ -127,7 +129,11 @@
             wayland-utils
             foot
             xwayland-satellite
+            at-spi2-core
+            # gtk4-demo-application, a GTK program for the accessibility tests.
+            gtk4.dev
           ];
+          AGENTWM_AT_SPI_BUS_LAUNCHER = "${pkgs.at-spi2-core}/libexec/at-spi-bus-launcher";
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeLibs pkgs);
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         };

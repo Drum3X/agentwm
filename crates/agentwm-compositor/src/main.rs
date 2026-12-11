@@ -261,6 +261,7 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
             }
         }
         Reply::Launched { pid } => println!("{pid}"),
+        Reply::AgentBus { address } => println!("{}", address.unwrap_or_default()),
         Reply::AgentLog { entries } => {
             for e in entries {
                 println!(

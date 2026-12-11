@@ -214,6 +214,10 @@ impl State {
             Request::Agents => Reply::Agents {
                 agents: self.agent_info(),
             },
+            Request::AgentBus { agent } => self.agent_bus(&agent).map_or_else(
+                |message| Reply::Error { message },
+                |address| Reply::AgentBus { address },
+            ),
             Request::Launch { agent, command } => match self.launch(&agent, &command) {
                 Ok(pid) => Reply::Launched { pid },
                 Err(message) => Reply::Error { message },

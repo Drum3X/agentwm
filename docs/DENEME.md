@@ -121,3 +121,35 @@ Kabul denemesinde çıkan iki hata düzeltildi (kendi testlerimle doğruladım, 
 - `launch`'un verdiği pid pencerenin pid'i değildi. Kate bir terminale bağlıyken kendini yeni bir süreçte yeniden başlatıp kapanıyor; agentwm'i terminalden açınca başlattığı programlar o terminali görüyordu. Artık agentwm programları terminalden ayrı, kendi oturumlarında başlatıyor; terminale bağlı açılan agentwm'de Kate'in pencere pid'i `launch`'un verdiğiyle aynı çıktı. Bunu bir birim testi de koruyor.
 
 Bu düzeltmeler `scripts/run`'ı yeniden çalıştırınca devreye girer; denemeyi tekrar yaparsan ajan artık tıklayarak da ilerleyebilir.
+
+## Aşama 3
+
+### 3.1 AT-SPI köprüsü
+
+Ajan artık pencerelerin erişilebilirlik ağacını okuyabiliyor. Ağaçta düğmeler, menüler ve metin alanları adlarıyla ve pencere içindeki konumlarıyla yer alıyor. Ajan bu öğelere koordinat tahmin etmeden basabiliyor. Dört yeni MCP aracı var:
+- `ui_tree`: pencerenin görünen öğelerini satır satır verir.
+- `find_element`: öğeyi ada, role ya da metne göre bulur.
+- `element_action`: öğenin eylemini çalıştırır. Öğenin kendi eylemi yoksa ya da program odak vermeyi desteklemiyorsa (GTK), öğenin ortasına tıklar.
+- `wait_for_element`: bir öğe görünene ya da kaybolana kadar bekler.
+
+Ajanın başlattığı programlarda erişilebilirlik kendiliğinden açılıyor:
+- agentwm, ajanın D-Bus oturumuna AT-SPI veri yolunu kendisi kuruyor (`at-spi-bus-launcher`, dbus-daemon ile).
+- Qt'ye gereken ortam değişkenleri veriliyor; Chromium ve Electron programlarına `--force-renderer-accessibility` bayrağı ekleniyor.
+- "Erişilebilirlik açık" anahtarı bellekte tutuluyor, senin masaüstü ayarlarına (dconf) yazılmıyor.
+
+Kendi denemelerimde:
+- **KWrite (Qt):** ağaç 40 ms'de geldi. Düğme konumuna tıklamak doğru düğmeye bastı. "File" menüsünün öğeleri konumlarıyla göründü. Kayıt penceresinin ağacı da okundu.
+- **GTK 4:** menü öğeleri adlarıyla göründü. Pencerenin "About" eylemi imleç kullanılmadan çalıştı.
+- **Chrome:** web sayfasındaki bir düğmeye imleç kullanılmadan basıldı.
+
+Bunları bir entegrasyon testi de koruyor (GTK 4 örnek uygulamasıyla).
+
+Bilinen sınırlar:
+- GTK açılır menülerindeki konumlar birkaç piksel kayık olabiliyor. Menü öğeleri için `element_action` kullanılmalı.
+- Simge düğmelerinin çoğunun adı yok; onlar için ekran görüntüsü gerekiyor.
+
+Elle bakılacaklar (iç içe çalışırken):
+
+1. `scripts/run --config docs/ic-ice.toml` ile agentwm'i aç. Claude Code'da yeni bir oturumda şunu iste: "agentwm'de Kate'i aç ve ui_tree ile pencereye bak; menüden Tools › Sort ile bir şey yap ya da ayarlar penceresini aç. Koordinat tahmin etmek yerine element_action kullan."
+2. `Mod+A` önizlemesinden izle: ajan menülere imleci oynatmadan basıyor mu?
+3. Senin kendi Kate'in ya da başka KDE programların bu sırada erişilebilirlik yüzünden yavaşladı mı, ayarların değişti mi? (Değişmemesi gerekiyor.)

@@ -1763,6 +1763,8 @@ fn the_mcp_server_drives_only_the_agents_screen() {
             "close",
             "double_click",
             "drag",
+            "element_action",
+            "find_element",
             "focus",
             "key",
             "launch",
@@ -1774,6 +1776,8 @@ fn the_mcp_server_drives_only_the_agents_screen() {
             "screenshot",
             "scroll",
             "type_text",
+            "ui_tree",
+            "wait_for_element",
             "wait_for_idle",
             "wait_for_window",
             "wm_action",
@@ -2283,4 +2287,164 @@ fn a_dialog_opened_from_an_agents_menu_gets_the_agents_keys() {
         "{}",
         read()
     );
+}
+
+/// The id and the window-relative rectangle in a line of ui_tree or find_element.
+fn element(line: &str) -> (u64, Option<(i32, i32, i32, i32)>) {
+    let id = line
+        .trim_start()
+        .strip_prefix('[')
+        .and_then(|l| l.split(']').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no element id in {line:?}"));
+    let rect = line
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find_map(|w| {
+            let (x, y) = w[0].split_once(',')?;
+            let (width, height) = w[1].split_once('x')?;
+            Some((
+                x.parse().ok()?,
+                y.parse().ok()?,
+                width.parse().ok()?,
+                height.parse().ok()?,
+            ))
+        });
+    (id, rect)
+}
+
+#[test]
+fn the_agent_reads_and_presses_elements_through_accessibility() {
+    use serde_json::json;
+    let demo = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|d| d.join("gtk4-demo-application"))
+        .find(|p| p.is_file())
+        .expect("gtk4-demo-application is in the dev shell; run the tests in `nix develop`");
+    let agentwm = Agentwm::start(
+        "a11y",
+        "[animations]\nenabled = false\n[input.keyboard]\nlayout = \"tr\"\n",
+    );
+    let home = agentwm.dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    agentwm.spawn_client("user", "ff0000");
+    agentwm.wait_for_window("user");
+    let user = agentwm.window("user");
+
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    let started = mcp.ok(
+        "launch",
+        json!({ "command": [
+            "env",
+            format!("HOME={}", home.display()),
+            format!("XDG_CONFIG_HOME={}", home.join(".config").display()),
+            "GSETTINGS_BACKEND=memory",
+            "GSK_RENDERER=cairo",
+            demo,
+        ] }),
+    );
+    assert!(started.starts_with("started"), "{started}");
+    let window: serde_json::Value = serde_json::from_str(&mcp.ok(
+        "wait_for_window",
+        json!({ "app_id": "org.gtk.Demo4.App", "timeout_ms": 20000 }),
+    ))
+    .unwrap();
+    let id = window["id"].as_u64().unwrap();
+
+    let tree = mcp.ok("ui_tree", json!({ "window": id }));
+    assert!(tree.contains("menu bar \"Menu bar\""), "{tree}");
+    let (root, rect) = element(tree.lines().nth(1).unwrap());
+    assert_eq!(
+        rect,
+        Some((
+            0,
+            0,
+            window["width"].as_i64().unwrap() as i32,
+            window["height"].as_i64().unwrap() as i32
+        )),
+        "the window's element covers the window: {tree}"
+    );
+
+    // Focus through the tree, then read back what was typed.
+    let field = mcp.ok(
+        "wait_for_element",
+        json!({ "window": id, "role": "text box" }),
+    );
+    let (field, _) = element(&field);
+    // GTK takes focus only from a click, which element_action then makes.
+    let focused = mcp.ok(
+        "element_action",
+        json!({ "element": field, "action": "focus" }),
+    );
+    assert!(
+        focused.starts_with("clicked the middle of element"),
+        "{focused}"
+    );
+    mcp.ok("type_text", json!({ "text": "Çağrı erişilebilir" }));
+    let found = mcp.ok(
+        "wait_for_element",
+        json!({ "window": id, "role": "text box", "text": "çağrı erişilebilir" }),
+    );
+    assert!(found.contains("= \"Çağrı erişilebilir"), "{found}");
+
+    // A position from the tree is where click lands: the Edit menu opens, and its items,
+    // in a popup of their own, are in the tree too.
+    let edit = mcp.ok(
+        "find_element",
+        json!({ "window": id, "name": "Edit", "role": "menu item" }),
+    );
+    let (_, Some((x, y, w, h))) = element(&edit) else {
+        panic!("no place for Edit: {edit}")
+    };
+    mcp.ok(
+        "click",
+        json!({ "window": id, "x": x + w / 2, "y": y + h / 2 }),
+    );
+    let item = mcp.ok(
+        "wait_for_element",
+        json!({ "window": id, "name": "select all", "role": "menu item" }),
+    );
+    assert!(item.contains("menu item \"Select All\""), "{item}");
+    mcp.ok("key", json!({ "keys": "Escape" }));
+    mcp.ok(
+        "wait_for_element",
+        json!({ "window": id, "name": "select all", "gone": true }),
+    );
+
+    // An action runs without the pointer: the window's About action opens a dialog.
+    let done = mcp.ok(
+        "element_action",
+        json!({ "element": root, "action": "win.about" }),
+    );
+    assert!(done.starts_with("win.about"), "{done}");
+    let about: serde_json::Value = serde_json::from_str(&mcp.ok(
+        "wait_for_window",
+        json!({ "title": "about", "pid": window["pid"] }),
+    ))
+    .unwrap();
+    assert_ne!(about["id"], window["id"]);
+    let missing = mcp.fails(
+        "element_action",
+        json!({ "element": root, "action": "no-such-action" }),
+    );
+    assert!(
+        missing.contains("win.about"),
+        "lists what there is: {missing}"
+    );
+
+    // The user's windows stay out of reach.
+    let refused = mcp.fails("ui_tree", json!({ "window": user.id }));
+    assert!(refused.contains("no window"), "{refused}");
+    assert!(
+        mcp.fails("element_action", json!({ "element": 99999 }))
+            .contains("no element")
+    );
+    let log = match agentwm.send(Request::AgentLog {
+        agent: "claude".into(),
+        limit: 100,
+    }) {
+        Reply::AgentLog { entries } => entries,
+        other => panic!("{other:?}"),
+    };
+    assert!(log.iter().any(|e| e.tool == "element_action" && e.ok));
 }
