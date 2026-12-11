@@ -110,6 +110,9 @@ tell the user where you are and wait for them. Everything you do is logged for t
 
 type A11yCache = Arc<tokio::sync::Mutex<Option<(String, Arc<a11y::Bus>)>>>;
 
+/// Outlines by window id, whether it is the user's, and the element they were under.
+type Trees = HashMap<(u64, bool, Option<u64>), Vec<String>>;
+
 #[derive(Clone)]
 pub struct Server {
     agent: Arc<str>,
@@ -122,9 +125,18 @@ pub struct Server {
     /// The accessibility bus of the user's session, likewise.
     user_a11y: A11yCache,
     elements: Arc<std::sync::Mutex<Elements>>,
+    /// The last outline the agent saw of each window (and element), for `changes`.
+    trees: Arc<std::sync::Mutex<Trees>>,
     /// The last picture of the agent's screen, which screen_changes compares against.
     last_look: Arc<std::sync::Mutex<Option<(String, Picture)>>>,
     tool_router: ToolRouter<Self>,
+}
+
+/// Which part of a window's tree to show, and whether only its changes.
+struct Show {
+    element: Option<u64>,
+    max: usize,
+    changes: bool,
 }
 
 /// Short ids for the accessibility elements the agent has seen; an element keeps its id.
@@ -273,6 +285,8 @@ struct UserTreeArgs {
     element: Option<u64>,
     /// Most lines in the answer. Default 300.
     max_lines: Option<usize>,
+    /// Only what changed since your last look at this window (and element), like ui_tree's.
+    changes: Option<bool>,
     /// Why you need it, shown to the user when they are asked.
     reason: Option<String>,
 }
@@ -469,6 +483,9 @@ struct TreeArgs {
     element: Option<u64>,
     /// Most lines in the answer. Default 300.
     max_lines: Option<usize>,
+    /// Only what changed since your last look at this window (and element): new, changed
+    /// and gone elements. Much shorter than the whole tree after a small action.
+    changes: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -529,6 +546,7 @@ impl Server {
             a11y: Arc::default(),
             user_a11y: Arc::default(),
             elements: Arc::default(),
+            trees: Arc::default(),
             last_look: Arc::default(),
             tool_router: Self::tool_router(),
         }
@@ -850,7 +868,18 @@ impl Server {
         let (title, root, popups) = self
             .user_window_tree(args.window, max * 4, args.reason)
             .await?;
-        self.outline(args.window, true, &title, root, &popups, args.element, max)
+        self.outline(
+            args.window,
+            true,
+            &title,
+            root,
+            &popups,
+            Show {
+                element: args.element,
+                max,
+                changes: args.changes.unwrap_or(false),
+            },
+        )
     }
 
     #[tool(
@@ -1209,14 +1238,26 @@ impl Server {
                        from its accessibility tree, one per line: [id] role \"name\" x,y \
                        widthxheight, state, (actions), = \"text\". Positions are relative to \
                        the window, like click's. Press elements with element_action instead \
-                       of guessing coordinates. Programs without a tree (games, some Electron \
-                       apps) need screenshot."
+                       of guessing coordinates. After an action, changes=true answers only \
+                       what changed since your last look. Programs without a tree (games, some \
+                       Electron apps) need screenshot."
     )]
     async fn ui_tree(&self, Parameters(args): Parameters<TreeArgs>) -> ToolResult {
         let max = args.max_lines.unwrap_or(300).clamp(10, 2000);
         let (window, root, popups) = self.window_tree(args.window, max * 4).await?;
         let title = window.title.clone().unwrap_or_default();
-        self.outline(args.window, false, &title, root, &popups, args.element, max)
+        self.outline(
+            args.window,
+            false,
+            &title,
+            root,
+            &popups,
+            Show {
+                element: args.element,
+                max,
+                changes: args.changes.unwrap_or(false),
+            },
+        )
     }
 
     #[tool(
@@ -1541,7 +1582,6 @@ impl Server {
     }
 
     /// ui_tree's answer: the tree, or the part under `element`, as numbered lines.
-    #[allow(clippy::too_many_arguments)]
     fn outline(
         &self,
         window: u64,
@@ -1549,9 +1589,13 @@ impl Server {
         title: &str,
         root: a11y::Node,
         popups: &[a11y::Node],
-        element: Option<u64>,
-        max: usize,
+        show: Show,
     ) -> ToolResult {
+        let Show {
+            element,
+            max,
+            changes,
+        } = show;
         let root = match element {
             Some(id) => {
                 let r = self.element(id)?.r;
@@ -1572,6 +1616,30 @@ impl Server {
                 lines.extend(more);
                 complete &= done;
             }
+        }
+        drop(elements);
+        let before = self
+            .trees
+            .lock()
+            .expect("not poisoned")
+            .insert((window, user, element), lines.clone());
+        if changes && let Some(before) = before {
+            let diff = a11y::outline_changes(&before, &lines);
+            if diff.is_empty() {
+                return Ok(format!(
+                    "Window {window} ({title}): nothing changed since your last look at it."
+                ));
+            }
+            let cut = if complete {
+                ""
+            } else {
+                "\n(the tree was cut short, so some of this may be where it was cut)"
+            };
+            return Ok(format!(
+                "Window {window} ({title}) since your last look at it: + new, ~ changed (as it \
+                 is now), - gone; the rest is as it was.\n{}{cut}",
+                diff.join("\n")
+            ));
         }
         let mut text = format!(
             "Window {window} ({title}): {} elements shown.\n{}",

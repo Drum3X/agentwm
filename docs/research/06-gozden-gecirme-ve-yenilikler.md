@@ -27,7 +27,7 @@ Kullanıcının isteğiyle, görünüm işlerinden sonra kod güvenlik ve mantı
 ## Eklenebilecek yenilikçi özellikler (öneri, önem sırasıyla)
 
 1. **Değişen bölgeleri bildiren ekran görüntüsü.** (Yapıldı: `screen_changes`, DENEME 5.21. Compositor'un damage bilgisi yerine iki görüntünün piksel karşılaştırması kullanıldı; damage imleci, yanıp sönen imleçleri ve aynı içeriği yeniden çizen programları da değişmiş sayıyor, karşılaştırma yalnızca gerçekten değişen pikselleri buluyor.) Compositor hangi pikselin değiştiğini zaten biliyor (damage). MCP'ye "son bakıştan beri ne değişti" aracı: yalnızca değişen dikdörtgenler ve onların küçük görüntüleri. Ajan her seferinde tüm ekranı okumak zorunda kalmaz; token ve süre maliyeti büyük ölçüde düşer. Başka hiçbir araç bunu yapamıyor, çünkü hiçbiri compositor'ın içinde değil.
-2. **Erişilebilirlik ağacının farkı.** `ui_tree` için "son çağrıdan beri eklenen, silinen, değişen öğeler". Aynı amaç: daha az token.
+2. **Erişilebilirlik ağacının farkı.** (Yapıldı: DENEME 5.23.) `ui_tree` için "son çağrıdan beri eklenen, silinen, değişen öğeler". Aynı amaç: daha az token.
 3. **Verilen izinleri görme ve geri alma.** (Yapıldı: DENEME 5.22.) `agentwm msg permissions` ve ekranda bir liste: hangi ajan neye, ne zamana kadar izinli. Süreli izin ("10 dakika"). Windows'un yaklaşımı da bu.
 4. **Ajan oturumunu tekrar izleme.** Eylem günlüğü var. Her eyleme küçük bir ekran görüntüsü eklenirse ajanın ne yaptığı sonradan film gibi izlenebilir (yol haritasında Aşama 6'nın kabul ölçütü).
 5. **Ajan başına renkli işaretçi.** Ajan kullanıcının bir penceresinde çalışırken kendi işaretçisi o renkte görünsün; çerçeve zaten var.

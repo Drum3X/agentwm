@@ -546,3 +546,11 @@ Elle denemen gereken bir şey yok.
 Kanıt: süreli iznin dolduğunu, listeyi ve geri almayı denetleyen birim testleri; ajanın başkasının izinlerine dokunamadığını gösteren birim testi; iç içe çalıştırmada soru, 10 dakikalık cevap, liste (ekran görüntüsü sohbette), seçerek ve toptan geri alma, dosyanın güncellenmesi.
 
 Elle denemen gereken: bir ajan senin masaüstünde izin isterken `2`ye bas, sonra `Mod+Ctrl+A` ile listede "10 dakika daha" yazdığını gör; `Mod+Ctrl+Shift+A` ile geri al.
+
+### 5.23 Ajan için erişilebilirlik ağacının farkı
+
+- `ui_tree` ve `user_ui_tree` araçlarına `changes` seçeneği eklendi: ajan bir işlemden sonra pencerenin bütün ağacını yeniden okumak yerine son bakışından beri eklenen (`+`), değişen (`~`) ve kaybolan (`-`) öğeleri alıyor. Hiçbir şey değişmediyse yalnızca bunu söylüyor. Öğeler numaralarıyla tanınıyor, bu yüzden bir öğenin yalnızca girintisi değiştiyse değişmiş sayılmıyor.
+
+Kanıt: farkın birim testi; iç içe çalıştırmada GTK demo uygulamasına yazı yazıldıktan sonra farkın yalnızca metin kutusunu, imleç durumunu ve durum çubuğundaki yeni etiketi verdiği, ikinci bakışta "değişmedi" dediği test.
+
+Elle denemen gereken bir şey yok.

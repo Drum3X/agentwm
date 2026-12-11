@@ -2668,6 +2668,23 @@ fn the_agent_reads_and_presses_elements_through_accessibility() {
     );
     assert!(found.contains("= \"Çağrı erişilebilir"), "{found}");
 
+    // After an action the agent can read only what changed in the tree.
+    let changed = mcp.ok("ui_tree", json!({ "window": id, "changes": true }));
+    assert!(changed.contains("since your last look"), "{changed}");
+    assert!(
+        changed
+            .lines()
+            .any(|l| l.starts_with("~ ") && l.contains("Çağrı erişilebilir")),
+        "{changed}"
+    );
+    assert!(
+        !changed.contains("menu bar"),
+        "unchanged parts stay out: {changed}"
+    );
+    assert!(changed.lines().count() < tree.lines().count(), "{changed}");
+    let same = mcp.ok("ui_tree", json!({ "window": id, "changes": true }));
+    assert!(same.contains("nothing changed"), "{same}");
+
     // A position from the tree is where click lands: the Edit menu opens, and its items,
     // in a popup of their own, are in the tree too.
     let edit = mcp.ok(

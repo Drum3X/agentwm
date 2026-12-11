@@ -665,6 +665,36 @@ pub fn outline(root: &Node, max: usize, id: &mut dyn FnMut(&Node) -> u64) -> (Ve
     (out, complete)
 }
 
+/// What changed between two outlines of one window, element by element: new elements as `+`
+/// lines, changed ones as `~` lines (as they are now), gone ones as `-` lines; new and changed in
+/// the order of `new`, gone ones after them. Elements are told apart by their `[id]`, lines
+/// without one by their text.
+pub fn outline_changes(old: &[String], new: &[String]) -> Vec<String> {
+    fn key(line: &str) -> &str {
+        let t = line.trim_start();
+        t.strip_prefix('[')
+            .and_then(|r| r.split_once(']'))
+            .map_or(t, |(id, _)| id)
+    }
+    let before: std::collections::HashMap<&str, &str> =
+        old.iter().map(|l| (key(l), l.as_str())).collect();
+    let now: std::collections::HashSet<&str> = new.iter().map(|l| key(l)).collect();
+    let mut out: Vec<String> = new
+        .iter()
+        .filter_map(|l| match before.get(key(l)) {
+            None => Some(format!("+ {l}")),
+            Some(was) if was.trim_start() != l.trim_start() => Some(format!("~ {l}")),
+            Some(_) => None,
+        })
+        .collect();
+    out.extend(
+        old.iter()
+            .filter(|l| !now.contains(key(l)))
+            .map(|l| format!("- {l}")),
+    );
+    out
+}
+
 /// Every element under `root` (itself included) that the query matches, in tree order.
 pub fn find<'a>(root: &'a Node, query: &Query, out: &mut Vec<&'a Node>) {
     if query.matches(root) {
@@ -835,5 +865,42 @@ mod tests {
         let mut hits = Vec::new();
         find(&tree, &q(Some("kaydet"), None, None), &mut hits);
         assert_eq!(hits.len(), 2);
+    }
+
+    #[test]
+    fn outline_changes_name_new_changed_and_gone_elements() {
+        let lines = |s: &[&str]| s.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        let old = lines(&[
+            "[1] frame \"Editor\"",
+            "  [2] push button \"Save\" 10,10 80x30",
+            "  [3] text = \"hello\"",
+            "  [4] check box \"Wrap\" 10,50 20x20",
+        ]);
+        assert!(outline_changes(&old, &old).is_empty());
+        let new = lines(&[
+            "[1] frame \"Editor\"",
+            "  [2] push button \"Save\" 10,10 80x30",
+            "  [3] text = \"hello world\"",
+            "  [5] dialog \"Saved\"",
+            "    [6] push button \"OK\" 40,40 60x30",
+        ]);
+        assert_eq!(
+            outline_changes(&old, &new),
+            [
+                "~   [3] text = \"hello world\"",
+                "+   [5] dialog \"Saved\"",
+                "+     [6] push button \"OK\" 40,40 60x30",
+                "-   [4] check box \"Wrap\" 10,50 20x20",
+            ]
+        );
+        let moved = lines(&[
+            "[1] frame \"Editor\"",
+            "[2] push button \"Save\" 10,10 80x30",
+        ]);
+        assert_eq!(
+            outline_changes(&old[..2], &moved),
+            Vec::<String>::new(),
+            "only the depth changed"
+        );
     }
 }
