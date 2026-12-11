@@ -114,3 +114,10 @@ Bunun için Claude Code'a agentwm aracının eklenmesi gerekiyor (`claude mcp ad
 4. `Mod+A` ile ajanı sağ alttan izle. `Mod+Shift+A` ile ekranını devral, biraz kullan, tekrar basıp geri ver.
 5. Ajan çalışırken `Mod+Escape`'e bas: ajan hemen durmalı ve Claude Code durdurulduğunu söylemeli. Tekrar basınca devam edebilmeli.
 6. Sonunda dosya ve klasör oluşmuş mu? Önizlemenin yeri ve boyutu, ajan ekranında programların ekranı doldurması ve bildirim yazıları sana uygun mu?
+
+Kabul denemesinde çıkan iki hata düzeltildi (kendi testlerimle doğruladım, senden ek bir adım gerekmiyor):
+
+- Ajanın ekran görüntüleri baş aşağı geliyordu. Smithay'in GL çizicisi ekran dışı tampona zaten üst satır başta olacak şekilde çiziyor; bizim kod satırları bir kez daha çeviriyordu. İç içe pencerede senin ekranının görüntüsü düz çıkıyordu, çünkü orada iki çevirme birbirini götürüyordu; gerçek ekranda (TTY) seninki de ters çıkardı. Plasma içinde ayrı bir agentwm'le iki ekranın görüntüsünü eski ve yeni kodla aldım: eskisinde ajan ekranı ters, yenisinde ikisi de düz.
+- `launch`'un verdiği pid pencerenin pid'i değildi. Kate bir terminale bağlıyken kendini yeni bir süreçte yeniden başlatıp kapanıyor; agentwm'i terminalden açınca başlattığı programlar o terminali görüyordu. Artık agentwm programları terminalden ayrı, kendi oturumlarında başlatıyor; terminale bağlı açılan agentwm'de Kate'in pencere pid'i `launch`'un verdiğiyle aynı çıktı. Bunu bir birim testi de koruyor.
+
+Bu düzeltmeler `scripts/run`'ı yeniden çalıştırınca devreye girer; denemeyi tekrar yaparsan ajan artık tıklayarak da ilerleyebilir.

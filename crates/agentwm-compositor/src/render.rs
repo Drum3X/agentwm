@@ -5,7 +5,7 @@ use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            Bind, ExportMem, ImportAll, ImportMem, Offscreen, Renderer, Texture, TextureMapping,
+            Bind, ExportMem, ImportAll, ImportMem, Offscreen, Renderer, Texture,
             damage::OutputDamageTracker,
             element::{
                 Id, Kind,
@@ -443,21 +443,12 @@ where
     let mapping = renderer
         .copy_framebuffer(&framebuffer, Rectangle::from_size(size), Fourcc::Abgr8888)
         .context("reading the buffer")?;
-    let flipped =
-        mapping.flipped() ^ (output.current_transform() == smithay::utils::Transform::Flipped180);
+    // No row flip, whatever `mapping.flipped()` says: GL is true there, but its renderer has
+    // already drawn an offscreen buffer top row first, as pixman does.
     let bytes = renderer
         .map_texture(&mapping)
         .context("mapping the buffer")?;
-    let (w, h) = (size.w as usize, size.h as usize);
-    let mut rgba = bytes.to_vec();
-    if flipped {
-        let row = w * 4;
-        rgba = (0..h)
-            .rev()
-            .flat_map(|y| bytes[y * row..(y + 1) * row].iter().copied())
-            .collect();
-    }
-    Ok((w as u32, h as u32, rgba))
+    Ok((size.w as u32, size.h as u32, bytes.to_vec()))
 }
 
 fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> anyhow::Result<()> {

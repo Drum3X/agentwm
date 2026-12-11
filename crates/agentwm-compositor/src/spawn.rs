@@ -1,9 +1,15 @@
-use std::{os::unix::process::CommandExt, process::Command};
+use std::{
+    os::unix::process::CommandExt,
+    process::{Command, Stdio},
+};
 
 use crate::state::State;
 
-/// Starts a program in its own process group, so it survives the compositor's terminal, with
-/// its environment set up by `configure`; a thread reaps it when it exits. Returns its pid.
+/// Starts a program in a session of its own, away from the compositor's terminal, with its
+/// environment set up by `configure`; a thread reaps it when it exits. Returns its pid.
+///
+/// Without the new session some programs (Kate, for one) see the terminal, start themselves
+/// again detached and exit, so the pid returned here would never own a window.
 pub fn spawn(argv: &[String], configure: impl FnOnce(&mut Command)) -> Result<u32, String> {
     let Some((program, args)) = argv.split_first() else {
         return Err("no program given".into());
@@ -12,7 +18,16 @@ pub fn spawn(argv: &[String], configure: impl FnOnce(&mut Command)) -> Result<u3
     cmd.args(args)
         .env_remove("WAYLAND_SOCKET")
         .env_remove("DISPLAY")
-        .process_group(0);
+        .stdin(Stdio::null());
+    // SAFETY: setsid is async-signal-safe and touches no memory.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     configure(&mut cmd);
     match cmd.spawn() {
         Ok(mut child) => {
@@ -46,5 +61,40 @@ impl State {
         if let Err(e) = started {
             tracing::warn!("{e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_start_in_their_own_session_without_a_terminal() {
+        let out = std::env::temp_dir().join(format!("agentwm-spawn-test-{}", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let pid = spawn(
+            &[
+                "sh".into(),
+                "-c".into(),
+                format!(
+                    "cat /proc/self/stat > {}.tmp; mv {0}.tmp {0}",
+                    out.display()
+                ),
+            ],
+            |_| {},
+        )
+        .unwrap();
+        let start = std::time::Instant::now();
+        while !out.exists() {
+            assert!(start.elapsed().as_secs() < 10, "the program never ran");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let stat = std::fs::read_to_string(&out).unwrap();
+        std::fs::remove_file(&out).unwrap();
+        let fields: Vec<&str> = stat.rsplit_once(") ").unwrap().1.split(' ').collect();
+        let (pgid, session, tty) = (fields[2], fields[3], fields[4]);
+        assert_eq!(session, pid.to_string(), "not a session leader");
+        assert_eq!(pgid, pid.to_string(), "not a process group leader");
+        assert_eq!(tty, "0", "still has a controlling terminal");
     }
 }
