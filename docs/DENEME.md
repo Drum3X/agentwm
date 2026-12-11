@@ -169,3 +169,18 @@ Elle bir şey yapman gerekmiyor; bu testleri ben koşturuyorum.
 Aşama 3 için toplam: Qt (Kate, Dolphin, Konsole), GTK 4 ve Chrome'da, ortam hatası dışındaki 16 koşunun 16'sı başarılı. Ajan menülerde ve formlarda düğmelere ağaç üzerinden, koordinat tahmin etmeden basıyor. Firefox sistemde olmadığı için denenmedi.
 
 Elle bakılacak bir şey yok. Bir sonraki aşamaya geç dediğinde Aşama 3'ü onaylanmış sayıp `stage-3` etiketini atacağım.
+
+## Aşama 4
+
+### 4.1 Kontrol soketi ajanlara kapandı
+
+`agentwm msg`'in kullandığı kontrol soketi artık isteği kimin gönderdiğine bakıyor. Bir istek ajana ait sayılıyorsa o ajan yalnızca kendisiyle ilgili şeyleri yapabiliyor; pencere ve çalışma alanı listelerinde de yalnızca kendi ekranını görüyor. Bir istek şu durumlarda ajana ait sayılıyor:
+- ajanın başlattığı bir programdan ya da onun alt süreçlerinden geliyorsa,
+- ajanın D-Bus servislerinden geliyorsa,
+- `agentwm mcp`'yi çalıştıran istemciden (örneğin Claude Code'un Bash komutlarından) geliyorsa.
+
+Böyle bir istek senin çalışma alanını değiştiremiyor, pencereni kapatamıyor, senin klavyenden tuş basamıyor, senin ekranının görüntüsünü alamıyor ve başka bir ajan adına iş yapamıyor. Tek izin verilen şey bütün ajanları durdurmak.
+
+Bir test bunu iki yoldan deniyor: ajanın açtığı bir kabuk (işaret değişkeni silinmiş olsa bile) ve MCP istemcisinin kendi kabuğu. Senin tarafındaki istekler eskisi gibi çalışıyor. Ajan görev testi de bu değişiklikle geçti.
+
+Elle bakılacak bir şey yok.

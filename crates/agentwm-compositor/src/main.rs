@@ -3,6 +3,7 @@
 mod agents;
 mod anim;
 mod backend;
+mod caller;
 mod cursor;
 mod gestures;
 mod handlers;

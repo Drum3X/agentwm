@@ -1609,8 +1609,10 @@ struct McpClient {
 impl McpClient {
     fn start(agentwm: &Agentwm, agent: &str) -> McpClient {
         use std::io::BufRead;
-        let mut child = Command::new(AGENTWM)
-            .args(["mcp", "--agent", agent])
+        // Through a shell that stays, so the MCP client agentwm sees is that shell and not
+        // this test, whose own requests must keep counting as the user's.
+        let mut child = Command::new("sh")
+            .args(["-c", "\"$0\" mcp --agent \"$1\"; exit $?", AGENTWM, agent])
             .env("AGENTWM_SOCKET", &agentwm.socket)
             .env("XDG_RUNTIME_DIR", &agentwm.dir)
             .stdin(std::process::Stdio::piped())
@@ -2447,4 +2449,94 @@ fn the_agent_reads_and_presses_elements_through_accessibility() {
         other => panic!("{other:?}"),
     };
     assert!(log.iter().any(|e| e.tool == "element_action" && e.ok));
+}
+
+#[test]
+fn agent_processes_cannot_reach_the_users_desktop_through_the_socket() {
+    use serde_json::json;
+    let agentwm = Agentwm::start("caller", "[animations]\nenabled = false\n");
+    agentwm.spawn_client("user", "ff0000");
+    agentwm.wait_for_window("user");
+    let user = agentwm.window("user");
+    let socket = agentwm.socket.display().to_string();
+    let out = |name: &str| agentwm.dir.join(name);
+    let read = |name: &str| {
+        let path = out(name);
+        for _ in 0..100 {
+            if let Ok(text) = std::fs::read_to_string(&path)
+                && text.contains("END")
+            {
+                return text;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("{} never finished", path.display());
+    };
+    // What a shell of the agent would try: switch the user's workspace, close their window,
+    // type into it, look at their screen, act for another agent.
+    let tries = format!(
+        "export AGENTWM_SOCKET={socket}
+         {AGENTWM} msg action 'focus-workspace 3' 2>&1
+         {AGENTWM} msg action close-window 2>&1
+         {AGENTWM} msg key 30 down 2>&1
+         {AGENTWM} msg screenshot {shot} 2>&1
+         {AGENTWM} msg launch codex true 2>&1
+         {AGENTWM} msg --json windows 2>&1
+         echo END",
+        shot = out("stolen.png").display()
+    );
+
+    // A program the agent started, even with its marker variable taken away.
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    let script = out("program.sh");
+    std::fs::write(&script, format!("unset AGENTWM_AGENT\n{tries}\n")).unwrap();
+    mcp.ok(
+        "launch",
+        json!({ "command": ["sh", "-c", format!("sh {} > {}", script.display(), out("program.txt").display())] }),
+    );
+    let program = read("program.txt");
+
+    // A shell command of the MCP client, here the shell `agentwm mcp` runs under.
+    let mut client = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "(printf '%s\\n' '{init}' '{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}' \
+               '{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"list_windows\",\"arguments\":{{}}}}}}'; sleep 2) \
+               | {AGENTWM} mcp --agent claude --socket {socket} > /dev/null
+             ({tries}) > {result}",
+            init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#,
+            result = out("client.txt").display(),
+        ))
+        .env_remove("AGENTWM_AGENT")
+        .spawn()
+        .unwrap();
+    let from_client = read("client.txt");
+    client.wait().unwrap();
+
+    for (who, said) in [("program", &program), ("client", &from_client)] {
+        assert_eq!(
+            said.matches("cannot reach the user's desktop").count(),
+            5,
+            "{who}: {said}"
+        );
+        assert!(
+            !said.contains(&format!("\"id\":{}", user.id)),
+            "{who} saw the user's window: {said}"
+        );
+        assert!(
+            !said.contains("\"user\""),
+            "{who} saw the user's window: {said}"
+        );
+        assert!(
+            said.contains("\"windows\""),
+            "{who} still lists windows: {said}"
+        );
+    }
+    assert!(!out("stolen.png").exists());
+    let after = agentwm.window("user");
+    assert_eq!((after.workspace, after.focused), (user.workspace, true));
+
+    // The test itself, the user's side here, still can do all of it.
+    agentwm.action("focus-workspace 3");
+    assert!(!agentwm.window("user").visible);
 }

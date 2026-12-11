@@ -61,6 +61,7 @@ impl State {
         if stream.set_nonblocking(true).is_err() {
             return;
         }
+        let peer = crate::caller::peer_pid(&stream);
         let mut buf = Vec::new();
         let res = self.loop_handle.insert_source(
             Generic::new(stream, Interest::READ, Mode::Level),
@@ -75,7 +76,11 @@ impl State {
                             buf.extend_from_slice(&chunk[..n]);
                             if let Some(end) = buf.iter().position(|b| *b == b'\n') {
                                 let reply = match serde_json::from_slice::<Request>(&buf[..end]) {
-                                    Ok(req) => state.handle_ipc(req),
+                                    Ok(req) => {
+                                        // Looked up per request: the agent may have said hello since.
+                                        let agent = peer.and_then(|pid| state.caller_agent(pid));
+                                        state.handle_ipc_from(peer, agent.as_deref(), req)
+                                    }
                                     Err(e) => Reply::Error {
                                         message: format!("bad request: {e}"),
                                     },
@@ -101,8 +106,57 @@ impl State {
         }
     }
 
+    /// A request from process `peer`, which acts for `agent` if it is one of an agent's: an
+    /// agent gets only what is about itself, and of lists only its own screen.
+    pub fn handle_ipc_from(
+        &mut self,
+        peer: Option<u32>,
+        agent: Option<&str>,
+        request: Request,
+    ) -> Reply {
+        if let Request::AgentHello { agent: named } = &request {
+            let Some(pid) = peer else {
+                return Reply::Error {
+                    message: "cannot see the calling process".into(),
+                };
+            };
+            return self
+                .agent_hello(named, pid)
+                .map_or_else(|message| Reply::Error { message }, |()| Reply::Ok);
+        }
+        let Some(name) = agent else {
+            return self.handle_ipc(request);
+        };
+        let own = self
+            .agents
+            .iter()
+            .find(|a| &*a.name == name)
+            .map(|a| a.output.name());
+        if let Err(message) = agent_may(name, own.as_deref(), &request) {
+            return Reply::Error { message };
+        }
+        match self.handle_ipc(request) {
+            Reply::Windows { windows } => Reply::Windows {
+                windows: windows
+                    .into_iter()
+                    .filter(|w| Some(&w.output) == own.as_ref())
+                    .collect(),
+            },
+            Reply::Workspaces { workspaces } => Reply::Workspaces {
+                workspaces: workspaces
+                    .into_iter()
+                    .filter(|w| Some(&w.output) == own.as_ref())
+                    .collect(),
+            },
+            reply => reply,
+        }
+    }
+
     pub fn handle_ipc(&mut self, request: Request) -> Reply {
         match request {
+            Request::AgentHello { .. } => Reply::Error {
+                message: "hello needs the calling process".into(),
+            },
             Request::Version => Reply::Version {
                 version: env!("CARGO_PKG_VERSION").to_string(),
             },
@@ -264,5 +318,49 @@ impl State {
                 }
             }
         }
+    }
+}
+
+/// Whether a process acting for agent `name`, whose screen is `own`, may make `request`.
+fn agent_may(name: &str, own: Option<&str>, request: &Request) -> Result<(), String> {
+    let refused = || {
+        Err(format!(
+            "this process acts for agent {name:?}, which cannot reach the user's desktop or \
+             other agents through this socket; the agentwm MCP tools ask the user first"
+        ))
+    };
+    match request {
+        Request::Version
+        | Request::Agents
+        | Request::Outputs
+        | Request::Windows
+        | Request::Workspaces => Ok(()),
+        Request::AgentHello { agent }
+        | Request::AgentBus { agent }
+        | Request::Launch { agent, .. }
+        | Request::AgentAction { agent, .. }
+        | Request::AgentClose { agent, .. }
+        | Request::AgentNotify { agent, .. }
+        | Request::RecordAgentAction { agent, .. }
+        | Request::AgentLog { agent, .. }
+        | Request::AgentInput { agent, .. } => {
+            if agent == name {
+                Ok(())
+            } else {
+                refused()
+            }
+        }
+        Request::Screenshot {
+            output: Some(output),
+            ..
+        } if Some(output.as_str()) == own => Ok(()),
+        // Stopping every agent is always fine; going on again needs the user's own key.
+        Request::Action { action } if action.parse::<Action>() == Ok(Action::StopAgents) => Ok(()),
+        Request::Screenshot { .. }
+        | Request::Action { .. }
+        | Request::Swipe { .. }
+        | Request::Key { .. }
+        | Request::PointerMotion { .. }
+        | Request::PointerButton { .. } => refused(),
     }
 }

@@ -106,6 +106,8 @@ pub struct Server {
     agent: Arc<str>,
     socket: Option<PathBuf>,
     shots: Arc<AtomicU64>,
+    /// Whether agentwm has been told which agent this process speaks for.
+    hello: Arc<std::sync::atomic::AtomicBool>,
     /// The accessibility bus, with the session address it was found through.
     a11y: A11yCache,
     elements: Arc<std::sync::Mutex<Elements>>,
@@ -402,6 +404,7 @@ impl Server {
             agent: agent.into(),
             socket,
             shots: Arc::new(AtomicU64::new(0)),
+            hello: Default::default(),
             a11y: Arc::default(),
             elements: Arc::default(),
             tool_router: Self::tool_router(),
@@ -890,11 +893,17 @@ fn find_by_ref<'a>(n: &'a a11y::Node, r: &a11y::Ref) -> Option<&'a a11y::Node> {
 impl Server {
     async fn call(&self, request: Request) -> Result<Reply, String> {
         let socket = self.socket.clone();
+        let hello = (!self.hello.swap(true, Ordering::Relaxed)).then(|| Request::AgentHello {
+            agent: self.agent.to_string(),
+        });
         let reply = tokio::task::spawn_blocking(move || {
             let socket = match socket {
                 Some(socket) => socket,
                 None => find_socket()?,
             };
+            if let Some(hello) = hello {
+                let _ = agentwm_ipc::send(&socket, &hello);
+            }
             agentwm_ipc::send(&socket, &request).map_err(|e| format!("cannot reach agentwm: {e}"))
         })
         .await

@@ -56,6 +56,9 @@ pub struct Agent {
     pub log: agentwm_agent::ActionLog,
     /// Mouse buttons the agent holds down, let go when the user stops agents.
     pub held_buttons: Vec<u32>,
+    /// Processes whose descendants act as this agent on the IPC socket: the programs it
+    /// started, its D-Bus daemon and the MCP client it runs under.
+    pub owned: Vec<crate::caller::Proc>,
 }
 
 /// A D-Bus session daemon of an agent's own; it is stopped with agentwm. Its services start
@@ -65,6 +68,12 @@ pub struct Bus {
     pub address: String,
     child: Child,
     services: Option<std::path::PathBuf>,
+}
+
+impl Bus {
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
 }
 
 impl Drop for Bus {
@@ -302,6 +311,7 @@ impl State {
                 satellite: None,
                 log,
                 held_buttons: Vec::new(),
+                owned: Vec::new(),
             });
             self.setup_agent_xwayland(self.agents.len() - 1);
         }
@@ -409,7 +419,11 @@ impl State {
     fn ensure_bus(&mut self, i: usize) -> Option<String> {
         if self.agents[i].bus.is_none() {
             match start_bus(&self.agents[i].name, &self.agents[i].socket_name) {
-                Ok(bus) => self.agents[i].bus = Some(bus),
+                Ok(bus) => {
+                    let pid = bus.pid();
+                    self.agents[i].bus = Some(bus);
+                    self.own(i, pid);
+                }
                 Err(e) => tracing::warn!(
                     agent = &*self.agents[i].name,
                     "the agent's programs share the user's D-Bus session: {e:#}"
@@ -425,7 +439,7 @@ impl State {
         self.ensure_bus(i);
         let agent = &self.agents[i];
         let argv = agentwm_agent::access::command(argv);
-        crate::spawn::spawn(&argv, |cmd| {
+        let pid = crate::spawn::spawn(&argv, |cmd| {
             for var in agentwm_agent::access::ENV_REMOVED {
                 cmd.env_remove(var);
             }
@@ -447,7 +461,45 @@ impl State {
                         .as_ref()
                         .map(|b| ("DBUS_SESSION_BUS_ADDRESS", b.address.as_str())),
                 );
-        })
+        })?;
+        self.own(i, pid);
+        Ok(pid)
+    }
+
+    /// Counts a process, and so its descendants, as the agent's on the IPC socket.
+    fn own(&mut self, i: usize, pid: u32) {
+        let owned = &mut self.agents[i].owned;
+        owned.retain(|p| p.alive());
+        if let Some(proc) = crate::caller::Proc::of(pid)
+            && !owned.contains(&proc)
+        {
+            owned.push(proc);
+        }
+    }
+
+    /// `agentwm mcp` for this agent runs under the client of process `pid`.
+    pub fn agent_hello(&mut self, name: &str, pid: u32) -> Result<(), String> {
+        let i = self.agent_index(name)?;
+        let client = crate::caller::Proc::of(pid)
+            .and_then(|p| p.parent())
+            .ok_or("cannot see the calling process")?;
+        self.own(i, client.pid);
+        Ok(())
+    }
+
+    /// The agent the process `pid` acts for, if any.
+    pub fn caller_agent(&self, pid: u32) -> Option<String> {
+        let names: Vec<&str> = self.agents.iter().map(|a| &*a.name).collect();
+        crate::caller::agent_of(
+            pid,
+            |p| {
+                self.agents
+                    .iter()
+                    .find(|a| a.owned.contains(p))
+                    .map(|a| &*a.name)
+            },
+            &names,
+        )
     }
 
     pub fn agent_input(&mut self, name: &str, event: SeatEvent) -> Result<(), String> {

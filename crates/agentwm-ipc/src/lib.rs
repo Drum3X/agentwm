@@ -59,6 +59,11 @@ pub enum Request {
     },
     /// The agents from the config, each with its own screen, seat and Wayland socket.
     Agents,
+    /// Sent by `agentwm mcp` when it starts: from then on the MCP client it runs under, and
+    /// everything that client starts (its shell commands too), acts as this agent on this socket.
+    AgentHello {
+        agent: String,
+    },
     /// The D-Bus session of an agent's programs, started if it is not running yet, so that
     /// `agentwm mcp` can prepare it (accessibility) before the first program starts.
     AgentBus {
