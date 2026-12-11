@@ -33,6 +33,7 @@ mod state;
 mod touch;
 mod typing;
 mod user_a11y;
+mod wallpaper;
 mod wlr_screencopy;
 mod xkb;
 mod xwayland;

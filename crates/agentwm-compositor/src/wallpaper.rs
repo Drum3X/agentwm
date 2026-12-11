@@ -1,0 +1,266 @@
+//! The wallpaper: a picture behind the windows of every screen, made to the screen's size in a
+//! thread of its own, and a smaller blurred copy that see-through windows show behind them.
+//! Tiled windows have nothing but the wallpaper behind them, so the copy is blurred once, when
+//! the picture or the screen changes, instead of on every frame.
+
+use std::{collections::HashMap, path::PathBuf};
+
+use agentwm_config::Fit;
+use image::{RgbaImage, imageops};
+use smithay::{
+    backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
+    output::Output,
+    reexports::calloop::channel::{Event, Sender, channel},
+    utils::Transform,
+};
+
+use crate::state::State;
+
+/// The blurred copy is made this many times smaller than the screen: blurring needs no detail,
+/// and the GPU spreads it back out smoothly.
+const BLUR_SHRINK: u32 = 4;
+
+#[derive(Debug, Clone, PartialEq)]
+struct Key {
+    path: PathBuf,
+    fit: Fit,
+    size: (u32, u32),
+    /// Blur strength in the copy's own pixels, rounded; 0 for no copy.
+    blur: u32,
+}
+
+/// A wallpaper ready to draw on one screen.
+#[derive(Clone)]
+pub struct Shown {
+    pub image: MemoryRenderBuffer,
+    /// The blurred copy, `BLUR_SHRINK` times smaller.
+    pub blurred: Option<MemoryRenderBuffer>,
+    /// Its size in pixels.
+    pub blurred_size: (f64, f64),
+}
+
+impl Shown {
+    pub const BLUR_SHRINK: f64 = BLUR_SHRINK as f64;
+}
+
+struct Made {
+    output: String,
+    key: Key,
+    result: Result<(RgbaImage, Option<RgbaImage>), String>,
+}
+
+#[derive(Default)]
+pub struct Wallpapers {
+    shown: HashMap<String, (Key, Shown)>,
+    /// What each screen's thread is making.
+    asked: HashMap<String, Key>,
+    send: Option<Sender<Made>>,
+}
+
+impl State {
+    /// The wallpaper of `output` as far as it is made. Asks for a new one when the settings or
+    /// the screen changed; until it is ready the one before stays.
+    pub fn wallpaper(&mut self, output: &Output) -> Option<Shown> {
+        let name = output.name();
+        let Some(path) = self.config.background.image.clone() else {
+            self.wallpapers.shown.remove(&name);
+            return None;
+        };
+        let mode = output.current_mode()?;
+        let scale = output.current_scale().fractional_scale();
+        let size = (mode.size.w.max(1) as u32, mode.size.h.max(1) as u32);
+        let blur = (self.config.background.blur * scale / BLUR_SHRINK as f64).round() as u32;
+        let key = Key {
+            path,
+            fit: self.config.background.fit,
+            size,
+            blur,
+        };
+        let current = self.wallpapers.shown.get(&name);
+        if current.is_none_or(|(k, _)| *k != key) && self.wallpapers.asked.get(&name) != Some(&key)
+        {
+            self.ask_wallpaper(name.clone(), key);
+        }
+        self.wallpapers.shown.get(&name).map(|(_, s)| s.clone())
+    }
+
+    fn ask_wallpaper(&mut self, output: String, key: Key) {
+        if self.wallpapers.send.is_none() {
+            let (send, receive) = channel::<Made>();
+            let inserted = self.loop_handle.insert_source(receive, |event, _, state| {
+                if let Event::Msg(made) = event {
+                    state.wallpaper_made(made);
+                }
+            });
+            if let Err(e) = inserted {
+                tracing::warn!("cannot show a wallpaper: {e}");
+                return;
+            }
+            self.wallpapers.send = Some(send);
+        }
+        let Some(send) = self.wallpapers.send.clone() else {
+            return;
+        };
+        self.wallpapers.asked.insert(output.clone(), key.clone());
+        std::thread::spawn(move || {
+            let result = make(&key);
+            let _ = send.send(Made {
+                output,
+                key,
+                result,
+            });
+        });
+    }
+
+    fn wallpaper_made(&mut self, made: Made) {
+        if self.wallpapers.asked.get(&made.output) != Some(&made.key) {
+            return;
+        }
+        self.wallpapers.asked.remove(&made.output);
+        match made.result {
+            Ok((image, blurred)) => {
+                let shown = Shown {
+                    image: buffer(&image),
+                    blurred: blurred.as_ref().map(buffer),
+                    blurred_size: blurred.as_ref().map_or((0.0, 0.0), |b| {
+                        (f64::from(b.width()), f64::from(b.height()))
+                    }),
+                };
+                self.wallpapers.shown.insert(made.output, (made.key, shown));
+            }
+            Err(e) => {
+                tracing::warn!("cannot show the wallpaper: {e}");
+                self.show_notice(
+                    crate::notice::NoticeKind::Error,
+                    format!("Duvar kağıdı açılamadı:\n{e}"),
+                );
+                self.wallpapers.shown.remove(&made.output);
+            }
+        }
+        self.redraw_requested = true;
+    }
+}
+
+fn buffer(image: &RgbaImage) -> MemoryRenderBuffer {
+    MemoryRenderBuffer::from_slice(
+        image.as_raw(),
+        Fourcc::Abgr8888,
+        (image.width() as i32, image.height() as i32),
+        1,
+        Transform::Normal,
+        None,
+    )
+}
+
+fn make(key: &Key) -> Result<(RgbaImage, Option<RgbaImage>), String> {
+    let picture = image::ImageReader::open(&key.path)
+        .and_then(|r| r.with_guessed_format())
+        .map_err(|e| format!("{}: {e}", key.path.display()))?
+        .decode()
+        .map_err(|e| format!("{}: {e}", key.path.display()))?
+        .to_rgba8();
+    let mut screen = place(&picture, key.fit, key.size);
+    premultiply(&mut screen);
+    let blurred = (key.blur > 0).then(|| {
+        let (w, h) = key.size;
+        let small = imageops::resize(
+            &screen,
+            (w / BLUR_SHRINK).max(1),
+            (h / BLUR_SHRINK).max(1),
+            imageops::FilterType::Triangle,
+        );
+        imageops::fast_blur(&small, key.blur as f32)
+    });
+    Ok((screen, blurred))
+}
+
+/// The picture laid out on a screen of `(w, h)` pixels; uncovered parts stay clear.
+fn place(picture: &RgbaImage, fit: Fit, (w, h): (u32, u32)) -> RgbaImage {
+    let (pw, ph) = (
+        picture.width().max(1) as f64,
+        picture.height().max(1) as f64,
+    );
+    let resized = |s: f64| {
+        imageops::resize(
+            picture,
+            ((pw * s).round() as u32).max(1),
+            ((ph * s).round() as u32).max(1),
+            imageops::FilterType::CatmullRom,
+        )
+    };
+    let centred = |img: &RgbaImage| {
+        let mut canvas = RgbaImage::new(w, h);
+        let x = (i64::from(w) - i64::from(img.width())) / 2;
+        let y = (i64::from(h) - i64::from(img.height())) / 2;
+        imageops::overlay(&mut canvas, img, x, y);
+        canvas
+    };
+    match fit {
+        Fit::Stretch => imageops::resize(picture, w, h, imageops::FilterType::CatmullRom),
+        Fit::Fill => centred(&resized((w as f64 / pw).max(h as f64 / ph))),
+        Fit::Fit => centred(&resized((w as f64 / pw).min(h as f64 / ph))),
+        Fit::Center => centred(picture),
+        Fit::Tile => {
+            let mut canvas = RgbaImage::new(w, h);
+            for y in (0..h).step_by(picture.height().max(1) as usize) {
+                for x in (0..w).step_by(picture.width().max(1) as usize) {
+                    imageops::replace(&mut canvas, picture, i64::from(x), i64::from(y));
+                }
+            }
+            canvas
+        }
+    }
+}
+
+/// GL draws textures as premultiplied alpha.
+fn premultiply(image: &mut RgbaImage) {
+    for p in image.pixels_mut() {
+        let a = u16::from(p[3]);
+        for c in &mut p.0[..3] {
+            *c = ((u16::from(*c) * a + 127) / 255) as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use image::Rgba;
+
+    use super::*;
+
+    fn picture() -> RgbaImage {
+        // 4x2: left half red, right half blue.
+        RgbaImage::from_fn(4, 2, |x, _| {
+            if x < 2 {
+                Rgba([255, 0, 0, 255])
+            } else {
+                Rgba([0, 0, 255, 255])
+            }
+        })
+    }
+
+    #[test]
+    fn pictures_fill_fit_and_tile_screens() {
+        // A square screen: fill cuts the sides off, fit leaves bands clear.
+        let fill = place(&picture(), Fit::Fill, (8, 8));
+        assert_eq!(fill.dimensions(), (8, 8));
+        assert_eq!(fill.get_pixel(0, 4).0, [255, 0, 0, 255]);
+        assert_eq!(fill.get_pixel(7, 4).0, [0, 0, 255, 255]);
+        let fit = place(&picture(), Fit::Fit, (8, 8));
+        assert_eq!(fit.get_pixel(4, 0).0[3], 0);
+        assert_eq!(fit.get_pixel(0, 4).0, [255, 0, 0, 255]);
+        let tile = place(&picture(), Fit::Tile, (8, 4));
+        assert_eq!(tile.get_pixel(4, 3).0, [255, 0, 0, 255]);
+        assert_eq!(tile.get_pixel(7, 0).0, [0, 0, 255, 255]);
+        let center = place(&picture(), Fit::Center, (8, 8));
+        assert_eq!(center.get_pixel(2, 3).0, [255, 0, 0, 255]);
+        assert_eq!(center.get_pixel(0, 0).0[3], 0);
+    }
+
+    #[test]
+    fn half_clear_pixels_are_premultiplied() {
+        let mut img = RgbaImage::from_pixel(1, 1, Rgba([200, 100, 0, 128]));
+        premultiply(&mut img);
+        assert_eq!(img.get_pixel(0, 0).0, [100, 50, 0, 128]);
+    }
+}

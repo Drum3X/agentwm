@@ -591,3 +591,41 @@ impl crate::state::State {
         })
     }
 }
+
+impl<E: Element> Rounded<E> {
+    /// A part of a plain texture: `src` (in the texture's pixels) of a texture `buffer` pixels
+    /// in size, drawn exactly at `clip` and cut to it with rounded corners.
+    pub fn texture(
+        shaders: &Shaders,
+        inner: E,
+        buffer: (f64, f64),
+        src: Rectangle<f64, Logical>,
+        clip: Rectangle<f64, Logical>,
+        radius: f64,
+        scale: f64,
+    ) -> Self {
+        let buf = Vec2::new(buffer.0 as f32, buffer.1 as f32);
+        let src_loc = Vec2::new(src.loc.x as f32, src.loc.y as f32);
+        let src_size = Vec2::new(src.size.w as f32, src.size.h as f32);
+        let input_to_geo =
+            Mat3::from_scale(buf / src_size) * Mat3::from_translation(-src_loc / buf);
+        let r = radius as f32;
+        Rounded {
+            inner,
+            program: shaders.rounded.clone(),
+            uniforms: vec![
+                Uniform::new("scale", scale as f32),
+                Uniform::new("dim", 0.0f32),
+                Uniform::new("geo_size", [clip.size.w as f32, clip.size.h as f32]),
+                Uniform::new("corner_radius", [r, r, r, r]),
+                Uniform::new(
+                    "input_to_geo",
+                    UniformValue::Matrix3x3 {
+                        matrices: vec![input_to_geo.to_cols_array()],
+                        transpose: false,
+                    },
+                ),
+            ],
+        }
+    }
+}

@@ -161,6 +161,7 @@ pub struct State {
     /// The pointer is not drawn: hidden while typing or after it stood still.
     pub pointer_hidden: bool,
     pub pointer_idle: Option<smithay::reexports::calloop::RegistrationToken>,
+    pub wallpapers: crate::wallpaper::Wallpapers,
     next_window_id: u64,
     pub needs_relayout: bool,
     /// Something from outside (a program, input, a request) may have changed the screens.
@@ -380,6 +381,7 @@ impl State {
             session: false,
             pointer_hidden: false,
             pointer_idle: None,
+            wallpapers: Default::default(),
             next_window_id: 1,
             needs_relayout: false,
             redraw_requested: true,

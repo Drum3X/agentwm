@@ -1727,6 +1727,44 @@ fn windows_without_focus_dim_and_rules_make_windows_see_through() {
 }
 
 #[test]
+fn a_wallpaper_shows_behind_windows_and_blurred_through_see_through_ones() {
+    // Left half green, right half white, stretched over the screen.
+    let wall = std::env::temp_dir().join(format!("agentwm-wall-{}.png", std::process::id()));
+    {
+        let file = std::fs::File::create(&wall).unwrap();
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), 2, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&[0, 255, 0, 255, 255, 255])
+            .unwrap();
+    }
+    let agentwm = Agentwm::start(
+        "wallpaper",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\nblur = 10\n\
+             [animations]\nenabled = false\n\
+             [decoration]\ncorner_radius = 0\nactive_opacity = 0.5\n\
+             [decoration.border]\nwidth = 0\n[decoration.shadow]\noff = true\n",
+            wall.display()
+        ),
+    );
+    agentwm.spawn_client("red", "ff0000");
+    agentwm.expect_geometry("red", (8, 8, 628, 704));
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 4);
+    agentwm.wait_for(
+        |shot| {
+            near(shot.rgb(1000, 360), [255, 255, 255])
+                && near(shot.rgb(4, 360), [0, 255, 0])
+                && near(shot.rgb(300, 300), [128, 128, 0])
+        },
+        "the wallpaper, and green through the half see-through red window",
+    );
+    let _ = std::fs::remove_file(&wall);
+}
+
+#[test]
 fn a_theme_colours_the_background_and_rings_and_changes_live() {
     let agentwm = Agentwm::start(
         "theme",

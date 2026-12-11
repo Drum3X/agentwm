@@ -5,6 +5,7 @@
 mod action;
 mod agents;
 mod anim;
+mod background;
 mod decoration;
 mod output;
 mod rule;
@@ -15,6 +16,7 @@ use std::{collections::BTreeMap, fmt, path::Path};
 pub use action::Action;
 pub use agents::Agents;
 pub use anim::{Anim, Animations, Style};
+pub use background::{Background, Fit};
 pub use decoration::{Border, Color, Decoration, Paint, Shadow};
 pub use output::{Mode as OutputMode, Output, Transform as OutputTransform};
 pub use rule::{Rule, WindowSettings, settings_for};
@@ -42,6 +44,7 @@ pub struct Config {
     pub animations: Animations,
     pub decoration: Decoration,
     pub theme: Theme,
+    pub background: Background,
     pub cursor: Cursor,
     pub outputs: Vec<Output>,
     pub xwayland: Xwayland,
@@ -135,6 +138,7 @@ struct RawConfig {
     animations: Option<anim::RawAnimations>,
     decoration: Option<decoration::RawDecoration>,
     theme: Option<theme::RawTheme>,
+    background: Option<background::RawBackground>,
     cursor: Option<theme::RawCursor>,
     outputs: Option<BTreeMap<String, output::RawOutput>>,
     xwayland: Option<RawXwayland>,
@@ -432,6 +436,10 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
         base.theme.unwrap_or_default(),
         user.theme.unwrap_or_default(),
     )?;
+    let background = background::merge(
+        base.background.unwrap_or_default(),
+        user.background.unwrap_or_default(),
+    )?;
     let cursor = theme::merge_cursor(
         base.cursor.unwrap_or_default(),
         user.cursor.unwrap_or_default(),
@@ -509,6 +517,7 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
         animations,
         decoration,
         theme,
+        background,
         cursor,
         outputs,
         xwayland,

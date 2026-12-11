@@ -55,6 +55,7 @@ pub struct Overlay {
     /// The theme's background and agent colours, premultiplied.
     pub background: [f32; 4],
     pub agent: [f32; 4],
+    pub wallpaper: Option<crate::wallpaper::Shown>,
 }
 
 /// Ids for the four sides of each frame.
@@ -82,6 +83,8 @@ render_elements! {
     Shader=ShaderElement,
     PreviewRounded=CropRenderElement<RescaleRenderElement<Rounded<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>>,
     PreviewShader=CropRenderElement<RescaleRenderElement<ShaderElement>>,
+    Blur=Rounded<MemoryRenderBufferRenderElement<R>>,
+    PreviewBlur=CropRenderElement<RescaleRenderElement<Rounded<MemoryRenderBufferRenderElement<R>>>>,
 }
 
 /// An id per plain-colour fill of the preview, which are drawn in the same frame.
@@ -148,7 +151,25 @@ where
         output,
         Point::default(),
         overlay.fullscreen,
+        overlay.wallpaper.as_ref(),
     ));
+    if let (Some(wallpaper), Some(mode)) =
+        (&overlay.wallpaper, output.and_then(|o| o.current_mode()))
+    {
+        let size = mode.size.to_f64().to_logical(output_scale).to_i32_round();
+        match MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            (0.0, 0.0),
+            &wallpaper.image,
+            None,
+            None,
+            Some(size),
+            Kind::Unspecified,
+        ) {
+            Ok(e) => out.push(OutputElement::Notice(e)),
+            Err(e) => tracing::warn!("cannot draw the wallpaper: {e:?}"),
+        }
+    }
     out
 }
 
@@ -181,6 +202,7 @@ where
         Some(&view.agent_output),
         corner,
         false,
+        None,
     )
     .into_iter()
     .filter_map(|e| match e {
@@ -226,6 +248,12 @@ where
             frame,
         )
         .map(OutputElement::PreviewShader),
+        OutputElement::Blur(e) => CropRenderElement::from_element(
+            RescaleRenderElement::from_element(e, corner, shrink),
+            scale,
+            frame,
+        )
+        .map(OutputElement::PreviewBlur),
         _ => None,
     })
     .collect();
@@ -260,6 +288,7 @@ where
 
 /// The windows and layer surfaces of `output` (all windows when None) drawn with the output's
 /// top-left corner at `output_loc`; layer surfaces are moved by `layer_offset`.
+#[allow(clippy::too_many_arguments)]
 fn elements_at<R>(
     renderer: &mut R,
     items: &[RenderItem],
@@ -268,6 +297,7 @@ fn elements_at<R>(
     output: Option<&Output>,
     layer_offset: Point<i32, Physical>,
     covered: bool,
+    wallpaper: Option<&crate::wallpaper::Shown>,
 ) -> Vec<OutputElement<R>>
 where
     R: Renderer + ImportAll + ImportMem + AsGles,
@@ -440,6 +470,41 @@ where
                 output_scale,
             ))
         }));
+        // A see-through window shows the wallpaper behind it blurred.
+        if let Some((blurred, buffer)) = wallpaper
+            .and_then(|w| Some((w.blurred.as_ref()?, w.blurred_size)))
+            .filter(|_| deco.opacity < 1.0)
+        {
+            let k = crate::wallpaper::Shown::BLUR_SHRINK;
+            let src = Rectangle::<f64, Logical>::new(
+                (
+                    place.loc.x * output_scale / k,
+                    place.loc.y * output_scale / k,
+                )
+                    .into(),
+                (pw * output_scale / k, ph * output_scale / k).into(),
+            );
+            let at: Point<i32, Physical> = place.loc.to_physical_precise_round(scale);
+            if let Ok(e) = MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                at.to_f64(),
+                blurred,
+                Some(item.alpha),
+                Some(src),
+                Some(place.size.to_i32_round()),
+                Kind::Unspecified,
+            ) {
+                windows.push(OutputElement::Blur(Rounded::texture(
+                    &shaders,
+                    e,
+                    buffer,
+                    src,
+                    place,
+                    deco.radius,
+                    output_scale,
+                )));
+            }
+        }
         if let Some(shadow) = deco.shadow {
             let c = shadow.color;
             let params = [
@@ -511,6 +576,7 @@ impl State {
     pub fn overlay(&mut self, output: &Output) -> Overlay {
         let background = self.config.theme.background.premultiplied();
         let agent = self.config.theme.agent.premultiplied();
+        let wallpaper = self.wallpaper(output);
         if self.locked() {
             return Overlay {
                 banner: None,
@@ -519,6 +585,7 @@ impl State {
                 fullscreen: false,
                 background,
                 agent,
+                wallpaper: None,
             };
         }
         let focused =
@@ -539,6 +606,7 @@ impl State {
                 fullscreen,
                 background,
                 agent,
+                wallpaper,
             };
         };
         let mut frames = Vec::new();
@@ -562,6 +630,7 @@ impl State {
             fullscreen,
             background,
             agent,
+            wallpaper,
         }
     }
 

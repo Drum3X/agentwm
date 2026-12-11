@@ -146,6 +146,18 @@ color_scheme = "preset"
 # gtk_theme = "Adwaita-dark"
 # icon_theme = "Adwaita"
 
+[background]
+# A picture behind the windows on every screen: a PNG, JPEG or WebP file ("~/" for the home
+# folder). Without one the theme's background colour shows.
+# image = "~/Pictures/wallpaper.jpg"
+# How it fills a screen of another shape: fill (covers it, cutting off the rest), fit (all of
+# it, with the background colour around), stretch, center or tile.
+fit = "fill"
+# See-through windows show the picture behind them blurred this much (logical pixels; 0 is
+# sharp). Windows are see-through with decoration.inactive_opacity, active_opacity or a rule's
+# opacity below 1.
+blur = 24
+
 [cursor]
 # XCursor theme and size; unset keeps $XCURSOR_THEME and $XCURSOR_SIZE.
 # theme = "Adwaita"
