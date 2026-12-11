@@ -443,3 +443,12 @@ Kaydırma düzeldikten sonra agentwm'in ekrana çizim yolu baştan sona niri ve 
 Kanıt: bütün testler geçiyor. Yeni bir test, görünen bir programın her yenilemede bir, gizli çalışma alanındakinin saniyede yaklaşık bir sinyal aldığını gösteriyor. Testlerde kullanılan ekransız agentwm de artık aynı kurallarla çiziyor. Gerçek ekran yolu iç içe çalıştırmada denenemiyor.
 
 Elle denemen gereken: çıkış yapıp (Meta+Shift+E) agentwm'e yeniden gir ve her zamanki gibi kullan. Ekranın bir yerinin güncellenmeden kaldığını görürsen (eski bir görüntü, fare oynatınca düzelen bir şey) söyle.
+
+### 5.14 Kullanılan düzenler listesi ve sadeleşen kısayollar
+
+- Ayarda `[layout] enabled = [...]` ile kullanılacak düzenler sırasıyla yazılıyor. Mod+N sonrakine, Mod+Shift+N öncekine geçiyor; listede olmayan düzenler seçilemiyor. Liste yazılmazsa altısı da kullanılıyor. `layout.default` ve `workspaces.layouts` listedekilerden olmalı, yoksa ayar hata veriyor. Ajan ekranları bu listeden etkilenmiyor.
+- Düzenlerin tek tek tuşları (Mod+S, Mod+T, Mod+V, Mod+M, Mod+W, Mod+O) kaldırıldı. Geri al Mod+Z, yinele Mod+Shift+Z.
+
+Kanıt: listenin dışına çıkılmadığını, sıranın doğru döndüğünü ve ajan ekranlarının etkilenmediğini gösteren yeni testler; Alt+Shift klavye değiştirme seçeneğiyle Mod+N / Mod+Shift+N'nin çalıştığını gösteren iç içe test.
+
+Elle denemen gereken: yeniden girişten sonra Mod+N ve Mod+Shift+N ile düzenler arasında dolaş; listeyi değiştirip kaydedince hemen geçerli oluyor mu bak.

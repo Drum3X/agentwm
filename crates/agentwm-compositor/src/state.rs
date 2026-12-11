@@ -292,6 +292,7 @@ impl State {
             config.workspaces.layouts.clone(),
             config.layout.clone(),
         );
+        workspaces.set_enabled_layouts(config.enabled_layouts.clone());
         workspaces.set_agent_layout(config.agents.layout);
         let asking = crate::ask::Asking::new(crate::ask::permissions_file(config_path.as_deref()));
         let mut state = Self {
@@ -470,6 +471,8 @@ impl State {
         self.workspaces.set_settings(config.layout.clone());
         self.workspaces
             .set_defaults(config.default_layout, config.workspaces.layouts.clone());
+        self.workspaces
+            .set_enabled_layouts(config.enabled_layouts.clone());
         self.workspaces.set_agent_layout(config.agents.layout);
         if config.keyboard != self.config.keyboard {
             self.apply_keyboard(&config.keyboard);

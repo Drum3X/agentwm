@@ -68,6 +68,9 @@ pub struct Workspaces {
     next_id: u64,
     default: LayoutKind,
     layouts: Vec<LayoutKind>,
+    /// Layouts the user's screens may use, in the order next-layout steps through them.
+    /// Agent screens may use every layout.
+    enabled: Vec<LayoutKind>,
     /// Starting layout of every workspace on an agent screen.
     agent_layout: LayoutKind,
     settings: Settings,
@@ -90,6 +93,7 @@ impl Workspaces {
             next_id: 1,
             default,
             layouts,
+            enabled: LayoutKind::ALL.to_vec(),
             agent_layout: default,
             settings,
         };
@@ -217,6 +221,32 @@ impl Workspaces {
     pub fn set_defaults(&mut self, default: LayoutKind, layouts: Vec<LayoutKind>) {
         self.default = default;
         self.layouts = layouts;
+    }
+
+    /// Limits the user's screens to `enabled` (every layout when empty); a workspace showing
+    /// another layout switches to the default one.
+    pub fn set_enabled_layouts(&mut self, enabled: Vec<LayoutKind>) {
+        self.enabled = if enabled.is_empty() {
+            LayoutKind::ALL.to_vec()
+        } else {
+            enabled
+        };
+        let fallback = if self.enabled.contains(&self.default) {
+            self.default
+        } else {
+            self.enabled[0]
+        };
+        for screen in self.screens.iter_mut().filter(|s| !s.agent) {
+            for e in &mut screen.list {
+                if !self.enabled.contains(&e.ws.kind()) {
+                    e.ws.set_layout(fallback);
+                }
+            }
+        }
+    }
+
+    pub fn enabled_layouts(&self) -> &[LayoutKind] {
+        &self.enabled
     }
 
     /// Starting layout of workspaces made on agent screens from now on.
@@ -688,8 +718,23 @@ impl Workspaces {
         match cmd {
             Command::FocusWorkspace(t) => self.switch_to(t),
             Command::MoveToWorkspace(t) => self.move_focused_to(t),
+            Command::SetLayout(kind) if !self.layout_allowed(kind) => false,
+            Command::CycleLayout(step) if !self.fscreen().agent => {
+                let list = &self.enabled;
+                let n = list.len() as isize;
+                let next = match list.iter().position(|k| *k == self.current().kind()) {
+                    Some(i) => list[(i as isize + step).rem_euclid(n) as usize],
+                    None if step < 0 => list[list.len() - 1],
+                    None => list[0],
+                };
+                self.current_mut().apply(Command::SetLayout(next))
+            }
             _ => self.current_mut().apply(cmd),
         }
+    }
+
+    fn layout_allowed(&self, kind: LayoutKind) -> bool {
+        self.fscreen().agent || self.enabled.contains(&kind)
     }
 
     /// Places the windows of the shown workspace of each screen in `areas`.
@@ -1012,6 +1057,40 @@ mod tests {
         assert_eq!(w.active(), 0);
         assert_eq!(w.focused(), Some(WindowId(1)));
         assert!(!w.apply_on("nowhere", Command::FocusWorkspace(Next)));
+    }
+
+    #[test]
+    fn the_user_steps_only_through_the_enabled_layouts() {
+        use LayoutKind::*;
+        let mut w = ws();
+        w.set_screens(&["eDP-1"]);
+        w.add_agent_screen(AGENT);
+        w.add_window(WindowId(1));
+        w.apply(Command::SetLayout(Strip));
+        w.set_enabled_layouts(vec![Master, Dwindle, Scrolling]);
+        assert_eq!(
+            w.current().kind(),
+            Scrolling,
+            "a disabled layout falls back"
+        );
+
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            assert!(w.apply(Command::CycleLayout(1)));
+            seen.push(w.current().kind());
+        }
+        assert_eq!(seen, [Master, Dwindle, Scrolling, Master]);
+        assert!(w.apply(Command::CycleLayout(-1)));
+        assert_eq!(w.current().kind(), Scrolling);
+
+        assert!(!w.apply(Command::SetLayout(Monocle)));
+        assert!(w.apply(Command::SetLayout(Dwindle)));
+        assert!(w.apply_on(AGENT, Command::SetLayout(Monocle)));
+        assert!(w.apply_on(AGENT, Command::CycleLayout(1)));
+        assert_eq!(w.get(0, AGENT).unwrap().kind(), Floating);
+
+        w.set_enabled_layouts(Vec::new());
+        assert!(w.apply(Command::SetLayout(Monocle)));
     }
 
     use proptest::prelude::*;

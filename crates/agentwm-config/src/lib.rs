@@ -31,6 +31,8 @@ pub struct Config {
     pub layout: agentwm_layout::Settings,
     /// Layout a new workspace starts with.
     pub default_layout: agentwm_layout::LayoutKind,
+    /// Layouts the user's screens may use, in the order next-layout goes through them.
+    pub enabled_layouts: Vec<agentwm_layout::LayoutKind>,
     pub workspaces: Workspaces,
     pub rules: Vec<Rule>,
     pub animations: Animations,
@@ -212,6 +214,7 @@ struct RawLayout {
     preset_widths: Option<Vec<f64>>,
     default_width: Option<f64>,
     default: Option<String>,
+    enabled: Option<Vec<String>>,
     master_ratio: Option<f64>,
     master_count: Option<usize>,
     center_focused_column: Option<String>,
@@ -343,11 +346,43 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
             .or(bl.avoid_panels)
             .unwrap_or(defaults.avoid_panels),
     };
-    let default_layout = match ul.default.or(bl.default) {
-        Some(name) => name
-            .parse()
-            .map_err(|e| Error(format!("layout.default: {e}")))?,
-        None => agentwm_layout::LayoutKind::Scrolling,
+    let enabled_layouts = match ul.enabled.or(bl.enabled) {
+        None => agentwm_layout::LayoutKind::ALL.to_vec(),
+        Some(names) => {
+            let mut list: Vec<agentwm_layout::LayoutKind> = Vec::new();
+            for name in names {
+                let kind = name
+                    .parse()
+                    .map_err(|e| Error(format!("layout.enabled: {e}")))?;
+                if list.contains(&kind) {
+                    return Err(Error(format!("layout.enabled: {name} is listed twice")));
+                }
+                list.push(kind);
+            }
+            if list.is_empty() {
+                return Err(Error("layout.enabled: list at least one layout".into()));
+            }
+            list
+        }
+    };
+    let parse_default = |name: String| -> Result<agentwm_layout::LayoutKind, Error> {
+        name.parse()
+            .map_err(|e| Error(format!("layout.default: {e}")))
+    };
+    let default_layout = match ul.default {
+        Some(name) => {
+            let kind = parse_default(name)?;
+            if !enabled_layouts.contains(&kind) {
+                return Err(Error(format!(
+                    "layout.default: {kind} is not in layout.enabled"
+                )));
+            }
+            kind
+        }
+        None => match bl.default.map(parse_default).transpose()? {
+            Some(kind) if enabled_layouts.contains(&kind) => kind,
+            _ => enabled_layouts[0],
+        },
     };
     if !(0.1..=0.9).contains(&layout.master_ratio) {
         return Err(Error(
@@ -376,6 +411,11 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
                 .map_err(|e| Error(format!("workspaces.layouts: {e}")))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    if let Some(kind) = layouts.iter().find(|k| !enabled_layouts.contains(k)) {
+        return Err(Error(format!(
+            "workspaces.layouts: {kind} is not in layout.enabled"
+        )));
+    }
     let workspaces = Workspaces { layouts };
 
     let animations = anim::merge(
@@ -440,6 +480,7 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
         mouse,
         layout,
         default_layout,
+        enabled_layouts,
         workspaces,
         rules,
         animations,
@@ -740,6 +781,26 @@ mod tests {
         assert_eq!(c.workspaces.layouts[1], agentwm_layout::LayoutKind::Dwindle);
         assert!(Config::default().workspaces.layouts.is_empty());
         assert!(Config::default().animations.enabled);
+        let c = Config::parse("[layout]\nenabled = [\"master\", \"dwindle\"]").unwrap();
+        assert_eq!(
+            c.enabled_layouts,
+            [
+                agentwm_layout::LayoutKind::Master,
+                agentwm_layout::LayoutKind::Dwindle
+            ]
+        );
+        assert_eq!(c.default_layout, agentwm_layout::LayoutKind::Master);
+        assert_eq!(
+            Config::default().enabled_layouts,
+            agentwm_layout::LayoutKind::ALL
+        );
+        assert!(Config::parse("[layout]\nenabled = []").is_err());
+        assert!(Config::parse("[layout]\nenabled = [\"master\", \"master\"]").is_err());
+        assert!(Config::parse("[layout]\nenabled = [\"master\"]\ndefault = \"dwindle\"").is_err());
+        assert!(
+            Config::parse("[layout]\nenabled = [\"master\"]\n[workspaces]\nlayouts = [\"strip\"]")
+                .is_err()
+        );
         assert!(Config::parse("[animations]\nslowdown = 0").is_err());
     }
 

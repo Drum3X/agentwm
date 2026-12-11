@@ -405,7 +405,7 @@ fn bindings_work_from_the_keyboard_with_a_layout_toggle_option() {
     // must still fire.
     let agentwm = Agentwm::start_with_env(
         "keys",
-        "mod_key = \"alt\"\n",
+        "mod_key = \"alt\"\n[layout]\nenabled = [\"scrolling\", \"master\"]\n",
         &[
             ("XKB_DEFAULT_LAYOUT", "tr,us"),
             ("XKB_DEFAULT_OPTIONS", "grp:alt_shift_toggle"),
@@ -414,8 +414,7 @@ fn bindings_work_from_the_keyboard_with_a_layout_toggle_option() {
     const ALT: u32 = 56;
     const SHIFT: u32 = 42;
     const KEY_H: u32 = 35;
-    const KEY_S: u32 = 31;
-    const KEY_T: u32 = 20;
+    const KEY_N: u32 = 49;
     for (id, color) in [("red", "ff0000"), ("green", "00ff00")] {
         agentwm.spawn_client(id, color);
         agentwm.wait_for_window(id);
@@ -427,11 +426,12 @@ fn bindings_work_from_the_keyboard_with_a_layout_toggle_option() {
     agentwm.expect_geometry("red", (644, 8, 628, 704));
 
     agentwm.chord(&[SHIFT, ALT, KEY_H]);
-    agentwm.chord(&[ALT, KEY_T]);
+    agentwm.chord(&[ALT, KEY_N]);
     // Master with the default ratio of 0.55.
     agentwm.expect_geometry("green", (8, 8, 692, 704));
     agentwm.expect_geometry("red", (708, 8, 564, 704));
-    agentwm.chord(&[ALT, KEY_S]);
+    agentwm.chord(&[ALT, SHIFT, KEY_N]);
+    agentwm.expect_geometry("green", (8, 8, 628, 704));
     agentwm.chord(&[ALT, KEY_H]);
     assert!(agentwm.window("green").focused);
 }
