@@ -325,6 +325,7 @@ where
     /// A part of a window, stretched by `resize` around `origin` as
     /// [`RescaleRenderElement`] does, and cut to `clip`: the window's place in logical
     /// coordinates on the output.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         shaders: &Shaders,
         surface: WaylandSurfaceRenderElement<R>,

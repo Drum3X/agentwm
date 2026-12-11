@@ -705,7 +705,7 @@ mod tests {
         assert!(Config::parse("[[rules]]\nfloating = true").is_err());
         assert!(Config::parse("[[rules]]\napp_id = \"(\"").is_err());
         assert!(Config::parse("[[rules]]\napp_id = \"a\"\nworkspace = 0").is_err());
-        assert!(Config::parse("[[rules]]\napp_id = \"a\"\nopacity = 1").is_err());
+        assert!(Config::parse("[[rules]]\napp_id = \"a\"\nopacity = 1.5").is_err());
     }
 
     #[test]

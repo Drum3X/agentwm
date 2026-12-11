@@ -109,6 +109,9 @@ impl RawRule {
         {
             return Err(err("corner_radius must be 0 or more".into()));
         }
+        if self.opacity.is_some_and(|o| !(0.0..=1.0).contains(&o)) {
+            return Err(err("opacity must be between 0 and 1".into()));
+        }
         Ok(Rule {
             app_id: re(self.app_id, "app_id")?,
             title: re(self.title, "title")?,
