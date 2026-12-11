@@ -4359,3 +4359,59 @@ fn screen_changes_give_the_agent_only_what_changed() {
     let again = mcp.ok("screen_changes", json!({}));
     assert!(again.contains("Nothing changed"), "{again}");
 }
+
+#[test]
+fn an_agents_session_can_be_watched_afterwards() {
+    use serde_json::json;
+    let agentwm = Agentwm::start("replay", "[animations]\nenabled = false\n");
+    let replay = || match agentwm.send(Request::AgentReplay {
+        agent: "claude".into(),
+    }) {
+        Reply::AgentReplay { page } => page,
+        other => panic!("unexpected reply {other:?}"),
+    };
+    assert_eq!(replay(), None, "nothing done yet");
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    let started = mcp.ok(
+        "launch",
+        json!({ "command": [CLIENT, "--app-id", "target", "--color", "00ff00"] }),
+    );
+    let pid: i32 = started.rsplit(' ').next().unwrap().parse().unwrap();
+    mcp.ok("wait_for_window", json!({ "app_id": "target", "pid": pid }));
+    mcp.ok("wait_for_idle", json!({ "quiet_ms": 100 }));
+    mcp.ok("click", json!({ "x": 100, "y": 100 }));
+    mcp.fails("close", json!({ "window": 99999 }));
+
+    let page = wait_for(Duration::from_secs(5), || {
+        let page = replay()?;
+        let text = std::fs::read_to_string(&page).ok()?;
+        text.contains(r#""tool":"close""#).then_some((page, text))
+    });
+    let (page, text) = page.expect("the replay never got the last action");
+    assert!(page.starts_with(agentwm.dir.join("state/agentwm/replays/claude")));
+    for tool in ["launch", "wait_for_window", "wait_for_idle", "click"] {
+        assert!(
+            text.contains(&format!(r#""tool":"{tool}""#)),
+            "{tool}: {text}"
+        );
+    }
+    assert!(text.contains(r#""ok":false"#), "the failed close is marked");
+    // The last picture shows the agent's window: a half-size picture of its 1280x800 screen.
+    let last = text
+        .rsplit(r#""frame":""#)
+        .next()
+        .and_then(|rest| rest.split('"').next())
+        .unwrap();
+    let file = std::fs::File::open(page.parent().unwrap().join(last)).unwrap();
+    let mut reader = png::Decoder::new(std::io::BufReader::new(file))
+        .read_info()
+        .unwrap();
+    let mut rgb = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut rgb).unwrap();
+    assert_eq!((info.width, info.height), (640, 400));
+    let i = ((200 * 640 + 320) * 3) as usize;
+    assert!(
+        close([rgb[i], rgb[i + 1], rgb[i + 2]], [0, 255, 0]),
+        "{last}"
+    );
+}

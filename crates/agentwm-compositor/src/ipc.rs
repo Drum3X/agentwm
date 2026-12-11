@@ -175,6 +175,10 @@ impl State {
                 reason,
                 ticket,
             } => self.user_desktop(&agent, op, &reason, ticket),
+            Request::AgentReplay { agent } => match self.agent_replay(&agent) {
+                Ok(page) => Reply::AgentReplay { page },
+                Err(message) => Reply::Error { message },
+            },
             Request::Permissions => Reply::Permissions {
                 grants: self.grant_info(None),
             },
@@ -418,7 +422,8 @@ fn agent_may(name: &str, own: Option<&str>, request: &Request) -> Result<(), Str
         | Request::PointerMotion { .. }
         | Request::PointerMove { .. }
         | Request::PointerButton { .. }
-        | Request::Revoke { .. } => refused(),
+        | Request::Revoke { .. }
+        | Request::AgentReplay { .. } => refused(),
     }
 }
 
@@ -437,6 +442,13 @@ mod tests {
         assert!(agent_may("claude", None, &revoke(Some("claude"), Some("desktop"))).is_ok());
         assert!(agent_may("claude", None, &revoke(Some("codex"), None)).is_err());
         assert!(agent_may("claude", None, &revoke(None, None)).is_err());
+        let replay = Request::AgentReplay {
+            agent: "claude".into(),
+        };
+        assert!(
+            agent_may("claude", None, &replay).is_err(),
+            "only the user watches"
+        );
         for action in ["show-permissions", "revoke-permissions"] {
             let request = Request::Action {
                 action: action.into(),

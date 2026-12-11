@@ -153,6 +153,10 @@ enum MsgCmd {
         #[arg(long)]
         output: Option<String>,
     },
+    /// The page that plays back what an agent did in this run of agentwm.
+    Replay {
+        agent: String,
+    },
     /// What agents may do on your desktop, and for how long.
     Permissions,
     /// Take back what an agent (every agent, without one) may do on your desktop, "always"
@@ -206,6 +210,7 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
             path: std::path::absolute(&path)?,
             output,
         },
+        MsgCmd::Replay { agent } => Request::AgentReplay { agent },
         MsgCmd::Permissions => Request::Permissions,
         MsgCmd::Revoke { agent, target } => Request::Revoke { agent, target },
         MsgCmd::Key { code, state } => Request::Key {
@@ -299,6 +304,10 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
         }
         Reply::Launched { pid } => println!("{pid}"),
         Reply::Revoked { count } => println!("took back {count}"),
+        Reply::AgentReplay { page } => match page {
+            Some(page) => println!("{}", page.display()),
+            None => println!("nothing done yet in this run of agentwm"),
+        },
         Reply::Permissions { grants } => {
             for g in grants {
                 let lasts = match g.seconds_left {

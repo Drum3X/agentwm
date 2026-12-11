@@ -127,6 +127,10 @@ pub enum Request {
         #[serde(default)]
         ticket: Option<u64>,
     },
+    /// The page that plays back what an agent did in this run of agentwm, once it did something.
+    AgentReplay {
+        agent: String,
+    },
     /// What agents may do on the user's desktop now; an agent sees only its own grants.
     Permissions,
     /// Takes back grants of `agent` (every agent's without one), only those for `target`
@@ -301,6 +305,9 @@ pub enum Reply {
     },
     Permissions {
         grants: Vec<GrantInfo>,
+    },
+    AgentReplay {
+        page: Option<PathBuf>,
     },
     Revoked {
         count: usize,

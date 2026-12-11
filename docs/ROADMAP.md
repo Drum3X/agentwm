@@ -250,7 +250,7 @@ Parçalar:
 - Aynı anda birden fazla ajan, her biri kendi ekranı ve seat'iyle.
 - Olay akışı: ajan pencere açılması, odak değişmesi, bildirim gibi olaylara abone olabiliyor.
 - Masaüstü servisleri araç olarak: pano, bildirimleri okuma ve gönderme, dosya seçici.
-- Ajan oturumlarının kaydı ve tekrar izlenmesi (kareler ve işlem günlüğü).
+- Ajan oturumlarının kaydı ve tekrar izlenmesi (kareler ve işlem günlüğü). Yapıldı (DENEME 5.25): her işlemden sonra ajan ekranının resmi, tarayıcıda oynayan bir sayfa.
 - Ajanları gösteren bir genel bakış: hangi ajan çalışıyor, ekranında ne var, neye izni var.
 
 **Kabul:** iki ajan aynı anda farklı ekranlarda farklı işler yapıyor; kullanıcı genel bakıştan ikisini de izleyip birini durdurabiliyor; bir ajan oturumu sonradan baştan sona izlenebiliyor.

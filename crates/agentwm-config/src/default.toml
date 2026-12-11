@@ -241,6 +241,8 @@ inactive_color = "#00000048"
 # What agents may do on your desktop, and taking all of it back ("always" answers too).
 "Mod+Ctrl+A" = "show-permissions"
 "Mod+Ctrl+Shift+A" = "revoke-permissions"
+# Plays back in the browser what the agent in the preview (or the last one) did this session.
+"Mod+Ctrl+P" = "open-agent-replay"
 # The launcher, the lock screen and screenshots (a whole screen; with Shift, a region).
 "Mod+Space" = "spawn fuzzel"
 "Mod+Alt+L" = "spawn agentwm-defaults hyprlock"

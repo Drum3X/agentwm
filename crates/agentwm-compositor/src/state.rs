@@ -999,6 +999,7 @@ impl State {
             Action::ToggleAgentPreview => self.cycle_preview(),
             Action::TakeOverAgent => self.toggle_takeover(true),
             Action::ShowPermissions => self.show_permissions(),
+            Action::OpenAgentReplay => self.open_agent_replay(),
             Action::RevokePermissions => {
                 let count = self.revoke_grants(None, None);
                 self.show_notice(

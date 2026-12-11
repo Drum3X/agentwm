@@ -54,6 +54,8 @@ pub struct Agent {
     pub bus: Option<Bus>,
     pub satellite: Option<crate::xwayland::Satellite>,
     pub log: agentwm_agent::ActionLog,
+    /// Its actions with pictures of its screen, for the user to watch later.
+    pub replay: Option<agentwm_agent::replay::Replay>,
     /// Mouse buttons the agent holds down, let go when the user stops agents.
     pub held_buttons: Vec<u32>,
     /// Processes whose descendants act as this agent on the IPC socket: the programs it
@@ -362,6 +364,7 @@ impl State {
             }
             tracing::info!(%name, socket = socket_name, "agent screen ready");
             let log = agentwm_agent::ActionLog::open(log_file(&name));
+            let replay = replay(&name);
             self.agents.push(Agent {
                 name,
                 output,
@@ -370,6 +373,7 @@ impl State {
                 bus: None,
                 satellite: None,
                 log,
+                replay,
                 held_buttons: Vec::new(),
                 owned: Vec::new(),
             });
@@ -904,18 +908,96 @@ impl State {
         name: &str,
         mut entry: agentwm_ipc::LogEntry,
     ) -> Result<(), String> {
-        let agent = self
+        let i = self
             .agents
-            .iter_mut()
-            .find(|a| &*a.name == name)
+            .iter()
+            .position(|a| &*a.name == name)
             .ok_or_else(|| format!("there is no agent called {name:?}"))?;
         entry.time_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
-        if let Err(e) = agent.log.push(entry) {
+        if let Err(e) = self.agents[i].log.push(entry.clone()) {
             tracing::warn!("writing the action log of {name}: {e}");
         }
+        if self.agents[i].replay.is_none() {
+            return Ok(());
+        }
+        // The picture is taken a moment later, once the program has drawn what the action did.
+        let timer = Timer::from_duration(REPLAY_AFTER);
+        let inserted = self.loop_handle.insert_source(timer, move |_, _, state| {
+            let frame = state.replay_frame(i);
+            if let Some(replay) = &mut state.agents[i].replay
+                && let Err(e) = replay.record(entry.clone(), frame)
+            {
+                tracing::warn!("writing the replay of an agent: {e}");
+            }
+            TimeoutAction::Drop
+        });
+        if let Err(e) = inserted {
+            tracing::warn!("cannot keep the replay of {name}: {e}");
+        }
         Ok(())
+    }
+
+    /// A small picture of agent `i`'s screen for its replay.
+    fn replay_frame(&mut self, i: usize) -> Option<agentwm_agent::replay::Frame> {
+        use std::hash::{Hash, Hasher};
+        if !self.agents[i].replay.as_ref()?.wants_frame() {
+            return None;
+        }
+        if self.needs_relayout {
+            self.relayout();
+        }
+        let output = self.agents[i].output.clone();
+        let (width, height, rgba) = match self.capture_output(&output) {
+            Ok(picture) => picture,
+            Err(e) => {
+                tracing::warn!("cannot take a picture for the replay: {e:#}");
+                return None;
+            }
+        };
+        let (width, height, rgb) = half_rgb(width, height, &rgba);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        rgb.hash(&mut hasher);
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .and_then(|mut w| w.write_image_data(&rgb))
+            .ok()?;
+        Some(agentwm_agent::replay::Frame {
+            hash: hasher.finish(),
+            png,
+        })
+    }
+
+    /// The replay page of agent `name` for this run of agentwm, once it did something.
+    pub fn agent_replay(&self, name: &str) -> Result<Option<std::path::PathBuf>, String> {
+        Ok(self.agent(name)?.replay.as_ref().and_then(|r| r.page()))
+    }
+
+    /// Opens the replay of the agent shown in the preview, or else of the one that acted last.
+    pub fn open_agent_replay(&mut self) {
+        let shown = self.preview.map(|p| p.agent);
+        let latest = self
+            .agents
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.replay.as_ref().is_some_and(|r| r.page().is_some()))
+            .max_by_key(|(_, a)| a.log.recent(1).first().map_or(0, |e| e.time_ms))
+            .map(|(i, _)| i);
+        let page = shown
+            .or(latest)
+            .and_then(|i| self.agents[i].replay.as_ref()?.page());
+        match page {
+            Some(page) => self.spawn(&["xdg-open".into(), page.display().to_string()]),
+            None => self.show_notice(
+                crate::notice::NoticeKind::Info,
+                "Bu oturumda henüz hiçbir ajan bir şey yapmadı.",
+            ),
+        }
     }
 
     /// Lets go of every key and button held on an agent's seat, so no program is left with one
@@ -962,15 +1044,62 @@ fn release_everything(state: &mut State, seat: &Seat<State>, buttons: &[u32]) {
     }
 }
 
-/// `$XDG_STATE_HOME/agentwm/agents/<name>.jsonl`, by default under `~/.local/state`.
-fn log_file(name: &str) -> Option<std::path::PathBuf> {
+/// How long after an action the replay's picture of it is taken.
+const REPLAY_AFTER: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Sessions kept per agent in its replay folder.
+const REPLAY_SESSIONS: usize = 10;
+
+/// `$XDG_STATE_HOME/agentwm`, by default `~/.local/state/agentwm`.
+fn state_dir() -> Option<std::path::PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME")
         .filter(|d| !d.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/state"))
         })?;
-    Some(state.join("agentwm/agents").join(format!("{name}.jsonl")))
+    Some(state.join("agentwm"))
+}
+
+/// `$XDG_STATE_HOME/agentwm/agents/<name>.jsonl`.
+fn log_file(name: &str) -> Option<std::path::PathBuf> {
+    Some(state_dir()?.join("agents").join(format!("{name}.jsonl")))
+}
+
+/// The replay of agent `name` for this run: `$XDG_STATE_HOME/agentwm/replays/<name>/<start>`.
+fn replay(name: &str) -> Option<agentwm_agent::replay::Replay> {
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some(agentwm_agent::replay::Replay::new(
+        state_dir()?.join("replays").join(name),
+        format!("{:013}", started.as_millis()),
+        REPLAY_SESSIONS,
+    ))
+}
+
+/// RGBA rows made half as wide and high (when wider than 960 pixels) and without alpha.
+fn half_rgb(width: u32, height: u32, rgba: &[u8]) -> (u32, u32, Vec<u8>) {
+    if width <= 960 {
+        let rgb = rgba
+            .chunks_exact(4)
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect();
+        return (width, height, rgb);
+    }
+    let (w, h) = (width / 2, height / 2);
+    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            for c in 0..3 {
+                let at = |dx: u32, dy: u32| {
+                    rgba[(((y * 2 + dy) * width + x * 2 + dx) * 4 + c) as usize] as u32
+                };
+                rgb.push(((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) / 4) as u8);
+            }
+        }
+    }
+    (w, h, rgb)
 }
 
 #[cfg(test)]

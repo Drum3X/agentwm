@@ -564,3 +564,14 @@ Elle denemen gereken bir şey yok.
 Kanıt: birleştirme, kuralların toplanması, iç içe ekleme, hata durumları için birim testleri; iç içe çalıştırmada tema ayrı bir dosyaya taşınıp o dosya değiştirildiğinde renklerin canlı değiştiğini gösteren test.
 
 Elle denemen gereken: istersen temayı `~/.config/agentwm/theme.toml`'a taşı, `config.toml`'a `include = ["theme.toml"]` yaz; tema aynı kalmalı.
+
+### 5.25 Ajan oturumunu sonradan izleme
+
+- Ajanın yaptığı her işlemden kısa bir süre sonra (çeyrek saniye) kendi ekranının yarı boyutta bir resmi alınıyor. Ekran değişmediyse yeni resim yazılmıyor. Bunlar işlem günlüğüyle birlikte `~/.local/state/agentwm/replays/<ajan>/<başlangıç>/` klasörüne gidiyor. Her agentwm çalıştırması bir oturum; ajan başına son 10 oturum kalıyor.
+- Klasördeki `index.html` tarayıcıda açılınca oturum film gibi oynuyor: Oynat düğmesi, kaydırma çubuğu, sağda adım listesi (başarısız adımlar kırmızı), altta o adımın ayrıntısı ve sonucu. Sol/sağ ok tuşları adım adım, boşluk tuşu oynatıp durduruyor.
+- `Mod+Ctrl+P`: önizlemedeki ajanın, önizleme yoksa en son bir şey yapan ajanın bu oturumunu tarayıcıda açıyor. `agentwm msg replay claude` sayfanın yolunu yazıyor.
+- Yalnızca ajanın kendi ekranı kaydediliyor, senin ekranın değil. Ajanlar bu sayfaya socket üzerinden ulaşamıyor.
+
+Kanıt: oturum klasörü, aynı resmin bir kez yazılması, eski oturumların silinmesi ve sayfaya işlem metninin güvenle konması için birim testleri; iç içe çalıştırmada ajanın program açıp tıkladığı ve başarısız bir işlem yaptığı oturumun sayfasında bütün adımların olduğu ve son resimde ajanın penceresinin göründüğü test; sayfanın Chrome'daki görüntüsü sohbette.
+
+Elle denemen gereken: bir ajana küçük bir iş yaptır, sonra `Mod+Ctrl+P`'ye bas; tarayıcıda oturum açılmalı ve Oynat ile adımlar ilerlemeli.

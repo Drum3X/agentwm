@@ -29,6 +29,9 @@ pub enum Action {
     ShowPermissions,
     /// Takes back everything agents were allowed on the user's desktop, "always" answers too.
     RevokePermissions,
+    /// Opens in the browser the replay of the agent in the preview, or of the one that acted
+    /// last: its actions this session with a picture of its screen after each.
+    OpenAgentReplay,
     /// Shows the focused window over its whole screen, panels included, or back in the layout.
     ToggleFullscreen,
     /// Turns the screens off until the next key press, click or pointer movement.
@@ -71,6 +74,7 @@ impl FromStr for Action {
             "take-over-agent" => no_arg(Action::TakeOverAgent),
             "show-permissions" => no_arg(Action::ShowPermissions),
             "revoke-permissions" => no_arg(Action::RevokePermissions),
+            "open-agent-replay" => no_arg(Action::OpenAgentReplay),
             "toggle-fullscreen" => no_arg(Action::ToggleFullscreen),
             "power-off-monitors" => no_arg(Action::PowerOffMonitors),
             "focus-output-left" => no_arg(Action::FocusOutput(Left)),
@@ -208,6 +212,7 @@ impl fmt::Display for Action {
             Action::TakeOverAgent => f.write_str("take-over-agent"),
             Action::ShowPermissions => f.write_str("show-permissions"),
             Action::RevokePermissions => f.write_str("revoke-permissions"),
+            Action::OpenAgentReplay => f.write_str("open-agent-replay"),
             Action::ToggleFullscreen => f.write_str("toggle-fullscreen"),
             Action::PowerOffMonitors => f.write_str("power-off-monitors"),
             Action::FocusOutput(d) => write!(f, "focus-output-{}", dir(d)),
@@ -265,6 +270,7 @@ mod tests {
             "take-over-agent",
             "show-permissions",
             "revoke-permissions",
+            "open-agent-replay",
             "toggle-fullscreen",
             "power-off-monitors",
             "focus-left",

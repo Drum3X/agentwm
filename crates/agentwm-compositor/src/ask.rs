@@ -408,6 +408,7 @@ impl State {
                     | Action::TakeOverAgent
                     | Action::ShowPermissions
                     | Action::RevokePermissions
+                    | Action::OpenAgentReplay
                     | Action::PowerOffMonitors,
                 ) => {
                     return error(format!(
