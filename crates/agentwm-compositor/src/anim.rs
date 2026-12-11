@@ -15,9 +15,6 @@ use crate::{snapshot::Snapshot, state::State};
 /// thresholds are in these units.
 pub(crate) const FULL: f64 = 100.0;
 
-/// Light blue at 30% opacity, premultiplied.
-const SNAP_PREVIEW: [f32; 4] = [0.105, 0.165, 0.27, 0.3];
-
 const INSTANT: Motion = Motion::Easing {
     duration: Duration::ZERO,
     curve: Curve::Linear,
@@ -388,7 +385,10 @@ impl State {
                 (id.filter(|id| Some(*id) == snapping), &self.snap_preview)
             {
                 items.push(RenderItem {
-                    source: Source::Fill(SNAP_PREVIEW),
+                    source: Source::Fill({
+                        let a = self.config.theme.accent;
+                        [a.r * 0.3, a.g * 0.3, a.b * 0.3, 0.3]
+                    }),
                     rect: [r.x, r.y, r.w, r.h],
                     alpha: 1.0,
                     output: Some(screen.clone()),

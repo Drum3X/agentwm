@@ -19,6 +19,23 @@ use xcursor::{
     parser::{Image, parse_xcursor},
 };
 
+/// The theme and size of the config, else of $XCURSOR_THEME and $XCURSOR_SIZE. Programs agentwm
+/// starts get the same, for their own cursors.
+pub fn theme_and_size(config: &agentwm_config::Cursor) -> (String, i32) {
+    let theme = config
+        .theme
+        .clone()
+        .or_else(|| std::env::var("XCURSOR_THEME").ok())
+        .unwrap_or_else(|| "default".into());
+    let size = config
+        .size
+        .map(|s| s as i32)
+        .or_else(|| std::env::var("XCURSOR_SIZE").ok()?.parse().ok())
+        .filter(|s| *s > 0)
+        .unwrap_or(24);
+    (theme, size)
+}
+
 /// A plain `left_ptr` for systems without any cursor theme.
 static FALLBACK_CURSOR_DATA: &[u8] = include_bytes!("../resources/cursor.rgba");
 
@@ -53,20 +70,9 @@ impl RenderCursor {
     }
 }
 
-impl Default for Cursors {
-    fn default() -> Self {
-        let theme = std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into());
-        let size = std::env::var("XCURSOR_SIZE")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .filter(|s| *s > 0)
-            .unwrap_or(24);
-        // Clients started by agentwm then pick the same theme and size for their own cursors.
-        // SAFETY: set while agentwm starts, before any other thread runs.
-        unsafe {
-            std::env::set_var("XCURSOR_THEME", &theme);
-            std::env::set_var("XCURSOR_SIZE", size.to_string());
-        }
+impl Cursors {
+    pub fn new(config: &agentwm_config::Cursor) -> Self {
+        let (theme, size) = theme_and_size(config);
         Self {
             theme: CursorTheme::load(&theme),
             size,

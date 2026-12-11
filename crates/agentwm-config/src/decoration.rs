@@ -109,6 +109,8 @@ pub(crate) struct RawDecoration {
 #[serde(deny_unknown_fields)]
 struct RawBorder {
     width: Option<f64>,
+    gradient: Option<bool>,
+    gradient_angle: Option<f64>,
     active: Option<String>,
     inactive: Option<String>,
     active_gradient: Option<RawGradient>,
@@ -169,7 +171,11 @@ fn non_negative(what: &str, v: f64) -> Result<f64, Error> {
     }
 }
 
-pub(crate) fn merge(base: RawDecoration, user: RawDecoration) -> Result<Decoration, Error> {
+pub(crate) fn merge(
+    base: RawDecoration,
+    user: RawDecoration,
+    theme: &crate::Theme,
+) -> Result<Decoration, Error> {
     let (bb, ub) = (
         base.border.unwrap_or_default(),
         user.border.unwrap_or_default(),
@@ -196,7 +202,19 @@ pub(crate) fn merge(base: RawDecoration, user: RawDecoration) -> Result<Decorati
     );
     let border = Border {
         width: non_negative("border.width", ub.width.or(bb.width).unwrap_or(0.0))?,
-        active: paint("active", active, active_gradient)?,
+        active: if active.is_none() && active_gradient.is_none() {
+            if ub.gradient.or(bb.gradient).unwrap_or(false) {
+                Paint {
+                    from: theme.accent,
+                    to: theme.accent2,
+                    angle: ub.gradient_angle.or(bb.gradient_angle).unwrap_or(45.0),
+                }
+            } else {
+                Paint::solid(theme.accent)
+            }
+        } else {
+            paint("active", active, active_gradient)?
+        },
         inactive: paint("inactive", inactive, inactive_gradient)?,
     };
 

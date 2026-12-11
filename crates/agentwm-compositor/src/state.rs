@@ -156,6 +156,11 @@ pub struct State {
     pub fullscreen_screens: HashSet<String>,
     /// The screens are off until the user does something; see the monitors module.
     pub monitors_off: bool,
+    /// agentwm is the login session (`--session`).
+    pub session: bool,
+    /// The pointer is not drawn: hidden while typing or after it stood still.
+    pub pointer_hidden: bool,
+    pub pointer_idle: Option<smithay::reexports::calloop::RegistrationToken>,
     next_window_id: u64,
     pub needs_relayout: bool,
     /// Something from outside (a program, input, a request) may have changed the screens.
@@ -372,6 +377,9 @@ impl State {
             fullscreen: HashSet::new(),
             fullscreen_screens: HashSet::new(),
             monitors_off: false,
+            session: false,
+            pointer_hidden: false,
+            pointer_idle: None,
             next_window_id: 1,
             needs_relayout: false,
             redraw_requested: true,
@@ -483,6 +491,7 @@ impl State {
         self.workspaces
             .set_enabled_layouts(config.enabled_layouts.clone());
         self.workspaces.set_agent_layout(config.agents.layout);
+        let look_changed = config.theme != self.config.theme || config.cursor != self.config.cursor;
         if config.keyboard != self.config.keyboard {
             self.apply_keyboard(&config.keyboard);
         }
@@ -492,6 +501,10 @@ impl State {
         self.reconfigure_outputs();
         self.apply_output_modes();
         self.binds = self.resolve_binds();
+        if look_changed {
+            self.apply_desktop_settings();
+            self.apply_cursor_settings();
+        }
         self.needs_relayout = true;
         tracing::info!("config reloaded");
         self.show_notice(NoticeKind::Info, "Ayarlar yeniden yüklendi");

@@ -18,8 +18,6 @@ use crate::{
     state::State,
 };
 
-pub const CLEAR_COLOR: [f32; 4] = [0.12, 0.12, 0.14, 1.0];
-
 pub struct WinitData {
     /// Dropped before the window it belongs to.
     inhibit: Option<ShortcutInhibit>,
@@ -164,8 +162,13 @@ impl State {
                     return;
                 }
             };
-            data.damage_tracker
-                .render_output(renderer, &mut framebuffer, 0, &elements, CLEAR_COLOR)
+            data.damage_tracker.render_output(
+                renderer,
+                &mut framebuffer,
+                0,
+                &elements,
+                banner.background,
+            )
         };
         match rendered {
             Ok(result) => {

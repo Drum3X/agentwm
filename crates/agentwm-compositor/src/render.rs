@@ -25,15 +25,11 @@ use smithay::{
 
 use crate::{
     anim::{RenderItem, Source},
-    backend::{Backend, winit::CLEAR_COLOR},
+    backend::Backend,
     effects::{AsGles, Cache, Rounded, ShaderElement, Shaders},
     preview::PreviewView,
     state::State,
 };
-
-/// The frame drawn around an agent's screen; the same colour will mark the user's windows an
-/// agent works in.
-const AGENT_COLOR: [f32; 4] = [0.95, 0.55, 0.1, 1.0];
 
 /// One id for every plain-colour fill, so the damage tracker sees the same element move.
 fn fill_id() -> Id {
@@ -56,6 +52,9 @@ pub struct Overlay {
     pub lock: Option<Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>>,
     /// A fullscreen window covers the screen: panels go under the windows.
     pub fullscreen: bool,
+    /// The theme's background and agent colours, premultiplied.
+    pub background: [f32; 4],
+    pub agent: [f32; 4],
 }
 
 /// Ids for the four sides of each frame.
@@ -133,7 +132,13 @@ where
     }
     out.extend(frame_elements(renderer, overlay, output_loc, output_scale));
     if let Some(view) = preview {
-        out.extend(preview_elements(renderer, items, view, output_scale));
+        out.extend(preview_elements(
+            renderer,
+            items,
+            view,
+            output_scale,
+            overlay,
+        ));
     }
     out.extend(elements_at(
         renderer,
@@ -154,6 +159,7 @@ fn preview_elements<R>(
     items: &[RenderItem],
     view: &PreviewView,
     output_scale: f64,
+    overlay: &Overlay,
 ) -> Vec<OutputElement<R>>
 where
     R: Renderer + ImportAll + ImportMem + AsGles,
@@ -233,13 +239,13 @@ where
             Kind::Unspecified,
         ))
     };
-    out.push(fill(background, frame, CLEAR_COLOR));
+    out.push(fill(background, frame, overlay.background));
     let b = (2.0 * output_scale).round() as i32;
     let framed = Rectangle::new(
         corner - Point::from((b, b)),
         size + Size::from((2 * b, 2 * b)),
     );
-    out.push(fill(border, framed, AGENT_COLOR));
+    out.push(fill(border, framed, overlay.agent));
     if view.taken_over {
         let screen = Size::<f64, Logical>::from((view.screen[0], view.screen[1]))
             .to_physical_precise_round(scale);
@@ -501,12 +507,16 @@ impl State {
     /// What to draw over `output`: the notice banner on the focused screen, and frames around
     /// the user's windows agents touched lately.
     pub fn overlay(&mut self, output: &Output) -> Overlay {
+        let background = self.config.theme.background.premultiplied();
+        let agent = self.config.theme.agent.premultiplied();
         if self.locked() {
             return Overlay {
                 banner: None,
                 frames: Vec::new(),
                 lock: Some(self.lock_surface(output)),
                 fullscreen: false,
+                background,
+                agent,
             };
         }
         let focused =
@@ -525,6 +535,8 @@ impl State {
                 frames: Vec::new(),
                 lock: None,
                 fullscreen,
+                background,
+                agent,
             };
         };
         let mut frames = Vec::new();
@@ -546,6 +558,8 @@ impl State {
             frames,
             lock: None,
             fullscreen,
+            background,
+            agent,
         }
     }
 
@@ -656,7 +670,7 @@ where
         smithay::utils::Transform::Normal,
     );
     tracker
-        .render_output(renderer, &mut framebuffer, 0, &elements, CLEAR_COLOR)
+        .render_output(renderer, &mut framebuffer, 0, &elements, banner.background)
         .map_err(|e| anyhow!("rendering: {e:?}"))?;
     let mapping = renderer
         .copy_framebuffer(&framebuffer, Rectangle::from_size(size), Fourcc::Abgr8888)
@@ -829,7 +843,7 @@ where
                 id.clone(),
                 side,
                 0,
-                AGENT_COLOR,
+                overlay.agent,
                 Kind::Unspecified,
             )));
         }

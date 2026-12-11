@@ -7,6 +7,8 @@ mod backend;
 mod caller;
 mod constraints;
 mod cursor;
+mod cursor_hide;
+mod desktop;
 mod effects;
 mod fullscreen;
 mod gamma;
@@ -367,6 +369,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     for cmd in state.config.startup.clone() {
         state.spawn(&cmd);
     }
+    state.session = cli.session;
+    state.apply_desktop_settings();
     if cli.session {
         let vars = session::variables(&state.socket_name, &state.ipc_path);
         if let Err(e) = session::announce(&vars) {

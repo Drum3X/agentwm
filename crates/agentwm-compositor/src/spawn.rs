@@ -54,7 +54,10 @@ impl State {
     /// Starts a program as a client of this compositor, on the user's screens.
     pub fn spawn(&self, argv: &[String]) {
         let started = spawn(argv, |cmd| {
+            let (cursor_theme, cursor_size) = crate::cursor::theme_and_size(&self.config.cursor);
             cmd.env("WAYLAND_DISPLAY", &self.socket_name)
+                .env("XCURSOR_THEME", cursor_theme)
+                .env("XCURSOR_SIZE", cursor_size.to_string())
                 .env(agentwm_ipc::SOCKET_ENV, &self.ipc_path)
                 .envs(
                     self.satellite

@@ -8,6 +8,7 @@ mod anim;
 mod decoration;
 mod output;
 mod rule;
+mod theme;
 
 use std::{collections::BTreeMap, fmt, path::Path};
 
@@ -18,6 +19,7 @@ pub use decoration::{Border, Color, Decoration, Paint, Shadow};
 pub use output::{Mode as OutputMode, Output, Transform as OutputTransform};
 pub use rule::{Rule, WindowSettings, settings_for};
 use serde::Deserialize;
+pub use theme::{ColorScheme, Cursor, PRESETS, Theme};
 
 const DEFAULT: &str = include_str!("default.toml");
 
@@ -39,6 +41,8 @@ pub struct Config {
     pub rules: Vec<Rule>,
     pub animations: Animations,
     pub decoration: Decoration,
+    pub theme: Theme,
+    pub cursor: Cursor,
     pub outputs: Vec<Output>,
     pub xwayland: Xwayland,
     pub agents: Agents,
@@ -130,6 +134,8 @@ struct RawConfig {
     rules: Option<Vec<rule::RawRule>>,
     animations: Option<anim::RawAnimations>,
     decoration: Option<decoration::RawDecoration>,
+    theme: Option<theme::RawTheme>,
+    cursor: Option<theme::RawCursor>,
     outputs: Option<BTreeMap<String, output::RawOutput>>,
     xwayland: Option<RawXwayland>,
     agents: Option<agents::RawAgents>,
@@ -422,9 +428,18 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
     }
     let workspaces = Workspaces { layouts };
 
+    let theme = theme::merge(
+        base.theme.unwrap_or_default(),
+        user.theme.unwrap_or_default(),
+    )?;
+    let cursor = theme::merge_cursor(
+        base.cursor.unwrap_or_default(),
+        user.cursor.unwrap_or_default(),
+    )?;
     let decoration = decoration::merge(
         base.decoration.unwrap_or_default(),
         user.decoration.unwrap_or_default(),
+        &theme,
     )?;
     let animations = anim::merge(
         base.animations.unwrap_or_default(),
@@ -493,6 +508,8 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
         rules,
         animations,
         decoration,
+        theme,
+        cursor,
         outputs,
         xwayland,
         agents,

@@ -132,6 +132,29 @@ spring = { stiffness = 800, damping_ratio = 1.0 }
 style = "slide"
 spring = { stiffness = 1000, damping_ratio = 1.0 }
 
+[theme]
+# A ready theme: agentwm, tokyo-night, catppuccin-mocha, catppuccin-latte, gruvbox-dark,
+# gruvbox-light, nord, rose-pine, dracula, everforest or solarized-light. Any of its colours
+# can be changed here: accent (ring of the focused window), accent2 (where a ring gradient
+# ends), background (behind the windows) and agent (frames around windows agents use).
+preset = "agentwm"
+# accent = "#7aa2f7"
+# Tells programs to draw themselves dark or light: "preset" (as the theme is), "dark",
+# "light" or "default" (leave it alone). With gtk_theme and icon_theme, applied when agentwm
+# is the login session.
+color_scheme = "preset"
+# gtk_theme = "Adwaita-dark"
+# icon_theme = "Adwaita"
+
+[cursor]
+# XCursor theme and size; unset keeps $XCURSOR_THEME and $XCURSOR_SIZE.
+# theme = "Adwaita"
+# size = 24
+# Hide the pointer while typing (until it moves), and after it has not moved for a while
+# (milliseconds; 0 never).
+hide_when_typing = false
+hide_after_ms = 0
+
 [decoration]
 # Rounds the corners of windows, in logical pixels; 0 keeps them square. A window's own
 # shadow and rounded corners outside its edges are cut away then.
@@ -141,11 +164,13 @@ corner_radius = 10
 # A ring around each window, drawn outside it in the gap; 0 turns it off. Colours are
 # "#rrggbb" or "#rrggbbaa" (alpha last). A clear inactive colour rings only the focused window.
 width = 3
-active = "#7aa2f7"
-inactive = "#00000000"
-# A gradient instead of one colour, along an angle in degrees (0 left to right, 90 top to
-# bottom):
+# The focused window's ring is the theme's accent colour, or a gradient from accent to
+# accent2 with gradient = true (angle in degrees: 0 left to right, 90 top to bottom).
+gradient = false
+gradient_angle = 45
+# Or colours of its own: active = "#7aa2f7", or
 # active_gradient = { from = "#7aa2f7", to = "#bb9af7", angle = 45 }
+inactive = "#00000000"
 
 [decoration.shadow]
 off = false

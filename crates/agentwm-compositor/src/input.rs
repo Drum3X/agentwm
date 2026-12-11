@@ -35,6 +35,7 @@ impl State {
         if self.monitors_off && wakes_monitors(&event) {
             self.wake_monitors();
         }
+        self.pointer_visibility(&event);
         match event {
             InputEvent::Keyboard { event } => self.on_key::<I>(event),
             InputEvent::PointerMotion { event } => {

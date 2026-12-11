@@ -57,11 +57,7 @@ use smithay::{
 };
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
-use crate::{
-    backend::{Backend, winit::CLEAR_COLOR},
-    render::OutputElement,
-    state::State,
-};
+use crate::{backend::Backend, render::OutputElement, state::State};
 
 /// 10-bit formats are left out: on some Intel + NVIDIA laptops they leave the screen black.
 const COLOR_FORMATS: &[Fourcc] = &[Fourcc::Argb8888, Fourcc::Xrgb8888];
@@ -178,7 +174,7 @@ pub fn init(event_loop: &mut EventLoop<'static, State>, state: &mut State) -> an
         cards: HashMap::new(),
         libinput: libinput.clone(),
         devices: Vec::new(),
-        cursors: crate::cursor::Cursors::default(),
+        cursors: crate::cursor::Cursors::new(&state.config.cursor),
         syncobj: None,
     }));
 
@@ -1125,6 +1121,7 @@ impl State {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let pointer_pos = pointer.current_location();
         let cursor_status = self.cursor_status.clone();
+        let pointer_hidden = self.pointer_hidden;
         let time = self.start_time.elapsed();
         let Some(tty) = tty_of(&mut self.backend) else {
             return false;
@@ -1144,7 +1141,7 @@ impl State {
         let scale = output.current_scale().fractional_scale();
         let mut elements = Vec::new();
         surface.cursor_animated = false;
-        if geometry.to_f64().contains(pointer_pos) {
+        if !pointer_hidden && geometry.to_f64().contains(pointer_pos) {
             let cursor = tty.cursors.render_cursor(
                 &cursor_status,
                 output.current_scale().integer_scale(),
@@ -1178,7 +1175,7 @@ impl State {
         };
         let result = surface
             .drm_output
-            .render_frame(&mut renderer, &elements, CLEAR_COLOR, flags)
+            .render_frame(&mut renderer, &elements, banner.background, flags)
             .map(|frame| {
                 if frame.needs_sync()
                     && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element

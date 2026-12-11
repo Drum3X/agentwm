@@ -1703,6 +1703,28 @@ fn windows_get_rounded_corners_rings_and_shadows() {
     agentwm.wait_for_pixels(&[(at(&p, 0, 0), BLUE), (at(&p, -2, 100), CLEAR)]);
 }
 
+#[test]
+fn a_theme_colours_the_background_and_rings_and_changes_live() {
+    let agentwm = Agentwm::start(
+        "theme",
+        "[theme]\npreset = \"nord\"\n[animations]\nenabled = false\n\
+         [decoration]\ncorner_radius = 0\n[decoration.shadow]\noff = true\n",
+    );
+    let cfg = agentwm.dir.join("cfg/agentwm/config.toml");
+    agentwm.spawn_client("red", "ff0000");
+    agentwm.expect_geometry("red", (8, 8, 628, 704));
+    // Nord's background and its accent on the focused window's ring.
+    agentwm.wait_for_pixels(&[((1000, 360), [46, 52, 64]), ((6, 300), [136, 192, 208])]);
+
+    std::fs::write(
+        &cfg,
+        "[theme]\npreset = \"gruvbox-dark\"\naccent = \"#ff0000\"\n[animations]\nenabled = false\n\
+         [decoration]\ncorner_radius = 0\n[decoration.shadow]\noff = true\n",
+    )
+    .unwrap();
+    agentwm.wait_for_pixels(&[((1000, 360), [40, 40, 40]), ((6, 300), RED)]);
+}
+
 /// Workspaces on the user's screens; every test run also has the default agent's screen.
 fn without_agents(workspaces: Vec<agentwm_ipc::WorkspaceInfo>) -> Vec<agentwm_ipc::WorkspaceInfo> {
     workspaces

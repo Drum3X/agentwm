@@ -173,7 +173,7 @@ impl State {
                 &mut framebuffer,
                 0,
                 &elements,
-                crate::backend::winit::CLEAR_COLOR,
+                overlay.background,
             )
             .ok()?;
         Some((result.states, screen.cycle))
