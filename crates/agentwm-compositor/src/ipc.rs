@@ -251,7 +251,9 @@ impl State {
                 } else {
                     KeyState::Released
                 };
+                self.synthetic_input = true;
                 self.handle_key(Keycode::new(code + 8), state, InputTime::now());
+                self.synthetic_input = false;
                 if self.needs_relayout {
                     self.relayout();
                 }

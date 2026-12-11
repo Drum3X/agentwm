@@ -160,6 +160,14 @@ impl State {
                 }
                 // An agent's question on screen takes the user's keys, and only theirs: agent
                 // input goes through the agents' own seats, never here.
+                // Keys sent over IPC in a real session never answer it: any of the user's processes
+                // can send them, and one an agent got started outside its own processes would
+                // pass for the user. They are kept from the windows while it is up all the same.
+                let grants = may_grant(state.synthetic_input, state.backend_kind);
+                if !grants && state.banner_shown() {
+                    state.suppressed_keys.insert(raw);
+                    return FilterResult::Intercept(None);
+                }
                 if state.question_key(raw.saturating_sub(8)) {
                     state.suppressed_keys.insert(raw);
                     return FilterResult::Intercept(None);
@@ -224,9 +232,25 @@ impl State {
         }
         if let Some(Some(action)) = action {
             self.restore_chord_layout();
-            self.run_action(action);
+            // As over IPC: keys that may not grant only stop agents and only take one over.
+            match action {
+                Action::StopAgents if !may_grant(self.synthetic_input, self.backend_kind) => {
+                    self.set_agents_stopped(true);
+                }
+                Action::TakeOverAgent if !may_grant(self.synthetic_input, self.backend_kind) => {
+                    self.toggle_takeover(false);
+                }
+                action => self.run_action(action),
+            }
         }
     }
+}
+
+/// Whether input may answer an agent's question, hand-over or let agents go on. In a real
+/// session only the user's own devices may; input sent over IPC (`synthetic`) stands in for
+/// them only in the nested and headless backends, where tests drive agentwm.
+pub fn may_grant(synthetic: bool, backend: crate::BackendKind) -> bool {
+    !synthetic || backend != crate::BackendKind::Tty
 }
 
 /// Modifier keys that are physically held, read by their US-layout position. xkb options such as
@@ -624,6 +648,16 @@ fn wakes_monitors<I: InputBackend>(event: &InputEvent<I>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_sent_over_ipc_grant_nothing_in_a_real_session() {
+        use crate::BackendKind;
+        assert!(may_grant(false, BackendKind::Tty));
+        assert!(!may_grant(true, BackendKind::Tty));
+        // Tests drive the nested and headless backends over IPC, standing in for the user.
+        assert!(may_grant(true, BackendKind::Headless));
+        assert!(may_grant(true, BackendKind::Winit));
+    }
 
     #[test]
     fn us_fallback_finds_brackets_by_position() {

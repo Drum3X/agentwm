@@ -160,6 +160,8 @@ pub struct State {
     pub session: bool,
     /// The pointer is not drawn: hidden while typing or after it stood still.
     pub pointer_hidden: bool,
+    /// The input being handled was sent over IPC rather than by a device.
+    pub synthetic_input: bool,
     pub pointer_idle: Option<smithay::reexports::calloop::RegistrationToken>,
     pub wallpapers: crate::wallpaper::Wallpapers,
     next_window_id: u64,
@@ -380,6 +382,7 @@ impl State {
             monitors_off: false,
             session: false,
             pointer_hidden: false,
+            synthetic_input: false,
             pointer_idle: None,
             wallpapers: Default::default(),
             next_window_id: 1,
