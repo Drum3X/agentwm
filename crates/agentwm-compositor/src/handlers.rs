@@ -147,6 +147,9 @@ impl CompositorHandler for State {
             }
         }
 
+        if let Some(id) = self.window_for_surface(surface).map(|(id, _)| id) {
+            self.min_size_known(id);
+        }
         if let Some((id, window)) = self.window_for_surface(surface)
             && let Some(toplevel) = window.toplevel().cloned()
         {

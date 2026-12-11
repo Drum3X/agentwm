@@ -2,7 +2,7 @@
 //! scrolling layout turned on its side. Joining a window into the row above or below and
 //! the height presets come from the same code paths as columns in scrolling.
 
-use crate::{Command, Direction, Layout, Placement, Rect, Scrolling, Settings, WindowId};
+use crate::{Command, Direction, Layout, MinSizes, Placement, Rect, Scrolling, Settings, WindowId};
 
 #[derive(Debug, Clone)]
 pub struct Strip {
@@ -85,6 +85,11 @@ impl Layout for Strip {
 
     fn set_settings(&mut self, settings: Settings) {
         self.inner.set_settings(settings);
+    }
+
+    fn set_min_sizes(&mut self, mins: &MinSizes) {
+        let turned = mins.iter().map(|(id, (w, h))| (*id, (*h, *w))).collect();
+        self.inner.set_min_sizes(&turned);
     }
 
     fn swap_windows(&mut self, a: WindowId, b: WindowId) -> bool {

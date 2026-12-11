@@ -1,7 +1,7 @@
 //! Binary space partition: each new window splits the focused window's area in two, side by
 //! side when the area is wider than tall and stacked otherwise.
 
-use crate::{Command, Direction, Layout, Placement, Rect, Settings, WindowId};
+use crate::{Command, Direction, Layout, MinSizes, Placement, Rect, Settings, WindowId};
 
 const MIN_RATIO: f64 = 0.1;
 const MAX_RATIO: f64 = 0.9;
@@ -47,6 +47,7 @@ pub struct Dwindle {
     focus: Option<WindowId>,
     settings: Settings,
     last_area: Option<Rect>,
+    mins: MinSizes,
 }
 
 impl Dwindle {
@@ -56,6 +57,7 @@ impl Dwindle {
             focus: None,
             settings,
             last_area: None,
+            mins: MinSizes::new(),
         }
     }
 
@@ -168,7 +170,15 @@ impl Dwindle {
     }
 
     fn rects(&mut self, area: Rect) -> Vec<Placement> {
-        fn place(node: &mut Node, r: Rect, gap: f64, out: &mut Vec<Placement>) {
+        // `natural` is where the node would be if no window needed more than its share.
+        fn place(
+            node: &mut Node,
+            r: Rect,
+            natural: Rect,
+            gap: f64,
+            mins: &MinSizes,
+            out: &mut Vec<Placement>,
+        ) {
             match node {
                 Node::Leaf(id) => out.push(Placement {
                     id: *id,
@@ -176,37 +186,26 @@ impl Dwindle {
                     visible: true,
                 }),
                 Node::Split(s) => {
-                    let axis = s.forced.unwrap_or(if r.w >= r.h {
-                        Axis::Horizontal
-                    } else {
-                        Axis::Vertical
-                    });
+                    let axis = axis_in(s, natural);
                     s.last = axis;
-                    let (ra, rb) = match axis {
-                        Axis::Horizontal => {
-                            let (aw, g, bw) = cut(r.w, s.ratio, gap);
-                            (
-                                Rect::new(r.x, r.y, aw, r.h),
-                                Rect::new(r.x + aw + g, r.y, bw, r.h),
-                            )
-                        }
-                        Axis::Vertical => {
-                            let (ah, g, bh) = cut(r.h, s.ratio, gap);
-                            (
-                                Rect::new(r.x, r.y, r.w, ah),
-                                Rect::new(r.x, r.y + ah + g, r.w, bh),
-                            )
-                        }
+                    let (na, nb) = cut_rects(axis, s.ratio, natural, gap);
+                    let (ra, rb) = if mins.is_empty() {
+                        (na, nb)
+                    } else {
+                        let ma = min_of(&s.a, na, mins, gap);
+                        let mb = min_of(&s.b, nb, mins, gap);
+                        halves(axis, s.ratio, r, gap, ma, mb)
                     };
-                    place(&mut s.a, ra, gap, out);
-                    place(&mut s.b, rb, gap, out);
+                    place(&mut s.a, ra, na, gap, mins, out);
+                    place(&mut s.b, rb, nb, gap, mins, out);
                 }
             }
         }
         let mut out = Vec::new();
         let gap = self.settings.gap;
         if let Some(root) = &mut self.root {
-            place(root, area.shrink(self.settings.outer_gap), gap, &mut out);
+            let work = area.shrink(self.settings.outer_gap);
+            place(root, work, work, gap, &self.mins, &mut out);
         }
         out
     }
@@ -272,6 +271,79 @@ impl Dwindle {
         }
         if let Some(root) = &mut self.root {
             walk(root, x, y);
+        }
+    }
+}
+
+/// The axis a split takes: the user's, or across the longer side of the place it would have
+/// if no window needed more room than its share (so that a window's smallest size never
+/// turns a split around).
+fn axis_in(s: &Split, natural: Rect) -> Axis {
+    s.forced.unwrap_or(if natural.w >= natural.h {
+        Axis::Horizontal
+    } else {
+        Axis::Vertical
+    })
+}
+
+/// The two sides of a split by its ratio alone.
+fn cut_rects(axis: Axis, ratio: f64, r: Rect, gap: f64) -> (Rect, Rect) {
+    match axis {
+        Axis::Horizontal => {
+            let (aw, g, bw) = cut(r.w, ratio, gap);
+            (
+                Rect::new(r.x, r.y, aw, r.h),
+                Rect::new(r.x + aw + g, r.y, bw, r.h),
+            )
+        }
+        Axis::Vertical => {
+            let (ah, g, bh) = cut(r.h, ratio, gap);
+            (
+                Rect::new(r.x, r.y, r.w, ah),
+                Rect::new(r.x, r.y + ah + g, r.w, bh),
+            )
+        }
+    }
+}
+
+/// The smallest size a part of the tree needs: side by side the widths add up, stacked the
+/// heights do.
+fn min_of(node: &Node, natural: Rect, mins: &MinSizes, gap: f64) -> (f64, f64) {
+    match node {
+        Node::Leaf(id) => mins.get(id).copied().unwrap_or_default(),
+        Node::Split(s) => {
+            let axis = axis_in(s, natural);
+            let (na, nb) = cut_rects(axis, s.ratio, natural, gap);
+            let (a, b) = (min_of(&s.a, na, mins, gap), min_of(&s.b, nb, mins, gap));
+            match axis {
+                Axis::Horizontal => (a.0 + gap + b.0, a.1.max(b.1)),
+                Axis::Vertical => (a.0.max(b.0), a.1 + gap + b.1),
+            }
+        }
+    }
+}
+
+/// The two sides of a split in `r`, with the edge between them moved so that each side gets
+/// the smallest size it needs (`ma`, `mb`).
+fn halves(
+    axis: Axis,
+    ratio: f64,
+    r: Rect,
+    gap: f64,
+    ma: (f64, f64),
+    mb: (f64, f64),
+) -> (Rect, Rect) {
+    let (ra, rb) = cut_rects(axis, ratio, r, gap);
+    match axis {
+        Axis::Horizontal => {
+            let f = crate::fit(&[ra.w, rb.w], &[ma.0, mb.0], ra.w + rb.w);
+            let b = Rect::new(rb.right() - f[1], r.y, f[1], r.h);
+            (Rect::new(r.x, r.y, f[0], r.h), b)
+        }
+        Axis::Vertical => {
+            let f = crate::fit(&[ra.h, rb.h], &[ma.1, mb.1], ra.h + rb.h);
+            let b = Rect::new(r.x, rb.bottom() - f[1], r.w, f[1]);
+            (Rect::new(r.x, r.y, r.w, f[0]), b)
         }
     }
 }
@@ -462,6 +534,10 @@ impl Layout for Dwindle {
 
     fn set_settings(&mut self, settings: Settings) {
         self.settings = settings;
+    }
+
+    fn set_min_sizes(&mut self, mins: &MinSizes) {
+        self.mins = mins.clone();
     }
 
     fn swap_windows(&mut self, a: WindowId, b: WindowId) -> bool {

@@ -10,7 +10,7 @@ use agentwm_config::{Action, Config, ModKey, Mods};
 use agentwm_layout::{Command, Placement, Rect, WindowId, Workspaces};
 use anyhow::Context;
 use smithay::{
-    desktop::{PopupManager, Space, Window, WindowSurfaceType},
+    desktop::{PopupManager, Space, Window, WindowSurfaceType, space::SpaceElement},
     input::{
         Seat, SeatState,
         keyboard::{Keysym, xkb},
@@ -26,7 +26,7 @@ use smithay::{
             protocol::wl_surface::WlSurface,
         },
     },
-    utils::{Logical, Point, SERIAL_COUNTER, Size},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size},
     wayland::{
         compositor::{CompositorClientState, CompositorState, with_states},
         dmabuf::{DmabufGlobal, DmabufState},
@@ -642,6 +642,26 @@ impl State {
         }
     }
 
+    /// Passes on the smallest size the client accepts, so the layout makes room for it.
+    pub fn min_size_known(&mut self, id: WindowId) {
+        let Some(toplevel) = self.windows.get(&id).and_then(|w| w.toplevel()) else {
+            return;
+        };
+        let min = with_states(toplevel.wl_surface(), |states| {
+            states
+                .cached_state
+                .get::<SurfaceCachedState>()
+                .current()
+                .min_size
+        });
+        if self
+            .workspaces
+            .set_min_size(id, min.w.max(0) as f64, min.h.max(0) as f64)
+        {
+            self.needs_relayout = true;
+        }
+    }
+
     pub fn remove_window(&mut self, id: WindowId) {
         let snapshot = self
             .take_snapshot(id)
@@ -868,6 +888,35 @@ impl State {
         }
     }
 
+    /// The window under `pos` and where its surface is drawn. A tiled window larger than its
+    /// place is cut to it, so the part cut away does not take the pointer from its neighbour.
+    pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(&Window, Point<i32, Logical>)> {
+        self.space.elements().rev().find_map(|window| {
+            let location = self.space.element_location(window)?;
+            if !self.space.element_bbox(window)?.to_f64().contains(pos) {
+                return None;
+            }
+            let size = window.geometry().size;
+            let own = Rectangle::new(location, size).to_f64();
+            let cut = State::window_id(window)
+                .filter(|id| !self.workspaces.is_floating(*id))
+                .and_then(|id| self.placements.iter().find(|p| p.id == id && p.visible))
+                .is_some_and(|p| {
+                    let r = p.rect;
+                    let place =
+                        Rectangle::<f64, Logical>::new((r.x, r.y).into(), (r.w, r.h).into());
+                    own.contains(pos) && !place.contains(pos)
+                });
+            if cut {
+                return None;
+            }
+            let drawn = location - window.geometry().loc;
+            window
+                .is_in_input_region(&(pos - drawn.to_f64()))
+                .then_some((window, drawn))
+        })
+    }
+
     /// The surface under `pos`: panels and other top layers first, then windows, then the
     /// desktop and other bottom layers.
     pub fn surface_under(
@@ -896,13 +945,11 @@ impl State {
         };
         self.layer_surface_under(pos, above)
             .or_else(|| {
-                self.space
-                    .element_under(pos)
-                    .and_then(|(window, location)| {
-                        window
-                            .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
-                            .map(|(s, p)| (s, (p + location).to_f64()))
-                    })
+                self.window_under(pos).and_then(|(window, location)| {
+                    window
+                        .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
+                        .map(|(s, p)| (s, (p + location).to_f64()))
+                })
             })
             .or_else(|| self.layer_surface_under(pos, below))
     }

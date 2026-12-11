@@ -365,10 +365,7 @@ impl State {
         }
         if state == ButtonState::Pressed && !pointer.is_grabbed() && !self.locked() {
             let at = pointer.current_location();
-            let clicked = self
-                .space
-                .element_under(at)
-                .and_then(|(w, _)| State::window_id(w));
+            let clicked = self.window_under(at).and_then(|(w, _)| State::window_id(w));
             let on_layer = self
                 .layer_surface_under(
                     at,

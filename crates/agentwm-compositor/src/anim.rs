@@ -68,6 +68,8 @@ pub struct RenderItem {
     pub alpha: f32,
     /// Only drawn on this screen; None draws it wherever it shows.
     pub output: Option<String>,
+    /// A tiled window larger than its place, because it cannot get smaller, is cut to it.
+    pub clip: Option<[f64; 4]>,
 }
 
 impl State {
@@ -298,6 +300,7 @@ impl State {
                         rect: shifted(anim.rect.value(now), shift),
                         alpha,
                         output: screen_of(id),
+                        clip: None,
                     });
                 }
             }
@@ -318,6 +321,7 @@ impl State {
                     rect: shifted(anim.rect.value(now), shift),
                     alpha,
                     output: screen_of(p.id),
+                    clip: None,
                 });
             }
         }
@@ -338,17 +342,24 @@ impl State {
             let anim = id
                 .and_then(|id| self.anims.get(&id))
                 .filter(|_| id != dragged);
+            let mut clip = None;
             let (rect, alpha) = match anim {
                 Some(anim) => {
-                    let rect = anim.rect.value(now);
+                    let place = anim.rect.value(now);
                     let rect = if anim.rect.is_done(now) {
-                        own_size(&window, rect)
+                        own_size(&window, place)
                     } else {
-                        rect
+                        place
                     };
                     match anim.open.filter(|o| !o.is_done(now)) {
                         Some(open) => self.styled(rect, open.value(now) / FULL, &open_anim, area),
-                        None => (rect, 1.0),
+                        None => {
+                            let tiled = id.is_some_and(|id| !self.workspaces.is_floating(id));
+                            if tiled && (rect[2] > place[2] + 0.5 || rect[3] > place[3] + 0.5) {
+                                clip = Some(place);
+                            }
+                            (rect, 1.0)
+                        }
                     }
                 }
                 None => {
@@ -377,6 +388,7 @@ impl State {
                     rect: [r.x, r.y, r.w, r.h],
                     alpha: 1.0,
                     output: Some(screen.clone()),
+                    clip: None,
                 });
             }
             items.push(RenderItem {
@@ -384,6 +396,7 @@ impl State {
                 rect: shifted(rect, shift),
                 alpha: alpha * switch_alpha,
                 output,
+                clip: clip.map(|c| shifted(c, shift)),
             });
         }
 
@@ -413,6 +426,7 @@ impl State {
             rect,
             alpha: a * alpha,
             output: c.screen.as_ref().map(|s| s.0.clone()),
+            clip: None,
         }
     }
 }

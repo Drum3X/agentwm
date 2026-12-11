@@ -1603,6 +1603,61 @@ fn windows_keep_their_own_size_instead_of_being_stretched() {
     agentwm.wait_for_pixels(&[((100, 100), RED), ((400, 600), CLEAR), ((640, 360), BLUE)]);
 }
 
+#[test]
+fn windows_that_cannot_shrink_get_room_and_never_cover_their_neighbours() {
+    let config = "[layout]\ndefault = \"master\"\n[animations]\nenabled = false\n";
+    let spawn = |agentwm: &Agentwm, id: &str, color: &str, min: &str| {
+        agentwm.action(&format!(
+            "spawn {CLIENT} --app-id {id} --color {color} --min {min}"
+        ));
+        agentwm.wait_for_window(id);
+    };
+    let agentwm = Agentwm::start("min-size", config);
+    spawn(&agentwm, "red", "ff0000", "0x0");
+    // The stack is 704 high: the window that needs 500 gets it, the other the rest.
+    spawn(&agentwm, "green", "00ff00", "0x500");
+    spawn(&agentwm, "blue", "0000ff", "0x0");
+    agentwm.expect_geometry("green", (708, 8, 564, 500));
+    agentwm.expect_geometry("blue", (708, 516, 564, 196));
+
+    // 500 and 300 do not fit in 696: green's place ends at 443 and blue's starts at 451.
+    // Both windows keep their own height, and green, opened last and so drawn over blue, is
+    // cut where blue begins. Blue, 300 high in a place of 261, is cut at the edge gap.
+    drop(agentwm);
+    let agentwm = Agentwm::start("min-size-cut", config);
+    spawn(&agentwm, "red", "ff0000", "0x0");
+    spawn(&agentwm, "blue", "0000ff", "0x300");
+    spawn(&agentwm, "green", "00ff00", "0x500");
+    agentwm.action("move-up");
+    agentwm.expect_geometry("blue", (708, 451, 564, 300));
+    agentwm.expect_geometry("green", (708, 8, 564, 500));
+    agentwm.wait_for_pixels(&[
+        ((900, 400), GREEN),
+        ((900, 480), BLUE),
+        ((900, 700), BLUE),
+        ((900, 716), CLEAR),
+        ((300, 400), RED),
+    ]);
+
+    // A click where green's cut-away part lies goes to blue.
+    agentwm.action("focus-left");
+    assert!(agentwm.window("red").focused);
+    for req in [
+        Request::PointerMotion { x: 900.0, y: 480.0 },
+        Request::PointerButton {
+            button: 272,
+            pressed: true,
+        },
+        Request::PointerButton {
+            button: 272,
+            pressed: false,
+        },
+    ] {
+        assert_eq!(agentwm.send(req), Reply::Ok);
+    }
+    assert!(agentwm.window("blue").focused);
+}
+
 /// Workspaces on the user's screens; every test run also has the default agent's screen.
 fn without_agents(workspaces: Vec<agentwm_ipc::WorkspaceInfo>) -> Vec<agentwm_ipc::WorkspaceInfo> {
     workspaces

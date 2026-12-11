@@ -1,7 +1,9 @@
 //! Scrollable tiling: an endless horizontal strip of columns, each holding one or more
 //! windows stacked vertically. The working area is a viewport onto the strip.
 
-use crate::{CenterColumn, Command, Direction, Layout, Placement, Rect, Settings, Width, WindowId};
+use crate::{
+    CenterColumn, Command, Direction, Layout, MinSizes, Placement, Rect, Settings, Width, WindowId,
+};
 
 const MIN_PROPORTION: f64 = 0.05;
 /// Smallest window height inside a column, in logical pixels.
@@ -57,6 +59,7 @@ pub struct Scrolling {
     last_height: f64,
     /// Each window's share of its column's height; 1 when not set (equal shares).
     heights: std::collections::HashMap<WindowId, f64>,
+    mins: MinSizes,
 }
 
 impl Scrolling {
@@ -74,6 +77,7 @@ impl Scrolling {
             last_usable_width: 0.0,
             last_height: 0.0,
             heights: std::collections::HashMap::new(),
+            mins: MinSizes::new(),
         }
     }
 
@@ -102,7 +106,12 @@ impl Scrolling {
                 Width::Fixed(f) => f.min(usable),
             }
         };
-        w.max(1.0)
+        let widest = col
+            .windows
+            .iter()
+            .filter_map(|id| self.mins.get(id))
+            .fold(0.0, |m, s| s.0.max(m));
+        w.max(widest.min(usable)).max(1.0)
     }
 
     fn column_xs(&self, usable: f64) -> Vec<(f64, f64)> {
@@ -259,9 +268,19 @@ impl Scrolling {
         let n = col.windows.len() as f64;
         let avail = (height - (n - 1.0) * self.settings.gap).max(n);
         let total: f64 = col.windows.iter().map(|w| self.height_share(*w)).sum();
-        col.windows
+        let want: Vec<f64> = col
+            .windows
             .iter()
-            .map(|w| (self.height_share(*w) / total * avail).max(1.0))
+            .map(|w| self.height_share(*w) / total * avail)
+            .collect();
+        let mins: Vec<f64> = col
+            .windows
+            .iter()
+            .map(|w| self.mins.get(w).map_or(0.0, |m| m.1))
+            .collect();
+        crate::fit(&want, &mins, avail)
+            .into_iter()
+            .map(|h| h.max(1.0))
             .collect()
     }
 
@@ -689,6 +708,10 @@ impl Layout for Scrolling {
 
     fn set_settings(&mut self, settings: Settings) {
         self.settings = settings;
+    }
+
+    fn set_min_sizes(&mut self, mins: &MinSizes) {
+        self.mins = mins.clone();
     }
 
     fn swap_windows(&mut self, a: WindowId, b: WindowId) -> bool {

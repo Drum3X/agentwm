@@ -12,7 +12,9 @@
 
 use std::collections::HashMap;
 
-use crate::{Command, Layout, LayoutKind, Placement, Rect, Settings, WindowId, Workspace};
+use crate::{
+    Command, Layout, LayoutKind, MinSizes, Placement, Rect, Settings, WindowId, Workspace,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceTarget {
@@ -74,6 +76,7 @@ pub struct Workspaces {
     /// Starting layout of every workspace on an agent screen.
     agent_layout: LayoutKind,
     settings: Settings,
+    mins: MinSizes,
 }
 
 impl Workspaces {
@@ -96,6 +99,7 @@ impl Workspaces {
             enabled: LayoutKind::ALL.to_vec(),
             agent_layout: default,
             settings,
+            mins: MinSizes::new(),
         };
         w.tidy();
         w
@@ -669,7 +673,17 @@ impl Workspaces {
             .collect()
     }
 
+    /// Records the smallest size a window accepts; returns true when it changed.
+    pub fn set_min_size(&mut self, id: WindowId, w: f64, h: f64) -> bool {
+        let size = (w.max(0.0), h.max(0.0));
+        if size == (0.0, 0.0) {
+            return self.mins.remove(&id).is_some();
+        }
+        self.mins.insert(id, size) != Some(size)
+    }
+
     pub fn remove_window(&mut self, id: WindowId) -> bool {
+        self.mins.remove(&id);
         let removed = self
             .entry_of_mut(id)
             .is_some_and(|e| e.ws.remove_window(id));
@@ -743,7 +757,9 @@ impl Workspaces {
         for (name, area) in areas {
             if let Some(s) = self.screen_index(name) {
                 let screen = &mut self.screens[s];
-                out.extend(screen.list[screen.active].ws.arrange(*area));
+                let ws = &mut screen.list[screen.active].ws;
+                ws.set_min_sizes(&self.mins);
+                out.extend(ws.arrange(*area));
             }
         }
         out

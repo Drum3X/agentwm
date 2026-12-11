@@ -17,6 +17,7 @@ pub mod workspace;
 pub mod workspaces;
 
 pub use dwindle::Dwindle;
+pub(crate) use geometry::fit;
 pub use geometry::{Rect, Width};
 pub use master::Master;
 pub use monocle::Monocle;
@@ -28,6 +29,9 @@ pub use workspaces::{WorkspaceId, WorkspaceSummary, WorkspaceTarget, Workspaces}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WindowId(pub u64);
+
+/// The smallest size, width and height, each window accepts. Windows not listed accept any.
+pub type MinSizes = std::collections::HashMap<WindowId, (f64, f64)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -182,6 +186,8 @@ pub trait Layout {
     /// A mouse resize has ended. Scrolling layouts keep the view still while one goes on, as
     /// niri does, and bring the window into view afterwards.
     fn end_resize(&mut self) {}
+    /// Layouts give each window at least its smallest size as far as the area allows.
+    fn set_min_sizes(&mut self, _mins: &MinSizes) {}
 }
 
 /// Swaps two windows in a list; false when either is missing or they are the same.

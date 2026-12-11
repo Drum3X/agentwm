@@ -74,8 +74,10 @@ render_elements! {
     Fill=SolidColorRenderElement,
     PreviewWindow=CropRenderElement<RescaleRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>,
     PreviewSnapshot=CropRenderElement<RescaleRenderElement<RescaleRenderElement<TextureRenderElement<<R as smithay::backend::renderer::RendererSuper>::TextureId>>>>,
-    PreviewSurface=CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>,
+    // A window cut to its place, or a layer surface cut to the preview.
+    Cropped=CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>,
     PreviewFill=CropRenderElement<RescaleRenderElement<SolidColorRenderElement>>,
+    PreviewCropped=CropRenderElement<RescaleRenderElement<CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>>,
 }
 
 /// An id per plain-colour fill of the preview, which are drawn in the same frame.
@@ -187,13 +189,19 @@ where
             scale,
             frame,
         )
-        .map(OutputElement::PreviewSurface),
+        .map(OutputElement::Cropped),
         OutputElement::Fill(e) => CropRenderElement::from_element(
             RescaleRenderElement::from_element(e, corner, shrink),
             scale,
             frame,
         )
         .map(OutputElement::PreviewFill),
+        OutputElement::Cropped(e) => CropRenderElement::from_element(
+            RescaleRenderElement::from_element(e, corner, shrink),
+            scale,
+            frame,
+        )
+        .map(OutputElement::PreviewCropped),
         _ => None,
     })
     .collect();
@@ -322,6 +330,14 @@ where
                 }),
             );
         }
+        let clip = item.clip.map(|[cx, cy, cw, ch]| {
+            let at =
+                Point::<f64, Logical>::from((cx - output_loc.x as f64, cy - output_loc.y as f64));
+            Rectangle::new(
+                at.to_physical_precise_round(scale),
+                Size::<f64, Logical>::from((cw, ch)).to_physical_precise_round(scale),
+            )
+        });
         windows.extend(
             render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(
                 renderer,
@@ -332,7 +348,15 @@ where
                 Kind::Unspecified,
             )
             .into_iter()
-            .map(|e| OutputElement::Window(RescaleRenderElement::from_element(e, origin, resize))),
+            .filter_map(|e| {
+                let e = RescaleRenderElement::from_element(e, origin, resize);
+                match clip {
+                    Some(clip) => {
+                        CropRenderElement::from_element(e, scale, clip).map(OutputElement::Cropped)
+                    }
+                    None => Some(OutputElement::Window(e)),
+                }
+            }),
         );
     }
     if let Some(output) = output {

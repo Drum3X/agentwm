@@ -11,8 +11,8 @@
 use std::{collections::HashMap, fmt, str::FromStr};
 
 use crate::{
-    Command, Direction, Dwindle, Layout, Master, Monocle, Placement, Rect, Scrolling, Settings,
-    Strip, WindowId, floating::Floating,
+    Command, Direction, Dwindle, Layout, Master, MinSizes, Monocle, Placement, Rect, Scrolling,
+    Settings, Strip, WindowId, floating::Floating,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -729,6 +729,10 @@ impl Layout for Workspace {
         ok
     }
 
+    fn set_min_sizes(&mut self, mins: &MinSizes) {
+        self.active.set_min_sizes(mins);
+    }
+
     fn set_settings(&mut self, settings: Settings) {
         self.active.set_settings(settings.clone());
         for (_, l) in &mut self.saved {
@@ -1206,6 +1210,84 @@ mod tests {
                 if let Some(f) = ws.focused() {
                     let p = placements.iter().find(|p| p.id == f).unwrap();
                     prop_assert!(p.visible, "focused window hidden in {}", ws.kind());
+                }
+            }
+        }
+    }
+
+    proptest! {
+        /// Windows that cannot be made smaller than a size get at least that size when the
+        /// sizes fit on the screen together, and never cover each other when they do not.
+        #[test]
+        fn windows_keep_their_smallest_size(
+            ops in prop::collection::vec(op(), 0..60),
+            sizes in prop::collection::vec((0.0f64..1.0, 0.0f64..1.0), 8),
+            w in 400.0f64..4000.0,
+            h in 300.0f64..2500.0,
+            roomy in any::<bool>(),
+            kind in prop::sample::select(LayoutKind::ALL.to_vec()),
+        ) {
+            const MOST: usize = 8;
+            let settings = Settings::default();
+            let area = Rect::new(13.0, 27.0, w, h);
+            let work = area.shrink(settings.outer_gap);
+            // Room for MOST windows in a row or a column, whatever the layout does with them.
+            let (room_w, room_h) = if roomy {
+                let gaps = (MOST - 1) as f64 * settings.gap;
+                ((work.w - gaps) / MOST as f64, (work.h - gaps) / MOST as f64)
+            } else {
+                (work.w, work.h)
+            };
+            let mut ws = Workspace::new(kind, settings);
+            let mut mins = MinSizes::new();
+            let mut live: Vec<WindowId> = Vec::new();
+            let mut next = 1;
+            for op in ops {
+                match op {
+                    Op::Add if live.len() < MOST => {
+                        let id = WindowId(next);
+                        let (fw, fh) = sizes[(next - 1) as usize % MOST];
+                        mins.insert(id, (fw * room_w, fh * room_h));
+                        ws.add_window(id);
+                        live.push(id);
+                        next += 1;
+                    }
+                    Op::Remove(i) if !live.is_empty() => {
+                        let id = live.remove(i % live.len());
+                        mins.remove(&id);
+                        ws.remove_window(id);
+                    }
+                    Op::Focus(i) if !live.is_empty() => {
+                        ws.focus_window(live[i % live.len()]);
+                    }
+                    Op::Swap(i, j) if !live.is_empty() => {
+                        ws.swap_windows(live[i % live.len()], live[j % live.len()]);
+                    }
+                    Op::EndResize => ws.end_resize(),
+                    Op::Cmd(c) => {
+                        ws.apply(c);
+                    }
+                    _ => {}
+                }
+                ws.set_min_sizes(&mins);
+                let placements = ws.arrange(area);
+                let shown: Vec<_> = placements
+                    .iter()
+                    .filter(|p| p.visible && !ws.is_floating(p.id))
+                    .collect();
+                for (i, a) in shown.iter().enumerate() {
+                    let (mw, mh) = mins[&a.id];
+                    if roomy {
+                        prop_assert!(
+                            a.rect.w >= mw - 1e-6 && a.rect.h >= mh - 1e-6,
+                            "{:?} is smaller than {:?} in {}", a, (mw, mh), ws.kind()
+                        );
+                    }
+                    for b in &shown[i + 1..] {
+                        let ow = a.rect.right().min(b.rect.right()) - a.rect.x.max(b.rect.x);
+                        let oh = a.rect.bottom().min(b.rect.bottom()) - a.rect.y.max(b.rect.y);
+                        prop_assert!(ow <= 1e-6 || oh <= 1e-6, "{:?} overlaps {:?} in {}", a, b, ws.kind());
+                    }
                 }
             }
         }

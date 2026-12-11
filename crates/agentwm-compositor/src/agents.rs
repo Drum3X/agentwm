@@ -606,10 +606,7 @@ impl State {
             SeatEvent::Button { button, pressed } => {
                 if pressed {
                     let at = pointer.current_location();
-                    let clicked = self
-                        .space
-                        .element_under(at)
-                        .and_then(|(w, _)| State::window_id(w));
+                    let clicked = self.window_under(at).and_then(|(w, _)| State::window_id(w));
                     if let Some(id) = clicked {
                         self.focus_agent_window(&seat, &screen, id)?;
                     }

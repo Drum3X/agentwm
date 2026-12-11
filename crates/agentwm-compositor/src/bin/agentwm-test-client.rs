@@ -1,12 +1,14 @@
 //! A Wayland window filled with one colour, redrawn at whatever size the compositor asks for.
 //! Usage: agentwm-test-client [--app-id ID] [--title TITLE] [--color RRGGBB] [--popup RRGGBB]
-//!   [--fixed WxH] [--fixed-late WxH] [--refuse WxH] [--ignore-close]
+//!   [--fixed WxH] [--fixed-late WxH] [--refuse WxH] [--min WxH] [--ignore-close]
 //!   [--maximized] [--fullscreen] [--log-input PATH] [--menu RRGGBB] [--lock-pointer] [--lock-session RRGGBB]
 //!   [--panel PATH] [--panel-activate NAME] [--panel-raise APP] [--panel-close APP]
 //!   [--gamma PATH] [--screencopy PATH] [--presentation PATH] [--frames PATH]
 //! `--fixed WxH` asks for exactly that size (equal minimum and maximum), like a fixed-size dialog.
 //! `--fixed-late WxH` does so only once it got its first configure, as GTK 4 does.
 //! `--refuse WxH` always draws that size, whatever it is asked for, and says nothing about it.
+//! `--min WxH` cannot get smaller than that: it says so, and draws at least that size, as
+//! terminals do.
 //! `--popup` opens a 200x100 popup of that colour just past the right edge of the window.
 //! `--ignore-close` keeps the window open when the compositor asks it to close.
 //! `--maximized` asks to be maximized before the first commit, as Firefox does.
@@ -83,6 +85,7 @@ struct App {
     fixed: Option<(u32, u32)>,
     fixed_late: Option<(u32, u32)>,
     refuse: Option<(u32, u32)>,
+    min: (u32, u32),
     log: Option<std::fs::File>,
     seats: Vec<wl_seat::WlSeat>,
     lock: Option<(Constraints, Relatives)>,
@@ -111,6 +114,7 @@ fn main() {
     let mut fixed: Option<(u32, u32)> = None;
     let mut fixed_late = None;
     let mut refuse = None;
+    let mut min = None;
     let mut ignore_close = false;
     let mut maximized = false;
     let mut fullscreen = false;
@@ -163,6 +167,7 @@ fn main() {
             "--fixed" => fixed = Some(parse_size(&value)),
             "--fixed-late" => fixed_late = Some(parse_size(&value)),
             "--refuse" => refuse = Some(parse_size(&value)),
+            "--min" => min = Some(parse_size(&value)),
             _ => panic!("unknown argument {arg}"),
         }
     }
@@ -184,6 +189,9 @@ fn main() {
     if let Some(size) = fixed {
         window.set_min_size(Some(size));
         window.set_max_size(Some(size));
+    }
+    if min.is_some() {
+        window.set_min_size(min);
     }
     if maximized {
         window.set_maximized();
@@ -212,6 +220,7 @@ fn main() {
         fixed,
         fixed_late,
         refuse,
+        min: min.unwrap_or_default(),
         log: None,
         seats: Vec::new(),
         lock: None,
@@ -455,6 +464,7 @@ impl WindowHandler for App {
             configure.new_size.0.map_or(300, |v| v.get()),
             configure.new_size.1.map_or(200, |v| v.get()),
         ));
+        let (w, h) = (w.max(self.min.0), h.max(self.min.1));
         if self.frames.is_some() {
             let surface = window.wl_surface().clone();
             surface.frame(

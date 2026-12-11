@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use crate::{Command, Direction, Layout, Placement, Rect, Settings, WindowId};
+use crate::{Command, Direction, Layout, MinSizes, Placement, Rect, Settings, WindowId};
 
 const MIN_RATIO: f64 = 0.1;
 const MAX_RATIO: f64 = 0.9;
@@ -22,6 +22,7 @@ pub struct Master {
     last_height: f64,
     /// Share of its column's height each window takes, relative to the others; 1 when absent.
     weights: HashMap<WindowId, f64>,
+    mins: MinSizes,
 }
 
 impl Master {
@@ -35,6 +36,7 @@ impl Master {
             last_width: 0.0,
             last_height: 0.0,
             weights: HashMap::new(),
+            mins: MinSizes::new(),
         }
     }
 
@@ -56,6 +58,17 @@ impl Master {
 
     fn weight(&self, id: WindowId) -> f64 {
         self.weights.get(&id).copied().unwrap_or(1.0)
+    }
+
+    fn min(&self, id: WindowId) -> (f64, f64) {
+        self.mins.get(&id).copied().unwrap_or_default()
+    }
+
+    /// Heights at least as tall as each window allows, and the widest smallest width.
+    fn column_mins(&self, ids: &[WindowId]) -> (Vec<f64>, f64) {
+        let h = ids.iter().map(|id| self.min(*id).1).collect();
+        let w = ids.iter().map(|id| self.min(*id).0).fold(0.0, f64::max);
+        (h, w)
     }
 
     /// Moves the edge between the focused window and its neighbour above (`from_top`) or
@@ -106,15 +119,17 @@ impl Master {
     }
 }
 
-/// Stacks windows in a column, each as tall as its share of the weights.
-fn split(x: f64, y: f64, w: f64, h: f64, weights: &[f64], gap: f64) -> Vec<Rect> {
+/// Stacks windows in a column, each as tall as its share of the weights and at least its
+/// smallest height.
+fn split(x: f64, y: f64, w: f64, h: f64, weights: &[f64], mins: &[f64], gap: f64) -> Vec<Rect> {
     let avail = (h - (weights.len() as f64 - 1.0) * gap).max(0.0);
     let total: f64 = weights.iter().sum();
+    let want: Vec<f64> = weights.iter().map(|wt| avail * wt / total).collect();
     let mut top = y;
-    weights
-        .iter()
-        .map(|wt| {
-            let each = (avail * wt / total).max(1.0);
+    crate::fit(&want, mins, avail)
+        .into_iter()
+        .map(|each| {
+            let each = each.max(1.0);
             let r = Rect::new(x, top, w, each);
             top += each + gap;
             r
@@ -233,12 +248,25 @@ impl Layout for Master {
         self.last_height = work.h;
         let wts: Vec<f64> = self.windows.iter().map(|id| self.weight(*id)).collect();
         let rects = if m == 0 || m == n {
-            split(work.x, work.y, work.w, work.h, &wts, gap)
+            let (mins, _) = self.column_mins(&self.windows);
+            split(work.x, work.y, work.w, work.h, &wts, &mins, gap)
         } else {
+            let (master_h, master_w) = self.column_mins(&self.windows[..m]);
+            let (stack_h, stack_w) = self.column_mins(&self.windows[m..]);
             let mw = (self.ratio * (work.w + gap) - gap).max(1.0);
             let sw = (work.w - mw - gap).max(1.0);
-            let mut r = split(work.x, work.y, mw, work.h, &wts[..m], gap);
-            r.extend(split(work.x + mw + gap, work.y, sw, work.h, &wts[m..], gap));
+            let fitted = crate::fit(&[mw, sw], &[master_w, stack_w], work.w - gap);
+            let (mw, sw) = (fitted[0].max(1.0), fitted[1].max(1.0));
+            let mut r = split(work.x, work.y, mw, work.h, &wts[..m], &master_h, gap);
+            r.extend(split(
+                work.x + mw + gap,
+                work.y,
+                sw,
+                work.h,
+                &wts[m..],
+                &stack_h,
+                gap,
+            ));
             r
         };
         self.windows
@@ -254,6 +282,10 @@ impl Layout for Master {
 
     fn set_settings(&mut self, settings: Settings) {
         self.settings = settings;
+    }
+
+    fn set_min_sizes(&mut self, mins: &MinSizes) {
+        self.mins = mins.clone();
     }
 
     fn swap_windows(&mut self, a: WindowId, b: WindowId) -> bool {
