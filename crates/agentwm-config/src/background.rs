@@ -11,6 +11,8 @@ pub struct Background {
     /// How strongly see-through windows blur the picture behind them, in logical pixels;
     /// 0 turns blurring off.
     pub blur: f64,
+    /// Namespaces of panels and other layer surfaces that show the blurred picture behind them.
+    pub blur_layers: Vec<String>,
 }
 
 /// How the picture fills a screen of another shape.
@@ -32,6 +34,7 @@ pub(crate) struct RawBackground {
     image: Option<String>,
     fit: Option<String>,
     blur: Option<f64>,
+    blur_layers: Option<Vec<String>>,
 }
 
 pub(crate) fn merge(base: RawBackground, user: RawBackground) -> Result<Background, Error> {
@@ -62,5 +65,10 @@ pub(crate) fn merge(base: RawBackground, user: RawBackground) -> Result<Backgrou
     if !(blur.is_finite() && (0.0..=200.0).contains(&blur)) {
         return Err(Error("background.blur must be between 0 and 200".into()));
     }
-    Ok(Background { image, fit, blur })
+    Ok(Background {
+        image,
+        fit,
+        blur,
+        blur_layers: user.blur_layers.or(base.blur_layers).unwrap_or_default(),
+    })
 }

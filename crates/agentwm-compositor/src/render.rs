@@ -37,6 +37,14 @@ fn fill_id() -> Id {
     ID.get_or_init(Id::new).clone()
 }
 
+/// What see-through windows and panels show behind them.
+#[derive(Clone, Copy)]
+pub struct Backdrop<'a> {
+    pub wallpaper: &'a crate::wallpaper::Shown,
+    /// Namespaces of the layer surfaces that show it.
+    pub layers: &'a [String],
+}
+
 /// A notice banner and its size in physical pixels.
 pub type Banner = (MemoryRenderBuffer, (i32, i32));
 
@@ -56,6 +64,7 @@ pub struct Overlay {
     pub background: [f32; 4],
     pub agent: [f32; 4],
     pub wallpaper: Option<crate::wallpaper::Shown>,
+    pub blur_layers: Vec<String>,
 }
 
 /// Ids for the four sides of each frame.
@@ -151,7 +160,10 @@ where
         output,
         Point::default(),
         overlay.fullscreen,
-        overlay.wallpaper.as_ref(),
+        overlay.wallpaper.as_ref().map(|wallpaper| Backdrop {
+            wallpaper,
+            layers: &overlay.blur_layers,
+        }),
     ));
     if let (Some(wallpaper), Some(mode)) =
         (&overlay.wallpaper, output.and_then(|o| o.current_mode()))
@@ -297,7 +309,7 @@ fn elements_at<R>(
     output: Option<&Output>,
     layer_offset: Point<i32, Physical>,
     covered: bool,
-    wallpaper: Option<&crate::wallpaper::Shown>,
+    backdrop: Option<Backdrop<'_>>,
 ) -> Vec<OutputElement<R>>
 where
     R: Renderer + ImportAll + ImportMem + AsGles,
@@ -471,39 +483,20 @@ where
             ))
         }));
         // A see-through window shows the wallpaper behind it blurred.
-        if let Some((blurred, buffer)) = wallpaper
-            .and_then(|w| Some((w.blurred.as_ref()?, w.blurred_size)))
-            .filter(|_| deco.opacity < 1.0)
-        {
-            let k = crate::wallpaper::Shown::BLUR_SHRINK;
-            let src = Rectangle::<f64, Logical>::new(
-                (
-                    place.loc.x * output_scale / k,
-                    place.loc.y * output_scale / k,
-                )
-                    .into(),
-                (pw * output_scale / k, ph * output_scale / k).into(),
-            );
-            let at: Point<i32, Physical> = place.loc.to_physical_precise_round(scale);
-            if let Ok(e) = MemoryRenderBufferRenderElement::from_buffer(
-                renderer,
-                at.to_f64(),
-                blurred,
-                Some(item.alpha),
-                Some(src),
-                Some(place.size.to_i32_round()),
-                Kind::Unspecified,
-            ) {
-                windows.push(OutputElement::Blur(Rounded::texture(
+        if deco.opacity < 1.0
+            && let Some(e) = backdrop.and_then(|b| {
+                blur_behind(
+                    renderer,
                     &shaders,
-                    e,
-                    buffer,
-                    src,
+                    b,
                     place,
                     deco.radius,
+                    item.alpha,
                     output_scale,
-                )));
-            }
+                )
+            })
+        {
+            windows.push(e);
         }
         if let Some(shadow) = deco.shadow {
             let c = shadow.color;
@@ -550,6 +543,7 @@ where
             },
             scale,
             layer_offset,
+            backdrop,
         ));
     }
     popups.extend(windows);
@@ -565,6 +559,7 @@ where
             },
             scale,
             layer_offset,
+            backdrop,
         ));
     }
     popups
@@ -586,6 +581,7 @@ impl State {
                 background,
                 agent,
                 wallpaper: None,
+                blur_layers: Vec::new(),
             };
         }
         let focused =
@@ -607,6 +603,7 @@ impl State {
                 background,
                 agent,
                 wallpaper,
+                blur_layers: self.config.background.blur_layers.clone(),
             };
         };
         let mut frames = Vec::new();
@@ -631,6 +628,7 @@ impl State {
             background,
             agent,
             wallpaper,
+            blur_layers: self.config.background.blur_layers.clone(),
         }
     }
 
@@ -824,18 +822,72 @@ where
 }
 
 /// The layer surfaces of `output` on `layers`, and their popups, front to back.
+/// The blurred wallpaper behind a see-through window or panel at `place` (logical, on the
+/// output), cut to its rounded shape.
+fn blur_behind<R>(
+    renderer: &mut R,
+    shaders: &Shaders,
+    backdrop: Backdrop<'_>,
+    place: Rectangle<f64, Logical>,
+    radius: f64,
+    alpha: f32,
+    output_scale: f64,
+) -> Option<OutputElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem + AsGles,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let blurred = backdrop.wallpaper.blurred.as_ref()?;
+    let k = crate::wallpaper::Shown::BLUR_SHRINK;
+    let src = Rectangle::<f64, Logical>::new(
+        (
+            place.loc.x * output_scale / k,
+            place.loc.y * output_scale / k,
+        )
+            .into(),
+        (
+            place.size.w * output_scale / k,
+            place.size.h * output_scale / k,
+        )
+            .into(),
+    );
+    let at: Point<i32, Physical> = place.loc.to_physical_precise_round(output_scale);
+    let e = MemoryRenderBufferRenderElement::from_buffer(
+        renderer,
+        at.to_f64(),
+        blurred,
+        Some(alpha),
+        Some(src),
+        Some(place.size.to_i32_round()),
+        Kind::Unspecified,
+    )
+    .ok()?;
+    Some(OutputElement::Blur(Rounded::texture(
+        shaders,
+        e,
+        backdrop.wallpaper.blurred_size,
+        src,
+        place,
+        radius,
+        output_scale,
+    )))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn layer_elements<R>(
     renderer: &mut R,
     output: &Output,
     layers: &[smithay::wayland::shell::wlr_layer::Layer],
     scale: Scale<f64>,
     offset: Point<i32, Physical>,
+    backdrop: Option<Backdrop<'_>>,
 ) -> Vec<OutputElement<R>>
 where
     R: Renderer + ImportAll + ImportMem + AsGles,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let map = smithay::desktop::layer_map_for_output(output);
+    let output_scale = scale.x;
     let mut out = Vec::new();
     for layer in layers {
         for surface in map.layers_on(*layer).rev() {
@@ -871,6 +923,17 @@ where
                 .into_iter()
                 .map(OutputElement::Surface),
             );
+            let blurred = backdrop
+                .filter(|b| b.layers.iter().any(|n| *n == surface.namespace()))
+                .and_then(|b| {
+                    let shaders = Shaders::get(renderer.gles())?;
+                    let place = Rectangle::<f64, Logical>::new(
+                        geo.loc.to_f64() + offset.to_f64().to_logical(output_scale),
+                        geo.size.to_f64(),
+                    );
+                    blur_behind(renderer, &shaders, b, place, 0.0, 1.0, output_scale)
+                });
+            out.extend(blurred);
         }
     }
     out

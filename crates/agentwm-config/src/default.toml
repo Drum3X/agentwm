@@ -157,6 +157,9 @@ fit = "fill"
 # sharp). Windows are see-through with decoration.inactive_opacity, active_opacity or a rule's
 # opacity below 1.
 blur = 24
+# Panels and other layer surfaces, by namespace, that show the blurred picture behind them
+# when they are see-through (`agentwm msg` does not list them; waybar's is "waybar").
+blur_layers = ["waybar"]
 
 [cursor]
 # XCursor theme and size; unset keeps $XCURSOR_THEME and $XCURSOR_SIZE.
