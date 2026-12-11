@@ -6,6 +6,6 @@ pub mod winit;
 pub enum Backend {
     None,
     Winit(Box<winit::WinitData>),
-    Headless(headless::HeadlessData),
+    Headless(Box<headless::HeadlessData>),
     Tty(Box<tty::TtyData>),
 }

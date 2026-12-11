@@ -1,26 +1,27 @@
-//! Backend without any display: windows are laid out and drawn (in software) on every frame,
+//! Backend without any display: windows are laid out and drawn (with GLES on a surfaceless EGL
+//! display, the way niri does, so shaders work as on a real screen) on every frame,
 //! with damage tracking, so frame callbacks and presentation feedback follow what is shown,
 //! as on a real screen. Used by tests and CI. It can show several screens, named HEADLESS-1,
 //! HEADLESS-2 and so on.
 
 use std::{collections::HashMap, time::Duration};
 
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 use smithay::{
     backend::{
         allocator::Fourcc,
+        egl::{EGLContext, EGLDisplay, native::EGLSurfacelessDisplay},
         renderer::{
-            Bind, Offscreen, damage::OutputDamageTracker, element::RenderElementStates,
-            pixman::PixmanRenderer,
+            Bind, Offscreen,
+            damage::OutputDamageTracker,
+            element::RenderElementStates,
+            gles::{GlesRenderbuffer, GlesRenderer},
         },
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
-    reexports::{
-        calloop::{
-            EventLoop,
-            timer::{TimeoutAction, Timer},
-        },
-        pixman::Image,
+    reexports::calloop::{
+        EventLoop,
+        timer::{TimeoutAction, Timer},
     },
 };
 
@@ -29,13 +30,13 @@ use crate::{backend::Backend, state::State};
 const FRAME: Duration = Duration::from_millis(16);
 
 pub struct HeadlessData {
-    pub renderer: PixmanRenderer,
+    pub renderer: GlesRenderer,
     screens: HashMap<String, Screen>,
 }
 
 /// What a screen was drawn into, and its refresh cycles.
 struct Screen {
-    buffer: Image<'static, 'static>,
+    buffer: GlesRenderbuffer,
     damage: OutputDamageTracker,
     /// The mode size and scale the buffer was made for.
     size: (smithay::utils::Size<i32, smithay::utils::Physical>, f64),
@@ -47,7 +48,10 @@ pub fn init(
     state: &mut State,
     sizes: &[(i32, i32)],
 ) -> anyhow::Result<()> {
-    let renderer = PixmanRenderer::new().map_err(|e| anyhow!("pixman: {e}"))?;
+    // SAFETY: the display lives as long as the context made from it, inside the renderer.
+    let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.context("EGL display")?;
+    let context = EGLContext::new(&display).context("EGL context")?;
+    let renderer = unsafe { GlesRenderer::new(context) }.context("GLES renderer")?;
     for (i, (w, h)) in sizes.iter().enumerate() {
         let output = Output::new(
             format!("HEADLESS-{}", i + 1),
@@ -69,10 +73,10 @@ pub fn init(
         output.set_preferred(mode);
         state.add_output(&output);
     }
-    state.backend = Backend::Headless(HeadlessData {
+    state.backend = Backend::Headless(Box::new(HeadlessData {
         renderer,
         screens: HashMap::new(),
-    });
+    }));
     state.needs_relayout = true;
 
     event_loop
