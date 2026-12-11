@@ -32,6 +32,9 @@ impl State {
         ) {
             self.user_active();
         }
+        if self.monitors_off && wakes_monitors(&event) {
+            self.wake_monitors();
+        }
         match event {
             InputEvent::Keyboard { event } => self.on_key::<I>(event),
             InputEvent::PointerMotion { event } => {
@@ -599,6 +602,27 @@ fn us_sym(keymap: &xkb::Keymap, code: xkb::Keycode) -> Option<Keysym> {
     keymap.key_get_syms_by_level(code, 0, 0).first().copied()
 }
 
+/// Input that turns the screens on again after power-off-monitors, as in niri: not key
+/// releases, device changes or the end of a gesture.
+fn wakes_monitors<I: InputBackend>(event: &InputEvent<I>) -> bool {
+    match event {
+        InputEvent::Keyboard { event } => event.state() == KeyState::Pressed,
+        InputEvent::PointerButton { event } => event.state() == ButtonState::Pressed,
+        InputEvent::PointerMotion { .. }
+        | InputEvent::PointerMotionAbsolute { .. }
+        | InputEvent::PointerAxis { .. }
+        | InputEvent::GestureSwipeBegin { .. }
+        | InputEvent::GesturePinchBegin { .. }
+        | InputEvent::GestureHoldBegin { .. }
+        | InputEvent::TouchDown { .. }
+        | InputEvent::TouchMotion { .. }
+        | InputEvent::TabletToolAxis { .. }
+        | InputEvent::TabletToolProximity { .. }
+        | InputEvent::TabletToolTip { .. }
+        | InputEvent::TabletToolButton { .. } => true,
+        _ => false,
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

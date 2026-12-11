@@ -243,6 +243,9 @@ impl State {
             }
             Request::Key { code, pressed } => {
                 self.user_active();
+                if pressed {
+                    self.wake_monitors();
+                }
                 let state = if pressed {
                     KeyState::Pressed
                 } else {
@@ -256,6 +259,7 @@ impl State {
             }
             Request::PointerMotion { x, y } => {
                 self.user_active();
+                self.wake_monitors();
                 self.pointer_motion((x, y).into(), InputTime::now());
                 if self.needs_relayout {
                     self.relayout();
@@ -264,6 +268,7 @@ impl State {
             }
             Request::PointerMove { dx, dy } => {
                 self.user_active();
+                self.wake_monitors();
                 let d = (dx, dy).into();
                 self.relative_pointer_motion(d, d, InputTime::now());
                 if self.needs_relayout {
@@ -273,6 +278,9 @@ impl State {
             }
             Request::PointerButton { button, pressed } => {
                 self.user_active();
+                if pressed {
+                    self.wake_monitors();
+                }
                 let state = if pressed {
                     ButtonState::Pressed
                 } else {

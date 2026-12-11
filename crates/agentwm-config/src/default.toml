@@ -200,6 +200,8 @@ spring = { stiffness = 1000, damping_ratio = 1.0 }
 # Fullscreen: the window covers its whole screen and the panels; programs can ask for it too
 # (F11, games). Focus going to another window ends it.
 "Mod+Shift+F" = "toggle-fullscreen"
+# Turns the screens off until a key press, click or pointer movement.
+"Mod+Shift+P" = "power-off-monitors"
 "Mod+C" = "center-focused"
 "Mod+Minus" = "adjust-width -0.1"
 "Mod+Equal" = "adjust-width +0.1"

@@ -27,6 +27,8 @@ pub enum Action {
     TakeOverAgent,
     /// Shows the focused window over its whole screen, panels included, or back in the layout.
     ToggleFullscreen,
+    /// Turns the screens off until the next key press, click or pointer movement.
+    PowerOffMonitors,
     Layout(Command),
 }
 
@@ -64,6 +66,7 @@ impl FromStr for Action {
             "toggle-agent-preview" => no_arg(Action::ToggleAgentPreview),
             "take-over-agent" => no_arg(Action::TakeOverAgent),
             "toggle-fullscreen" => no_arg(Action::ToggleFullscreen),
+            "power-off-monitors" => no_arg(Action::PowerOffMonitors),
             "focus-output-left" => no_arg(Action::FocusOutput(Left)),
             "focus-output-right" => no_arg(Action::FocusOutput(Right)),
             "focus-output-up" => no_arg(Action::FocusOutput(Up)),
@@ -198,6 +201,7 @@ impl fmt::Display for Action {
             Action::ToggleAgentPreview => f.write_str("toggle-agent-preview"),
             Action::TakeOverAgent => f.write_str("take-over-agent"),
             Action::ToggleFullscreen => f.write_str("toggle-fullscreen"),
+            Action::PowerOffMonitors => f.write_str("power-off-monitors"),
             Action::FocusOutput(d) => write!(f, "focus-output-{}", dir(d)),
             Action::MoveToOutput(d) => write!(f, "move-to-output-{}", dir(d)),
             Action::MoveWorkspaceToOutput(d) => write!(f, "move-workspace-to-output-{}", dir(d)),
@@ -252,6 +256,7 @@ mod tests {
             "toggle-agent-preview",
             "take-over-agent",
             "toggle-fullscreen",
+            "power-off-monitors",
             "focus-left",
             "move-down",
             "consume-or-expel-right",

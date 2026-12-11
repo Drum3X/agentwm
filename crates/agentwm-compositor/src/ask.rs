@@ -321,7 +321,8 @@ impl State {
                     | Action::Quit
                     | Action::StopAgents
                     | Action::ToggleAgentPreview
-                    | Action::TakeOverAgent,
+                    | Action::TakeOverAgent
+                    | Action::PowerOffMonitors,
                 ) => {
                     return error(format!(
                         "{action:?} is not for agents; to start a program use launch"

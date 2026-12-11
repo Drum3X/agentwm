@@ -96,6 +96,10 @@ impl State {
             utils::{Clock, Monotonic},
             wayland::presentation::Refresh,
         };
+        if self.monitors_off {
+            self.send_frames_once(output, 0);
+            return;
+        }
         if self.needs_relayout {
             self.relayout();
         }

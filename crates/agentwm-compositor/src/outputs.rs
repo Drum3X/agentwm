@@ -289,7 +289,7 @@ struct FrameSent(std::cell::RefCell<Option<(Output, u32)>>);
 
 /// Surfaces not shown anywhere still get a frame callback this often, so a program that waits
 /// for one (a game, a video player) does not stop altogether. As in niri.
-const HIDDEN_FRAME_EVERY: std::time::Duration = std::time::Duration::from_millis(995);
+pub const HIDDEN_FRAME_EVERY: std::time::Duration = std::time::Duration::from_millis(995);
 
 impl State {
     /// The user's windows: those agents' programs opened get frame callbacks from their own
@@ -358,8 +358,9 @@ impl State {
             wayland::compositor::SurfaceData,
         };
         let time = self.start_time.elapsed();
+        let off = self.monitors_off;
         let once = |surface: &WlSurface, states: &SurfaceData| {
-            if surface_primary_scanout_output(surface, states).as_ref() != Some(output) {
+            if off || surface_primary_scanout_output(surface, states).as_ref() != Some(output) {
                 return None;
             }
             states.data_map.insert_if_missing(FrameSent::default);

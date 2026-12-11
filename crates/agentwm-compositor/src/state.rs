@@ -154,6 +154,8 @@ pub struct State {
     pub fullscreen: HashSet<WindowId>,
     /// Screens a fullscreen window covers now.
     pub fullscreen_screens: HashSet<String>,
+    /// The screens are off until the user does something; see the monitors module.
+    pub monitors_off: bool,
     next_window_id: u64,
     pub needs_relayout: bool,
     /// Something from outside (a program, input, a request) may have changed the screens.
@@ -369,6 +371,7 @@ impl State {
             placements: Vec::new(),
             fullscreen: HashSet::new(),
             fullscreen_screens: HashSet::new(),
+            monitors_off: false,
             next_window_id: 1,
             needs_relayout: false,
             redraw_requested: true,
@@ -921,6 +924,7 @@ impl State {
             Action::StopAgents => self.set_agents_stopped(!self.agents_stopped),
             Action::ToggleAgentPreview => self.cycle_preview(),
             Action::TakeOverAgent => self.toggle_takeover(true),
+            Action::PowerOffMonitors => self.power_off_monitors(),
             Action::ToggleFullscreen => {
                 if let Some(id) = self.workspaces.focused() {
                     self.toggle_fullscreen(id);

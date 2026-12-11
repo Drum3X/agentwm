@@ -15,6 +15,7 @@ mod input;
 mod ipc;
 mod layers;
 mod lock;
+mod monitors;
 mod notice;
 mod output_management;
 mod outputs;

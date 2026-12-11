@@ -3913,3 +3913,28 @@ fn two_agents_work_at_once_each_on_its_own_screen() {
             .contains("stop")
     );
 }
+
+#[test]
+fn screens_turn_off_until_the_user_moves() {
+    let agentwm = Agentwm::start("monitorsoff", "[animations]\nenabled = false\n");
+    let log = agentwm.dir.join("frames.log");
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id ticking --frames {}",
+        log.display()
+    ));
+    agentwm.wait_for_window("ticking");
+    wait_for(Duration::from_secs(10), || {
+        (frames_during(&log, Duration::from_millis(100)) > 0).then_some(())
+    })
+    .expect("frame callbacks started");
+
+    agentwm.action("power-off-monitors");
+    std::thread::sleep(Duration::from_millis(300));
+    let off = frames_during(&log, Duration::from_secs(3));
+    assert!((1..=5).contains(&off), "{off} frames in 3 s while off");
+
+    agentwm.send(Request::PointerMove { dx: 5.0, dy: 5.0 });
+    std::thread::sleep(Duration::from_millis(300));
+    let back = frames_during(&log, Duration::from_secs(1));
+    assert!((30..=70).contains(&back), "{back} frames once on again");
+}

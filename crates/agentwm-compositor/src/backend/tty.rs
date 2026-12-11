@@ -895,7 +895,7 @@ impl State {
     /// At a vblank or when one was expected: draws again if something changed or moves on its
     /// own, otherwise lets the programs draw their next frame and waits for a change.
     fn next_frame(&mut self, crtc: crtc::Handle) {
-        let animating = self.animating();
+        let animating = self.animating() || self.monitors_off;
         let Some(surface) = self.tty_surface(crtc) else {
             return;
         };
@@ -904,6 +904,32 @@ impl State {
         } else {
             let (output, cycle) = (surface.output.clone(), surface.cycle);
             self.send_frames_once(&output, cycle);
+        }
+    }
+
+    /// Turns every screen off: their CRTCs are disabled, and the next frame drawn turns them
+    /// on again in the same commit.
+    pub fn tty_clear_screens(&mut self) {
+        let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut()) else {
+            return;
+        };
+        for surface in device.surfaces.values_mut() {
+            if let Err(e) = surface.drm_output.with_compositor(|c| c.clear()) {
+                tracing::warn!("cannot turn a screen off: {e:?}");
+            }
+            surface.waiting_vblank = false;
+            surface.queued = true;
+        }
+    }
+
+    pub fn tty_wake_screens(&mut self) {
+        let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut()) else {
+            return;
+        };
+        for surface in device.surfaces.values_mut() {
+            surface.waiting_vblank = false;
+            surface.queued = true;
+            surface.redraw = true;
         }
     }
 
@@ -967,7 +993,8 @@ impl State {
             self.loop_handle.remove(t);
         }
         let output = surface.output.clone();
-        let queued = self.draw_tty(crtc, &output);
+        let off = self.monitors_off;
+        let queued = !off && self.draw_tty(crtc, &output);
         let Some(surface) = self.tty_surface(crtc) else {
             return;
         };
@@ -975,7 +1002,11 @@ impl State {
         if !queued {
             let refresh = refresh_interval(&output);
             let now = monotonic_now();
-            let wait = next_vblank(now, surface.last_vblank, refresh) - now;
+            let wait = if off {
+                crate::outputs::HIDDEN_FRAME_EVERY
+            } else {
+                next_vblank(now, surface.last_vblank, refresh) - now
+            };
             let token = self
                 .loop_handle
                 .insert_source(Timer::from_duration(wait), move |_, _, state| {
