@@ -18,6 +18,7 @@ pub struct Rule {
     pub corner_radius: Option<f64>,
     pub border: Option<bool>,
     pub shadow: Option<bool>,
+    pub opacity: Option<f64>,
 }
 
 impl PartialEq for Rule {
@@ -32,6 +33,7 @@ impl PartialEq for Rule {
             && self.corner_radius == other.corner_radius
             && self.border == other.border
             && self.shadow == other.shadow
+            && self.opacity == other.opacity
     }
 }
 
@@ -45,6 +47,7 @@ pub struct WindowSettings {
     pub corner_radius: Option<f64>,
     pub border: Option<bool>,
     pub shadow: Option<bool>,
+    pub opacity: Option<f64>,
 }
 
 impl Rule {
@@ -64,6 +67,7 @@ pub fn settings_for(rules: &[Rule], app_id: &str, title: &str) -> WindowSettings
         s.corner_radius = r.corner_radius.or(s.corner_radius);
         s.border = r.border.or(s.border);
         s.shadow = r.shadow.or(s.shadow);
+        s.opacity = r.opacity.or(s.opacity);
     }
     s
 }
@@ -80,6 +84,7 @@ pub(crate) struct RawRule {
     corner_radius: Option<f64>,
     border: Option<bool>,
     shadow: Option<bool>,
+    opacity: Option<f64>,
 }
 
 impl RawRule {
@@ -114,6 +119,7 @@ impl RawRule {
             corner_radius: self.corner_radius,
             border: self.border,
             shadow: self.shadow,
+            opacity: self.opacity,
         })
     }
 }

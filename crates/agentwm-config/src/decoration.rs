@@ -7,6 +7,11 @@ use crate::Error;
 pub struct Decoration {
     /// Radius of the window corners in logical pixels; 0 keeps them square.
     pub corner_radius: f64,
+    /// Opacity of the focused window and of the others, from 0 to 1.
+    pub active_opacity: f64,
+    pub inactive_opacity: f64,
+    /// How much darker windows without focus are drawn, from 0 (not at all) to 1 (black).
+    pub dim_inactive: f64,
     pub border: Border,
     pub shadow: Shadow,
 }
@@ -101,6 +106,9 @@ impl Color {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawDecoration {
     corner_radius: Option<f64>,
+    active_opacity: Option<f64>,
+    inactive_opacity: Option<f64>,
+    dim_inactive: Option<f64>,
     border: Option<RawBorder>,
     shadow: Option<RawShadow>,
 }
@@ -238,7 +246,26 @@ pub(crate) fn merge(
         )?,
     };
 
+    let share = |what: &str, v: Option<f64>, default: f64| {
+        let v = v.unwrap_or(default);
+        if (0.0..=1.0).contains(&v) {
+            Ok(v)
+        } else {
+            Err(Error(format!("decoration.{what} must be between 0 and 1")))
+        }
+    };
     Ok(Decoration {
+        active_opacity: share(
+            "active_opacity",
+            user.active_opacity.or(base.active_opacity),
+            1.0,
+        )?,
+        inactive_opacity: share(
+            "inactive_opacity",
+            user.inactive_opacity.or(base.inactive_opacity),
+            1.0,
+        )?,
+        dim_inactive: share("dim_inactive", user.dim_inactive.or(base.dim_inactive), 0.0)?,
         corner_radius: non_negative(
             "corner_radius",
             user.corner_radius.or(base.corner_radius).unwrap_or(0.0),

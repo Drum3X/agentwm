@@ -159,6 +159,11 @@ hide_after_ms = 0
 # Rounds the corners of windows, in logical pixels; 0 keeps them square. A window's own
 # shadow and rounded corners outside its edges are cut away then.
 corner_radius = 10
+# Opacity of the focused window and of the others (0 to 1), and how much darker the windows
+# without focus are drawn (0 not at all, 1 black). Rules can set opacity per program.
+active_opacity = 1.0
+inactive_opacity = 1.0
+dim_inactive = 0.0
 
 [decoration.border]
 # A ring around each window, drawn outside it in the gap; 0 turns it off. Colours are
@@ -193,6 +198,7 @@ inactive_color = "#00000048"
 # corner_radius = 0               # decoration settings for these windows only
 # border = false
 # shadow = false
+# opacity = 0.9
 
 [binds]
 "Mod+Return" = "spawn ptyxis --new-window"

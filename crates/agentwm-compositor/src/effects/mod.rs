@@ -144,6 +144,7 @@ impl Shaders {
             ),
             &[
                 f1("scale"),
+                f1("dim"),
                 f2("geo_size"),
                 f4("corner_radius"),
                 UniformName::new("input_to_geo", UniformType::Matrix3x3),
@@ -331,6 +332,7 @@ where
         resize: Scale<f64>,
         clip: Rectangle<f64, Logical>,
         radius: f64,
+        dim: f32,
         scale: f64,
     ) -> Self {
         let s = Scale::from(scale);
@@ -377,6 +379,7 @@ where
         let r = radius as f32;
         let uniforms = vec![
             Uniform::new("scale", scale as f32),
+            Uniform::new("dim", dim),
             Uniform::new("geo_size", [clip.size.w as f32, clip.size.h as f32]),
             Uniform::new("corner_radius", [r, r, r, r]),
             Uniform::new(
@@ -471,6 +474,10 @@ pub struct Deco {
     /// A floating window casts its shadow on the windows under it; tiled ones only on the
     /// background.
     pub floating: bool,
+    /// Multiplies the window's opacity.
+    pub opacity: f32,
+    /// Share by which the window is drawn darker.
+    pub dim: f32,
 }
 
 /// The ring and shadow elements of each window from the frames before, one cache per GL
@@ -561,13 +568,25 @@ impl crate::state::State {
         };
         let shadow = (d.shadow.on && rule.shadow != Some(false) && color.a > 0.0)
             .then_some(agentwm_config::Shadow { color, ..d.shadow });
-        let any = radius > 0.0 || d.border.width > 0.0 || d.shadow.on;
+        let any = radius > 0.0
+            || d.border.width > 0.0
+            || d.shadow.on
+            || d.dim_inactive > 0.0
+            || d.active_opacity < 1.0
+            || d.inactive_opacity < 1.0
+            || rule.opacity.is_some();
         any.then_some(Deco {
             key: id.0,
             radius,
             border,
             shadow,
             floating: self.workspaces.is_floating(id),
+            opacity: rule.opacity.unwrap_or(if active {
+                d.active_opacity
+            } else {
+                d.inactive_opacity
+            }) as f32,
+            dim: if active { 0.0 } else { d.dim_inactive as f32 },
         })
     }
 }

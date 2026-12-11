@@ -1704,6 +1704,29 @@ fn windows_get_rounded_corners_rings_and_shadows() {
 }
 
 #[test]
+fn windows_without_focus_dim_and_rules_make_windows_see_through() {
+    let agentwm = Agentwm::start(
+        "dim",
+        "[layout]\ndefault = \"master\"\n[animations]\nenabled = false\n\
+         [decoration]\ncorner_radius = 0\ndim_inactive = 0.5\n\
+         [decoration.border]\nwidth = 0\n[decoration.shadow]\noff = true\n\
+         [[rules]]\napp_id = \"^glass$\"\nopacity = 0.5\n",
+    );
+    agentwm.spawn_client("red", "ff0000");
+    agentwm.wait_for_window("red");
+    agentwm.spawn_client("glass", "0000ff");
+    agentwm.wait_for_window("glass");
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 3);
+    agentwm.wait_for(
+        |shot| {
+            // Red lost focus: half as bright. Glass has it, and shows the background through.
+            near(shot.rgb(300, 300), [128, 0, 0]) && near(shot.rgb(1000, 300), [15, 15, 146])
+        },
+        "a dimmed red window and a see-through blue one",
+    );
+}
+
+#[test]
 fn a_theme_colours_the_background_and_rings_and_changes_live() {
     let agentwm = Agentwm::start(
         "theme",

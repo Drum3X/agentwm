@@ -363,17 +363,18 @@ where
                 Size::<f64, Logical>::from((cw, ch)).to_physical_precise_round(scale),
             )
         });
+        let deco = item
+            .deco
+            .and_then(|d| Some((d, Shaders::get(renderer.gles())?)));
+        let opacity = deco.as_ref().map_or(1.0, |(d, _)| d.opacity);
         let surfaces = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(
             renderer,
             surface,
             location,
             scale,
-            item.alpha,
+            item.alpha * opacity,
             Kind::Unspecified,
         );
-        let deco = item
-            .deco
-            .and_then(|d| Some((d, Shaders::get(renderer.gles())?)));
         let Some((deco, shaders)) = deco else {
             windows.extend(surfaces.into_iter().filter_map(|e| {
                 let e = RescaleRenderElement::from_element(e, origin, resize);
@@ -435,6 +436,7 @@ where
                 resize,
                 place,
                 deco.radius,
+                deco.dim,
                 output_scale,
             ))
         }));

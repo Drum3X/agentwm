@@ -22,6 +22,7 @@ uniform float tint;
 #endif
 
 uniform float scale;
+uniform float dim;
 
 uniform vec2 geo_size;
 uniform vec4 corner_radius;
@@ -46,6 +47,8 @@ void main() {
         // Apply corner rounding inside geometry.
         color = color * niri_rounding_alpha(coords_geo.xy * geo_size, geo_size, corner_radius);
     }
+
+    color = vec4(color.rgb * (1.0 - dim), color.a);
 
     // Apply final alpha and tint.
     color = color * alpha;
