@@ -311,7 +311,6 @@ mod tests {
             [rule("claude", Access::Touch, app("kate"))],
             "the narrower rule went away, the session one stayed out: {text}"
         );
-        let mut p = p;
         p.reload(Permissions::parse("").unwrap());
         assert!(!p.allows(&rule("claude", Access::See, app("kate"))));
         assert!(p.allows(&rule("claude", Access::See, app("dolphin"))));
