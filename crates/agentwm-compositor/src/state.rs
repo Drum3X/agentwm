@@ -125,6 +125,7 @@ pub struct State {
     /// The last picture of each window on screen, for the closing animation.
     pub snapshots: HashMap<WindowId, crate::snapshot::Snapshot>,
     pub notice: Option<crate::notice::Notice>,
+    pub asking: crate::ask::Asking,
     pub fonts: crate::notice::Fonts,
     /// Modification time and length of the config file when last read, to notice edits.
     pub config_stamp: Option<(std::time::SystemTime, u64)>,
@@ -236,6 +237,7 @@ impl State {
             config.layout.clone(),
         );
         workspaces.set_agent_layout(config.agents.layout);
+        let asking = crate::ask::Asking::new(crate::ask::permissions_file(config_path.as_deref()));
         let mut state = Self {
             start_time: Instant::now(),
             socket_name,
@@ -284,6 +286,7 @@ impl State {
             closing: Vec::new(),
             snapshots: HashMap::new(),
             notice: None,
+            asking,
             fonts: crate::notice::Fonts::default(),
             config_stamp: None,
             anim_epoch: (Instant::now(), std::time::Duration::ZERO),
@@ -438,7 +441,11 @@ impl State {
         if self.notice.as_ref().is_some_and(|n| n.expired()) {
             self.notice = None;
         }
-        let notice = self.notice.as_mut()?;
+        let notice = if self.question_shown() {
+            self.asking.notice_mut()?
+        } else {
+            self.notice.as_mut()?
+        };
         let max = (width - 32 * scale).max(64) as u32;
         let (buffer, size) = notice.picture(&mut self.fonts, max, scale);
         Some((buffer.clone(), size))

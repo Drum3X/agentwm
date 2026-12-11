@@ -1779,6 +1779,11 @@ fn the_mcp_server_drives_only_the_agents_screen() {
             "scroll",
             "type_text",
             "ui_tree",
+            "user_action",
+            "user_desktop",
+            "user_launch",
+            "user_screenshot",
+            "user_window",
             "wait_for_element",
             "wait_for_idle",
             "wait_for_window",
@@ -2539,4 +2544,213 @@ fn agent_processes_cannot_reach_the_users_desktop_through_the_socket() {
     // The test itself, the user's side here, still can do all of it.
     agentwm.action("focus-workspace 3");
     assert!(!agentwm.window("user").visible);
+}
+
+#[test]
+fn agents_reach_the_users_desktop_only_after_the_user_says_yes() {
+    use agentwm_ipc::{SeatEvent, UserOp};
+    const KEY_ESC: u32 = 1;
+    const KEY_1: u32 = 2;
+    const KEY_2: u32 = 3;
+    const KEY_3: u32 = 4;
+    let agentwm = Agentwm::start("ask", "[animations]\nenabled = false\n");
+    agentwm.spawn_client("user", "ff0000");
+    agentwm.wait_for_window("user");
+    let user = agentwm.window("user");
+    let file = agentwm.dir.join("cfg/agentwm/permissions.toml");
+    let tap = |code: u32| {
+        agentwm.key(code, true);
+        agentwm.key(code, false);
+    };
+    let ask = |op: UserOp, ticket: Option<u64>| {
+        agentwm.send(Request::UserDesktop {
+            agent: "claude".into(),
+            op,
+            reason: "the user asked me to tidy up".into(),
+            ticket,
+        })
+    };
+    let to_ws2 = || UserOp::Action {
+        action: "focus-workspace 2".into(),
+    };
+    let asked = |reply: Reply| match reply {
+        Reply::Asked { ticket } => ticket,
+        other => panic!("expected a question, got {other:?}"),
+    };
+    let banner = |agentwm: &Agentwm| {
+        let shot = agentwm.screenshot();
+        // The question's banner, blue, at the top middle of the user's screen.
+        let [r, g, b] = shot.rgb(640, 24);
+        b > 100 && r < 80 && g < 110
+    };
+
+    // Asking shows the question and changes nothing yet.
+    let ticket = asked(ask(to_ws2(), None));
+    assert!(banner(&agentwm), "the question is on screen");
+    assert_eq!(asked(ask(to_ws2(), Some(ticket))), ticket, "still waiting");
+    assert!(agentwm.window("user").visible);
+
+    // The agent's own keys cannot answer it; its input waits meanwhile.
+    let refused = agentwm.send(Request::AgentInput {
+        agent: "claude".into(),
+        event: SeatEvent::Key {
+            code: KEY_1,
+            pressed: true,
+        },
+    });
+    assert!(
+        matches!(&refused, Reply::Error { message } if message.contains("question")),
+        "{refused:?}"
+    );
+    // A key the user pressed as the question came up answers nothing.
+    tap(KEY_1);
+    assert_eq!(asked(ask(to_ws2(), Some(ticket))), ticket);
+
+    // "Once": this request goes through, the next one asks again.
+    std::thread::sleep(Duration::from_millis(700));
+    tap(KEY_1);
+    assert_eq!(ask(to_ws2(), Some(ticket)), Reply::Ok);
+    assert!(!agentwm.window("user").visible, "workspace 2 is shown");
+    assert!(!banner(&agentwm));
+    assert_eq!(
+        ask(
+            UserOp::Action {
+                action: "focus-workspace 1".into()
+            },
+            Some(ticket)
+        ),
+        Reply::Asked { ticket: ticket + 1 },
+        "a once answer is used up"
+    );
+
+    // "No".
+    std::thread::sleep(Duration::from_millis(700));
+    tap(KEY_ESC);
+    assert_eq!(
+        ask(
+            UserOp::Action {
+                action: "focus-workspace 1".into()
+            },
+            Some(ticket + 1)
+        ),
+        Reply::Error {
+            message: "the user said no".into()
+        }
+    );
+    assert!(!agentwm.window("user").visible);
+    assert!(!file.exists());
+
+    // What cannot be done is refused before the user is bothered.
+    for op in [
+        UserOp::Action {
+            action: "spawn foot".into(),
+        },
+        UserOp::Action {
+            action: "quit".into(),
+        },
+        UserOp::Action {
+            action: "stop-agents".into(),
+        },
+        UserOp::Focus { window: 9999 },
+    ] {
+        assert!(
+            matches!(ask(op.clone(), None), Reply::Error { .. }),
+            "{op:?}"
+        );
+    }
+    assert!(!banner(&agentwm));
+
+    // "This session" for seeing: the agent sees the user's windows but not its own screen's.
+    agentwm.send(Request::Launch {
+        agent: "claude".into(),
+        command: vec![
+            CLIENT.into(),
+            "--app-id".into(),
+            "agents".into(),
+            "--color".into(),
+            "00ff00".into(),
+        ],
+    });
+    agentwm.wait_for_window("agents");
+    let t = asked(ask(UserOp::Desktop, None));
+    std::thread::sleep(Duration::from_millis(700));
+    tap(KEY_2);
+    let Reply::Desktop {
+        outputs,
+        workspaces,
+        windows,
+    } = ask(UserOp::Desktop, Some(t))
+    else {
+        panic!("no desktop")
+    };
+    assert_eq!(windows.iter().map(|w| w.id).collect::<Vec<_>>(), [user.id]);
+    assert!(outputs.iter().all(|o| o.agent.is_none()) && !outputs.is_empty());
+    assert!(workspaces.iter().all(|w| !w.output.starts_with("AGENT")));
+    assert!(
+        matches!(ask(UserOp::Desktop, None), Reply::Desktop { .. }),
+        "no new question"
+    );
+    assert!(!file.exists(), "this session only");
+
+    // "Always": written to permissions.toml; touching includes seeing.
+    let t = asked(ask(UserOp::Focus { window: user.id }, None));
+    std::thread::sleep(Duration::from_millis(700));
+    tap(KEY_3);
+    assert_eq!(ask(UserOp::Focus { window: user.id }, Some(t)), Reply::Ok);
+    let after = agentwm.window("user");
+    assert!(after.visible && after.focused);
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        written.contains("agent = \"claude\"")
+            && written.contains("access = \"touch\"")
+            && written.contains("target = \"desktop\""),
+        "{written}"
+    );
+    assert_eq!(ask(to_ws2(), None), Reply::Ok, "no question any more");
+
+    // The user takes it back by editing the file; the agent is asked again.
+    std::thread::sleep(Duration::from_millis(1100));
+    std::fs::write(&file, "").unwrap();
+    asked(ask(to_ws2(), None));
+
+    // Stopping agents drops their questions.
+    agentwm.action("stop-agents");
+    assert!(!banner(&agentwm));
+}
+
+#[test]
+fn mcp_tools_on_the_users_desktop_wait_for_the_answer() {
+    use serde_json::json;
+    let agentwm = Agentwm::start("ask-mcp", "[animations]\nenabled = false\n");
+    agentwm.spawn_client("user", "ff0000");
+    agentwm.wait_for_window("user");
+    let user = agentwm.window("user");
+    let mcp = McpClient::start(&agentwm, "claude");
+    let waiting = std::thread::spawn(move || {
+        let mut mcp = mcp;
+        let started = Instant::now();
+        let desktop = mcp.ok("user_desktop", json!({ "reason": "to see your windows" }));
+        let refused = mcp.fails("user_action", json!({ "action": "focus-workspace 4" }));
+        (started.elapsed(), desktop, refused, mcp)
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    agentwm.key(3, true);
+    agentwm.key(3, false);
+    std::thread::sleep(Duration::from_millis(1500));
+    agentwm.key(1, true);
+    agentwm.key(1, false);
+    let (took, desktop, refused, mut mcp) = waiting.join().unwrap();
+    assert!(
+        took >= Duration::from_millis(1400),
+        "it waited for the answer"
+    );
+    let desktop: serde_json::Value = serde_json::from_str(&desktop).unwrap();
+    assert_eq!(desktop["windows"][0]["id"], user.id, "{desktop}");
+    assert_eq!(desktop["windows"].as_array().unwrap().len(), 1);
+    assert!(refused.contains("said no"), "{refused}");
+    assert!(agentwm.window("user").visible);
+
+    // Seeing was allowed for this session: a picture needs no new question.
+    let shot = mcp.call_raw("user_screenshot", json!({}));
+    assert_eq!(shot["content"][0]["type"], "image", "{shot}");
 }

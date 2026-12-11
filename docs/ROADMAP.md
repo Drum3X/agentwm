@@ -219,7 +219,10 @@ Parçalar:
 
 ### Aşama 4: İzinler ve kullanıcının pencereleri
 
-- Compositor'ın çizdiği izin penceresi; "görme" ve "dokunma" izinleri; `permissions.toml`.
+- Kontrol soketinin ajanlara kapanması: ajanın programları ve MCP istemcisinin komutları sokete yalnızca kendi ajanları adına ulaşabiliyor (yapıldı, 4.1).
+- Compositor'ın çizdiği izin penceresi; "görme" ve "dokunma" izinleri; `permissions.toml` (yapıldı, 4.2).
+- Ajanın izinle kullanıcının masaüstünü yönetmesi: çalışma alanları, yerleşimler, pencere taşıma, odaklama, kapatma, program başlatma, masaüstü listesi ve ekran görüntüsü (`user_desktop`, `user_screenshot`, `user_action`, `user_window`, `user_launch`; yapıldı, 4.2). Kullanıcının isteğiyle eklendi (2026-12-11).
+- Kullanıcının pencerelerine izinle girdi ve erişilebilirlik ağacı (tıklama, yazma, `ui_tree`), görünür şekilde.
 - Kullanıcının penceresine dokunan ajan için renkli çerçeve ve gösterge.
 - `request_access` ve `hand_over` araçları.
 

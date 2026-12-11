@@ -184,3 +184,32 @@ Böyle bir istek senin çalışma alanını değiştiremiyor, pencereni kapatam�
 Bir test bunu iki yoldan deniyor: ajanın açtığı bir kabuk (işaret değişkeni silinmiş olsa bile) ve MCP istemcisinin kendi kabuğu. Senin tarafındaki istekler eskisi gibi çalışıyor. Ajan görev testi de bu değişiklikle geçti.
 
 Elle bakılacak bir şey yok.
+
+### 4.2 İzin sorusu ve senin masaüstün için MCP araçları
+
+Ajan artık senin masaüstünü de yönetebiliyor, ama yalnızca sen izin verince. Beş yeni MCP aracı var:
+- `user_desktop`: ekranların, çalışma alanların ve pencerelerin.
+- `user_screenshot`: ekranlarından birinin görüntüsü.
+- `user_action`: config dilinde bir pencere yöneticisi eylemi (`focus-workspace 2`, `set-layout master`, `move-to-workspace 3` gibi).
+- `user_window`: bir pencereni odaklamak ya da kapatmak.
+- `user_launch`: senin ekranında program başlatmak.
+
+Ajan bunlardan birini ilk kez kullanınca ekranın üstünde mavi bir soru çıkıyor. Soruda hangi ajanın ne istediği ve ajanın kendi açıklaması yazıyor:
+- **1** bir kez: yalnızca bu istek.
+- **2** bu oturum: agentwm kapanana kadar.
+- **3** her zaman: `~/.config/agentwm/permissions.toml` dosyasına yazılır. Dosyadan satırı silince geri alınır, agentwm'i yeniden başlatmak gerekmez.
+- **Esc** hayır.
+
+İzin iki türlü:
+- **Görme:** liste ve ekran görüntüsü.
+- **Dokunma:** düzenleme, odaklama, kapatma, başlatma. Dokunma izni görmeyi de kapsıyor.
+
+Güvenlik için:
+- Soru ekrandayken klavyen yalnızca soruya gidiyor. Soru çıktıktan sonraki ilk 0,6 saniyede basılan tuşlar cevap sayılmıyor, böylece yazarken yanlışlıkla cevap vermezsin.
+- Ajanların girdisi soru açıkken duruyor. Ajanın kendi tuşları soruya hiçbir yoldan ulaşamıyor.
+- Ajan durdurulunca bekleyen soruları siliniyor.
+- Ajan programın dışındaki tehlikeli eylemleri (spawn, quit, ajan tuşları) hiç isteyemiyor.
+
+Bunların hepsini iki entegrasyon testi deniyor: biri soket üzerinden dört cevabın her birini, öbürü MCP aracının cevabı beklemesini.
+
+Elle bakılacak tek şey (iç içe ya da gerçek oturumda): bir ajana senin masaüstünde bir şey yaptır (örneğin "agentwm'de çalışma alanlarımı master düzenine al") ve sorunun okunaklı olup olmadığına, cevabın tuşla çalışıp çalışmadığına bak. Bunu ayrı bir deneme olarak yapmana gerek yok, günlük kullanımda karşına çıktığında bakman yeter.

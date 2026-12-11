@@ -139,6 +139,12 @@ impl State {
                         FilterResult::Forward
                     };
                 }
+                // An agent's question on screen takes the user's keys, and only theirs: agent
+                // input goes through the agents' own seats, never here.
+                if state.question_key(raw.saturating_sub(8)) {
+                    state.suppressed_keys.insert(raw);
+                    return FilterResult::Intercept(None);
+                }
                 let vt = handle.modified_sym().raw();
                 let first = Keysym::XF86_Switch_VT_1.raw();
                 if state.backend_kind == crate::BackendKind::Tty

@@ -504,6 +504,9 @@ impl State {
 
     pub fn agent_input(&mut self, name: &str, event: SeatEvent) -> Result<(), String> {
         self.acting(name)?;
+        if self.question_shown() {
+            return Err("the user is answering a question on screen; try again in a moment".into());
+        }
         self.seat_input(name, event)
     }
 
@@ -805,6 +808,7 @@ impl State {
         }
         self.agents_stopped = stopped;
         if stopped {
+            self.drop_questions();
             for i in 0..self.agents.len() {
                 self.release_agent_seat(i);
             }

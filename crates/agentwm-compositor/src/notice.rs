@@ -18,6 +18,8 @@ const INFO_FOR: Duration = Duration::from_millis(2500);
 pub enum NoticeKind {
     Error,
     Info,
+    /// An agent's question to the user; it stays until answered.
+    Question,
 }
 
 pub struct Notice {
@@ -154,6 +156,7 @@ fn draw(
     let background: [f32; 4] = match kind {
         NoticeKind::Error => [0.62, 0.11, 0.13, 0.94],
         NoticeKind::Info => [0.12, 0.45, 0.24, 0.94],
+        NoticeKind::Question => [0.13, 0.27, 0.55, 0.97],
     };
     let Some(font) = font else {
         let (w, h) = (max_width.min(400), 2 * pad);

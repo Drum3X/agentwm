@@ -109,6 +109,39 @@ pub enum Request {
         agent: String,
         limit: usize,
     },
+    /// Something an agent wants to do on the user's desktop. Unless the user allowed it
+    /// already, a question goes up on screen and the reply is `asked`: send the request again
+    /// with that ticket until the reply is something else.
+    UserDesktop {
+        agent: String,
+        op: UserOp,
+        /// Why, in the agent's words; shown to the user with the question.
+        #[serde(default)]
+        reason: String,
+        #[serde(default)]
+        ticket: Option<u64>,
+    },
+}
+
+/// What an agent may do on the user's desktop, with the user's permission.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+pub enum UserOp {
+    /// The user's screens, workspaces and windows (agents' screens left out); replies `desktop`.
+    Desktop,
+    /// Saves one of the user's screens (the focused one by default) as a PNG file.
+    Screenshot {
+        path: PathBuf,
+        output: Option<String>,
+    },
+    /// An action in config syntax, as from a key binding (not spawn, quit or the agent keys).
+    Action { action: String },
+    /// Focuses a window of the user, switching to its workspace.
+    Focus { window: u64 },
+    /// Asks a window of the user to close.
+    Close { window: u64 },
+    /// Starts a program on the user's focused screen, as their own key bindings would.
+    Launch { command: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -181,6 +214,15 @@ pub struct LogEntry {
 #[serde(tag = "reply", rename_all = "kebab-case")]
 pub enum Reply {
     Ok,
+    Desktop {
+        outputs: Vec<OutputInfo>,
+        workspaces: Vec<WorkspaceInfo>,
+        windows: Vec<WindowInfo>,
+    },
+    /// The user was asked; repeat the request with this ticket to learn the answer.
+    Asked {
+        ticket: u64,
+    },
     Version {
         version: String,
     },

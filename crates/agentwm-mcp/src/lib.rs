@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agentwm_ipc::{Reply, Request, SeatEvent, WindowInfo};
+use agentwm_ipc::{Reply, Request, SeatEvent, UserOp, WindowInfo};
 use base64::Engine;
 use rmcp::{
     ServerHandler, ServiceExt,
@@ -77,10 +77,16 @@ pub fn find_socket() -> Result<PathBuf, String> {
     }
 }
 
+/// How long a tool on the user's desktop waits for the user to answer.
+const ASK_WAIT: Duration = Duration::from_secs(110);
+
 const INSTRUCTIONS: &str = "\
 You have a screen of your own in agentwm, with your own mouse pointer and keyboard. The user \
 keeps working on their own screens meanwhile and does not see yours unless they open its \
-preview; you cannot see or touch their windows.
+preview. Their own desktop (screens, workspaces, windows) is reachable only through the user_* \
+tools, and only after the user says yes to a question on their screen; the tool waits for the \
+answer. Use them only when the user asked for something on their desktop, and say why in \
+reason.
 
 Start programs with launch, then wait_for_window. Look with screenshot. Coordinates are \
 logical pixels: relative to a window's top-left corner when you pass its id as `window`, \
@@ -230,6 +236,44 @@ struct ScreenshotArgs {
     max_width: Option<u32>,
     /// Largest image height in pixels. Default 1280.
     max_height: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ReasonArgs {
+    /// Why you need it, shown to the user when they are asked.
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UserScreenshotArgs {
+    /// A screen name from user_desktop; the focused screen by default.
+    screen: Option<String>,
+    /// Why you need it, shown to the user when they are asked.
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UserActionArgs {
+    action: String,
+    /// Why, shown to the user when they are asked.
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UserWindowArgs {
+    window: u64,
+    /// "focus" or "close".
+    action: String,
+    /// Why, shown to the user when they are asked.
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UserLaunchArgs {
+    /// The program and its arguments; no shell is involved.
+    command: Vec<String>,
+    /// Why, shown to the user when they are asked.
+    reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -534,6 +578,108 @@ impl Server {
             ContentBlock::image(png, "image/png"),
             ContentBlock::text(text),
         ]))
+    }
+
+    #[tool(
+        description = "The user's own desktop: their screens, workspaces and windows. The first \
+                       time, the user is asked on screen and this waits for their answer; say \
+                       why in reason."
+    )]
+    async fn user_desktop(&self, Parameters(args): Parameters<ReasonArgs>) -> ToolResult {
+        match self.on_user_desktop(UserOp::Desktop, args.reason).await? {
+            Reply::Desktop {
+                outputs,
+                workspaces,
+                windows,
+            } => json(&serde_json::json!({
+                "screens": outputs,
+                "workspaces": workspaces,
+                "windows": windows,
+            })),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    #[tool(
+        description = "A PNG picture of one of the user's screens (the focused one by default). \
+                       Asks the user first, like user_desktop."
+    )]
+    async fn user_screenshot(
+        &self,
+        Parameters(args): Parameters<UserScreenshotArgs>,
+    ) -> Result<CallToolResult, String> {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let path = runtime.join(format!(
+            "agentwm-mcp-{}-{}.png",
+            std::process::id(),
+            self.shots.fetch_add(1, Ordering::Relaxed)
+        ));
+        let op = UserOp::Screenshot {
+            path: path.clone(),
+            output: args.screen.clone(),
+        };
+        let done = self.on_user_desktop(op, args.reason).await;
+        let bytes = tokio::fs::read(&path).await.map_err(|e| e.to_string());
+        let _ = tokio::fs::remove_file(&path).await;
+        done?;
+        let full = Picture::decode_png(&bytes?)?;
+        let shrunk = full.fit(1600, 1600);
+        let png = base64::engine::general_purpose::STANDARD.encode(shrunk.encode_png());
+        Ok(CallToolResult::success(vec![
+            ContentBlock::image(png, "image/png"),
+            ContentBlock::text(format!(
+                "The user's screen {}, image {}x{}.",
+                args.screen.as_deref().unwrap_or("(focused)"),
+                shrunk.width,
+                shrunk.height
+            )),
+        ]))
+    }
+
+    #[tool(
+        description = "Runs a window manager action on the user's desktop, in config syntax: \
+                       `focus-workspace 2`, `move-to-workspace 3`, `set-layout master`, \
+                       `toggle-floating`, `focus-left`, `close-window` (acts on the focused \
+                       window; focus one first with user_window). Asks the user first."
+    )]
+    async fn user_action(&self, Parameters(args): Parameters<UserActionArgs>) -> ToolResult {
+        let op = UserOp::Action {
+            action: args.action,
+        };
+        self.on_user_desktop(op, args.reason).await?;
+        Ok("done".into())
+    }
+
+    #[tool(
+        description = "Focuses (switching to its workspace) or closes one of the user's windows, \
+                       by its id from user_desktop. Asks the user first."
+    )]
+    async fn user_window(&self, Parameters(args): Parameters<UserWindowArgs>) -> ToolResult {
+        let op = match args.action.as_str() {
+            "focus" => UserOp::Focus {
+                window: args.window,
+            },
+            "close" => UserOp::Close {
+                window: args.window,
+            },
+            other => return Err(format!("action is \"focus\" or \"close\", not {other:?}")),
+        };
+        self.on_user_desktop(op, args.reason).await?;
+        Ok("done".into())
+    }
+
+    #[tool(
+        description = "Starts a program on the user's own focused screen, as their key bindings \
+                       would (it is theirs, not on your screen). Asks the user first."
+    )]
+    async fn user_launch(&self, Parameters(args): Parameters<UserLaunchArgs>) -> ToolResult {
+        let op = UserOp::Launch {
+            command: args.command,
+        };
+        self.on_user_desktop(op, args.reason).await?;
+        Ok("started".into())
     }
 
     #[tool(
@@ -911,6 +1057,30 @@ impl Server {
         match reply {
             Reply::Error { message } => Err(message),
             reply => Ok(reply),
+        }
+    }
+
+    /// Does `op` on the user's desktop, waiting while the user is asked.
+    async fn on_user_desktop(&self, op: UserOp, reason: Option<String>) -> Result<Reply, String> {
+        let start = Instant::now();
+        let mut ticket = None;
+        loop {
+            let reply = self
+                .call(Request::UserDesktop {
+                    agent: self.agent.to_string(),
+                    op: op.clone(),
+                    reason: reason.clone().unwrap_or_default(),
+                    ticket,
+                })
+                .await?;
+            let Reply::Asked { ticket: asked } = reply else {
+                return Ok(reply);
+            };
+            if start.elapsed() > ASK_WAIT {
+                return Err("the user has not answered; ask them in chat, or try later".into());
+            }
+            ticket = Some(asked);
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
 

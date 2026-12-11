@@ -154,6 +154,12 @@ impl State {
 
     pub fn handle_ipc(&mut self, request: Request) -> Reply {
         match request {
+            Request::UserDesktop {
+                agent,
+                op,
+                reason,
+                ticket,
+            } => self.user_desktop(&agent, op, &reason, ticket),
             Request::AgentHello { .. } => Reply::Error {
                 message: "hello needs the calling process".into(),
             },
@@ -343,7 +349,8 @@ fn agent_may(name: &str, own: Option<&str>, request: &Request) -> Result<(), Str
         | Request::AgentNotify { agent, .. }
         | Request::RecordAgentAction { agent, .. }
         | Request::AgentLog { agent, .. }
-        | Request::AgentInput { agent, .. } => {
+        | Request::AgentInput { agent, .. }
+        | Request::UserDesktop { agent, .. } => {
             if agent == name {
                 Ok(())
             } else {

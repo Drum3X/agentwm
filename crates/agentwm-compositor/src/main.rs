@@ -2,6 +2,7 @@
 
 mod agents;
 mod anim;
+mod ask;
 mod backend;
 mod caller;
 mod cursor;
@@ -188,6 +189,8 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
     }
     match reply {
         Reply::Ok => {}
+        Reply::Asked { ticket } => println!("asked the user (ticket {ticket})"),
+        Reply::Desktop { .. } => println!("{}", serde_json::to_string_pretty(&reply)?),
         Reply::Version { version } => println!("{version}"),
         Reply::Windows { windows } => {
             for w in windows {
