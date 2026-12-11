@@ -65,6 +65,8 @@ pub struct Overlay {
     pub agent: [f32; 4],
     pub wallpaper: Option<crate::wallpaper::Shown>,
     pub blur_layers: Vec<String>,
+    /// The tag in the top right corner while a program shares the screen.
+    pub sharing: Option<Banner>,
 }
 
 /// Ids for the four sides of each frame.
@@ -142,6 +144,22 @@ where
         ) {
             Ok(e) => out.push(OutputElement::Notice(e)),
             Err(e) => tracing::warn!("cannot draw the notice: {e:?}"),
+        }
+    }
+    if let Some((buffer, (w, _))) = &overlay.sharing {
+        let margin = (16.0 * output_scale).round();
+        let at = Point::<f64, Physical>::from(((output_width - w) as f64 - margin, margin));
+        match MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            at,
+            buffer,
+            None,
+            None,
+            None,
+            Kind::Unspecified,
+        ) {
+            Ok(e) => out.push(OutputElement::Notice(e)),
+            Err(e) => tracing::warn!("cannot draw the sharing tag: {e:?}"),
         }
     }
     out.extend(frame_elements(renderer, overlay, output_loc, output_scale));
@@ -613,6 +631,7 @@ impl State {
                 agent,
                 wallpaper: None,
                 blur_layers: Vec::new(),
+                sharing: None,
             };
         }
         let focused =
@@ -623,6 +642,11 @@ impl State {
             _ => None,
         };
         let fullscreen = self.fullscreen_screens.contains(&output.name());
+        let sharing = if self.is_agent_output(output) {
+            None
+        } else {
+            self.sharing_picture(scale)
+        };
         self.touched
             .retain(|_, t| t.at.elapsed() < crate::touch::FRAME_FOR);
         let Some(area) = self.space.output_geometry(output) else {
@@ -635,6 +659,7 @@ impl State {
                 agent,
                 wallpaper,
                 blur_layers: self.config.background.blur_layers.clone(),
+                sharing,
             };
         };
         let mut frames = Vec::new();
@@ -660,6 +685,7 @@ impl State {
             agent,
             wallpaper,
             blur_layers: self.config.background.blur_layers.clone(),
+            sharing,
         }
     }
 

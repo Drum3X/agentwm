@@ -179,6 +179,13 @@ impl State {
                 Ok(page) => Reply::AgentReplay { page },
                 Err(message) => Reply::Error { message },
             },
+            Request::Casts => Reply::Casts {
+                casts: self
+                    .casts()
+                    .into_iter()
+                    .map(|(program, shares)| agentwm_ipc::CastInfo { program, shares })
+                    .collect(),
+            },
             Request::Permissions => Reply::Permissions {
                 grants: self.grant_info(None),
             },
@@ -423,7 +430,8 @@ fn agent_may(name: &str, own: Option<&str>, request: &Request) -> Result<(), Str
         | Request::PointerMove { .. }
         | Request::PointerButton { .. }
         | Request::Revoke { .. }
-        | Request::AgentReplay { .. } => refused(),
+        | Request::AgentReplay { .. }
+        | Request::Casts => refused(),
     }
 }
 

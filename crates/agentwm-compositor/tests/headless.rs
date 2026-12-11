@@ -4415,3 +4415,60 @@ fn an_agents_session_can_be_watched_afterwards() {
         "{last}"
     );
 }
+
+#[test]
+fn a_tag_shows_who_shares_the_screen_and_a_key_stops_them() {
+    let agentwm = Agentwm::start("casts", "[animations]\nenabled = false\n");
+    agentwm.spawn_client("user", "0000ff");
+    agentwm.wait_for_window("user");
+    let casts = |agentwm: &Agentwm| match agentwm.send(Request::Casts) {
+        Reply::Casts { casts } => casts,
+        other => panic!("unexpected reply {other:?}"),
+    };
+    let tagged = |agentwm: &Agentwm| {
+        let [r, g, b] = agentwm.screenshot().rgb(1250, 24);
+        r > 150 && g < 60 && b < 60
+    };
+    assert!(casts(&agentwm).is_empty());
+    assert!(!tagged(&agentwm));
+
+    let log = agentwm.dir.join("cast.log");
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id caster --cast {}",
+        log.display()
+    ));
+    agentwm.wait_for_window("caster");
+    // A screenshot's session is short; only one that lasts counts as sharing.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(casts(&agentwm).is_empty(), "too early to call it sharing");
+    let listed = wait_for(Duration::from_secs(5), || {
+        let casts = casts(&agentwm);
+        (!casts.is_empty()).then_some(casts)
+    })
+    .expect("the cast was never listed");
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].program.starts_with("agentwm-test"), "{listed:?}");
+    assert!(listed[0].shares.starts_with("HEADLESS"), "{listed:?}");
+    wait_for(Duration::from_secs(3), || tagged(&agentwm).then_some(()))
+        .expect("no red tag in the corner");
+    // What programs capture leaves the tag out: the other side of a call does not see it.
+    let out = agentwm.dir.join("shared.ppm");
+    agentwm.action(&format!("spawn sh -c 'grim -t ppm {}'", out.display()));
+    let (w, _, rgb) = wait_for(Duration::from_secs(10), || read_ppm(&out)).expect("grim ran");
+    let i = (24 * w + 1250) * 3;
+    assert!(
+        rgb[i] < 150 || rgb[i + 1] > 60,
+        "the tag is in the shared picture"
+    );
+
+    agentwm.action("stop-casts");
+    assert!(casts(&agentwm).is_empty());
+    wait_for(Duration::from_secs(3), || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("cast stopped")
+            .then_some(())
+    })
+    .expect("the program never heard its cast stop");
+    wait_for(Duration::from_secs(3), || (!tagged(&agentwm)).then_some(())).expect("the tag stayed");
+}

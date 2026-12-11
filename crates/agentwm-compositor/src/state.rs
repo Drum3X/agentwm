@@ -1000,6 +1000,13 @@ impl State {
             Action::TakeOverAgent => self.toggle_takeover(true),
             Action::ShowPermissions => self.show_permissions(),
             Action::OpenAgentReplay => self.open_agent_replay(),
+            Action::StopCasts => {
+                let count = self.stop_casts();
+                self.show_notice(
+                    crate::notice::NoticeKind::Info,
+                    format!("Ekran paylaşımı durduruldu ({count})."),
+                );
+            }
             Action::RevokePermissions => {
                 let count = self.revoke_grants(None, None);
                 self.show_notice(

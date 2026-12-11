@@ -32,6 +32,8 @@ pub enum Action {
     /// Opens in the browser the replay of the agent in the preview, or of the one that acted
     /// last: its actions this session with a picture of its screen after each.
     OpenAgentReplay,
+    /// Stops every program sharing a screen or a window.
+    StopCasts,
     /// Shows the focused window over its whole screen, panels included, or back in the layout.
     ToggleFullscreen,
     /// Turns the screens off until the next key press, click or pointer movement.
@@ -75,6 +77,7 @@ impl FromStr for Action {
             "show-permissions" => no_arg(Action::ShowPermissions),
             "revoke-permissions" => no_arg(Action::RevokePermissions),
             "open-agent-replay" => no_arg(Action::OpenAgentReplay),
+            "stop-casts" => no_arg(Action::StopCasts),
             "toggle-fullscreen" => no_arg(Action::ToggleFullscreen),
             "power-off-monitors" => no_arg(Action::PowerOffMonitors),
             "focus-output-left" => no_arg(Action::FocusOutput(Left)),
@@ -213,6 +216,7 @@ impl fmt::Display for Action {
             Action::ShowPermissions => f.write_str("show-permissions"),
             Action::RevokePermissions => f.write_str("revoke-permissions"),
             Action::OpenAgentReplay => f.write_str("open-agent-replay"),
+            Action::StopCasts => f.write_str("stop-casts"),
             Action::ToggleFullscreen => f.write_str("toggle-fullscreen"),
             Action::PowerOffMonitors => f.write_str("power-off-monitors"),
             Action::FocusOutput(d) => write!(f, "focus-output-{}", dir(d)),
@@ -271,6 +275,7 @@ mod tests {
             "show-permissions",
             "revoke-permissions",
             "open-agent-replay",
+            "stop-casts",
             "toggle-fullscreen",
             "power-off-monitors",
             "focus-left",

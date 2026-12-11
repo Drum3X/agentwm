@@ -575,3 +575,14 @@ Elle denemen gereken: istersen temayı `~/.config/agentwm/theme.toml`'a taşı, 
 Kanıt: oturum klasörü, aynı resmin bir kez yazılması, eski oturumların silinmesi ve sayfaya işlem metninin güvenle konması için birim testleri; iç içe çalıştırmada ajanın program açıp tıkladığı ve başarısız bir işlem yaptığı oturumun sayfasında bütün adımların olduğu ve son resimde ajanın penceresinin göründüğü test; sayfanın Chrome'daki görüntüsü sohbette.
 
 Elle denemen gereken: bir ajana küçük bir iş yaptır, sonra `Mod+Ctrl+P`'ye bas; tarayıcıda oturum açılmalı ve Oynat ile adımlar ilerlemeli.
+
+### 5.26 Ekran paylaşımı göstergesi ve durdurma
+
+- Bir program ekranını ya da bir pencereni bir buçuk saniyeden uzun paylaştığında (Discord, tarayıcıda ekran paylaşımı, ekran kaydı) her ekranının sağ üst köşesinde kırmızı bir etiket çıkıyor: "Ekran paylaşılıyor: …". Tarayıcı ve Discord portal üzerinden paylaştığı için etikette "portal üzerinden bir program" yazıyor. Tek kare alan ekran görüntüleri etiket çıkarmıyor.
+- `Mod+Ctrl+S` bütün paylaşımları durduruyor; paylaşan program paylaşımın bittiğini görüyor. `agentwm msg casts` kimin neyi paylaştığını yazıyor. Ajanlar bu listeyi göremiyor, durduramıyor.
+- Etiket yalnızca sana görünüyor: paylaşılan görüntüye ve programların aldığı ekran görüntülerine girmiyor.
+- Sınır: eski yöntem wlr-screencopy ile kayıt yapan programlar (eski OBS eklentileri, wf-recorder) etiket çıkarmıyor; portal ve yeni araçlar yeni yöntemi kullanıyor.
+
+Kanıt: iç içe çalıştırmada ekranı paylaşan bir test programının listelendiği, köşede kırmızı etiketin çıktığı (ekran görüntüsü sohbette), kısa süreli yakalamanın sayılmadığı, durdurma tuşundan sonra programın durduğunu duyduğu ve etiketin kalktığı test.
+
+Elle denemen gereken: Discord'da ya da tarayıcıda ekranını paylaş; köşede kırmızı etiket çıkmalı. `Mod+Ctrl+S`'ye bas: paylaşım durmalı, etiket kalkmalı.

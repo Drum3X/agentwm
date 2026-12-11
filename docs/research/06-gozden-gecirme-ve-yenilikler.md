@@ -34,6 +34,6 @@ Kullanıcının isteğiyle, görünüm işlerinden sonra kod güvenlik ve mantı
 6. **Pano izni.** Ajan seat'lerinin panoları zaten ayrı. Kullanıcının panosunu okumak ya da ona yazmak ayrı bir izin olabilir.
 7. **Ayar dosyasına include.** (Yapıldı: DENEME 5.24.) niri 26.04'teki gibi `include = ["tema.toml"]`; temaları ayrı dosyada tutmak ve paylaşmak kolaylaşır.
 8. **Canlı önizlemeli Alt-Tab ve genel bakış.** Genel bakış yol haritasında Aşama 8'de; Alt-Tab niri'de çok seviliyor.
-9. **Ekran paylaşımı göstergesi ve durdurma.** Kim paylaşıyor, `agentwm msg casts` ile görme ve durdurma (niri 26.04).
+9. **Ekran paylaşımı göstergesi ve durdurma.** (Yapıldı: DENEME 5.26.) Kim paylaşıyor, `agentwm msg casts` ile görme ve durdurma (niri 26.04).
 
 Kaynaklar: niri 26.04 ve 25.11 duyuruları (alternativeto.net, phoronix.com, linuxiac.com), Microsoft'un "Experimental Agentic Features" ve "Securing AI agents on Windows" sayfaları, computer-use-linux, kwin-mcp, hypruse ve deskwright proje sayfaları.

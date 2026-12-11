@@ -243,6 +243,8 @@ inactive_color = "#00000048"
 "Mod+Ctrl+Shift+A" = "revoke-permissions"
 # Plays back in the browser what the agent in the preview (or the last one) did this session.
 "Mod+Ctrl+P" = "open-agent-replay"
+# Stops every program sharing your screen (a red tag in the corner shows who does).
+"Mod+Ctrl+S" = "stop-casts"
 # The launcher, the lock screen and screenshots (a whole screen; with Shift, a region).
 "Mod+Space" = "spawn fuzzel"
 "Mod+Alt+L" = "spawn agentwm-defaults hyprlock"

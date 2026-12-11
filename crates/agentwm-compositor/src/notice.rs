@@ -20,6 +20,8 @@ pub enum NoticeKind {
     Info,
     /// An agent's question to the user; it stays until answered.
     Question,
+    /// The tag in a screen corner while a program shares the screen.
+    Sharing,
     /// The small tag naming the agent on a window it works in.
     Agent,
 }
@@ -174,6 +176,7 @@ fn draw(
         NoticeKind::Info => [0.12, 0.45, 0.24, 0.94],
         NoticeKind::Question => [0.13, 0.27, 0.55, 0.97],
         NoticeKind::Agent => [0.95, 0.55, 0.1, 1.0],
+        NoticeKind::Sharing => [0.75, 0.1, 0.12, 0.96],
     };
     let Some(font) = font else {
         let (w, h) = (max_width.min(400), 2 * pad);

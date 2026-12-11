@@ -42,6 +42,9 @@ const FORMATS: [wl_shm::Format; 4] = [
 
 pub const FRAME_EVERY: Duration = Duration::from_millis(16);
 
+/// A capture session lasting this long is screen sharing, not a screenshot.
+const SHARING_AFTER: Duration = Duration::from_millis(1500);
+
 pub struct Screencopy {
     pub list: ForeignToplevelListState,
     pub output_sources: OutputCaptureSourceState,
@@ -49,7 +52,12 @@ pub struct Screencopy {
     pub capture: ImageCopyCaptureState,
     /// The user's windows as listed, with the title and app id last sent.
     toplevels: HashMap<WindowId, (ForeignToplevelHandle, String, String)>,
-    sessions: Vec<Session>,
+    /// Each with when it started: one that lasts is a screen being shared.
+    sessions: Vec<(Session, std::time::Instant)>,
+    /// The corner tag naming who shares, with the text it was drawn for.
+    pub tag: Option<crate::notice::Notice>,
+    /// Set while a picture for a program is drawn: it leaves the tag out.
+    untagged: bool,
     pending: Vec<(SessionRef, Frame)>,
     timer: bool,
 }
@@ -64,6 +72,8 @@ impl Screencopy {
             capture: ImageCopyCaptureState::new_with_filter::<State, _>(dh, user),
             toplevels: HashMap::new(),
             sessions: Vec::new(),
+            tag: None,
+            untagged: false,
             pending: Vec::new(),
             timer: false,
         }
@@ -148,11 +158,21 @@ impl ImageCopyCaptureHandler for State {
     }
 
     fn new_session(&mut self, session: Session) {
-        self.screencopy.sessions.push(session);
+        self.screencopy
+            .sessions
+            .push((session, std::time::Instant::now()));
+        // The tag shows once the session has lasted, which only a redraw then can show.
+        let _ =
+            self.loop_handle
+                .insert_source(Timer::from_duration(SHARING_AFTER), |_, _, state| {
+                    state.redraw_requested = true;
+                    TimeoutAction::Drop
+                });
     }
 
     fn session_destroyed(&mut self, session: SessionRef) {
-        self.screencopy.sessions.retain(|s| **s != session);
+        self.screencopy.sessions.retain(|(s, _)| **s != session);
+        self.redraw_requested = true;
         self.screencopy.pending.retain(|(s, _)| *s != session);
     }
 
@@ -269,7 +289,7 @@ impl State {
             };
             let name = output.name();
             if !shots.contains_key(&name) {
-                match self.capture_output(&output) {
+                match self.capture_for_programs(&output) {
                     Ok(shot) => {
                         shots.insert(name.clone(), shot);
                     }
@@ -344,4 +364,90 @@ pub fn copy_into(
         true
     })
     .unwrap_or(false)
+}
+
+impl State {
+    /// The programs sharing a screen or a window now, and what each shares.
+    pub fn casts(&self) -> Vec<(String, String)> {
+        self.screencopy
+            .sessions
+            .iter()
+            .filter(|(_, since)| since.elapsed() >= SHARING_AFTER)
+            .map(|(session, _)| {
+                let program = session
+                    .client()
+                    .and_then(|c| c.get_credentials(&self.display_handle).ok())
+                    .and_then(|c| std::fs::read_to_string(format!("/proc/{}/comm", c.pid)).ok())
+                    .map_or_else(
+                        || "?".to_string(),
+                        |name| match name.trim() {
+                            // Browsers and Discord share through the portal, which is all we see.
+                            portal if portal.starts_with("xdg-desktop-por") => {
+                                "portal üzerinden bir program".to_string()
+                            }
+                            name => name.to_string(),
+                        },
+                    );
+                let what = match session.source().user_data().get::<Shows>() {
+                    Some(Shows::Screen(output)) => output
+                        .upgrade()
+                        .map_or_else(|| "a screen".into(), |o| o.name()),
+                    Some(Shows::Window(id)) => self
+                        .windows
+                        .get(id)
+                        .and_then(|w| w.toplevel())
+                        .and_then(|t| crate::state::toplevel_names(t).0)
+                        .unwrap_or_else(|| "a window".into()),
+                    None => "?".into(),
+                };
+                (program, what)
+            })
+            .collect()
+    }
+
+    /// Ends every screen copy session; the programs see their capture stop.
+    pub fn stop_casts(&mut self) -> usize {
+        let sessions = std::mem::take(&mut self.screencopy.sessions);
+        let count = sessions.len();
+        for (session, _) in sessions {
+            session.stop();
+        }
+        self.screencopy.pending.clear();
+        self.redraw_requested = true;
+        count
+    }
+
+    /// The corner tag while a program shares the screen.
+    pub fn sharing_picture(&mut self, scale: i32) -> Option<crate::render::Banner> {
+        if self.screencopy.untagged {
+            return None;
+        }
+        let casts = self.casts();
+        if casts.is_empty() {
+            self.screencopy.tag = None;
+            return None;
+        }
+        let mut programs: Vec<&str> = casts.iter().map(|(p, _)| p.as_str()).collect();
+        programs.dedup();
+        let text = format!("Ekran paylaşılıyor: {}", programs.join(", "));
+        if self.screencopy.tag.as_ref().is_none_or(|t| t.text != text) {
+            self.screencopy.tag = Some(crate::notice::Notice::new(
+                crate::notice::NoticeKind::Sharing,
+                text,
+            ));
+        }
+        let tag = self.screencopy.tag.as_mut()?;
+        let (buffer, size) = tag.picture(&mut self.fonts, 500, scale);
+        Some((buffer.clone(), size))
+    }
+}
+
+impl State {
+    /// Screen `output` as programs get it: without the sharing tag, which is for the user.
+    pub fn capture_for_programs(&mut self, output: &Output) -> anyhow::Result<(u32, u32, Vec<u8>)> {
+        self.screencopy.untagged = true;
+        let shot = self.capture_output(output);
+        self.screencopy.untagged = false;
+        shot
+    }
 }

@@ -131,6 +131,8 @@ pub enum Request {
     AgentReplay {
         agent: String,
     },
+    /// The programs sharing the user's screens or windows now.
+    Casts,
     /// What agents may do on the user's desktop now; an agent sees only its own grants.
     Permissions,
     /// Takes back grants of `agent` (every agent's without one), only those for `target`
@@ -223,6 +225,15 @@ pub struct AgentInfo {
     pub taken_over: bool,
 }
 
+/// A program sharing a screen or a window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CastInfo {
+    /// The process name of the program.
+    pub program: String,
+    /// The screen name or the app id of the window.
+    pub shares: String,
+}
+
 /// Something an agent may do on the user's desktop.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GrantInfo {
@@ -308,6 +319,9 @@ pub enum Reply {
     },
     AgentReplay {
         page: Option<PathBuf>,
+    },
+    Casts {
+        casts: Vec<CastInfo>,
     },
     Revoked {
         count: usize,

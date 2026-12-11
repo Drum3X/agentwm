@@ -409,6 +409,7 @@ impl State {
                     | Action::ShowPermissions
                     | Action::RevokePermissions
                     | Action::OpenAgentReplay
+                    | Action::StopCasts
                     | Action::PowerOffMonitors,
                 ) => {
                     return error(format!(

@@ -31,6 +31,8 @@
 //! logs "gamma size N" or "gamma failed".
 //! `--screencopy PATH` copies the first screen with wlr-screencopy, as hyprlock does, and logs
 //! "screencopy WxH RRGGBB" with the colour of its middle pixel, or "screencopy failed".
+//! `--cast PATH` opens an ext-image-copy-capture session on the first screen and keeps it, as
+//! a screen sharing portal does; it logs "cast stopped" when the compositor ends it.
 //! `--presentation PATH` asks with wp_presentation when each frame reached the screen and logs
 //! "presented refresh=NS" (the screen's refresh interval in nanoseconds) or "discarded".
 //! `--frames PATH` keeps asking for frame callbacks, as an animating program does, committing
@@ -124,6 +126,7 @@ fn main() {
     let mut panel = None;
     let mut gamma = None;
     let mut screencopy = None;
+    let mut cast = None;
     let mut presentation = None;
     let mut frames = None;
     let mut panel_activate = None;
@@ -159,6 +162,7 @@ fn main() {
             "--panel" => panel = Some(value),
             "--gamma" => gamma = Some(value),
             "--screencopy" => screencopy = Some(value),
+            "--cast" => cast = Some(value),
             "--presentation" => presentation = Some(value),
             "--frames" => frames = Some(value),
             "--panel-activate" => panel_activate = Some(value),
@@ -287,6 +291,24 @@ fn main() {
             .bind(&qh, 1..=3, PanelData::default())
             .expect("wlr-screencopy");
         manager.capture_output(0, &output, &qh, PanelData::default());
+    }
+    if let Some(path) = cast {
+        app.panel = Some(std::fs::File::create(path).expect("cast log"));
+        queue.roundtrip(&mut app).expect("roundtrip");
+        let output = app.outputs.outputs().next().expect("a screen");
+        let sources: ExtOutputImageCaptureSourceManagerV1 = globals
+            .bind(&qh, 1..=1, PanelData::default())
+            .expect("output capture sources");
+        let capture: ExtImageCopyCaptureManagerV1 = globals
+            .bind(&qh, 1..=1, PanelData::default())
+            .expect("image copy capture");
+        let source = sources.create_source(&output, &qh, PanelData::default());
+        capture.create_session(
+            &source,
+            ext_image_copy_capture_manager_v1::Options::empty(),
+            &qh,
+            PanelData::default(),
+        );
     }
     if let Some(path) = frames {
         app.frames = Some(std::fs::File::create(path).expect("frames log"));
@@ -1197,6 +1219,58 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<WpPresentationFeedback, App> f
             }
             wp_presentation_feedback::Event::Discarded => app.panel_log(format_args!("discarded")),
             _ => {}
+        }
+    }
+}
+
+use smithay_client_toolkit::reexports::protocols::ext::{
+    image_capture_source::v1::client::{
+        ext_image_capture_source_v1::{self, ExtImageCaptureSourceV1},
+        ext_output_image_capture_source_manager_v1::{self, ExtOutputImageCaptureSourceManagerV1},
+    },
+    image_copy_capture::v1::client::{
+        ext_image_copy_capture_manager_v1::{self, ExtImageCopyCaptureManagerV1},
+        ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
+    },
+};
+
+macro_rules! quiet {
+    ($object:ty, $event:ty) => {
+        impl smithay_client_toolkit::dispatch2::Dispatch2<$object, App> for PanelData {
+            fn event(
+                &self,
+                _: &mut App,
+                _: &$object,
+                _: $event,
+                _: &Connection,
+                _: &QueueHandle<App>,
+            ) {
+            }
+        }
+    };
+}
+
+quiet!(
+    ExtOutputImageCaptureSourceManagerV1,
+    ext_output_image_capture_source_manager_v1::Event
+);
+quiet!(ExtImageCaptureSourceV1, ext_image_capture_source_v1::Event);
+quiet!(
+    ExtImageCopyCaptureManagerV1,
+    ext_image_copy_capture_manager_v1::Event
+);
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ExtImageCopyCaptureSessionV1, App> for PanelData {
+    fn event(
+        &self,
+        app: &mut App,
+        _: &ExtImageCopyCaptureSessionV1,
+        event: ext_image_copy_capture_session_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        if let ext_image_copy_capture_session_v1::Event::Stopped = event {
+            app.panel_log(format_args!("cast stopped"));
         }
     }
 }

@@ -182,7 +182,7 @@ impl State {
             };
             let name = output.name();
             if !shots.contains_key(&name) {
-                match self.capture_output(&output) {
+                match self.capture_for_programs(&output) {
                     Ok(shot) => {
                         shots.insert(name.clone(), shot);
                     }
