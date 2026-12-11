@@ -1058,6 +1058,11 @@ fn apply_pointer_settings(
     }
     if device.config_accel_is_available() {
         let _ = device.config_accel_set_speed(settings.accel_speed);
+        let _ = device.config_accel_set_profile(if settings.accel_flat {
+            smithay::reexports::input::AccelProfile::Flat
+        } else {
+            smithay::reexports::input::AccelProfile::Adaptive
+        });
     }
 }
 

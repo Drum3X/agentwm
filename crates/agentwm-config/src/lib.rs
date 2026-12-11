@@ -80,6 +80,8 @@ pub struct Pointer {
     pub disable_while_typing: bool,
     /// From -1 (slowest) to 1 (fastest).
     pub accel_speed: f64,
+    /// Flat: the pointer moves the same for slow and fast hand movements.
+    pub accel_flat: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -146,13 +148,14 @@ struct RawKeyboard {
     repeat_rate: Option<i32>,
 }
 
-#[derive(Deserialize, Default, Clone, Copy)]
+#[derive(Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 struct RawPointer {
     tap: Option<bool>,
     natural_scroll: Option<bool>,
     disable_while_typing: Option<bool>,
     accel_speed: Option<f64>,
+    accel_profile: Option<String>,
 }
 
 fn pointer(
@@ -167,6 +170,15 @@ fn pointer(
             "input.{name}.accel_speed must be between -1 and 1"
         )));
     }
+    let accel_flat = match u.accel_profile.or(b.accel_profile).as_deref() {
+        None | Some("adaptive") => false,
+        Some("flat") => true,
+        Some(other) => {
+            return Err(Error(format!(
+                "input.{name}.accel_profile: unknown value {other:?} (adaptive or flat)"
+            )));
+        }
+    };
     Ok(Pointer {
         tap: u.tap.or(b.tap).unwrap_or(true),
         natural_scroll: u.natural_scroll.or(b.natural_scroll).unwrap_or(false),
@@ -175,6 +187,7 @@ fn pointer(
             .or(b.disable_while_typing)
             .unwrap_or(true),
         accel_speed,
+        accel_flat,
     })
 }
 
@@ -588,6 +601,10 @@ mod tests {
         assert!(c.touchpad.natural_scroll && c.touchpad.tap);
         assert_eq!(c.mouse.accel_speed, -0.5);
         assert!(Config::parse("[input.mouse]\naccel_speed = 2.0").is_err());
+        assert!(!c.mouse.accel_flat);
+        let flat = Config::parse("[input.mouse]\naccel_profile = \"flat\"").unwrap();
+        assert!(flat.mouse.accel_flat);
+        assert!(Config::parse("[input.mouse]\naccel_profile = \"fast\"").is_err());
         assert!(Config::parse("[input.touchpad]\nspeed = 1.0").is_err());
     }
 

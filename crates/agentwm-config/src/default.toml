@@ -24,7 +24,8 @@ options = ""
 repeat_delay = 600
 repeat_rate = 25
 
-# Touchpad and mouse; accel_speed goes from -1 (slowest) to 1 (fastest).
+# Touchpad and mouse; accel_speed goes from -1 (slowest) to 1 (fastest). accel_profile
+# "flat" moves the pointer the same however fast the hand moves; the default is "adaptive".
 [input.touchpad]
 tap = true
 natural_scroll = false
