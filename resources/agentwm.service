@@ -12,3 +12,5 @@ Before=xdg-desktop-autostart.target
 Slice=session.slice
 Type=notify
 ExecStart=@bin@/agentwm --session
+# A system switch must not restart the running session and close every program in it.
+X-RestartIfChanged=false

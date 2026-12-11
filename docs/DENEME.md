@@ -425,3 +425,5 @@ Ayrı bir bulgu: çalışma alanı değiştirirken gizli bir pencere yaklaşık 
 Kanıt: bütün testler geçiyor. Yeni bir test, programın karesinin ekrana çıktığını ve ekranın yenilenme süresini öğrendiğini gösteriyor. Zamanlayıcının bir sonraki yenilenme anına denk geldiği birim testlerle doğrulandı. Gerçek ekran yolu iç içe çalıştırmada denenemiyor.
 
 Elle denemen gereken: çıkış yapıp (Meta+Shift+E) agentwm'e yeniden gir. Chrome'da ve Claude'da uzun bir sayfayı kaydır, fareyi hızlıca gezdir.
+
+Not: bu sürümü sisteme kurarken NixOS çalışan agentwm oturumunu yeniden başlattı ve açık programlar kapandı. agentwm'in servis dosyasına `X-RestartIfChanged=false` eklendi. Bundan sonra sistem güncellemeleri oturuma dokunmuyor; yeni agentwm bir sonraki girişte devreye giriyor.
