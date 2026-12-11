@@ -3,6 +3,7 @@
 //!   [--fixed WxH] [--fixed-late WxH] [--refuse WxH] [--ignore-close]
 //!   [--maximized] [--log-input PATH] [--menu RRGGBB] [--lock-pointer] [--lock-session RRGGBB]
 //!   [--panel PATH] [--panel-activate NAME] [--panel-raise APP] [--panel-close APP]
+//!   [--gamma PATH]
 //! `--fixed WxH` asks for exactly that size (equal minimum and maximum), like a fixed-size dialog.
 //! `--fixed-late WxH` does so only once it got its first configure, as GTK 4 does.
 //! `--refuse WxH` always draws that size, whatever it is asked for, and says nothing about it.
@@ -23,6 +24,8 @@
 //! (the shown one starred) and "task APP active=BOOL" lines; with `--panel-activate NAME` it
 //! shows that workspace, with `--panel-raise APP` or `--panel-close APP` it brings forward or
 //! closes that program's window, once.
+//! `--gamma PATH` asks for the first screen's colour tables as a night light program does and
+//! logs "gamma size N" or "gamma failed".
 //!
 //! Taken from kwm-compositor (github.com/Drum3X/kwm, 645c13d).
 
@@ -103,6 +106,7 @@ fn main() {
     let mut lock_pointer = false;
     let mut lock_session = None;
     let mut panel = None;
+    let mut gamma = None;
     let mut panel_activate = None;
     let mut panel_raise = None;
     let mut panel_close = None;
@@ -130,6 +134,7 @@ fn main() {
             "--log-input" => log_input = Some(value),
             "--lock-session" => lock_session = Some(parse_color(&value)),
             "--panel" => panel = Some(value),
+            "--gamma" => gamma = Some(value),
             "--panel-activate" => panel_activate = Some(value),
             "--panel-raise" => panel_raise = Some(value),
             "--panel-close" => panel_close = Some(value),
@@ -226,6 +231,15 @@ fn main() {
             .bind(&qh, 1..=3, PanelData::default())
             .expect("foreign toplevels");
         app.panel_seat = globals.bind(&qh, 1..=5, SeatName::default()).ok();
+    }
+    if let Some(path) = gamma {
+        app.panel = Some(std::fs::File::create(path).expect("gamma log"));
+        queue.roundtrip(&mut app).expect("roundtrip");
+        let output = app.outputs.outputs().next().expect("a screen");
+        let manager: ZwlrGammaControlManagerV1 = globals
+            .bind(&qh, 1..=1, PanelData::default())
+            .expect("gamma control");
+        manager.get_gamma_control(&output, &qh, PanelData::default());
     }
     if lock_session.is_some() {
         let manager = SessionLockState::new(&globals, &qh);
@@ -964,6 +978,42 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<ZwlrForeignToplevelHandleV1, A
                 let app_id = self.0.lock().unwrap().app_id.clone();
                 app.panel_log(format_args!("task {app_id} closed"));
             }
+            _ => {}
+        }
+    }
+}
+
+use smithay_client_toolkit::reexports::protocols_wlr::gamma_control::v1::client::{
+    zwlr_gamma_control_manager_v1::{self, ZwlrGammaControlManagerV1},
+    zwlr_gamma_control_v1::{self, ZwlrGammaControlV1},
+};
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ZwlrGammaControlManagerV1, App> for PanelData {
+    fn event(
+        &self,
+        _: &mut App,
+        _: &ZwlrGammaControlManagerV1,
+        _: zwlr_gamma_control_manager_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+    }
+}
+
+impl smithay_client_toolkit::dispatch2::Dispatch2<ZwlrGammaControlV1, App> for PanelData {
+    fn event(
+        &self,
+        app: &mut App,
+        _: &ZwlrGammaControlV1,
+        event: zwlr_gamma_control_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        match event {
+            zwlr_gamma_control_v1::Event::GammaSize { size } => {
+                app.panel_log(format_args!("gamma size {size}"));
+            }
+            zwlr_gamma_control_v1::Event::Failed => app.panel_log(format_args!("gamma failed")),
             _ => {}
         }
     }

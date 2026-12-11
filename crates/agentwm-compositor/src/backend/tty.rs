@@ -545,6 +545,65 @@ impl State {
         }
     }
 
+    fn crtc_of(&self, output: &Output) -> Option<(&Device, crtc::Handle)> {
+        let Backend::Tty(tty) = &self.backend else {
+            return None;
+        };
+        let device = tty.device.as_ref()?;
+        let crtc = device
+            .surfaces
+            .iter()
+            .find(|(_, s)| s.output == *output)
+            .map(|(c, _)| *c)?;
+        Some((device, crtc))
+    }
+
+    /// How many entries each colour table of a screen has; None where they cannot be set.
+    pub fn gamma_size(&self, output: &Output) -> Option<u32> {
+        let (device, crtc) = self.crtc_of(output)?;
+        let size = smithay::reexports::drm::control::Device::get_crtc(device.drm.device(), crtc)
+            .ok()?
+            .gamma_length();
+        (size > 1).then_some(size)
+    }
+
+    /// Sets a screen's red, green and blue tables, one after another; None puts back the
+    /// normal ones.
+    pub fn set_gamma(&mut self, output: &Output, ramp: Option<&[u16]>) -> bool {
+        let Some(size) = self.gamma_size(output) else {
+            return false;
+        };
+        let Some((device, crtc)) = self.crtc_of(output) else {
+            return false;
+        };
+        let n = size as usize;
+        let normal: Vec<u16>;
+        let ramp = match ramp {
+            Some(r) if r.len() == n * 3 => r,
+            Some(_) => return false,
+            None => {
+                let one: Vec<u16> = (0..n).map(|i| (i * 0xffff / (n - 1)) as u16).collect();
+                normal = [one.as_slice(); 3].concat();
+                &normal
+            }
+        };
+        let (r, rest) = ramp.split_at(n);
+        let (g, b) = rest.split_at(n);
+        match smithay::reexports::drm::control::Device::set_gamma(
+            device.drm.device(),
+            crtc,
+            r,
+            g,
+            b,
+        ) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(name = output.name(), "cannot set the colour tables: {e}");
+                false
+            }
+        }
+    }
+
     /// Connected screens that are turned off, for screen setting programs.
     pub fn screens_turned_off(&self) -> Vec<crate::output_management::Head> {
         let Backend::Tty(tty) = &self.backend else {

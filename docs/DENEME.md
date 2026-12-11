@@ -346,3 +346,17 @@ Neyle denendi:
 - Ajan programlarının bu protokolü görmediği de test ediliyor.
 
 Gerçek ekranda çözünürlük değiştirme ve ekran kapatma ekransız denenemiyor; ilk oturumda istersen `wdisplays` ile bir kez bak.
+
+### 5.7 Gece ışığı
+
+wlsunset ve gammastep gibi gece ışığı programları artık ekranın renklerini ayarlayabiliyor:
+- Program ekranın renk tablolarını değiştiriyor; program kapanınca renkler normale dönüyor.
+- Aynı ekranı aynı anda yalnızca bir program ayarlayabiliyor.
+- Ajanların programları buna hiç ulaşamıyor.
+- NixOS modülü wlsunset'i kuruyor ama kendiliğinden başlatmıyor; istersen `session_startup` listesine eklenebilir.
+
+Neyle denendi:
+- Renk tablosu olmayan bir ekranda (testlerdeki ekransız ekran) programa "olmuyor" cevabı gidiyor; program takılı kalmıyor.
+- Ajan programlarının bu protokolü görmediği test ediliyor.
+
+Elle denemen gereken tek şey: gerçek oturumda bir terminalde `wlsunset -T 4001 -t 4000` çalıştır, ekran sararmalı; Ctrl+C ile kapatınca renkler normale dönmeli.

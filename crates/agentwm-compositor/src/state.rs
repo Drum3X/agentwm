@@ -87,6 +87,7 @@ pub struct State {
     pub idle_notifier: smithay::wayland::idle_notify::IdleNotifierState<State>,
     pub screencopy: crate::screencopy::Screencopy,
     pub output_management: crate::output_management::OutputManagement,
+    pub gamma: crate::gamma::Gamma,
     /// Screen settings programs applied, kept over the config's until it is reloaded.
     pub output_overrides: std::collections::HashMap<String, agentwm_config::Output>,
     pub panel: crate::panel::Panel,
@@ -233,6 +234,7 @@ impl State {
         let screencopy = crate::screencopy::Screencopy::new(&dh);
         crate::panel::create_globals(&dh);
         crate::output_management::create_global(&dh);
+        crate::gamma::create_global(&dh);
         let idle_notifier =
             smithay::wayland::idle_notify::IdleNotifierState::new(&dh, event_loop.handle());
         smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(&dh);
@@ -311,6 +313,7 @@ impl State {
             screencopy,
             panel: Default::default(),
             output_management: Default::default(),
+            gamma: Default::default(),
             output_overrides: Default::default(),
             seat,
             agents: Vec::new(),

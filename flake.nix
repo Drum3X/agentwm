@@ -132,6 +132,7 @@
                 hypridle
                 grim
                 wlr-randr
+                wlsunset
                 slurp
                 wl-clipboard
                 libnotify
@@ -139,7 +140,8 @@
               ];
               description = ''
                 Programs the agentwm session uses in place of Plasma's: panel, notifications,
-                launcher, lock screen, idle locking, screenshots and the clipboard.
+                launcher, lock screen, idle locking, screenshots, the clipboard, screen settings
+                and night light.
               '';
             };
           };

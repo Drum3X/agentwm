@@ -3181,6 +3181,7 @@ fn clipboard_managers_reach_only_the_users_clipboard() {
         "ext_workspace_manager_v1",
         "zwlr_foreign_toplevel_manager_v1",
         "zwlr_output_manager_v1",
+        "zwlr_gamma_control_manager_v1",
     ] {
         assert!(user.contains(global), "{global} for the user");
         assert!(!agent.contains(global), "no {global} for agents");
@@ -3575,4 +3576,20 @@ fn screen_setting_programs_change_the_users_screens_until_the_config_is_reloaded
         "{:?}",
         screens()
     );
+}
+
+#[test]
+fn night_light_programs_are_told_when_a_screen_has_no_colour_tables() {
+    let agentwm = Agentwm::start("gamma", "[animations]\nenabled = false\n");
+    let log = agentwm.dir.join("gamma.log");
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id night --color 202020 --gamma {}",
+        log.display()
+    ));
+    // The headless screens have none; real ones answer with their table size.
+    let got = wait_for(Duration::from_secs(10), || {
+        std::fs::read_to_string(&log).ok().filter(|l| !l.is_empty())
+    })
+    .expect("the program got an answer");
+    assert_eq!(got.trim(), "gamma failed");
 }
