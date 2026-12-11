@@ -5,7 +5,7 @@ use crate::Error;
 /// The picture behind the windows, and the blurred copy see-through windows show.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Background {
-    /// PNG, JPEG or WebP file; None shows the theme's background colour.
+    /// PNG, JPEG, WebP or JPEG XL file; None shows the theme's background colour.
     pub image: Option<std::path::PathBuf>,
     pub fit: Fit,
     /// How strongly see-through windows blur the picture behind them, in logical pixels;

@@ -153,12 +153,7 @@ fn buffer(image: &RgbaImage) -> MemoryRenderBuffer {
 }
 
 fn make(key: &Key) -> Result<(RgbaImage, Option<RgbaImage>), String> {
-    let picture = image::ImageReader::open(&key.path)
-        .and_then(|r| r.with_guessed_format())
-        .map_err(|e| format!("{}: {e}", key.path.display()))?
-        .decode()
-        .map_err(|e| format!("{}: {e}", key.path.display()))?
-        .to_rgba8();
+    let picture = read(&key.path).map_err(|e| format!("{}: {e}", key.path.display()))?;
     let mut screen = place(&picture, key.fit, key.size);
     premultiply(&mut screen);
     let blurred = (key.blur > 0).then(|| {
@@ -172,6 +167,27 @@ fn make(key: &Key) -> Result<(RgbaImage, Option<RgbaImage>), String> {
         imageops::fast_blur(&small, key.blur as f32)
     });
     Ok((screen, blurred))
+}
+
+/// A PNG, JPEG, WebP or JPEG XL (GNOME's own wallpapers) picture.
+fn read(path: &std::path::Path) -> Result<RgbaImage, String> {
+    let is_jxl = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("jxl"));
+    if is_jxl {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let decoder = jxl_oxide::integration::JxlDecoder::new(std::io::BufReader::new(file))
+            .map_err(|e| e.to_string())?;
+        return image::DynamicImage::from_decoder(decoder)
+            .map(|i| i.to_rgba8())
+            .map_err(|e| e.to_string());
+    }
+    image::ImageReader::open(path)
+        .and_then(|r| r.with_guessed_format())
+        .map_err(|e| e.to_string())?
+        .decode()
+        .map(|i| i.to_rgba8())
+        .map_err(|e| e.to_string())
 }
 
 /// The picture laid out on a screen of `(w, h)` pixels; uncovered parts stay clear.
