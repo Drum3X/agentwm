@@ -125,3 +125,19 @@ impl Snapshot {
             .collect()
     }
 }
+
+impl Snapshot {
+    /// Replaces the textures of a snapshot taken with texture type `T` by copies of their
+    /// handles that no longer share state with the surfaces. The multi-GPU renderer keeps one
+    /// texture record per surface; when a hidden program destroys a surface or attaches a
+    /// buffer of a new size, that record is emptied and a snapshot sharing it draws nothing.
+    pub fn detach<T: 'static>(&mut self, copy: impl Fn(&T) -> Option<T>) {
+        if let Some(parts) = self.parts.downcast_mut::<Vec<Part<T>>>() {
+            for part in parts {
+                if let Some(texture) = copy(&part.texture) {
+                    part.texture = texture;
+                }
+            }
+        }
+    }
+}

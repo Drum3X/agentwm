@@ -1,6 +1,7 @@
 //! Running on the real hardware from a TTY: the screen through DRM/KMS, input through
 //! libinput, and access to both through the login session (libseat), which also switches
-//! between TTYs. For now only screens on the primary GPU are driven.
+//! between TTYs. Everything is drawn on the primary GPU; screens on other GPUs get a copy,
+//! the way niri (github.com/YaLTeR/niri) does it.
 
 use std::{collections::HashMap, path::Path, time::Duration};
 
@@ -24,9 +25,9 @@ use smithay::{
         input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
-            ImportDma, ImportMemWl,
+            ImportDma, ImportMemWl, Renderer,
             gles::GlesRenderer,
-            multigpu::{GpuManager, MultiRenderer, gbm::GbmGlesBackend},
+            multigpu::{GpuManager, MultiRenderer, MultiTexture, gbm::GbmGlesBackend},
         },
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
@@ -80,7 +81,9 @@ pub struct TtyData {
     /// Render node of the GPU that draws everything.
     pub primary: DrmNode,
     pub gpus: Gpus,
-    device: Option<Device>,
+    /// Every GPU with screens, by its primary node. Everything is drawn on `primary`; screens
+    /// on other GPUs (the HDMI port of many laptops is wired to the discrete one) get a copy.
+    cards: HashMap<DrmNode, Device>,
     libinput: Libinput,
     /// Touchpads, mice and keyboards, to apply settings when the config changes.
     pub devices: Vec<smithay::reexports::input::Device>,
@@ -89,8 +92,16 @@ pub struct TtyData {
     pub syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
 }
 
+/// A screen is found by the GPU it is on and its CRTC there; CRTC handles repeat across GPUs.
+type Crtc = (DrmNode, crtc::Handle);
+
 struct Device {
-    node: DrmNode,
+    /// The render node of this GPU, the one the frames are copied to.
+    render_node: DrmNode,
+    gbm: GbmDevice<DrmDeviceFd>,
+    /// Whether the GPU has a renderer in `gpus`. A GPU other than the primary one has one only
+    /// while a screen on it is in use, so it can sleep otherwise.
+    awake: bool,
     drm: DrmOutputManager<Allocator, Exporter, Feedback, DrmDeviceFd>,
     scanner: DrmScanner,
     surfaces: HashMap<crtc::Handle, Surface>,
@@ -164,7 +175,7 @@ pub fn init(event_loop: &mut EventLoop<'static, State>, state: &mut State) -> an
         session,
         primary,
         gpus,
-        device: None,
+        cards: HashMap::new(),
         libinput: libinput.clone(),
         devices: Vec::new(),
         cursors: crate::cursor::Cursors::default(),
@@ -172,15 +183,21 @@ pub fn init(event_loop: &mut EventLoop<'static, State>, state: &mut State) -> an
     }));
 
     let udev = UdevBackend::new(&seat).map_err(|e| anyhow!("udev: {e}"))?;
-    for (id, path) in udev.device_list() {
-        if let Ok(node) = DrmNode::from_dev_id(id) {
-            state.device_added(node, path);
-        }
+    // The primary GPU first: screens on the others are drawn by it.
+    let mut found: Vec<(DrmNode, std::path::PathBuf)> = udev
+        .device_list()
+        .filter_map(|(id, path)| Some((DrmNode::from_dev_id(id).ok()?, path.to_path_buf())))
+        .collect();
+    found.sort_by_key(|(node, _)| {
+        node.node_with_type(NodeType::Render).and_then(|n| n.ok()) != Some(primary)
+    });
+    for (node, path) in found {
+        state.device_added(node, &path);
     }
     let Backend::Tty(tty) = &mut state.backend else {
         unreachable!()
     };
-    if tty.device.is_none() {
+    if !tty.cards.values().any(|d| d.render_node == primary) {
         anyhow::bail!(
             "the primary GPU {primary} could not be opened; agentwm needs a TTY of its own with no \
              other graphical session on it"
@@ -273,10 +290,10 @@ impl State {
             .node_with_type(NodeType::Render)
             .and_then(|n| n.ok())
             .unwrap_or(node);
-        if render_node != tty.primary || tty.device.is_some() {
-            tracing::info!(%node, "skipping a GPU that is not the primary one");
+        if node.ty() != NodeType::Primary || tty.cards.contains_key(&node) {
             return Ok(());
         }
+        let is_primary = render_node == tty.primary;
         let fd = tty
             .session
             .open(
@@ -286,7 +303,7 @@ impl State {
             .map_err(|e| anyhow!("opening {}: {e}", path.display()))?;
         let fd = DrmDeviceFd::new(DeviceFd::from(fd));
         let (drm, notifier) = DrmDevice::new(fd.clone(), true).context("DRM device")?;
-        if tty.syncobj.is_none() && supports_syncobj_eventfd(&fd) {
+        if is_primary && tty.syncobj.is_none() && supports_syncobj_eventfd(&fd) {
             tty.syncobj = Some(DrmSyncobjState::new::<State>(
                 &self.display_handle,
                 fd.clone(),
@@ -327,7 +344,7 @@ impl State {
             drm,
             allocator,
             exporter,
-            Some(gbm),
+            Some(gbm.clone()),
             COLOR_FORMATS.iter().copied(),
             render_formats,
         );
@@ -335,7 +352,7 @@ impl State {
         let token = self
             .loop_handle
             .insert_source(notifier, move |event, meta, state| match event {
-                DrmEvent::VBlank(crtc) => state.on_vblank(crtc, meta.take()),
+                DrmEvent::VBlank(crtc) => state.on_vblank((node, crtc), meta.take()),
                 DrmEvent::Error(e) => tracing::error!("DRM error: {e}"),
             })
             .map_err(|e| anyhow!("DRM source: {e}"))?;
@@ -343,25 +360,28 @@ impl State {
         let Some(tty) = tty_of(&mut self.backend) else {
             return Ok(());
         };
-        tty.device = Some(Device {
+        tty.cards.insert(
             node,
-            drm,
-            scanner: DrmScanner::new(),
-            surfaces: HashMap::new(),
-            disabled: HashMap::new(),
-            token,
-        });
+            Device {
+                render_node,
+                gbm,
+                awake: true,
+                drm,
+                scanner: DrmScanner::new(),
+                surfaces: HashMap::new(),
+                disabled: HashMap::new(),
+                token,
+            },
+        );
         self.device_changed(node);
+        self.let_gpu_sleep(node);
         Ok(())
     }
 
     fn device_changed(&mut self, node: DrmNode) {
-        let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut()) else {
+        let Some(device) = tty_of(&mut self.backend).and_then(|t| t.cards.get_mut(&node)) else {
             return;
         };
-        if device.node != node {
-            return;
-        }
         let events = match device.scanner.scan_connectors(device.drm.device()) {
             Ok(result) => result.into_iter().collect::<Vec<_>>(),
             Err(e) => {
@@ -374,13 +394,14 @@ impl State {
                 DrmScanEvent::Connected {
                     connector,
                     crtc: Some(crtc),
-                } => self.connector_connected(connector, crtc),
+                } => self.connector_connected(connector, (node, crtc)),
                 DrmScanEvent::Disconnected {
                     crtc: Some(crtc), ..
-                } => self.connector_disconnected(crtc),
+                } => self.connector_disconnected((node, crtc)),
                 _ => {}
             }
         }
+        self.let_gpu_sleep(node);
         self.needs_relayout = true;
     }
 
@@ -388,29 +409,63 @@ impl State {
         let Some(tty) = tty_of(&mut self.backend) else {
             return;
         };
-        if tty.device.as_ref().is_none_or(|d| d.node != node) {
+        let Some(device) = tty.cards.get(&node) else {
             return;
-        }
-        let crtcs: Vec<_> = tty
-            .device
-            .as_ref()
-            .map(|d| d.surfaces.keys().copied().collect())
-            .unwrap_or_default();
+        };
+        let crtcs: Vec<_> = device.surfaces.keys().copied().collect();
         for crtc in crtcs {
-            self.connector_disconnected(crtc);
+            self.connector_disconnected((node, crtc));
         }
         let Some(tty) = tty_of(&mut self.backend) else {
             return;
         };
-        tty.syncobj = None;
-        if let Some(device) = tty.device.take() {
-            let primary = tty.primary;
-            tty.gpus.as_mut().remove_node(&primary);
+        if let Some(device) = tty.cards.remove(&node) {
+            if device.render_node == tty.primary {
+                tty.syncobj = None;
+            }
+            tty.gpus.as_mut().remove_node(&device.render_node);
             self.loop_handle.remove(device.token);
         }
     }
 
-    fn connector_connected(&mut self, connector: connector::Info, crtc: crtc::Handle) {
+    /// Drops the renderer of a GPU other than the primary one when none of its screens is in
+    /// use, so it can power down (the HDMI port's GPU on many laptops).
+    fn let_gpu_sleep(&mut self, node: DrmNode) {
+        let Some(tty) = tty_of(&mut self.backend) else {
+            return;
+        };
+        let primary = tty.primary;
+        let Some(device) = tty.cards.get_mut(&node) else {
+            return;
+        };
+        if device.render_node == primary || !device.awake || !device.surfaces.is_empty() {
+            return;
+        }
+        device.awake = false;
+        tty.gpus.as_mut().remove_node(&device.render_node);
+        tracing::info!(%node, "no screen in use on this GPU, letting it sleep");
+    }
+
+    fn wake_gpu(&mut self, node: DrmNode) -> anyhow::Result<()> {
+        let Some(tty) = tty_of(&mut self.backend) else {
+            return Ok(());
+        };
+        let Some(device) = tty.cards.get_mut(&node) else {
+            return Ok(());
+        };
+        if device.awake {
+            return Ok(());
+        }
+        tty.gpus
+            .as_mut()
+            .add_node(device.render_node, device.gbm.clone())
+            .context("adding the GPU")?;
+        device.awake = true;
+        tracing::info!(%node, "a screen on this GPU is in use, waking it");
+        Ok(())
+    }
+
+    fn connector_connected(&mut self, connector: connector::Info, (node, crtc): Crtc) {
         let name = format!(
             "{}-{}",
             connector.interface().as_str(),
@@ -419,7 +474,7 @@ impl State {
         let config = self.output_settings(&name);
         if config.as_ref().is_some_and(|c| c.off) {
             tracing::info!(name, "screen turned off in the config");
-            if let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut()) {
+            if let Some(device) = tty_of(&mut self.backend).and_then(|t| t.cards.get_mut(&node)) {
                 device.disabled.insert(crtc, connector);
             }
             return;
@@ -450,6 +505,10 @@ impl State {
             .map_or(wl_mode, |m| Mode::from(*m));
         output.set_preferred(preferred);
         output.change_current_state(Some(wl_mode), None, None, None);
+        if let Err(e) = self.wake_gpu(node) {
+            tracing::warn!(name, "cannot use the GPU of the screen: {e:#}");
+            return;
+        }
         let global = output
             .create_global_with_filter::<State, _>(&self.display_handle, crate::agents::for_user);
 
@@ -457,7 +516,8 @@ impl State {
             return;
         };
         let primary = tty.primary;
-        let Some(device) = tty.device.as_mut() else {
+        let Some(device) = tty.cards.get_mut(&node) else {
+            self.display_handle.remove_global::<State>(global);
             return;
         };
         let mut planes = device.drm.device().planes(&crtc).ok();
@@ -470,7 +530,10 @@ impl State {
         if is_nvidia && let Some(p) = planes.as_mut() {
             p.overlay.clear();
         }
-        let Ok(mut renderer) = tty.gpus.single_renderer(&primary) else {
+        let Ok(mut renderer) = renderer_for(&mut tty.gpus, primary, device.render_node, None)
+        else {
+            tracing::warn!(name, "no renderer for the screen");
+            self.display_handle.remove_global::<State>(global);
             return;
         };
         let drm_output = match device
@@ -496,7 +559,7 @@ impl State {
             &drm_output,
             &renderer.dmabuf_formats(),
             primary,
-            device.node,
+            device.render_node,
         );
         drop(renderer);
         tracing::info!(
@@ -530,8 +593,8 @@ impl State {
         }
     }
 
-    fn connector_disconnected(&mut self, crtc: crtc::Handle) {
-        let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut()) else {
+    fn connector_disconnected(&mut self, (node, crtc): Crtc) {
+        let Some(device) = tty_of(&mut self.backend).and_then(|t| t.cards.get_mut(&node)) else {
             return;
         };
         device.disabled.remove(&crtc);
@@ -544,6 +607,7 @@ impl State {
         tracing::info!(name = surface.output.name(), "screen disconnected");
         self.remove_output(&surface.output);
         self.display_handle.remove_global::<State>(surface.global);
+        self.let_gpu_sleep(node);
     }
 
     /// The mode the config asks for, or the screen's preferred one. Without a refresh rate
@@ -592,13 +656,14 @@ impl State {
         let Backend::Tty(tty) = &self.backend else {
             return None;
         };
-        let device = tty.device.as_ref()?;
-        let crtc = device
-            .surfaces
-            .iter()
-            .find(|(_, s)| s.output == *output)
-            .map(|(c, _)| *c)?;
-        Some((device, crtc))
+        tty.cards.values().find_map(|device| {
+            let crtc = device
+                .surfaces
+                .iter()
+                .find(|(_, s)| s.output == *output)
+                .map(|(c, _)| *c)?;
+            Some((device, crtc))
+        })
     }
 
     /// How many entries each colour table of a screen has; None where they cannot be set.
@@ -637,7 +702,12 @@ impl State {
             smithay::reexports::drm::control::Device::set_gamma(device.drm.device(), crtc, r, g, b);
         match set {
             Ok(()) => {
-                if let Some(s) = self.tty_surface(crtc) {
+                if let Some(s) = tty_of(&mut self.backend)
+                    .into_iter()
+                    .flat_map(|t| t.cards.values_mut())
+                    .flat_map(|d| d.surfaces.values_mut())
+                    .find(|s| s.output == *output)
+                {
                     s.gamma = ramp_kept;
                 }
                 true
@@ -654,12 +724,10 @@ impl State {
         let Backend::Tty(tty) = &self.backend else {
             return Vec::new();
         };
-        let Some(device) = tty.device.as_ref() else {
-            return Vec::new();
-        };
-        let mut heads: Vec<_> = device
-            .disabled
+        let mut heads: Vec<_> = tty
+            .cards
             .values()
+            .flat_map(|d| d.disabled.values())
             .map(|c| {
                 let modes: Vec<Mode> = c.modes().iter().map(|m| Mode::from(*m)).collect();
                 let (w, h) = c.size().unwrap_or((0, 0));
@@ -690,25 +758,27 @@ impl State {
 
     /// Applies the screen modes and on/off settings of a reloaded config.
     pub fn apply_output_modes(&mut self) {
-        let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_ref()) else {
+        let Some(tty) = tty_of(&mut self.backend) else {
             return;
         };
-        let surfaces: Vec<(crtc::Handle, connector::Info, DrmMode, String)> = device
-            .surfaces
-            .iter()
-            .map(|(c, s)| (*c, s.connector.clone(), s.mode, s.output.name()))
-            .collect();
-        let disabled: Vec<(crtc::Handle, connector::Info)> = device
-            .disabled
-            .iter()
-            .map(|(c, i)| (*c, i.clone()))
-            .collect();
+        let mut surfaces: Vec<(Crtc, connector::Info, DrmMode, String)> = Vec::new();
+        let mut disabled: Vec<(Crtc, connector::Info)> = Vec::new();
+        for (node, device) in &tty.cards {
+            for (c, s) in &device.surfaces {
+                surfaces.push(((*node, *c), s.connector.clone(), s.mode, s.output.name()));
+            }
+            for (c, i) in &device.disabled {
+                disabled.push(((*node, *c), i.clone()));
+            }
+        }
         for (crtc, connector, current, name) in surfaces {
             let config = self.output_settings(&name);
             if config.as_ref().is_some_and(|c| c.off) {
                 self.connector_disconnected(crtc);
-                if let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut()) {
-                    device.disabled.insert(crtc, connector);
+                if let Some(device) =
+                    tty_of(&mut self.backend).and_then(|t| t.cards.get_mut(&crtc.0))
+                {
+                    device.disabled.insert(crtc.1, connector);
                 }
                 continue;
             }
@@ -722,10 +792,16 @@ impl State {
                 return;
             };
             let primary = tty.primary;
-            let Some(surface) = tty.device.as_mut().and_then(|d| d.surfaces.get_mut(&crtc)) else {
+            let Some(device) = tty.cards.get_mut(&crtc.0) else {
                 continue;
             };
-            let Ok(mut renderer) = tty.gpus.single_renderer(&primary) else {
+            let target = device.render_node;
+            let Some(surface) = device.surfaces.get_mut(&crtc.1) else {
+                continue;
+            };
+            let format = surface.drm_output.with_compositor(|c| c.format());
+            let Ok(mut renderer) = renderer_for(&mut tty.gpus, primary, target, Some(format))
+            else {
                 continue;
             };
             match surface
@@ -753,11 +829,19 @@ impl State {
                 connector.interface_id()
             );
             if !self.output_settings(&name).is_some_and(|c| c.off) {
-                if let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut()) {
-                    device.disabled.remove(&crtc);
+                if let Some(device) =
+                    tty_of(&mut self.backend).and_then(|t| t.cards.get_mut(&crtc.0))
+                {
+                    device.disabled.remove(&crtc.1);
                 }
                 self.connector_connected(connector, crtc);
             }
+        }
+        let nodes: Vec<DrmNode> = tty_of(&mut self.backend)
+            .map(|t| t.cards.keys().copied().collect())
+            .unwrap_or_default();
+        for node in nodes {
+            self.let_gpu_sleep(node);
         }
         self.arrange_outputs();
     }
@@ -813,7 +897,7 @@ impl State {
             return;
         };
         tty.libinput.suspend();
-        if let Some(device) = tty.device.as_mut() {
+        for device in tty.cards.values_mut() {
             device.drm.pause();
         }
     }
@@ -826,29 +910,27 @@ impl State {
         if tty.libinput.resume().is_err() {
             tracing::error!("cannot resume input");
         }
-        let Some(device) = tty.device.as_mut() else {
-            return;
-        };
-        if let Err(e) = device.drm.lock().activate(false) {
-            tracing::error!("cannot take the screens back: {e}");
-        }
-        let node = device.node;
-        for s in device.surfaces.values_mut() {
-            s.waiting_vblank = false;
-            s.queued = true;
+        for device in tty.cards.values_mut() {
+            if let Err(e) = device.drm.lock().activate(false) {
+                tracing::error!("cannot take the screens back: {e}");
+            }
+            for s in device.surfaces.values_mut() {
+                s.waiting_vblank = false;
+                s.queued = true;
+            }
         }
         // Screens may have been plugged in or out while away.
-        self.device_changed(node);
+        let nodes: Vec<DrmNode> = tty.cards.keys().copied().collect();
+        for node in nodes {
+            self.device_changed(node);
+        }
         // Another session may have changed the colour tables.
         let kept: Vec<(Output, Vec<u16>)> = tty_of(&mut self.backend)
-            .and_then(|t| t.device.as_ref())
-            .map(|d| {
-                d.surfaces
-                    .values()
-                    .filter_map(|s| Some((s.output.clone(), s.gamma.clone()?)))
-                    .collect()
-            })
-            .unwrap_or_default();
+            .into_iter()
+            .flat_map(|t| t.cards.values())
+            .flat_map(|d| d.surfaces.values())
+            .filter_map(|s| Some((s.output.clone(), s.gamma.clone()?)))
+            .collect();
         for (output, ramp) in kept {
             self.set_gamma(&output, Some(&ramp));
         }
@@ -863,7 +945,7 @@ impl State {
         }
     }
 
-    fn on_vblank(&mut self, crtc: crtc::Handle, meta: Option<DrmEventMetadata>) {
+    fn on_vblank(&mut self, crtc: Crtc, meta: Option<DrmEventMetadata>) {
         let now = monotonic_now();
         let Some(surface) = self.tty_surface(crtc) else {
             return;
@@ -894,7 +976,7 @@ impl State {
 
     /// At a vblank or when one was expected: draws again if something changed or moves on its
     /// own, otherwise lets the programs draw their next frame and waits for a change.
-    fn next_frame(&mut self, crtc: crtc::Handle) {
+    fn next_frame(&mut self, crtc: Crtc) {
         let animating = self.animating() || self.monitors_off;
         let Some(surface) = self.tty_surface(crtc) else {
             return;
@@ -910,10 +992,10 @@ impl State {
     /// Turns every screen off: their CRTCs are disabled, and the next frame drawn turns them
     /// on again in the same commit.
     pub fn tty_clear_screens(&mut self) {
-        let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut()) else {
+        let Some(tty) = tty_of(&mut self.backend) else {
             return;
         };
-        for surface in device.surfaces.values_mut() {
+        for surface in tty.cards.values_mut().flat_map(|d| d.surfaces.values_mut()) {
             if let Err(e) = surface.drm_output.with_compositor(|c| c.clear()) {
                 tracing::warn!("cannot turn a screen off: {e:?}");
             }
@@ -923,31 +1005,31 @@ impl State {
     }
 
     pub fn tty_wake_screens(&mut self) {
-        let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut()) else {
+        let Some(tty) = tty_of(&mut self.backend) else {
             return;
         };
-        for surface in device.surfaces.values_mut() {
+        for surface in tty.cards.values_mut().flat_map(|d| d.surfaces.values_mut()) {
             surface.waiting_vblank = false;
             surface.queued = true;
             surface.redraw = true;
         }
     }
 
-    fn tty_surface(&mut self, crtc: crtc::Handle) -> Option<&mut Surface> {
+    fn tty_surface(&mut self, crtc: Crtc) -> Option<&mut Surface> {
         tty_of(&mut self.backend)?
-            .device
-            .as_mut()?
+            .cards
+            .get_mut(&crtc.0)?
             .surfaces
-            .get_mut(&crtc)
+            .get_mut(&crtc.1)
     }
 
     /// Something on the screens may have changed: they are drawn at the end of this event loop
     /// round, or on their vblank if a frame is still waiting for it.
     pub fn tty_queue_redraw(&mut self) {
-        let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut()) else {
+        let Some(tty) = tty_of(&mut self.backend) else {
             return;
         };
-        for surface in device.surfaces.values_mut() {
+        for surface in tty.cards.values_mut().flat_map(|d| d.surfaces.values_mut()) {
             if surface.waiting_vblank {
                 surface.redraw = true;
             } else {
@@ -957,14 +1039,15 @@ impl State {
     }
 
     pub fn tty_render_queued(&mut self) {
-        let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_ref()) else {
+        let Some(tty) = tty_of(&mut self.backend) else {
             return;
         };
-        let queued: Vec<_> = device
-            .surfaces
+        let queued: Vec<Crtc> = tty
+            .cards
             .iter()
+            .flat_map(|(n, d)| d.surfaces.iter().map(move |(c, s)| ((*n, *c), s)))
             .filter(|(_, s)| s.queued)
-            .map(|(c, _)| *c)
+            .map(|(c, _)| c)
             .collect();
         for crtc in queued {
             self.render_tty(crtc);
@@ -973,7 +1056,7 @@ impl State {
 
     /// Draws a frame on one screen. Without changes on it nothing is sent to the screen, and
     /// at the time the next vblank is expected programs get their frame callbacks.
-    pub fn render_tty(&mut self, crtc: crtc::Handle) {
+    pub fn render_tty(&mut self, crtc: Crtc) {
         if self.needs_relayout {
             self.relayout();
         }
@@ -981,7 +1064,11 @@ impl State {
             return;
         };
         let active = tty.session.is_active();
-        let Some(surface) = tty.device.as_mut().and_then(|d| d.surfaces.get_mut(&crtc)) else {
+        let Some(surface) = tty
+            .cards
+            .get_mut(&crtc.0)
+            .and_then(|d| d.surfaces.get_mut(&crtc.1))
+        else {
             return;
         };
         surface.queued = false;
@@ -1028,7 +1115,7 @@ impl State {
     }
 
     /// Renders the screen and queues the frame; whether a frame was queued.
-    fn draw_tty(&mut self, crtc: crtc::Handle, output: &Output) -> bool {
+    fn draw_tty(&mut self, crtc: Crtc, output: &Output) -> bool {
         let Some(geometry) = self.space.output_geometry(output) else {
             return false;
         };
@@ -1043,10 +1130,15 @@ impl State {
             return false;
         };
         let primary = tty.primary;
-        let Some(surface) = tty.device.as_mut().and_then(|d| d.surfaces.get_mut(&crtc)) else {
+        let Some(device) = tty.cards.get_mut(&crtc.0) else {
             return false;
         };
-        let Ok(mut renderer) = tty.gpus.single_renderer(&primary) else {
+        let target = device.render_node;
+        let Some(surface) = device.surfaces.get_mut(&crtc.1) else {
+            return false;
+        };
+        let format = surface.drm_output.with_compositor(|c| c.format());
+        let Ok(mut renderer) = renderer_for(&mut tty.gpus, primary, target, Some(format)) else {
             return false;
         };
         let scale = output.current_scale().fractional_scale();
@@ -1078,8 +1170,12 @@ impl State {
         ));
         // Overlay planes are left out, as niri does: on some machines they cost more than they
         // save. A window covering the screen can still be shown directly on the primary plane.
-        let flags =
-            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+        // A program's buffer can only be shown directly by the GPU that drew it.
+        let flags = if target == primary {
+            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
+        } else {
+            FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
+        };
         let result = surface
             .drm_output
             .render_frame(&mut renderer, &elements, CLEAR_COLOR, flags)
@@ -1114,7 +1210,8 @@ impl State {
                         cause.downcast_ref::<DrmError>(),
                         Some(DrmError::TestFailed(_))
                     )
-                    && let Some(device) = tty_of(&mut self.backend).and_then(|t| t.device.as_mut())
+                    && let Some(device) =
+                        tty_of(&mut self.backend).and_then(|t| t.cards.get_mut(&crtc.0))
                 {
                     tracing::warn!("screen state lost, resetting it");
                     let _ = device.drm.device_mut().reset_state();
@@ -1142,7 +1239,7 @@ impl State {
 
     fn tty_send_dmabuf_feedback(
         &mut self,
-        crtc: crtc::Handle,
+        crtc: Crtc,
         output: &Output,
         states: &smithay::backend::renderer::element::RenderElementStates,
     ) {
@@ -1154,9 +1251,9 @@ impl State {
             return;
         };
         let Some(feedback) = tty
-            .device
-            .as_ref()
-            .and_then(|d| d.surfaces.get(&crtc))
+            .cards
+            .get(&crtc.0)
+            .and_then(|d| d.surfaces.get(&crtc.1))
             .and_then(|s| s.dmabuf_feedback.as_ref())
         else {
             return;
@@ -1180,8 +1277,16 @@ impl State {
     ) -> Option<crate::snapshot::Snapshot> {
         let tty = tty_of(&mut self.backend)?;
         let primary = tty.primary;
-        let renderer = tty.gpus.single_renderer(&primary).ok()?;
-        crate::snapshot::take(&renderer, surface, geometry)
+        let mut renderer = tty.gpus.single_renderer(&primary).ok()?;
+        let mut snapshot = crate::snapshot::take(&renderer, surface, geometry)?;
+        let gles = renderer.as_mut().context_id();
+        snapshot.detach::<MultiTexture>(|t| {
+            let native = t.get::<GbmGlesBackend<GlesRenderer, DrmDeviceFd>>(&gles)?;
+            MultiTexture::from_native_texture::<GbmGlesBackend<GlesRenderer, DrmDeviceFd>>(
+                &gles, native,
+            )
+        });
+        Some(snapshot)
     }
 
     pub fn tty_import_dmabuf(
@@ -1442,4 +1547,20 @@ fn surface_feedback(
         .build()
         .ok()?;
     Some(SurfaceFeedback { render, scanout })
+}
+
+/// A renderer drawing on the primary GPU into buffers of `target`: copied there when it is
+/// another GPU, in `format` (the screen's, or a common one before the screen exists).
+fn renderer_for(
+    gpus: &mut Gpus,
+    primary: DrmNode,
+    target: DrmNode,
+    format: Option<Fourcc>,
+) -> anyhow::Result<TtyRenderer<'_>> {
+    let renderer = if target == primary {
+        gpus.single_renderer(&primary)
+    } else {
+        gpus.renderer(&primary, &target, format.unwrap_or(Fourcc::Xrgb8888))
+    };
+    renderer.map_err(|e| anyhow!("renderer: {e}"))
 }
