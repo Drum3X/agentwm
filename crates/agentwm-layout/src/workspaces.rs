@@ -822,6 +822,70 @@ mod tests {
     }
 
     #[test]
+    fn a_floating_window_is_never_placed_smaller_than_its_client_accepts() {
+        let mut w = Workspaces::new(
+            LayoutKind::Floating,
+            vec![LayoutKind::Floating],
+            Settings::default(),
+        );
+        w.add_window(WindowId(1));
+        w.set_min_size(WindowId(1), 360.0, 240.0);
+        arrange(&mut w);
+        assert!(w.set_floating_rect(WindowId(1), Rect::new(100.0, 80.0, 120.0, 90.0)));
+        let placed = arrange(&mut w)
+            .into_iter()
+            .find(|p| p.id == WindowId(1))
+            .unwrap();
+        assert_eq!(placed.rect, Rect::new(100.0, 80.0, 360.0, 240.0));
+        assert!(w.apply(Command::AdjustWidth(-0.5)));
+        let placed = arrange(&mut w)
+            .into_iter()
+            .find(|p| p.id == WindowId(1))
+            .unwrap();
+        assert!(
+            placed.rect.w >= 360.0 && placed.rect.h >= 240.0,
+            "{placed:?}"
+        );
+    }
+
+    #[test]
+    fn a_floating_window_keeps_its_place_on_the_workspace_it_is_sent_to() {
+        let rect_of = |w: &mut Workspaces, id| {
+            arrange(w)
+                .into_iter()
+                .find(|p| p.id == id && p.visible)
+                .map(|p| p.rect)
+        };
+        for layouts in [
+            vec![LayoutKind::Scrolling],
+            vec![LayoutKind::Floating],
+            vec![
+                LayoutKind::Floating,
+                LayoutKind::Scrolling,
+                LayoutKind::Floating,
+            ],
+        ] {
+            let mut w = Workspaces::new(layouts[0], layouts.clone(), Settings::default());
+            w.add_window(WindowId(1));
+            w.add_window(WindowId(2));
+            if layouts[0] != LayoutKind::Floating {
+                assert!(w.apply(Command::ToggleFloating));
+            }
+            arrange(&mut w);
+            let placed = Rect::new(130.0, 90.0, 300.0, 200.0);
+            assert!(w.set_floating_rect(WindowId(2), placed));
+            assert_eq!(rect_of(&mut w, WindowId(2)), Some(placed));
+            for _ in 1..layouts.len().max(2) {
+                assert!(w.apply(Command::MoveToWorkspace(Next)));
+                assert!(w.switch_to(Next));
+                if w.current().kind() == LayoutKind::Floating || layouts.len() == 1 {
+                    assert_eq!(rect_of(&mut w, WindowId(2)), Some(placed), "{layouts:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_window_keeps_its_width_on_the_workspace_it_is_sent_to() {
         let width_of = |w: &mut Workspaces, id| {
             arrange(w)

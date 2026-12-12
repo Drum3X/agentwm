@@ -1120,7 +1120,7 @@ impl State {
         let preview = self.preview_view(output);
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let pointer_pos = pointer.current_location();
-        let cursor_status = self.cursor_status.clone();
+        let cursor_status = self.shown_cursor();
         let pointer_hidden = self.pointer_hidden;
         let time = self.start_time.elapsed();
         let Some(tty) = tty_of(&mut self.backend) else {

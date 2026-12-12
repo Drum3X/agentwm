@@ -96,6 +96,8 @@ pub struct Workspace {
     redo: Vec<Snapshot>,
     /// Taken when a mouse drag starts, kept if the drag changed anything.
     pending: Option<Snapshot>,
+    /// The smallest sizes windows accept; floating ones are never drawn smaller.
+    mins: MinSizes,
 }
 
 /// How many changes each workspace can take back.
@@ -136,7 +138,13 @@ pub struct Floater {
 /// A window taken out of a workspace, to be put into another one as it was.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Taken {
-    Tiled(Option<crate::Sizing>),
+    /// Tiled, or a window of the floating layout: tiled on a tiled layout with the size it had,
+    /// floating on the floating layout where it last floated.
+    Tiled {
+        sizing: Option<crate::Sizing>,
+        floated: Option<Floater>,
+    },
+    /// Floating over a tiled layout.
     Floating(Floater),
 }
 
@@ -159,6 +167,7 @@ impl Workspace {
             undo: Vec::new(),
             redo: Vec::new(),
             pending: None,
+            mins: MinSizes::new(),
         }
     }
 
@@ -450,23 +459,45 @@ impl Workspace {
             }
             if let Some(j) = self.free.iter().position(|w| *w == id) {
                 self.free.remove(j);
-                return Some(Taken::Tiled(None));
+                // Its tiled place, kept for when the layout stops floating.
+                let sizing = self.saved_sizing(id);
+                return Some(Taken::Tiled {
+                    sizing,
+                    floated: Some(f),
+                });
             }
             return Some(Taken::Floating(f));
         }
         let sizing = self.active.sizing(id);
-        self.active
-            .remove_window(id)
-            .then_some(Taken::Tiled(sizing))
+        if !self.active.remove_window(id) {
+            return None;
+        }
+        Some(Taken::Tiled {
+            sizing,
+            floated: self.float_memory.remove(&id),
+        })
+    }
+
+    fn saved_sizing(&self, id: WindowId) -> Option<crate::Sizing> {
+        self.saved.iter().find_map(|(_, l)| l.sizing(id))
     }
 
     pub fn put(&mut self, id: WindowId, taken: Taken) {
         match taken {
-            Taken::Tiled(sizing) if self.kind != LayoutKind::Floating => {
+            Taken::Tiled {
+                floated: Some(f), ..
+            } if self.kind == LayoutKind::Floating => {
+                self.free.push(id);
+                self.put(id, Taken::Floating(f));
+            }
+            Taken::Tiled { .. } if self.kind == LayoutKind::Floating => self.add_window(id),
+            Taken::Tiled { sizing, floated } => {
+                if let Some(f) = floated {
+                    self.float_memory.insert(id, Floater { id, ..f });
+                }
                 self.active.add_window_sized(id, sizing);
                 self.floating_focus = false;
             }
-            Taken::Tiled(_) => self.add_window(id),
             Taken::Floating(f) => {
                 self.floating.push(Floater { id, ..f });
                 self.floating_focus = true;
@@ -483,8 +514,8 @@ impl Workspace {
                 self.float_memory.insert(id, f);
                 self.add_window(id);
             }
-            Some(Taken::Tiled(_)) => {
-                let f = self.float_memory.remove(&id).unwrap_or_else(|| {
+            Some(Taken::Tiled { floated, .. }) => {
+                let f = floated.unwrap_or_else(|| {
                     let (w, h) = self
                         .last_tiled
                         .get(&id)
@@ -526,10 +557,12 @@ impl Workspace {
     }
 
     fn floating_rect(&self, f: &Floater, area: Rect) -> Rect {
-        let (x, y) = f
-            .pos
-            .unwrap_or(((area.w - f.w) / 2.0, (area.h - f.h) / 2.0));
-        Rect::new(area.x + x, area.y + y, f.w, f.h)
+        let (mw, mh) = self.mins.get(&f.id).copied().unwrap_or_default();
+        // A size of zero is the client's to pick and stays so.
+        let at_least = |v: f64, m: f64| if v > 0.0 { v.max(m) } else { v };
+        let (w, h) = (at_least(f.w, mw), at_least(f.h, mh));
+        let (x, y) = f.pos.unwrap_or(((area.w - w) / 2.0, (area.h - h) / 2.0));
+        Rect::new(area.x + x, area.y + y, w, h)
     }
 
     /// Commands for the focused floating window. Returns None for those it has no meaning for.
@@ -737,6 +770,7 @@ impl Layout for Workspace {
     }
 
     fn set_min_sizes(&mut self, mins: &MinSizes) {
+        self.mins.clone_from(mins);
         self.active.set_min_sizes(mins);
     }
 
@@ -869,9 +903,15 @@ mod tests {
         assert_eq!(w.kind(), LayoutKind::Master);
         assert!(!w.is_floating(WindowId(4)) && w.is_floating(WindowId(9)));
 
-        // A window taken to another workspace leaves as a tiled one.
+        // A window taken to another workspace takes where it floated along.
         assert!(w.apply(Command::Redo));
-        assert!(matches!(w.take(WindowId(3)), Some(Taken::Tiled(_))));
+        assert!(matches!(
+            w.take(WindowId(3)),
+            Some(Taken::Tiled {
+                floated: Some(_),
+                ..
+            })
+        ));
         assert_eq!(
             w.take(WindowId(9)).map(|t| matches!(t, Taken::Floating(_))),
             Some(true)

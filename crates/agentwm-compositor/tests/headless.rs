@@ -645,6 +645,48 @@ fn floating_windows_rules_and_mouse() {
 }
 
 #[test]
+fn a_floating_window_is_not_pulled_smaller_than_its_client_accepts() {
+    const META: u32 = 125;
+    const BTN_RIGHT: u32 = 273;
+    let agentwm = Agentwm::start(
+        "floating-min",
+        r#"
+        [[rules]]
+        app_id = "^small$"
+        floating = true
+        width = 400
+        height = 300
+        "#,
+    );
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id small --color 0000ff --min 300x200"
+    ));
+    agentwm.expect_geometry("small", (440, 210, 400, 300));
+    let pointer = |x: f64, y: f64| {
+        assert_eq!(agentwm.send(Request::PointerMotion { x, y }), Reply::Ok);
+    };
+    let button = |pressed: bool| {
+        assert_eq!(
+            agentwm.send(Request::PointerButton {
+                button: BTN_RIGHT,
+                pressed
+            }),
+            Reply::Ok
+        );
+    };
+
+    // Pulling the top left corner far past the other one stops at the smallest size, with the
+    // bottom right corner where it was, as in Hyprland.
+    agentwm.key(META, true);
+    pointer(450.0, 220.0);
+    button(true);
+    pointer(800.0, 500.0);
+    button(false);
+    agentwm.key(META, false);
+    agentwm.expect_geometry("small", (540, 310, 300, 200));
+}
+
+#[test]
 fn floating_windows_snap_to_edges_and_corners() {
     const META: u32 = 125;
     const BTN_LEFT: u32 = 272;

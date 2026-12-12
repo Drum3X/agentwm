@@ -8,9 +8,10 @@ use smithay::{
     },
     input::{
         keyboard::{FilterResult, Keysym, ModifiersState, xkb},
-        pointer::{AxisFrame, ButtonEvent, MotionEvent},
+        pointer::{AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, MotionEvent},
     },
     utils::{Logical, Point, SERIAL_COUNTER},
+    wayland::{compositor::with_states, shell::xdg::SurfaceCachedState},
 };
 
 use crate::state::{ResolvedBind, State};
@@ -413,6 +414,7 @@ impl State {
         if let Some(drag) = self.drag {
             if state == ButtonState::Released && button == drag.button {
                 self.drag = None;
+                self.redraw_requested = true;
                 let mut changed = drag.last != drag.start;
                 if drag.kind == DragKind::SwapTiled {
                     if let (Some(loc), Some(anim)) =
@@ -501,6 +503,7 @@ impl State {
             (BTN_RIGHT, false) => DragKind::ResizeTiled(edges.0, edges.1),
             _ => return false,
         };
+        self.redraw_requested = true;
         self.workspaces.begin_change();
         self.drag = Some(Drag {
             id,
@@ -520,13 +523,14 @@ impl State {
             DragKind::MoveFloating | DragKind::ResizeFloating(..) => {
                 let new = match drag.kind {
                     DragKind::ResizeFloating(ex, ey) => {
-                        let edge = |start: f64, len: f64, d: f64, e: i8| {
-                            let len2 = (len + d * e as f64).max(FLOAT_MIN);
+                        let (min, max) = self.size_limits(drag.id);
+                        let edge = |start: f64, len: f64, d: f64, e: i8, min: f64, max: f64| {
+                            let len2 = (len + d * e as f64).min(max).max(min.max(FLOAT_MIN));
                             let start2 = if e < 0 { start + len - len2 } else { start };
                             (start2, len2)
                         };
-                        let (x, w) = edge(r.x, r.w, dx, ex);
-                        let (y, h) = edge(r.y, r.h, dy, ey);
+                        let (x, w) = edge(r.x, r.w, dx, ex, min.0, max.0);
+                        let (y, h) = edge(r.y, r.h, dy, ey, min.1, max.1);
                         Rect::new(x, y, w, h)
                     }
                     _ => {
@@ -638,9 +642,49 @@ impl State {
     }
 }
 
+/// The resize arrow for pulling the corner on sides `ex` and `ey` (-1 left or top, 1 right or bottom).
+fn corner_cursor(ex: i8, ey: i8) -> CursorIcon {
+    match (ex < 0, ey < 0) {
+        (true, true) => CursorIcon::NwResize,
+        (false, true) => CursorIcon::NeResize,
+        (true, false) => CursorIcon::SwResize,
+        (false, false) => CursorIcon::SeResize,
+    }
+}
+
 const FLOAT_MIN: f64 = 50.0;
 
 impl State {
+    /// The pointer image to draw: while a window is dragged with the modifier, a grabbing hand
+    /// or the arrow of the corner being pulled, as Hyprland does; else what the client asked.
+    pub fn shown_cursor(&self) -> CursorImageStatus {
+        let icon = match self.drag.map(|d| d.kind) {
+            None => return self.cursor_status.clone(),
+            Some(DragKind::MoveFloating | DragKind::SwapTiled) => CursorIcon::Grabbing,
+            Some(DragKind::ResizeFloating(ex, ey) | DragKind::ResizeTiled(ex, ey)) => {
+                corner_cursor(ex, ey)
+            }
+        };
+        CursorImageStatus::Named(icon)
+    }
+
+    /// The smallest and largest size the client of `id` accepts; no largest is infinity.
+    pub fn size_limits(&self, id: WindowId) -> ((f64, f64), (f64, f64)) {
+        let Some(toplevel) = self.windows.get(&id).and_then(|w| w.toplevel()) else {
+            return ((0.0, 0.0), (f64::INFINITY, f64::INFINITY));
+        };
+        let (min, max) = with_states(toplevel.wl_surface(), |states| {
+            let mut cached = states.cached_state.get::<SurfaceCachedState>();
+            let s = cached.current();
+            (s.min_size, s.max_size)
+        });
+        let most = |v: i32| if v > 0 { v as f64 } else { f64::INFINITY };
+        (
+            (min.w.max(0) as f64, min.h.max(0) as f64),
+            (most(max.w), most(max.h)),
+        )
+    }
+
     /// A binding pressed as Alt+Shift+key also toggled the layout on the way; undo that.
     fn restore_chord_layout(&mut self) {
         let Some(layout) = self.chord_layout.take() else {
@@ -697,6 +741,14 @@ fn wakes_monitors<I: InputBackend>(event: &InputEvent<I>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_resize_arrow_points_at_the_corner_being_pulled() {
+        assert_eq!(corner_cursor(-1, -1), CursorIcon::NwResize);
+        assert_eq!(corner_cursor(1, -1), CursorIcon::NeResize);
+        assert_eq!(corner_cursor(-1, 1), CursorIcon::SwResize);
+        assert_eq!(corner_cursor(1, 1), CursorIcon::SeResize);
+    }
 
     #[test]
     fn keys_sent_over_ipc_grant_nothing_in_a_real_session() {
