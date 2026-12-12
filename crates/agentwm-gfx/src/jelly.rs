@@ -157,16 +157,11 @@ pub fn step(bodies: &mut [Body], feel: &Feel, dt: f32) {
             jolts[0][1] += passed[1];
         }
         for (b, j) in bodies.iter_mut().zip(&jolts) {
-            for axis in 0..2 {
+            for (axis, &jolt) in j.iter().enumerate() {
                 // Speeding up stretches the body along the way it goes, slowing down squashes
                 // it; then it wobbles back.
-                let drive = j[axis].abs()
-                    * feel.softness
-                    * if same_way(b, axis, j[axis]) {
-                        1.0
-                    } else {
-                        -1.4
-                    };
+                let drive =
+                    jolt.abs() * feel.softness * if same_way(b, axis, jolt) { 1.0 } else { -1.4 };
                 let a = feel
                     .wobble
                     .accel(b.stretch[axis] - drive, b.stretch_velocity[axis]);
