@@ -136,7 +136,7 @@ pub struct Floater {
 /// A window taken out of a workspace, to be put into another one as it was.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Taken {
-    Tiled,
+    Tiled(Option<crate::Sizing>),
     Floating(Floater),
 }
 
@@ -450,16 +450,23 @@ impl Workspace {
             }
             if let Some(j) = self.free.iter().position(|w| *w == id) {
                 self.free.remove(j);
-                return Some(Taken::Tiled);
+                return Some(Taken::Tiled(None));
             }
             return Some(Taken::Floating(f));
         }
-        self.active.remove_window(id).then_some(Taken::Tiled)
+        let sizing = self.active.sizing(id);
+        self.active
+            .remove_window(id)
+            .then_some(Taken::Tiled(sizing))
     }
 
     pub fn put(&mut self, id: WindowId, taken: Taken) {
         match taken {
-            Taken::Tiled => self.add_window(id),
+            Taken::Tiled(sizing) if self.kind != LayoutKind::Floating => {
+                self.active.add_window_sized(id, sizing);
+                self.floating_focus = false;
+            }
+            Taken::Tiled(_) => self.add_window(id),
             Taken::Floating(f) => {
                 self.floating.push(Floater { id, ..f });
                 self.floating_focus = true;
@@ -476,7 +483,7 @@ impl Workspace {
                 self.float_memory.insert(id, f);
                 self.add_window(id);
             }
-            Some(Taken::Tiled) => {
+            Some(Taken::Tiled(_)) => {
                 let f = self.float_memory.remove(&id).unwrap_or_else(|| {
                     let (w, h) = self
                         .last_tiled
@@ -864,7 +871,7 @@ mod tests {
 
         // A window taken to another workspace leaves as a tiled one.
         assert!(w.apply(Command::Redo));
-        assert_eq!(w.take(WindowId(3)), Some(Taken::Tiled));
+        assert!(matches!(w.take(WindowId(3)), Some(Taken::Tiled(_))));
         assert_eq!(
             w.take(WindowId(9)).map(|t| matches!(t, Taken::Floating(_))),
             Some(true)

@@ -166,6 +166,14 @@ pub(crate) fn rank(order: &[WindowId]) -> impl Fn(&WindowId) -> usize + '_ {
     move |id| order.iter().position(|w| w == id).unwrap_or(usize::MAX)
 }
 
+/// How wide a tiled window was in its layout, kept when it moves to another workspace.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sizing {
+    pub width: Width,
+    pub full_width: bool,
+    pub preset: Option<usize>,
+}
+
 pub trait Layout {
     /// Adds a window next to the focused one and focuses it.
     fn add_window(&mut self, id: WindowId);
@@ -189,6 +197,14 @@ pub trait Layout {
     fn end_resize(&mut self) {}
     /// Layouts give each window at least its smallest size as far as the area allows.
     fn set_min_sizes(&mut self, _mins: &MinSizes) {}
+    /// The size `id` has here, for layouts where a window keeps one of its own.
+    fn sizing(&self, _id: WindowId) -> Option<Sizing> {
+        None
+    }
+    /// [`Layout::add_window`], with the size it had elsewhere where this layout keeps one.
+    fn add_window_sized(&mut self, id: WindowId, _sizing: Option<Sizing>) {
+        self.add_window(id);
+    }
 }
 
 /// Swaps two windows in a list; false when either is missing or they are the same.

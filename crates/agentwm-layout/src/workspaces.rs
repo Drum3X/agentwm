@@ -822,6 +822,33 @@ mod tests {
     }
 
     #[test]
+    fn a_window_keeps_its_width_on_the_workspace_it_is_sent_to() {
+        let width_of = |w: &mut Workspaces, id| {
+            arrange(w)
+                .into_iter()
+                .find(|p| p.id == id && p.visible)
+                .map(|p| p.rect.w)
+        };
+        for widen in [Command::ToggleFullWidth, Command::AdjustWidth(0.2)] {
+            let mut w = Workspaces::new(
+                LayoutKind::Scrolling,
+                vec![LayoutKind::Scrolling],
+                Settings::default(),
+            );
+            w.add_window(WindowId(1));
+            assert!(w.apply(widen));
+            let before = width_of(&mut w, WindowId(1)).unwrap();
+            assert!(w.apply(Command::MoveToWorkspace(Next)));
+            assert!(w.switch_to(Next));
+            assert_eq!(
+                width_of(&mut w, WindowId(1)),
+                Some(before),
+                "after {widen:?}"
+            );
+        }
+    }
+
+    #[test]
     fn there_is_always_one_empty_workspace_at_the_end() {
         let mut w = ws();
         assert_eq!(w.count(), 1);

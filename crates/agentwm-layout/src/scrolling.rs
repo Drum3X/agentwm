@@ -444,6 +444,26 @@ impl Layout for Scrolling {
         }
     }
 
+    fn sizing(&self, id: WindowId) -> Option<crate::Sizing> {
+        let (c, _) = self.find(id)?;
+        let col = &self.columns[c];
+        Some(crate::Sizing {
+            width: col.width,
+            full_width: col.full_width,
+            preset: col.preset,
+        })
+    }
+
+    fn add_window_sized(&mut self, id: WindowId, sizing: Option<crate::Sizing>) {
+        self.add_window(id);
+        if let Some(s) = sizing {
+            let col = &mut self.columns[self.active];
+            col.width = s.width;
+            col.full_width = s.full_width;
+            col.preset = s.preset;
+        }
+    }
+
     fn remove_window(&mut self, id: WindowId) -> bool {
         self.pin = None;
         self.free_view = false;
