@@ -1,14 +1,17 @@
-//! Glass islands: rounded shapes that bend and frost what is drawn under them and melt into one
-//! another when they come close. The shapes and the glass come from `agentwm-gfx`, shared with
-//! the shell. To see what is under it, an island copies that part of the screen at the moment
-//! it is drawn, when everything below it is already there.
+//! Glass islands: rounded shapes that bend what is drawn under them like thick glass, move like
+//! soft jelly and melt into one another when they come close. The shapes, the glass and the
+//! motion come from `agentwm-gfx`, shared with the shell. To see what is under it, an island
+//! copies that part of the screen at the moment it is drawn, when everything below it is
+//! already there.
 //!
 //! Until the shell protocol exists, islands are set with `agentwm msg debug-glass`.
 
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 
-use agentwm_anim::{AnimatedRect, Motion};
-use agentwm_gfx::{Glass, Group, MAX_SHAPES, Rect, Shape};
+use agentwm_gfx::{
+    Glass, Group, MAX_SHAPES, Shape,
+    jelly::{self, Body, Feel, Presence},
+};
 use smithay::{
     backend::{
         allocator::Fourcc,
@@ -33,28 +36,40 @@ fn glass_of(spec: &Spec) -> Glass {
         return Glass::CLEAR;
     }
     let mut glass = Glass::default();
-    if let Some(r) = spec.refraction {
-        glass.refraction = r as f32;
+    if let Some(t) = spec.thickness {
+        glass.thickness = t as f32;
     }
     if let Some(f) = spec.frost {
         glass.frost = f as f32;
     }
     if let Some(h) = spec.highlight {
         glass.highlight = h as f32;
+        if h == 0.0 {
+            glass.shadow = 0.0;
+            glass.saturation = 1.0;
+            glass.dispersion = 0.0;
+        }
     }
     glass
 }
 
-/// A body of glass and where its shapes are on the way to.
+/// A body of glass: its shapes as soft bodies on their way, appearing or going.
 struct Island {
-    shapes: Vec<(AnimatedRect, f64)>,
-    blend: f64,
+    bodies: Vec<Body>,
+    radii: Vec<f32>,
+    blend: f32,
     glass: Glass,
+    presence: Presence,
+    /// Its time runs this many times slower, for watching it.
+    slow: f32,
 }
 
-/// The islands of every screen, by screen name.
+/// The islands of every screen, by screen name, and when they last moved on.
 #[derive(Default)]
-pub struct Islands(HashMap<String, Vec<Island>>);
+pub struct Islands {
+    screens: HashMap<String, Vec<Island>>,
+    last: Option<Duration>,
+}
 
 /// A body of glass as it is drawn now: logical, from the screen's corner.
 #[derive(Debug, Clone)]
@@ -65,95 +80,127 @@ pub struct View {
 
 impl State {
     /// Puts `specs` on `output`, moving shapes that were there already to their new places.
+    /// Islands no longer asked for go by their glass thinning away.
     pub fn set_glass(&mut self, output: String, specs: Vec<Spec>, slow: f64) {
-        let now = self.anim_now();
-        let motion = self
-            .motion(&self.config.animations.window_movement)
-            .map(|m| slowed(m, slow));
-        let resize = self
-            .motion(&self.config.animations.window_resize)
-            .map(|m| slowed(m, slow));
-        let islands = self.glass.0.entry(output).or_default();
-        islands.truncate(specs.len());
+        // After a quiet while, time starts from now rather than jumping ahead.
+        if !self.glass_animating(Duration::ZERO) {
+            self.glass.last = None;
+        }
+        let animate = self.config.animations.enabled;
+        let islands = self.glass.screens.entry(output).or_default();
         for (i, spec) in specs.iter().enumerate() {
-            let shapes: Vec<_> = spec.shapes.iter().take(MAX_SHAPES).collect();
+            let rects: Vec<[f32; 4]> = spec
+                .shapes
+                .iter()
+                .take(MAX_SHAPES)
+                .map(|s| [s[0] as f32, s[1] as f32, s[2] as f32, s[3] as f32])
+                .collect();
             if i == islands.len() {
                 islands.push(Island {
-                    shapes: Vec::new(),
-                    blend: spec.blend,
-                    glass: glass_of(spec),
+                    bodies: rects.iter().map(|r| Body::new(*r)).collect(),
+                    radii: Vec::new(),
+                    blend: 0.0,
+                    glass: Glass::default(),
+                    presence: Presence::new(if animate { 0.0 } else { 1.0 }),
+                    slow: 1.0,
                 });
             }
             let island = &mut islands[i];
-            island.blend = spec.blend;
+            island.blend = spec.blend as f32;
             island.glass = glass_of(spec);
-            island.shapes.truncate(shapes.len());
-            for (j, s) in shapes.iter().enumerate() {
-                let rect = [s[0], s[1], s[2], s[3]];
-                if j == island.shapes.len() {
-                    island.shapes.push((AnimatedRect::new(rect), s[4]));
-                    continue;
+            island.slow = slow.clamp(0.1, 20.0) as f32;
+            island.radii = spec
+                .shapes
+                .iter()
+                .take(MAX_SHAPES)
+                .map(|s| s[4] as f32)
+                .collect();
+            island.presence.target = 1.0;
+            island.bodies.truncate(rects.len());
+            for (j, rect) in rects.iter().enumerate() {
+                if j == island.bodies.len() {
+                    island.bodies.push(Body::new(*rect));
                 }
-                let (anim, radius) = &mut island.shapes[j];
-                *radius = s[4];
-                match (motion, resize) {
-                    (Some(m), Some(r)) => anim.set_target(rect, now, m, r),
-                    _ => anim.jump(rect),
+                if animate {
+                    island.bodies[j].target = *rect;
+                } else {
+                    island.bodies[j].jump(*rect);
                 }
             }
+            if !animate {
+                island.presence = Presence::new(1.0);
+            }
+        }
+        for island in islands.iter_mut().skip(specs.len()) {
+            island.presence.target = 0.0;
+        }
+        if !animate {
+            islands.truncate(specs.len());
         }
         self.redraw_requested = true;
     }
 
+    /// Moves every island on to now.
+    pub fn step_glass(&mut self) {
+        let now = self.anim_now();
+        let dt = self
+            .glass
+            .last
+            .map_or(0.0, |last| now.saturating_sub(last).as_secs_f32());
+        self.glass.last = Some(now);
+        let feel = Feel::default();
+        for islands in self.glass.screens.values_mut() {
+            for island in islands.iter_mut() {
+                let dt = dt / island.slow;
+                jelly::step(&mut island.bodies, &feel, dt);
+                island.presence.step(&feel.presence, dt);
+            }
+            while islands
+                .last()
+                .is_some_and(|i| i.presence.target == 0.0 && i.presence.value <= 0.001)
+            {
+                islands.pop();
+            }
+        }
+    }
+
     /// The islands of `output` as they are now.
     pub fn glass_views(&self, output: &str) -> Vec<View> {
-        let now = self.anim_now();
         self.glass
-            .0
+            .screens
             .get(output)
             .into_iter()
             .flatten()
             .map(|island| {
                 let remaining = island
-                    .shapes
+                    .bodies
                     .iter()
-                    .map(|(anim, _)| {
-                        let (now, to) = (anim.value(now), anim.target());
-                        (0..4).map(|k| (now[k] - to[k]).abs()).fold(0.0, f64::max)
-                    })
-                    .fold(0.0, f64::max);
-                (
-                    island,
-                    agentwm_gfx::sdf::settling_blend(island.blend as f32, remaining as f32, SETTLE),
-                )
-            })
-            .map(|(island, blend)| View {
-                group: Group {
-                    shapes: island
-                        .shapes
-                        .iter()
-                        .map(|(anim, radius)| {
-                            let [x, y, w, h] = anim.value(now);
-                            Shape::new(
-                                Rect::new(x as f32, y as f32, w as f32, h as f32),
-                                *radius as f32,
-                            )
-                        })
-                        .collect(),
-                    blend,
-                },
-                glass: island.glass,
+                    .map(Body::remaining)
+                    .fold(0.0, f32::max);
+                let shapes: Vec<Shape> = island
+                    .bodies
+                    .iter()
+                    .zip(&island.radii)
+                    .map(|(b, r)| Shape::new(b.drawn(), *r))
+                    .collect();
+                let size = shapes.first().map_or(0.0, |s| s.rect.w.min(s.rect.h));
+                View {
+                    group: Group {
+                        shapes,
+                        blend: agentwm_gfx::sdf::settling_blend(island.blend, remaining, SETTLE),
+                    },
+                    glass: island.glass.sized(size).at(island.presence.value.max(0.0)),
+                }
             })
             .collect()
     }
 
-    pub fn glass_animating(&self, now: Duration) -> bool {
+    pub fn glass_animating(&self, _now: Duration) -> bool {
         self.glass
-            .0
+            .screens
             .values()
             .flatten()
-            .flat_map(|i| &i.shapes)
-            .any(|(anim, _)| !anim.is_done(now))
+            .any(|i| !i.presence.at_rest() || i.bodies.iter().any(|b| !b.at_rest()))
     }
 }
 
@@ -202,11 +249,17 @@ fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
                     f4("radii"),
                     f1("count"),
                     f1("blend"),
-                    f1("refraction"),
+                    f1("thickness"),
                     f1("bezel"),
+                    f1("ior"),
+                    f1("dispersion"),
                     f1("frost"),
+                    f1("saturation"),
                     f4("glass_tint"),
                     f1("highlight"),
+                    f2("light"),
+                    f1("shadow"),
+                    f1("shadow_radius"),
                 ],
             )
             .map_err(|e| tracing::warn!("glass is off, its shader did not compile: {e:?}"))
@@ -279,6 +332,11 @@ impl GlassElement {
             let Some(bounds) = view.group.bounds() else {
                 continue;
             };
+            let bounds = if view.glass.shadow > 0.0 {
+                bounds.grown(view.glass.shadow_radius * 2.0)
+            } else {
+                bounds
+            };
             let logical = Rectangle::<f64, Logical>::new(
                 Point::from((bounds.x as f64, bounds.y as f64)),
                 Size::from((bounds.w as f64, bounds.h as f64)),
@@ -313,11 +371,20 @@ impl GlassElement {
                 Uniform::new("radii", radii),
                 Uniform::new("count", view.group.shapes.len().min(MAX_SHAPES) as f32),
                 Uniform::new("blend", view.group.blend),
-                Uniform::new("refraction", g.refraction),
+                Uniform::new("thickness", g.thickness),
                 Uniform::new("bezel", g.bezel),
+                Uniform::new("ior", g.ior),
+                Uniform::new("dispersion", g.dispersion),
                 Uniform::new("frost", g.frost),
+                Uniform::new("saturation", g.saturation),
                 Uniform::new("glass_tint", g.tint),
                 Uniform::new("highlight", g.highlight),
+                Uniform::new("light", {
+                    let a = g.light_angle.to_radians();
+                    [a.cos(), a.sin()]
+                }),
+                Uniform::new("shadow", g.shadow),
+                Uniform::new("shadow_radius", g.shadow_radius),
             ];
             out.push(GlassElement {
                 id: ids()[i].clone(),
@@ -426,46 +493,5 @@ impl<R: AsGles> RenderElement<R> for GlassElement {
 
     fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
         None
-    }
-}
-
-/// `motion` taking `by` times as long.
-fn slowed(motion: Motion, by: f64) -> Motion {
-    let by = by.clamp(0.1, 20.0);
-    match motion {
-        Motion::Spring(mut p) => {
-            p.stiffness /= by * by;
-            Motion::Spring(p)
-        }
-        Motion::Easing { duration, curve } => Motion::Easing {
-            duration: duration.mul_f64(by),
-            curve,
-        },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use agentwm_anim::{Animated, SpringParams};
-
-    #[test]
-    fn a_slowed_move_takes_that_many_times_longer() {
-        let normal = Motion::Spring(SpringParams::default());
-        let slow = slowed(normal, 4.0);
-        let at = |motion: Motion, t: Duration| {
-            let mut a = Animated::new(0.0);
-            a.set_target(100.0, Duration::ZERO, motion);
-            a.value(t)
-        };
-        for ms in [20, 60, 120, 250] {
-            let t = Duration::from_millis(ms);
-            let (n, s) = (at(normal, t), at(slow, t * 4));
-            assert!(
-                (n - s).abs() < 0.01,
-                "at {ms} ms: {n} vs {s} at four times that"
-            );
-            assert!(at(slow, t) < n, "the slow one is not behind at {ms} ms");
-        }
     }
 }

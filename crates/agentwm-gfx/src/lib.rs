@@ -10,6 +10,7 @@
 //! (github.com/bilalgursen/liquid-glass, MIT), a WebGL kit; the code is this project's own.
 
 pub mod glass;
+pub mod jelly;
 pub mod sdf;
 
 pub use glass::Glass;

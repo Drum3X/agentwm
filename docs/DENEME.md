@@ -750,3 +750,11 @@ Elle denemen gereken: yeniden girişten sonra `agentwm msg debug-glass demo`, ar
 Kanıt: birim testi (yavaşlatılmış yay her an, normalinin dört katı zamandaki yerinde).
 
 Elle denemen gereken: yeniden girişten sonra `demo` ve `demo-open` arasında gidip gel.
+
+### 7.1c Apple'a yakın cam ve jöle hareketi (sürüyor)
+
+- Kırılma fiziksel modelle: camın kenarı squircle biçiminde iniyor, ışık Snell yasasıyla (kırılma indisi 1.5) bükülüyor; bükülme kenarın tam ucunda ve düz ortada sıfır, kenar boyunca en büyük. Kırmızı ve mavi biraz farklı bükülüyor (renk ayrışması). Büyük cam daha kalın ve daha çok büküyor. Altında yumuşak gölge, içinden görünen biraz daha canlı renkli, ışık sol üstten geliyor ve karşı kenarda da hafif parlıyor.
+- Hareket jöle gibi: şekiller yerlerine biraz geçip geri dönerek yerleşiyor; hızlanırken gidiş yönünde uzuyor, dururken basılıyor ve birkaç kez sallanıyor; adaya geri dönen şekil adayı da sallıyor. Cam belirirken solmuyor, bükülmesi büyüyerek beliriyor; giderken bükülmesi azalarak kayboluyor.
+- Daha bitmedi: Apple'ın videosuyla kare kare karşılaştırma bekliyor; ona kadar denemen gereken bir şey yok.
+
+Kanıt: birim testleri (kenar squircle; ışık yalnızca kenar boyunca ve içe bükülüyor; indis ve kalınlık arttıkça daha çok; şekil yerine biraz geçip yerleşiyor; uzayıp basılıp en az iki kez sallanıyor; alanı ve ortası korunuyor; geri dönen şekil adayı sallıyor, tek başına ada sallanmıyor); iç içe çalıştırmada önceki cam testleri yeni modelle de geçiyor.

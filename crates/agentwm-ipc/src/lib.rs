@@ -673,8 +673,9 @@ pub struct GlassSpec {
     /// Glass that changes nothing, to check that what is under it shows through exactly.
     #[serde(default)]
     pub clear: bool,
+    /// How high the glass stands; the higher, the more its rim bends what is behind it.
     #[serde(default)]
-    pub refraction: Option<f64>,
+    pub thickness: Option<f64>,
     #[serde(default)]
     pub frost: Option<f64>,
     #[serde(default)]

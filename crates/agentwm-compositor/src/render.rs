@@ -668,6 +668,7 @@ impl State {
             self.sharing_picture(scale)
         };
         let switcher = self.switcher_view(output, scale);
+        self.step_glass();
         let glass = self.glass_views(&output.name());
         self.touched
             .retain(|_, t| t.at.elapsed() < crate::touch::FRAME_FOR);
