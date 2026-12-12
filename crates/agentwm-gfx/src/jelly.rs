@@ -33,24 +33,36 @@ pub struct Feel {
     pub pass_on: f32,
     /// How shapes appear and go.
     pub presence: Spring,
+    /// How fast the necks between shapes thin and part once they stop.
+    pub merge: Spring,
+    /// How fast light from within fades.
+    pub glow: Spring,
 }
 
 impl Default for Feel {
     fn default() -> Feel {
         Feel {
             travel: Spring {
-                response: 0.42,
-                damping: 0.68,
+                response: 1.0,
+                damping: 0.8,
             },
             wobble: Spring {
                 response: 0.26,
                 damping: 0.32,
             },
-            softness: 0.0000035,
-            pass_on: 1.6,
+            softness: 0.000012,
+            pass_on: 2.4,
             presence: Spring {
                 response: 0.35,
                 damping: 0.85,
+            },
+            merge: Spring {
+                response: 0.85,
+                damping: 1.0,
+            },
+            glow: Spring {
+                response: 0.32,
+                damping: 1.0,
             },
         }
     }
@@ -161,7 +173,7 @@ pub fn step(bodies: &mut [Body], feel: &Feel, dt: f32) {
                 // Speeding up stretches the body along the way it goes, slowing down squashes
                 // it; then it wobbles back.
                 let drive =
-                    jolt.abs() * feel.softness * if same_way(b, axis, jolt) { 1.0 } else { -1.4 };
+                    jolt.abs() * feel.softness * if same_way(b, axis, jolt) { 1.0 } else { -1.8 };
                 let a = feel
                     .wobble
                     .accel(b.stretch[axis] - drive, b.stretch_velocity[axis]);
@@ -236,14 +248,14 @@ mod tests {
         b[0].target = [0.0, 200.0, 100.0, 40.0];
         let mut furthest: f32 = 0.0;
         run(&mut b, 3.0, |b| furthest = furthest.max(b[0].at[1]));
-        assert!(furthest > 203.0, "no bounce past its place: {furthest}");
+        assert!(furthest > 201.5, "no bounce past its place: {furthest}");
         assert!(furthest < 240.0, "bounces too far: {furthest}");
         assert!(b[0].at_rest(), "not settled: {:?}", b[0]);
         assert!((b[0].at[1] - 200.0).abs() < 0.1);
     }
 
     #[test]
-    fn a_moving_shape_stretches_along_its_way_then_squashes_and_wobbles() {
+    fn a_moving_shape_stretches_along_its_way_then_squashes_and_settles() {
         let mut b = [Body::new([0.0, 0.0, 100.0, 40.0])];
         b[0].target = [0.0, 300.0, 100.0, 40.0];
         let (mut stretched, mut squashed) = (0.0f32, 0.0f32);
@@ -262,7 +274,7 @@ mod tests {
         });
         assert!(stretched > 0.05, "never stretched: {stretched}");
         assert!(squashed < -0.05, "never squashed: {squashed}");
-        assert!(sign_changes >= 2, "no wobble: {sign_changes} swings");
+        assert!(sign_changes >= 1, "never swung from stretch to squash");
         assert!(b[0].at_rest(), "still wobbling");
         let r = b[0].drawn();
         assert!(

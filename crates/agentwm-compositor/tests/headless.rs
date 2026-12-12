@@ -5194,20 +5194,19 @@ fn glass_shows_what_is_under_it_bent_at_its_rim_and_keeps_shapes_at_rest_as_they
     // Real glass: tinted, flat in the middle, and at its rim it shows what lies further in.
     glass(serde_json::json!([{
         "shapes": [[260, 200, 400, 120, 40]],
-        "thickness": 20, "frost": 0, "highlight": 0
+        "thickness": 20, "frost": 0, "highlight": 0, "tint": 0
     }]));
     let shot = agentwm.screenshot();
-    let tinted = |c: u8, tint: f32| c as f32 * 0.94 + tint * 255.0;
     let middle = shot.rgb(460, 260);
     let under = base.rgb(460, 260);
     assert!(
-        (middle[0] as f32 - tinted(under[0], 0.06)).abs() <= 3.0
-            && (middle[1] as f32 - tinted(under[1], 0.06)).abs() <= 3.0,
-        "the middle should only be tinted: {middle:?} over {under:?}"
+        middle.iter().zip(under).all(|(a, b)| a.abs_diff(b) <= 1),
+        "untinted glass changed its middle: {middle:?} over {under:?}"
     );
-    // One pixel inside the left edge, the red (x) comes from about 20 pixels further right.
+    // Two pixels inside the left edge, the red (x) comes from well over ten pixels further
+    // right.
     let rim = shot.rgb(262, 260);
-    let seen_x = (rim[0] as f32 - 0.06 * 255.0) / 0.94;
+    let seen_x = rim[0] as f32;
     let at_x = base.rgb(262, 260)[0] as f32;
     assert!(
         seen_x > at_x + 12.0,
@@ -5221,7 +5220,7 @@ fn glass_shows_what_is_under_it_bent_at_its_rim_and_keeps_shapes_at_rest_as_they
     let pills = |gap: f64| {
         serde_json::json!([{
             "shapes": [[300, 400, 200, 60, 30], [500.0 + gap, 400, 200, 60, 30]],
-            "blend": 60, "thickness": 0, "frost": 0, "highlight": 0
+            "blend": 60, "thickness": 0, "frost": 0, "highlight": 0, "tint": 0.3
         }])
     };
     glass(pills(14.0));
@@ -5258,7 +5257,7 @@ fn moving_islands_reach_for_each_other_and_let_go_once_they_settle() {
     let glass = |second_x: f64| {
         let groups = serde_json::from_value(serde_json::json!([{
             "shapes": [[300, 400, 200, 60, 30], [second_x, 400, 200, 60, 30]],
-            "blend": 60, "thickness": 0, "frost": 0, "highlight": 0
+            "blend": 60, "thickness": 0, "frost": 0, "highlight": 0, "tint": 0.3
         }]))
         .unwrap();
         agentwm.send(Request::DebugGlass {
@@ -5336,4 +5335,87 @@ fn glass_demo() {
     set(open);
     std::thread::sleep(Duration::from_millis(9000));
     shoot(out.join("open.png"));
+}
+
+/// Not a check: draws glass from AGENTWM_SHOT_GLASS (debug-glass JSON) over the picture
+/// AGENTWM_SHOT_WALL on a screen of AGENTWM_SHOT_SIZE and saves it to AGENTWM_SHOT_OUT, for
+/// setting the glass side by side with a reference picture.
+#[test]
+#[ignore]
+fn glass_shot() {
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k}"));
+    let size = std::env::var("AGENTWM_SHOT_SIZE").unwrap_or_else(|_| "960x540".into());
+    let agentwm = Agentwm::start_full(
+        "glass-shot",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            var("AGENTWM_SHOT_WALL")
+        ),
+        &[],
+        &size,
+    );
+    // The wallpaper loads on a thread of its own.
+    std::thread::sleep(Duration::from_millis(1500));
+    let groups = serde_json::from_str(&var("AGENTWM_SHOT_GLASS")).unwrap();
+    agentwm.send(Request::DebugGlass {
+        output: None,
+        groups,
+        slow: None,
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    agentwm.send(Request::Screenshot {
+        path: var("AGENTWM_SHOT_OUT").into(),
+        output: None,
+    });
+}
+
+/// Not a check: records a glass change for setting it side by side with a reference video.
+/// Puts AGENTWM_SHOT_GLASS, lets it settle, then changes to AGENTWM_SHOT_GLASS2 running
+/// AGENTWM_SHOT_SLOW times slower, and saves frames to AGENTWM_SHOT_DIR with their times in
+/// `times` (seconds of the change, unslowed) until AGENTWM_SHOT_SECONDS of it have passed.
+#[test]
+#[ignore]
+fn glass_motion() {
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k}"));
+    let size = std::env::var("AGENTWM_SHOT_SIZE").unwrap_or_else(|_| "960x540".into());
+    let slow: f64 = var("AGENTWM_SHOT_SLOW").parse().unwrap();
+    let seconds: f64 = var("AGENTWM_SHOT_SECONDS").parse().unwrap();
+    let dir = std::path::PathBuf::from(var("AGENTWM_SHOT_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let agentwm = Agentwm::start_full(
+        "glass-motion",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n",
+            var("AGENTWM_SHOT_WALL")
+        ),
+        &[],
+        &size,
+    );
+    agentwm.wait_for(|s| s.rgb(2, 2) != [0, 0, 0], "the wallpaper");
+    let set = |json: &str, slow: f64| {
+        agentwm.send(Request::DebugGlass {
+            output: None,
+            groups: serde_json::from_str(json).unwrap(),
+            slow: Some(slow),
+        });
+    };
+    set(&var("AGENTWM_SHOT_GLASS"), 1.0);
+    std::thread::sleep(Duration::from_secs(3));
+    let start = std::time::Instant::now();
+    set(&var("AGENTWM_SHOT_GLASS2"), slow);
+    let mut times = String::new();
+    let mut n = 0;
+    loop {
+        let t = start.elapsed().as_secs_f64() / slow;
+        if t > seconds {
+            break;
+        }
+        agentwm.send(Request::Screenshot {
+            path: dir.join(format!("f{n:04}.png")),
+            output: None,
+        });
+        times.push_str(&format!("{n} {t:.4}\n"));
+        n += 1;
+    }
+    std::fs::write(dir.join("times"), times).unwrap();
 }

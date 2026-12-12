@@ -673,11 +673,20 @@ pub struct GlassSpec {
     /// Glass that changes nothing, to check that what is under it shows through exactly.
     #[serde(default)]
     pub clear: bool,
+    /// Lights the glass up from within for a moment, as a touch does.
+    #[serde(default)]
+    pub glow: bool,
     /// How high the glass stands; the higher, the more its rim bends what is behind it.
     #[serde(default)]
     pub thickness: Option<f64>,
+    /// How wide its curved rim is.
+    #[serde(default)]
+    pub bezel: Option<f64>,
     #[serde(default)]
     pub frost: Option<f64>,
+    /// How much white (or, over dark things, dark) is laid over it, 0 to 1.
+    #[serde(default)]
+    pub tint: Option<f64>,
     #[serde(default)]
     pub highlight: Option<f64>,
 }
