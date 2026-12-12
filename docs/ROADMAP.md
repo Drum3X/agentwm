@@ -17,14 +17,16 @@ Kodu yapay zeka ajanları yazıyor. Kullanıcı koda dokunmuyor; kararları veri
 | Masaüstü ortamı | Hiçbirine bağlı değil. KDE uygulamaları (Konsole, Dolphin, Kate) kullanılmaya devam ediyor, Plasma'nın kendisi değil. |
 | Layout'lar | `scrolling`, `strip`, `master`, `dwindle`, `monocle` (kwm'den) ve yeni olarak tam bir `floating` düzeni. Her çalışma alanının kendi düzeni var, anında değişiyor. |
 | Çalışma alanları | Ekran başına ve dinamik (niri gibi): her ekranın kendi listesi, boşalan kapanıyor, gerekince yenisi açılıyor. |
-| Shell | Önce hazır, bağımsız parçalar (panel, bildirim, kilit ekranı, portal); zamanla kendi parçalarımız onların yerini alıyor. |
+| Shell | Şimdilik hazır, bağımsız parçalar (panel, bildirim, kilit ekranı, portal). 2026-12-12 kararı: en kısa zamanda hepsi projenin kendi kodu oluyor, tek tasarım diliyle (Aşama 7); Waybar, fuzzel gibi dış araçlar kalıcı olarak kullanılmayacak. |
 | Ajan istemcileri | Her MCP istemcisi: Claude Code, Codex, Hermes, yerel modeller. |
 | Ajanın alanı | Her ajanın kendi görünmez sanal ekranı ve kendi seat'i (imleç ve klavye odağı) var. Kullanıcı isterse önizlemeyi izliyor ya da o ekrana geçip kontrolü alıyor. |
 | Kullanıcının pencereleri | Ajan ancak izinle giriyor. İzin ekranda soruluyor: bir kez, 10 dakika, bu oturum, her zaman ya da reddet. Verilen izinler listelenip geri alınabiliyor. "Her zaman" cevapları dosyaya yazılıyor. |
 | Algılama | Pencere başına ekran görüntüsü ve AT-SPI erişilebilirlik ağacı birlikte. |
-| Öncelik | Önce iç içe (mevcut oturumun içinde pencere olarak) çalışan compositor ve ajan API'si. Plasma'yı bırakmak sonraki aşamalarda. |
+| Öncelik | Önce iç içe çalışan compositor ve ajan API'si (bitti), sonra Plasma'sız günlük oturum (bitti). 2026-12-12 kararı: görsellik en önemli kısım; agentwm'in görsel olarak diğer pencere yöneticilerinden üstün olması hedefleniyor. |
+| Kullanım şekli | agentwm tek başına bir pencere yöneticisi olarak kullanılabilir (standart protokoller korunuyor, başka paneller çalışıyor); kendi shell'imizle birlikte de tam bir masaüstü ortamı. Shell ayrı bir bileşen. |
+| Denemeler | Uzun deneme dönemleri (örneğin bir hafta günlük kullanım) yapılmıyor; kabul listeleri kısa, hatalar kullanırken düzeltiliyor (2026-12-12). |
 | Repo | Public, GPL-3.0-or-later (kwm ve niri'den uyarlanan kodla uyumlu). Commit ve push kwm'deki gibi sormadan. |
-| Değişmeyenler | Config TOML ve hot reload, X11 için xwayland-satellite, animasyon baştan zorunlu, Nix flake ve NixOS modülü. |
+| Değişmeyenler | Config TOML ve hot reload, X11 için xwayland-satellite (dahili Xwayland Aşama 10'da performans karşılaştırmasıyla değerlendirilecek), animasyon baştan zorunlu, Nix flake ve NixOS modülü. |
 
 ## 2. Hedef donanım
 
@@ -145,7 +147,7 @@ Plasma bırakılınca KWin'in yanında şunlar da gidiyor: panel, başlatıcı, 
 | Ekran ayarları | kanshi, wlr-randr | `wlr-output-management` |
 | Oyunlar | Steam, Proton | pointer-constraints, relative-pointer, xwayland-satellite (kwm'den) |
 
-Bu araçlar NixOS modülüyle ve Config reposuyla birlikte kuruluyor. Zamanla kendi parçalarımız bunların yerini alıyor (Aşama 7).
+Bu araçlar NixOS modülüyle ve Config reposuyla birlikte kuruluyor. Bunlar geçici: Aşama 7'de hepsinin yerini projenin kendi shell'i alıyor.
 
 ## 4. Test ve doğrulama
 
@@ -231,44 +233,80 @@ Parçalar:
 
 **Zorluk:** orta. Mantık basit; dikkat isteyen kısım girdinin hiçbir yoldan izin penceresine sızmaması.
 
-### Aşama 5: Gerçek donanım ve Plasma'sız oturum (ilk günlük kullanım hedefi)
+### Aşama 5: Gerçek donanım ve Plasma'sız oturum (2026-12-12 tamamlandı ve onaylandı)
 
 - kwm'den tty backend, multi-GPU, jestler, xwayland-satellite (Steam).
 - Ajan ekranlarının gerçek oturumda iGPU'da ekran dışı çizilmesi.
 - 3.4'teki protokoller ve hazır araçlar; SDDM'de "agentwm" oturumu, systemd servisi, NixOS modülü, Config reposuna ekleme.
 - Durum: oyunlar için işaretçi kilidi ve pano yöneticileri (5.1), kilit ekranı ve boşta kalma (5.2), ekran görüntüsü ve paylaşımı (5.3), giriş ekranı oturumu, systemd birimi, portallar ve NixOS modülü (5.4), paneller için çalışma alanları ve görev çubuğu (5.5), ekran ayarı programları (5.6), gece ışığı (5.7) yapıldı. Ajan ekranları gerçek oturumda yalnızca gerektiğinde (önizleme, ekran görüntüsü) ana GPU'da çiziliyor; bu makinede ana GPU, dizüstü ekranını süren Intel iGPU, yani ajanlar NVIDIA'yı uyandırmıyor; kare zamanlaması zamanlayıcıyla, çizimsiz. Config reposuna eklendi ve günlük oturum olarak kullanılıyor.
 - 2026-12-11'de gerçek oturumda kullanırken çıkanlar: ilk girişteki polkit ve hyprlock hataları düzeltildi (5.9); KDE Plasma kaldırıldı, yedek oturum GNOME oldu (5.10); kaydırırken takılma iki adımda giderildi ve çizim olay tabanlı oldu, niri ve anvil ile karşılaştırılarak (5.11–5.13); kullanılan düzenler ayardan seçiliyor, her işe tek kısayol (5.14); tam ekran (5.15); üç parmakla kaydırırken sıçrama (5.16); programlar ev klasöründe başlıyor, ekrandaki yazılar Türkçe, iki ajan aynı anda deneniyor (5.17); ekranı kapatma tuşu, ikinci GPU'ya bağlı ekranlar (HDMI) ve çalışma alanı değişirken pencerenin bir an boş görünmesi (5.18). Küçülemeyen pencereler düzenlerden taşmıyor, master yığını sütunlara bölünüyor (5.19). Kullanıcının isteğiyle Aşama 8'in görsellik işleri öne alındı: köşe yuvarlama, odak kenarı, gölge, temalar, saydamlık, duvar kağıdı ve bulanıklık, shader ile açılma ve kapanma efektleri (5.20).
-- Eksik: HDMI gerçek bir monitörle denenmedi. Ajan ekranlarının iGPU'da ekran dışı çizimi zaten yapılmıştı. GTK açılır menülerinin erişilebilirlik konumları birkaç piksel kayık; ajanlar menülerde konum yerine element_action kullanıyor.
+- Eksik: HDMI gerçek bir monitörle denenmedi (kullanıcının şu an harici monitörü yok; monitör olunca denenecek). Ajan ekranlarının iGPU'da ekran dışı çizimi zaten yapılmıştı. GTK açılır menülerinin erişilebilirlik konumları birkaç piksel kayık; ajanlar menülerde konum yerine element_action kullanıyor.
 - Plasma kaldırıldı; yedek oturum GNOME.
 
-**Kabul:** "agentwm" oturumuyla giriş yapılıyor; panel, başlatıcı, bildirimler, kilit ekranı, ses ve ağ, ekran paylaşımı (tarayıcı, Discord) ve Steam çalışıyor; bir hafta boyunca günlük işler bu oturumla yapılabiliyor ve ajanlar aynı oturumda çalışıyor.
+**Kabul:** "agentwm" oturumuyla giriş yapılıyor; panel, başlatıcı, bildirimler, kilit ekranı, ses ve ağ, ekran paylaşımı (tarayıcı, Discord) ve Steam çalışıyor; günlük işler bu oturumla yapılabiliyor ve ajanlar aynı oturumda çalışıyor. Önceki "bir hafta günlük kullanım" şartı kullanıcının kararıyla kaldırıldı (2026-12-12): uzun deneme dönemleri yapılmıyor, hatalar kullanırken düzeltiliyor. Aşama 5 sırasında öne alınan işler: DENEME 5.19–5.28 (görünüm paketleri, ajan için değişen bölgeler ve ağaç farkı, izinleri görme ve geri alma, ayar dosyasına include, oturumu sonradan izleme, ekran paylaşımı göstergesi, Alt-Tab).
 
 **Zorluk:** orta. Donanım kısmı kwm'de zaten yapıldı; yeni olan, Plasma'nın sağladığı her şeyin hazır araçlarla tek tek yerine konması.
 
+
+**Plan değişikliği (2026-12-12, kullanıcının kararları):** uzun deneme dönemleri yapılmıyor; Aşama 5 kapandı. Metin olarak ajan genel bakışı kaldırıldı. Kendi shell'imize en kısa zamanda geçiliyor ve hiçbir dış shell aracı (Waybar, fuzzel ve benzerleri) kullanılmayacak. Görsellik projenin en önemli kısmı. Ajan yalıtımı isteğe bağlı bir ek olarak sona kaldı. Dahili Xwayland performans karşılaştırmasından sonra kararlaştırılacak.
+
 ### Aşama 6: Ajan özellikleri derinleşiyor
 
-- Aynı anda birden fazla ajan, her biri kendi ekranı ve seat'iyle.
-- Olay akışı: ajan pencere açılması, odak değişmesi, bildirim gibi olaylara abone olabiliyor.
-- Masaüstü servisleri araç olarak: pano, bildirimleri okuma ve gönderme, dosya seçici.
-- Ajan oturumlarının kaydı ve tekrar izlenmesi (kareler ve işlem günlüğü). Yapıldı (DENEME 5.25): her işlemden sonra ajan ekranının resmi, tarayıcıda oynayan bir sayfa.
-- Ajanları gösteren bir genel bakış: hangi ajan çalışıyor, ekranında ne var, neye izni var. Metin olarak yapıldı (DENEME 5.27, `Mod+Ctrl+A`); küçük canlı görüntülerle olanı Aşama 8'deki genel bakışla birlikte.
+- Yapıldı: iki ajanın aynı anda çalışması (5.17), ajan oturumunu sonradan izleme (5.25), ajana yalnızca değişen ekran bölgelerini ve erişilebilirlik ağacının farkını verme (5.21, 5.23).
+- **Olay akışı:** ajan pencere açılması ve kapanması, odak değişmesi, çalışma alanı değişmesi, bildirim gelmesi gibi olayları beklemeden haber alıyor; MCP'de olayları okuyan ve bekleyen araçlar, IPC'de `agentwm msg events`.
+- **Bildirim araçları:** ajan kullanıcıya bildirim gönderiyor; kullanıcının bildirimlerini izinle okuyor.
+- **Dosya seçici aracı:** ajanın programı "aç" ya da "kaydet" penceresi açtığında ajan, pencerede tek tek tıklamak yerine dosya yolunu bir araçla veriyor (ajan oturumları için kendi dosya seçici portalımız).
+- **Pano aracı:** ajan kendi panosunu okuyup yazıyor; kullanıcının panosuna izinle (izin sorusuyla) ulaşıyor. Gerçek koruma Aşama 9'daki yalıtımla geliyor; o zamana kadar bu izin kurallara uyan ajanlar için.
+- Kaldırıldı: metin olarak ajan genel bakışı (5.27); kullanıcı gerek görmedi.
 
-**Kabul:** iki ajan aynı anda farklı ekranlarda farklı işler yapıyor; kullanıcı genel bakıştan ikisini de izleyip birini durdurabiliyor; bir ajan oturumu sonradan baştan sona izlenebiliyor.
+**Kabul:** ajan bir programın açılmasını olayla bekliyor; kullanıcıya bildirim gönderiyor ve izinle bildirimlerini okuyor; kendi programındaki kaydetme penceresine dosya yolunu araçla veriyor; kullanıcının panosundan izinle metin alıyor.
+
+**Zorluk:** orta. Dosya seçici için kendi portal arka ucumuz gerekiyor.
 
 ### Aşama 7: Kendi shell'imiz
 
-- Panel, başlatıcı, bildirimler ve ekran üstü göstergeler (OSD) projenin kendi parçaları oluyor; durumlarını doğrudan ajan API'sine veriyorlar (ajan paneli görüntüden okumak zorunda kalmıyor).
-- Hazır araçlar tek tek bunlarla değiştiriliyor. Nasıl yazılacakları (ayrı layer-shell programları mı, compositor'ın içinde mi, hangi arayüz kütüphanesi) bu aşamanın başında araştırılıyor.
+- **İlke:** shell'in bütün parçaları projenin kendi kodu ve tek bir tasarım dilini kullanıyor (renkler, yazı tipi, köşeler, gölgeler ve animasyonlar `[theme]` ayarından). Waybar, fuzzel, swaync, hyprlock, hypridle gibi dış araçlar kullanılmıyor: farklı programlarla tasarım bütünlüğü sağlanamıyor. Tasarım günümüz standartlarında ve kaliteli olmalı; örnek alınacak tasarımlar araştırmada derleniyor.
+- **İki kullanım şekli:** agentwm tek başına bir pencere yöneticisi olarak kullanılabilir olmaya devam ediyor (standart protokoller korunuyor, isteyen kendi panelini kullanıyor); kendi shell'imizle birlikte de tam bir masaüstü ortamı oluyor. Shell ayrı bir bileşen, compositor ona bağımlı değil.
+- **Parçalar:** panel (çalışma alanları, pencereler, saat, sistem tepsisi, ses, ağ, pil, bildirimler, ajanların durumu ve ekran paylaşımı göstergesi), başlatıcı, bildirim sunucusu ve bildirim merkezi, kilit ekranı ve boşta kalma, ses ve parlaklık göstergeleri (OSD), hızlı ayarlar (ağ, bluetooth, ses, gece ışığı), polkit şifre penceresi, ekran görüntüsü ve bölge seçme arayüzü, oturum menüsü, pano geçmişi.
+- **Başında araştırma:** shell compositor'ın içinde mi çizilecek (en tutarlı animasyonlar, ajan API'sine doğrudan erişim) yoksa ayrı layer-shell programları mı olacak; hangi arayüz kütüphanesi (iced, Slint, GTK4, kendi çizimimiz ve diğerleri). Seçenekler artıları ve eksileriyle kullanıcıya sunulup birlikte seçiliyor.
+- Shell parçaları durumlarını doğrudan ajan API'sine veriyor; ajan paneli görüntüden okumak zorunda kalmıyor.
+- Sıra: önce panel ve başlatıcı, sonra bildirimler, kilit ekranı, OSD ve hızlı ayarlar, en son geri kalanlar. Her parça bitince Config'teki dış aracın yerini alıyor.
+
+**Kabul:** Config'ten Waybar, fuzzel, swaync, hyprlock, hypridle ve polkit ajanı çıkarılıyor, yerlerini shell alıyor; tasarım ekran görüntüleriyle kullanıcıya gösterilip onaylanıyor.
+
+**Zorluk:** yüksek. En çok tasarım ve arayüz işi bu aşamada; arayüz kütüphanesi seçimi sonrasını belirliyor.
 
 ### Aşama 8: Görsellik ve ileri özellikler
 
-- Blur, gölge, köşe yuvarlama, odak kenarı; kullanıcının kendi animasyon shader'ları (kwm'deki karar). Yapıldı, Aşama 5 sırasında öne alındı (5.20). Bulanıklık her karede değil, duvar kağıdı değişince bir kez yapılıyor; yüzen bir pencerenin arkasındaki pencereler bulanık görünmüyor, yalnızca duvar kağıdı (Hyprland'in xray yöntemi). Bütün ekrana uygulanan shader yapılmadı: her karede fazladan bir tam ekran geçişi gerektiriyor ve oyunlarda doğrudan taramayı engelliyor.
-- Genel bakış ve çalışma alanı ızgarası.
-- VRR, doğrudan tarama ve oyun performansı; Smithay X11Wm ile dahili Xwayland.
+Projenin en önemli kısmı: agentwm'in görsel olarak diğer pencere yöneticilerinden (niri, Hyprland, KWin, GNOME) üstün olması hedefleniyor. Shell'le aynı tasarım dilini paylaşıyor; shell'den bağımsız işleri (genel bakış gibi) Aşama 7'nin arasında da yapılabilir.
 
-### Aşama 9: Masaüstü ortamı ve yayın
+- Yapıldı (öne alındı): köşe yuvarlama, odak kenarı, gölge, temalar, saydamlık, duvar kağıdı ve bulanıklık, shader ile açılma ve kapanma efektleri (5.20); niri'deki gibi Alt-Tab (5.28).
+- **Genel bakış (overview), niri'deki gibi:** bütün çalışma alanları küçülmüş olarak görünüyor; aralarında geziliyor, pencereler sürüklenip başka çalışma alanına bırakılabiliyor.
+- **Üç parmakla çalışma alanı değiştirme:** nasıl olacağı (yön, his, genel bakışla ilişkisi) zamanı gelince kullanıcıyla tartışılıp kararlaştırılıyor.
+- Alt-Tab'a niri'deki animasyonlar ve önizlemelere yuvarlak köşeler.
+- Canlı bulanıklık: yalnızca duvar kağıdını değil pencerelerin arkasını da bulanıklaştıran (niri 26.04 gibi), pil ve performans ölçülerek.
+- Bütün animasyonların cilası: pencere açılıp kapanması, çalışma alanı geçişi, düzen değişimi, ekranlar arası taşıma.
+- VRR, doğrudan tarama ve oyun performansı.
 
-- Ayarlar uygulaması (ekran, girdi, layout, kısayollar, ajanlar ve izinler), ağ, ses ve bluetooth arayüzleri, oturum geri yükleme.
+**Kabul:** genel bakış ve üç parmak hareketi çalışıyor; animasyonlar ve bulanıklık ekran kayıtlarıyla gösteriliyor ve kullanıcı onaylıyor; oyunlarda kare süresi ölçülüyor.
+
+**Zorluk:** yüksek. Genel bakış niri'de en karmaşık parçalardan biri.
+
+### Aşama 9: Ajan yalıtımı (isteğe bağlı)
+
+- Kullanıcı kendisi kullanmayacak; isteyenler için bir seçenek, varsayılan olarak kapalı.
+- Ajanı ayrı bir Unix hesabında ya da sandbox'ta (bubblewrap, systemd) çalıştırma; ajanın hangi klasörlere erişebileceği; pano izninin gerçek bir korumaya dönüşmesi; ajana verilen erişilebilirlik bağlantısının daraltılması ([research/06](research/06-gozden-gecirme-ve-yenilikler.md), bilinen sınırlar).
+
+**Kabul:** yalıtılmış bir ajan kullanıcının panosunu, dosyalarını ve masaüstünü izinsiz kullanamıyor; kabuk komutlarıyla da süreç ağacından kaçamıyor.
+
+**Zorluk:** yüksek. Claude Code gibi istemcilerin nasıl başlatılacağı ve dosyalara nasıl erişeceği düşünülmeli.
+
+### Aşama 10: Masaüstü ortamı ve yayın
+
+- Ayarlar uygulaması (shell'in tasarım diliyle): ekran, girdi, düzen, kısayollar, tema, ajanlar ve izinler.
+- Oturum geri yükleme.
+- Dahili Xwayland (Smithay X11Wm): xwayland-satellite ile performans karşılaştırması yapılıyor, etkisine göre karar veriliyor.
+- HDMI ve çoklu ekran, harici monitör olunca gerçek donanımda deneniyor.
 - Kalıcı proje adı, belgeler, nixpkgs paketi.
 
 ## 6. Kapsam dışı (şimdilik)
@@ -285,7 +323,7 @@ Parçalar:
 | AT-SPI kapsamı uygulamaya göre değişiyor; Wayland'de pencereyle eşleştirmek zor. | Bazı uygulamalarda ajan yalnızca görüntüye güvenebiliyor. | Ekran görüntüsü her zaman yedek; görev testleri hangi uygulamada neyin çalıştığını sayılarla gösteriyor. |
 | Ajan ekranda gördüğü bir metinle kandırılabilir (prompt injection). | Ajan istenmeyen bir işlem yapabilir. | İzinler compositor'da ve ajanın erişemediği bir pencerede; görünür gösterge, durdurma tuşu ve işlem kaydı. |
 | Sanal ekranlar GPU ve bellek kullanıyor. | Pil ömrü ve akıcılık düşebilir. | Ajan ekranı yalnızca içinde değişiklik olunca ya da ajan istediğinde çiziliyor; ajan yokken hiç yok. |
-| Plasma'nın sağladığı küçük şeylerin eksikliği (sistem tepsisi, polkit, otomatik bağlama, dosya ilişkilendirme). | Günlük kullanımda beklenmedik eksikler çıkabilir. | Plasma oturumu yedek olarak kalıyor; eksikler Aşama 5'in denemesinde listeleniyor. |
+| Plasma'nın sağladığı küçük şeylerin eksikliği (sistem tepsisi, polkit, otomatik bağlama, dosya ilişkilendirme). | Günlük kullanımda beklenmedik eksikler çıkabilir. | Plasma kaldırıldı, yedek oturum GNOME; eksikler kullanırken bulunup düzeltiliyor, Aşama 7'de kendi shell'imiz kapatıyor. |
 | MCP ve istemciler hızla değişiyor. | Bir istemcide araçlar farklı davranabilir. | Kioku'daki gibi protokol sürümü pazarlığı; testler birden fazla istemciyle. |
 | Kapsam çok büyük (pencere yöneticisinden masaüstü ortamına). | Proje kullanılabilir hale gelmeden yorabilir. | Her aşama tek başına işe yarıyor: Aşama 2'de ajanlar iç içe çalışıyor, Aşama 5'te Plasma bırakılabiliyor. Sonrası bunun üstüne ekleniyor. |
 

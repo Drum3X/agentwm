@@ -34,8 +34,6 @@ pub struct Notice {
     pub kind: NoticeKind,
     pub text: String,
     shown_at: Instant,
-    /// How long an info notice stays.
-    lasts: Duration,
     /// Drawn on first use for a given width and output scale.
     picture: Option<(u32, i32, MemoryRenderBuffer, (i32, i32))>,
 }
@@ -46,24 +44,17 @@ impl Notice {
             kind,
             text: text.into(),
             shown_at: Instant::now(),
-            lasts: INFO_FOR,
             picture: None,
         }
     }
 
-    /// An info notice that stays `lasts` instead of the usual time.
-    pub fn lasting(mut self, lasts: Duration) -> Self {
-        self.lasts = lasts;
-        self
-    }
-
     /// How long until an info notice goes away; None for notices that stay.
     pub fn expires_in(&self) -> Option<Duration> {
-        (self.kind == NoticeKind::Info).then(|| self.lasts.saturating_sub(self.shown_at.elapsed()))
+        (self.kind == NoticeKind::Info).then(|| INFO_FOR.saturating_sub(self.shown_at.elapsed()))
     }
 
     pub fn expired(&self) -> bool {
-        self.kind == NoticeKind::Info && self.shown_at.elapsed() > self.lasts
+        self.kind == NoticeKind::Info && self.shown_at.elapsed() > INFO_FOR
     }
 
     /// The banner for an output `max_width` physical pixels wide, and its size.

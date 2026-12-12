@@ -1009,7 +1009,6 @@ impl State {
             Action::StopAgents => self.set_agents_stopped(!self.agents_stopped),
             Action::ToggleAgentPreview => self.cycle_preview(),
             Action::TakeOverAgent => self.toggle_takeover(true),
-            Action::ShowAgents => self.show_agents(),
             Action::OpenAgentReplay => self.open_agent_replay(),
             Action::NextWindow(same_app) => {
                 self.switcher_op(crate::switcher::SwitcherOp::Advance {

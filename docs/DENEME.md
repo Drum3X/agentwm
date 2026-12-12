@@ -537,7 +537,7 @@ Elle denemen gereken bir şey yok.
 ### 5.22 İzinleri görme, geri alma ve süreli izin
 
 - İzin sorusunun cevapları artık süreye göre sıralı: `1` bir kez, `2` 10 dakika (yeni), `3` bu oturumda, `4` her zaman, `Esc` hayır. Önceden "bu oturumda" 2, "her zaman" 3'tü. 10 dakikalık izin dosyaya yazılmıyor, süresi dolunca ajana yeniden soruluyor.
-- `Mod+Ctrl+A`: ajanlara genel bakış (5.27); içinde hangi ajanın neye, ne kadar süreyle izni olduğu da var (süreli izinlerde kalan dakika).
+- İzinleri görmek: `agentwm msg permissions` (süreli izinlerde kalan saniye). Ekrandaki liste (önce `Mod+Ctrl+A`) 5.27'deki genel bakışla birlikte kaldırıldı.
 - `Mod+Ctrl+Shift+A`: bütün ajanların bütün izinlerini geri alıyor, `permissions.toml`'daki "her zaman" cevapları dahil.
 - Komut satırından: `agentwm msg permissions` listeliyor; `agentwm msg revoke claude` bir ajanın, `agentwm msg revoke claude --target firefox` yalnızca bir uygulama için verilenleri geri alıyor.
 - Ajan yalnızca kendi izinlerini görebiliyor ve yalnızca kendi izinlerinden vazgeçebiliyor; başka bir ajanın izinlerine dokunamıyor, iki kısayolu da çalıştıramıyor.
@@ -587,7 +587,9 @@ Kanıt: iç içe çalıştırmada ekranı paylaşan bir test programının liste
 
 Elle denemen gereken: Discord'da ya da tarayıcıda ekranını paylaş; köşede kırmızı etiket çıkmalı. `Mod+Ctrl+S`'ye bas: paylaşım durmalı, etiket kalkmalı.
 
-### 5.27 Ajanlara genel bakış
+### 5.27 Ajanlara genel bakış (kaldırıldı)
+
+Kullanıcı denedi ve gerek olmadığına karar verdi (2026-12-12); `Mod+Ctrl+A` ve `show-agents` kaldırıldı. Aşağısı yalnızca kayıt için.
 
 - `Mod+Ctrl+A` 10 saniye boyunca her ajan için bir satır gösteriyor: çalışabiliyor mu, durduruldu mu, ekranı sende mi; ekranında hangi programlar açık; son yaptığı işlem ve ne kadar önce; altında senin masaüstündeki izinleri. En altta ilgili kısayollar (ekranını gör, durdur, oturumu izle, izinleri geri al) yazıyor.
 - 5.22'deki izin listesi bu genel bakışın içine taşındı; eylemin adı `show-agents` oldu.

@@ -331,71 +331,6 @@ impl State {
         count
     }
 
-    /// The agents at a glance, on screen for a while: whether they may act, their windows, what
-    /// they did last and what they may do on the user's desktop.
-    pub fn show_agents(&mut self) {
-        let grants = self.grant_info(None);
-        let windows = self.window_info();
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
-        let taken = self.taken_over();
-        let mut lines = Vec::new();
-        for (i, agent) in self.agents.iter().enumerate() {
-            let name = &*agent.name;
-            let state = if self.agents_stopped {
-                "durduruldu"
-            } else if taken == Some(i) {
-                "ekranı sende"
-            } else {
-                "çalışabilir"
-            };
-            let apps: Vec<&str> = windows
-                .iter()
-                .filter(|w| w.agent.as_deref() == Some(name))
-                .map(|w| w.app_id.as_deref().unwrap_or("?"))
-                .collect();
-            let screen = if apps.is_empty() {
-                "ekranı boş".to_string()
-            } else {
-                format!("ekranında {}", apps.join(", "))
-            };
-            let last = match agent.log.recent(1).first() {
-                Some(e) => format!(
-                    "son işlem {} ({})",
-                    e.tool,
-                    ago(now_ms.saturating_sub(e.time_ms))
-                ),
-                None => "henüz bir şey yapmadı".to_string(),
-            };
-            lines.push(format!("{name}: {state}; {screen}; {last}"));
-            for g in grants.iter().filter(|g| g.agent == name) {
-                let what = match (g.access.as_str(), g.target.as_str()) {
-                    ("see", "desktop") => "masaüstünü görebilir".to_string(),
-                    (_, "desktop") => "masaüstünü düzenleyebilir".to_string(),
-                    ("see", app) => format!("{app} pencerelerini görebilir"),
-                    (_, app) => format!("{app} pencerelerinde tıklayıp yazabilir"),
-                };
-                let how_long = match (g.lasts.as_str(), g.seconds_left) {
-                    ("always", _) => "her zaman".to_string(),
-                    ("timed", Some(s)) => format!("{} dakika daha", s.div_ceil(60)),
-                    _ => "bu oturumda".to_string(),
-                };
-                lines.push(format!("  izin: {what} ({how_long})"));
-            }
-        }
-        let text = if lines.is_empty() {
-            "Ayarlarda hiç ajan yok.".to_string()
-        } else {
-            format!(
-                "{}\n\nMod+A  ekranını gör   Mod+Escape  durdur   Mod+Ctrl+P  oturumu izle\n\
-                 Mod+Ctrl+Shift+A  izinleri geri al",
-                lines.join("\n")
-            )
-        };
-        self.redraw_requested = true;
-        self.notice = Some(Notice::new(NoticeKind::Info, text).lasting(Duration::from_secs(10)));
-    }
     /// Questions of stopped agents are dropped unanswered.
     pub fn drop_questions(&mut self) {
         self.asking.questions.drop_agent(None);
@@ -440,7 +375,6 @@ impl State {
                     | Action::StopAgents
                     | Action::ToggleAgentPreview
                     | Action::TakeOverAgent
-                    | Action::ShowAgents
                     | Action::RevokePermissions
                     | Action::OpenAgentReplay
                     | Action::StopCasts
@@ -631,14 +565,5 @@ impl State {
             self.relayout();
         }
         reply
-    }
-}
-
-/// How long ago, in the user's words.
-fn ago(ms: u64) -> String {
-    match ms / 1000 {
-        s if s < 60 => format!("{s} sn önce"),
-        s if s < 3600 => format!("{} dk önce", s / 60),
-        s => format!("{} sa önce", s / 3600),
     }
 }
