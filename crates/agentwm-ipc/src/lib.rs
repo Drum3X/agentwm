@@ -676,6 +676,12 @@ pub struct GlassSpec {
     /// Lights the glass up from within for a moment, as a touch does.
     #[serde(default)]
     pub glow: bool,
+    /// How long one swing of its shapes' spring takes, in seconds, and how little it
+    /// bounces (1 does not); for quick pops and slow morphs.
+    #[serde(default)]
+    pub response: Option<f64>,
+    #[serde(default)]
+    pub damping: Option<f64>,
     /// How high the glass stands; the higher, the more its rim bends what is behind it.
     #[serde(default)]
     pub thickness: Option<f64>,

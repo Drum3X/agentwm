@@ -89,6 +89,8 @@ struct Island {
     joined: bool,
     /// Its time runs this many times slower, for watching it.
     slow: f32,
+    /// How its shapes travel.
+    travel: jelly::Spring,
     /// Whether its thickness and rim follow its size; not when they were given.
     sized: bool,
 }
@@ -162,6 +164,7 @@ impl State {
                     span: 0.0,
                     joined: false,
                     slow: 1.0,
+                    travel: Feel::default().travel,
                     sized: true,
                 });
             }
@@ -169,6 +172,15 @@ impl State {
             island.blend = spec.blend as f32;
             island.glass = glass_of(spec);
             island.slow = slow.clamp(0.1, 100.0) as f32;
+            let default = Feel::default().travel;
+            island.travel = jelly::Spring {
+                response: spec
+                    .response
+                    .map_or(default.response, |r| r.clamp(0.05, 5.0) as f32),
+                damping: spec
+                    .damping
+                    .map_or(default.damping, |d| d.clamp(0.05, 2.0) as f32),
+            };
             island.sized = spec.thickness.is_none() && spec.bezel.is_none();
             island.presence.target = 1.0;
             island.parts.retain(|p| !p.leaving);
@@ -242,13 +254,19 @@ impl State {
                     island.set_off();
                 }
                 let mut bodies: Vec<Body> = island.parts.iter().map(|p| p.body).collect();
-                jelly::step(&mut bodies, &feel, dt);
+                let feel_here = Feel {
+                    travel: island.travel,
+                    ..feel
+                };
+                jelly::step(&mut bodies, &feel_here, dt);
                 for (part, body) in island.parts.iter_mut().zip(bodies) {
                     part.body = body;
                 }
-                island
-                    .parts
-                    .retain(|p| !(p.leaving && p.body.remaining() < ARRIVED));
+                if island.pending.is_none() {
+                    island
+                        .parts
+                        .retain(|p| !(p.leaving && p.body.remaining() < ARRIVED));
+                }
                 let left = island
                     .parts
                     .iter()
