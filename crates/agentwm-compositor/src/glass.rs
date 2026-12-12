@@ -277,7 +277,7 @@ impl State {
                 part.leaving = true;
                 match (edge, home) {
                     (Some(e), _) => part.body.target = e.hidden(part.body.target, size),
-                    (None, Some(home)) => part.body.target = home,
+                    (None, Some(home)) => part.body.target = tucked(home, island.blend),
                     (None, None) => {}
                 }
             }
@@ -344,7 +344,9 @@ impl State {
                 for (part, body) in island.parts.iter_mut().zip(bodies) {
                     part.body = body;
                 }
-                if island.pending.is_none() {
+                // Shapes gone back in still swell the outline a little while the blend lasts.
+                let blended = island.merge.value > 0.05 && island.edge.is_none();
+                if island.pending.is_none() && !blended {
                     island
                         .parts
                         .retain(|p| !(p.leaving && p.body.remaining() < ARRIVED));
@@ -762,4 +764,48 @@ fn screen_size(state: &State, output: &str) -> (f32, f32) {
         .find(|o| o.name() == output)
         .and_then(|o| state.space.output_geometry(o))
         .map_or((1920.0, 1080.0), |g| (g.size.w as f32, g.size.h as f32))
+}
+
+/// Where a shape going back into `home` ends up: inside it, `blend` in from its rim where it can,
+/// so it no longer swells `home`'s outline by the time it is dropped.
+fn tucked([x, y, w, h]: [f32; 4], blend: f32) -> [f32; 4] {
+    let ix = blend.min((w - 2.0) / 2.0).max(0.0);
+    let iy = blend.min((h - 2.0) / 2.0).max(0.0);
+    [x + ix, y + iy, w - 2.0 * ix, h - 2.0 * iy]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tucked;
+    use agentwm_gfx::{Group, Rect, Shape};
+
+    #[test]
+    fn shapes_gone_back_in_leave_the_outline_as_it_is_so_dropping_them_does_not_jump() {
+        let home = [810.0, 470.0, 300.0, 140.0];
+        let blend = 90.0;
+        let alone = Group {
+            shapes: vec![Shape::new(
+                Rect::new(home[0], home[1], home[2], home[3]),
+                70.0,
+            )],
+            blend,
+        };
+        let [x, y, w, h] = tucked(home, blend);
+        let mut with_two = alone.clone();
+        for _ in 0..2 {
+            with_two
+                .shapes
+                .push(Shape::new(Rect::new(x, y, w, h), 66.0));
+        }
+        for (px, py) in [
+            (810.0, 540.0),
+            (960.0, 470.0),
+            (1110.0, 540.0),
+            (960.0, 610.0),
+        ] {
+            let swell = alone.distance(px, py) - with_two.distance(px, py);
+            // The button is too low for them to go `blend` deep; the rest goes with the blend.
+            assert!(swell < 3.0, "swells the outline by {swell} at ({px}, {py})");
+        }
+    }
 }
