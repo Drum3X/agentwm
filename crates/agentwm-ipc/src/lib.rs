@@ -99,6 +99,13 @@ pub enum Request {
         agent: String,
         window: u64,
     },
+    /// Sends the user a desktop notification from an agent, through their notification server.
+    AgentNotification {
+        agent: String,
+        summary: String,
+        #[serde(default)]
+        body: String,
+    },
     /// Shows the user a short message from an agent.
     AgentNotify {
         agent: String,
@@ -181,6 +188,8 @@ pub enum UserOp {
     /// Input into a window of the user through their own pointer and keyboard, after
     /// focusing it; positions are relative to the window. Key bindings do not run.
     Input { window: u64, events: Vec<SeatEvent> },
+    /// The latest notifications programs sent the user, oldest first; replies `notifications`.
+    Notifications { limit: usize },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -269,6 +278,10 @@ pub enum Event {
         output: String,
         number: usize,
     },
+    /// A program sent the user a notification; only the user's subscribers hear it.
+    Notification {
+        notification: NotificationInfo,
+    },
 }
 
 impl Event {
@@ -281,8 +294,19 @@ impl Event {
             | Event::WindowMoved { output, .. }
             | Event::FocusChanged { output, .. }
             | Event::WorkspaceShown { output, .. } => output,
+            Event::Notification { .. } => "",
         }
     }
+}
+
+/// A notification a program sent the user.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NotificationInfo {
+    /// Unix time in milliseconds.
+    pub time_ms: u64,
+    pub app: String,
+    pub summary: String,
+    pub body: String,
 }
 
 /// A program sharing a screen or a window.
@@ -379,6 +403,9 @@ pub enum Reply {
     },
     AgentReplay {
         page: Option<PathBuf>,
+    },
+    Notifications {
+        notifications: Vec<NotificationInfo>,
     },
     Casts {
         casts: Vec<CastInfo>,

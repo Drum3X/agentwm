@@ -4,7 +4,8 @@
 //! the user's windows and workspaces and pictures of whole screens; touching it means arranging
 //! it: workspaces, layouts, moving, focusing, closing and starting windows. Seeing an app means
 //! pictures and the accessibility tree of its windows; touching it means input into them.
-//! Touching includes seeing, and seeing the desktop includes seeing every app on it.
+//! Touching includes seeing, and seeing the desktop includes seeing every app on it, not the
+//! user's notifications or clipboard, which are asked for on their own.
 //!
 //! "Always" answers are kept in `permissions.toml`, which the user may edit; "this session"
 //! ones until agentwm stops; timed ones until their time is up; "once" ones for the one request
@@ -26,12 +27,18 @@ pub enum Target {
     Desktop,
     /// The windows of the app with this app id.
     App(String),
+    /// The notifications programs send the user.
+    Notifications,
+    /// The user's clipboard: seeing reads it, touching writes it.
+    Clipboard,
 }
 
 impl Serialize for Target {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
             Target::Desktop => s.serialize_str("desktop"),
+            Target::Notifications => s.serialize_str("notifications"),
+            Target::Clipboard => s.serialize_str("clipboard"),
             Target::App(id) => s.serialize_str(id),
         }
     }
@@ -42,6 +49,8 @@ impl<'de> Deserialize<'de> for Target {
         let s = String::deserialize(d)?;
         Ok(match s.as_str() {
             "desktop" => Target::Desktop,
+            "notifications" => Target::Notifications,
+            "clipboard" => Target::Clipboard,
             _ => Target::App(s),
         })
     }
@@ -61,6 +70,7 @@ impl Rule {
             && self.access >= wanted.access
             && (self.target == wanted.target
                 || (self.target == Target::Desktop
+                    && matches!(wanted.target, Target::App(_))
                     && self.access == Access::See
                     && wanted.access == Access::See))
     }
@@ -462,5 +472,25 @@ mod tests {
         assert_eq!(p.revoke(None, None), (2, true));
         assert!(p.grants(t).next().is_none());
         assert!(!p.to_file().contains("[[allow]]"));
+    }
+
+    #[test]
+    fn notifications_and_the_clipboard_are_asked_for_on_their_own() {
+        use Access::*;
+        let t = Instant::now();
+        let mut p = Permissions::default();
+        p.answer(rule("claude", Touch, Target::Desktop), Answer::Session, t);
+        p.answer(rule("claude", See, Target::Desktop), Answer::Session, t);
+        assert!(!p.allows(&rule("claude", See, Target::Notifications), t));
+        assert!(!p.allows(&rule("claude", See, Target::Clipboard), t));
+        p.answer(rule("claude", Touch, Target::Clipboard), Answer::Always, t);
+        assert!(
+            p.allows(&rule("claude", See, Target::Clipboard), t),
+            "writing includes reading"
+        );
+        assert!(!p.allows(&rule("claude", See, Target::Notifications), t));
+        let back = Permissions::parse(&p.to_file()).unwrap();
+        assert!(back.allows(&rule("claude", Touch, Target::Clipboard), t));
+        assert!(p.to_file().contains("target = \"clipboard\""));
     }
 }

@@ -359,6 +359,19 @@ impl State {
             Request::AgentNotify { agent, text } => self
                 .agent_notify(&agent, &text)
                 .map_or_else(|message| Reply::Error { message }, |()| Reply::Ok),
+            Request::AgentNotification {
+                agent,
+                summary,
+                body,
+            } => match self.acting(&agent) {
+                Ok(_) => {
+                    let summary: String = summary.chars().take(200).collect();
+                    let body: String = body.chars().take(1000).collect();
+                    self.send_agent_notification(&agent, summary, body);
+                    Reply::Ok
+                }
+                Err(message) => Reply::Error { message },
+            },
             Request::RecordAgentAction { agent, entry } => self
                 .record_agent_action(&agent, entry)
                 .map_or_else(|message| Reply::Error { message }, |()| Reply::Ok),
@@ -417,6 +430,7 @@ fn agent_may(name: &str, own: Option<&str>, request: &Request) -> Result<(), Str
         | Request::AgentAction { agent, .. }
         | Request::AgentClose { agent, .. }
         | Request::AgentNotify { agent, .. }
+        | Request::AgentNotification { agent, .. }
         | Request::RecordAgentAction { agent, .. }
         | Request::AgentLog { agent, .. }
         | Request::AgentInput { agent, .. }

@@ -23,6 +23,8 @@ pub struct Subscriber {
 pub struct Events {
     subscribers: Vec<Subscriber>,
     last: Snapshot,
+    /// Events not found by comparing, such as notifications, sent with the next ones.
+    queued: Vec<agentwm_ipc::Event>,
 }
 
 impl State {
@@ -79,7 +81,8 @@ impl State {
     /// Sends what changed since the last look; a subscriber that cannot take a line is dropped.
     fn publish_events(&mut self) {
         let now = self.snapshot();
-        let found = changes(&self.events.last, &now);
+        let mut found = std::mem::take(&mut self.events.queued);
+        found.extend(changes(&self.events.last, &now));
         self.events.last = now;
         if found.is_empty() {
             return;
@@ -99,5 +102,14 @@ impl State {
                     s.stream.write_all(&agentwm_ipc::encode(&line)).is_ok()
                 })
         });
+    }
+}
+
+impl State {
+    /// Sends `event` to the subscribers with the next changes.
+    pub fn queue_event(&mut self, event: agentwm_ipc::Event) {
+        if !self.events.subscribers.is_empty() {
+            self.events.queued.push(event);
+        }
     }
 }

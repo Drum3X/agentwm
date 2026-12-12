@@ -495,6 +495,22 @@ struct WaitIdleArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct SendNotificationArgs {
+    /// The title line.
+    summary: String,
+    /// More text under it.
+    body: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UserNotificationsArgs {
+    /// How many of the latest. Default 20, at most 50.
+    limit: Option<usize>,
+    /// Why you need it, shown to the user when they are asked.
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct NotifyArgs {
     /// A short message (up to 300 characters).
     text: String,
@@ -1304,6 +1320,42 @@ impl Server {
         })
         .await?;
         Ok("shown".into())
+    }
+
+    #[tool(
+        description = "Sends the user a desktop notification, which stays in their notification \
+                       list (notify_user only shows a banner for a moment). It comes from \
+                       \"agentwm: <your name>\"."
+    )]
+    async fn send_notification(
+        &self,
+        Parameters(args): Parameters<SendNotificationArgs>,
+    ) -> ToolResult {
+        self.screen().await?;
+        self.call(Request::AgentNotification {
+            agent: self.agent.to_string(),
+            summary: args.summary,
+            body: args.body.unwrap_or_default(),
+        })
+        .await?;
+        Ok("sent".into())
+    }
+
+    #[tool(
+        description = "The latest notifications programs sent the user (app, summary, body, \
+                       time), oldest first. Asks the user first, like user_desktop."
+    )]
+    async fn user_notifications(
+        &self,
+        Parameters(args): Parameters<UserNotificationsArgs>,
+    ) -> ToolResult {
+        let op = UserOp::Notifications {
+            limit: args.limit.unwrap_or(20).clamp(1, 50),
+        };
+        match self.on_user_desktop(op, args.reason).await? {
+            Reply::Notifications { notifications } => json(&notifications),
+            other => Err(unexpected(other)),
+        }
     }
 
     #[tool(

@@ -21,6 +21,7 @@ mod layers;
 mod lock;
 mod monitors;
 mod notice;
+mod notifications;
 mod output_management;
 mod outputs;
 mod panel;
@@ -320,6 +321,17 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
         }
         Reply::Launched { pid } => println!("{pid}"),
         Reply::Revoked { count } => println!("took back {count}"),
+        Reply::Notifications { notifications } => {
+            for n in notifications {
+                println!(
+                    "{} {}: {} {}",
+                    local_time(n.time_ms),
+                    n.app,
+                    n.summary,
+                    n.body
+                );
+            }
+        }
         Reply::Casts { casts } => {
             for c in casts {
                 println!("{} shares {}", c.program, c.shares);
@@ -396,6 +408,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     let display: Display<State> = Display::new()?;
     let mut state = State::new(&mut event_loop, display, config, config_path, backend_kind)?;
     state.config_stamp = state.config_file_stamp();
+    state.watch_notifications();
     if let Some(e) = config_error {
         state.show_notice(
             notice::NoticeKind::Error,

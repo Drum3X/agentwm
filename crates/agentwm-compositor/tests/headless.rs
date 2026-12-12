@@ -2058,6 +2058,7 @@ fn the_mcp_server_drives_only_the_agents_screen() {
             "screen_changes",
             "screenshot",
             "scroll",
+            "send_notification",
             "type_text",
             "ui_tree",
             "user_action",
@@ -2065,6 +2066,7 @@ fn the_mcp_server_drives_only_the_agents_screen() {
             "user_find_element",
             "user_input",
             "user_launch",
+            "user_notifications",
             "user_screenshot",
             "user_ui_tree",
             "user_window",
@@ -4724,4 +4726,168 @@ fn events_tell_what_changed_and_agents_hear_only_their_own_screen() {
         !agent_heard.contains("user2") && !agent_heard.contains("\"user\""),
         "an agent's program heard the user's windows: {agent_heard}"
     );
+}
+
+/// A session bus of the test's own, with a notification server that records what it gets.
+struct TestBus {
+    daemon: Child,
+    address: String,
+    got: std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
+    _server: zbus::blocking::Connection,
+}
+
+struct Server(std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>);
+
+#[zbus::interface(name = "org.freedesktop.Notifications")]
+impl Server {
+    #[allow(clippy::too_many_arguments)]
+    fn notify(
+        &self,
+        app: String,
+        _replaces: u32,
+        _icon: String,
+        summary: String,
+        body: String,
+        _actions: Vec<String>,
+        _hints: std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+        _timeout: i32,
+    ) -> u32 {
+        let mut got = self.0.lock().unwrap();
+        got.push((app, summary, body));
+        got.len() as u32
+    }
+}
+
+impl TestBus {
+    fn start() -> TestBus {
+        use std::io::BufRead;
+        let mut daemon = Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("dbus-daemon is in the dev shell");
+        let mut address = String::new();
+        std::io::BufReader::new(daemon.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        let address = address.trim().to_string();
+        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let server = zbus::blocking::connection::Builder::address(address.as_str())
+            .unwrap()
+            .name("org.freedesktop.Notifications")
+            .unwrap()
+            .serve_at("/org/freedesktop/Notifications", Server(got.clone()))
+            .unwrap()
+            .build()
+            .expect("the test's notification server");
+        TestBus {
+            daemon,
+            address,
+            got,
+            _server: server,
+        }
+    }
+}
+
+impl Drop for TestBus {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+    }
+}
+
+#[test]
+fn agents_send_notifications_and_read_the_users_with_permission() {
+    use serde_json::json;
+    let bus = TestBus::start();
+    let agentwm = Agentwm::start_full(
+        "notifications",
+        "[animations]\nenabled = false\n",
+        &[("DBUS_SESSION_BUS_ADDRESS", bus.address.as_str())],
+        "1280x720",
+    );
+    let (tx, heard) = std::sync::mpsc::channel();
+    let socket = agentwm.socket.clone();
+    std::thread::spawn(move || {
+        for line in agentwm_ipc::subscribe(&socket).expect("subscribe") {
+            let Ok(line) = line else { break };
+            if tx.send(line.event).is_err() {
+                break;
+            }
+        }
+    });
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    mcp.ok("events", json!({}));
+    std::thread::sleep(Duration::from_millis(500));
+
+    // A program's notification reaches the user's events and is kept, not the agent's events.
+    let sent = Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.Notifications",
+            "--object-path",
+            "/org/freedesktop/Notifications",
+            "--method",
+            "org.freedesktop.Notifications.Notify",
+            "--",
+            "mail",
+            "0",
+            "",
+            "Yeni posta",
+            "Ayşe: toplantı 3'te",
+            "[]",
+            "{}",
+            "-1",
+        ])
+        .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+        .output()
+        .unwrap();
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+    let event = heard
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the user heard no notification");
+    assert!(
+        matches!(&event, agentwm_ipc::Event::Notification { notification } if notification.summary == "Yeni posta"),
+        "{event:?}"
+    );
+    let agent_heard = mcp.ok("events", json!({ "wait_ms": 500 }));
+    assert!(!agent_heard.contains("posta"), "{agent_heard}");
+
+    // Reading them needs the user's yes; here an "always" answer in the file.
+    std::fs::write(
+        agentwm.dir.join("cfg/agentwm/permissions.toml"),
+        "[[allow]]\nagent = \"claude\"\naccess = \"see\"\ntarget = \"notifications\"\n",
+    )
+    .unwrap();
+    let read: serde_json::Value = serde_json::from_str(&mcp.ok(
+        "user_notifications",
+        json!({ "reason": "to see if the mail came" }),
+    ))
+    .unwrap();
+    assert_eq!(read[0]["app"], "mail", "{read}");
+    assert_eq!(read[0]["body"], "Ayşe: toplantı 3'te", "{read}");
+
+    // The agent's own notification goes to the user's notification server under its name.
+    mcp.ok(
+        "send_notification",
+        json!({ "summary": "Görev bitti", "body": "Rapor kaydedildi" }),
+    );
+    let got = wait_for(Duration::from_secs(5), || {
+        let got = bus.got.lock().unwrap().clone();
+        got.iter()
+            .any(|(app, _, _)| app == "agentwm: claude")
+            .then_some(got)
+    })
+    .expect("the agent's notification never came");
+    assert!(got.contains(&(
+        "agentwm: claude".into(),
+        "Görev bitti".into(),
+        "Rapor kaydedildi".into()
+    )));
 }

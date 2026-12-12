@@ -168,6 +168,8 @@ pub struct State {
     pub pending_switcher: Option<crate::switcher::SwitcherOp>,
     /// Connections that get a line for every change on the desktop.
     pub events: crate::events::Events,
+    /// Notifications programs sent the user, for agents allowed to read them.
+    pub notifications: crate::notifications::Notifications,
     /// The input being handled was sent over IPC rather than by a device.
     pub synthetic_input: bool,
     pub pointer_idle: Option<smithay::reexports::calloop::RegistrationToken>,
@@ -394,6 +396,7 @@ impl State {
             switcher: None,
             pending_switcher: None,
             events: Default::default(),
+            notifications: Default::default(),
             synthetic_input: false,
             pointer_idle: None,
             wallpapers: Default::default(),

@@ -628,3 +628,14 @@ Elle denemen gerekenler: birkaç pencere açıp `Alt+Tab`'ı dene; hızlı bası
 Kanıt: olay farkının birim testleri; iç içe çalıştırmada kullanıcının olayları duyduğu, ajanın kendi penceresinin açılışını kendi koordinatlarıyla aldığı, ajanın ve ajanın programının kullanıcının pencerelerini duymadığı test (ajan süzgeci kapatılınca kırılıyor); bütün testler yazılımla çizimle de geçiyor.
 
 Elle denemen gereken bir şey yok.
+
+### 6.2 Bildirim araçları
+
+- `send_notification`: ajan sana gerçek bir masaüstü bildirimi gönderiyor; bildirim, bildirim listende "agentwm: claude" adıyla kalıyor. (`notify_user` yalnızca bir an görünen afişti; o da duruyor.)
+- `user_notifications`: ajan programların sana gönderdiği son bildirimleri (uygulama, başlık, metin, saat) okuyabiliyor; ama yalnızca izinle. İzin sorusunda yeni bir hedef var: "programların sana gönderdiği bildirimleri okumak". Masaüstünü görme izni bildirimleri kapsamıyor; ayrıca soruluyor.
+- agentwm bildirimleri oturum veriyolunda kendisi dinliyor, son 50'sini tutuyor; bu yüzden hangi bildirim programını kullandığın fark etmiyor (şimdi swaync, ileride kendi shell'imiz). Bildirimler `agentwm msg events` akışına da düşüyor; ajanların olay akışına düşmüyor.
+- `agentwm msg revoke claude --target notifications` bu izni geri alıyor.
+
+Kanıt: izin birim testleri (masaüstü izni bildirimleri ve panoyu kapsamıyor); iç içe çalıştırmada testin kendi D-Bus oturumu ve sahte bildirim sunucusuyla: bir programın bildirimi kullanıcının olaylarına düşüyor, ajanınkine düşmüyor; izinli ajan okuyabiliyor (Türkçe metin dahil); ajanın bildirimi sunucuya "agentwm: claude" adıyla ulaşıyor.
+
+Elle denemen gereken: bir ajana "bana bildirim gönder" de; bildirim listende görünmeli.

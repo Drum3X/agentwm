@@ -121,6 +121,9 @@ fn describe(rule: &Rule) -> String {
         }
         (Access::See, Target::App(id)) => format!("{id} pencerelerini görmek"),
         (Access::Touch, Target::App(id)) => format!("{id} pencerelerinde tıklamak ve yazmak"),
+        (_, Target::Notifications) => "programların sana gönderdiği bildirimleri okumak".into(),
+        (Access::See, Target::Clipboard) => "panonu okumak".into(),
+        (Access::Touch, Target::Clipboard) => "panonu okumak ve panona yazmak".into(),
     }
 }
 
@@ -301,6 +304,8 @@ impl State {
                 target: match &r.target {
                     Target::Desktop => "desktop".into(),
                     Target::App(id) => id.clone(),
+                    Target::Notifications => "notifications".into(),
+                    Target::Clipboard => "clipboard".into(),
                 },
                 lasts: match lasts {
                     Lasts::Always => "always",
@@ -322,6 +327,8 @@ impl State {
         self.asking.reread();
         let target = target.map(|t| match t {
             "desktop" => Target::Desktop,
+            "notifications" => Target::Notifications,
+            "clipboard" => Target::Clipboard,
             id => Target::App(id.to_string()),
         });
         let (count, write) = self.asking.permissions.revoke(agent, target.as_ref());
@@ -436,6 +443,7 @@ impl State {
                 if *touch { Access::Touch } else { Access::See },
                 app(self, *window),
             ),
+            UserOp::Notifications { .. } => (Access::See, Target::Notifications),
             UserOp::Desktop | UserOp::Screenshot { .. } => (Access::See, Target::Desktop),
             _ => (Access::Touch, Target::Desktop),
         };
@@ -458,6 +466,9 @@ impl State {
             self.relayout();
         }
         let reply = match op {
+            UserOp::Notifications { limit } => Reply::Notifications {
+                notifications: self.latest_notifications(limit.clamp(1, 50)),
+            },
             UserOp::Desktop => {
                 let Reply::Outputs { outputs } = self.handle_ipc(agentwm_ipc::Request::Outputs)
                 else {
