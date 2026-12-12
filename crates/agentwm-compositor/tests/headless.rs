@@ -4771,10 +4771,24 @@ impl TestBus {
         let socket =
             std::path::PathBuf::from(format!("/tmp/agentwm-test-bus-{}-{n}", std::process::id()));
         let _ = std::fs::remove_file(&socket);
+        // A config of its own too: the system's session config may pull in more from /etc.
+        let config = socket.with_extension("conf");
+        std::fs::write(
+            &config,
+            format!(
+                "<busconfig><type>session</type><listen>unix:path={}</listen>\
+                 <auth>EXTERNAL</auth><policy context=\"default\"><allow send_destination=\"*\" \
+                 eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/></policy>\
+                 </busconfig>",
+                socket.display()
+            ),
+        )
+        .unwrap();
         let mut daemon = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
-            .arg(format!("--address=unix:path={}", socket.display()))
+            .arg(format!("--config-file={}", config.display()))
+            .args(["--nofork", "--print-address=1"])
             .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .expect("dbus-daemon is in the dev shell");
         let mut address = String::new();
@@ -4782,6 +4796,11 @@ impl TestBus {
             .read_line(&mut address)
             .unwrap();
         let address = address.trim().to_string();
+        if address.is_empty() {
+            let mut err = String::new();
+            let _ = std::io::Read::read_to_string(&mut daemon.stderr.take().unwrap(), &mut err);
+            panic!("the test's dbus-daemon did not start: {err}");
+        }
         let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let server = zbus::blocking::connection::Builder::address(address.as_str())
             .unwrap()
@@ -4806,6 +4825,7 @@ impl Drop for TestBus {
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
         let _ = std::fs::remove_file(&self.socket);
+        let _ = std::fs::remove_file(self.socket.with_extension("conf"));
     }
 }
 
