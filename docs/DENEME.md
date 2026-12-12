@@ -711,3 +711,12 @@ Sonra ajan penceresini kapatıp `agentwm msg revoke claude --target clipboard` v
 Kanıt: iç içe çalıştırmada hemen kapanan bir program için bu uyarı geliyor, açık kalan için gelmiyor.
 
 Elle denemen gereken bir şey yok.
+
+### 6.6 Ajanın D-Bus oturumu açılamazsa
+
+- CI'da kalan iki testin sebebi bulundu: geçici klasörün yolu uzun olunca ajanın D-Bus soketinin yolu Linux'un sınırını (107 bayt) aşıyordu, ajanın kendi oturumu açılamıyordu. Soket artık daha kısa bir yolda.
+- Daha önemli olanı: oturum açılamadığında agentwm ajanın programlarını sessizce senin D-Bus oturumuna bağlıyordu; parola kasaları ve senin programların oradan erişilebilir olurdu. Artık ajanın programları o durumda hiçbir oturuma bağlanmıyor. dbus-daemon'un hata mesajı da uyarıya yazılıyor.
+
+Kanıt: iki test CI uzunluğundaki bir geçici yolla düzeltmeden önce kırılıyor, sonra geçiyor; yeni iç içe test dbus-daemon bulunamadığında ajanın programının senin oturumundaki bir servise ulaşamadığını gösteriyor (eski davranışta kırılıyor).
+
+Elle denemen gereken bir şey yok.

@@ -235,6 +235,9 @@ fn bus_dir(agent: &str, data_dirs: &std::ffi::OsStr) -> anyhow::Result<std::path
     Ok(dir)
 }
 
+/// What an agent's programs get when its own bus did not start.
+const NO_BUS: &str = "unix:path=/nonexistent/agentwm-agent-has-no-bus";
+
 fn xml(path: &std::path::Path) -> String {
     path.display()
         .to_string()
@@ -499,7 +502,7 @@ impl State {
                 }
                 Err(e) => tracing::warn!(
                     agent = &*self.agents[i].name,
-                    "the agent's programs share the user's D-Bus session: {e:#}"
+                    "the agent's programs get no D-Bus session: {e:#}"
                 ),
             }
         }
@@ -528,11 +531,10 @@ impl State {
                         .as_ref()
                         .map(|s| ("DISPLAY", s.display_name.as_str())),
                 )
-                .envs(
-                    agent
-                        .bus
-                        .as_ref()
-                        .map(|b| ("DBUS_SESSION_BUS_ADDRESS", b.address.as_str())),
+                // Never the user's session: without a bus of its own, a bus that is not there.
+                .env(
+                    "DBUS_SESSION_BUS_ADDRESS",
+                    agent.bus.as_ref().map_or(NO_BUS, |b| b.address.as_str()),
                 );
         })?;
         self.own(i, pid);

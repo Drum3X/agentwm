@@ -5053,3 +5053,52 @@ fn launch_tells_the_agent_when_a_program_exits_at_once() {
     let stays = mcp.ok("launch", json!({ "command": ["sleep", "5"] }));
     assert!(stays.starts_with("started, pid"), "{stays}");
 }
+
+#[test]
+fn without_a_bus_of_their_own_agents_programs_never_reach_the_users() {
+    let bus = TestBus::start();
+    // A PATH without dbus-daemon: the agent's own bus cannot start.
+    let bin = std::env::temp_dir().join(format!("agentwm-no-daemon-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&bin);
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for tool in ["sh", "touch", "dbus-send"] {
+        let found = std::env::split_paths(&path)
+            .map(|d| d.join(tool))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("{tool} is in the dev shell"));
+        std::os::unix::fs::symlink(found, bin.join(tool)).unwrap();
+    }
+    let agentwm = Agentwm::start_with_env(
+        "no-bus",
+        "[animations]\nenabled = false\n",
+        &[
+            ("DBUS_SESSION_BUS_ADDRESS", bus.address.as_str()),
+            ("PATH", bin.to_str().unwrap()),
+        ],
+    );
+    let reached = agentwm.dir.join("reached");
+    let done = agentwm.dir.join("done");
+    let reply = agentwm.send(Request::Launch {
+        agent: "claude".into(),
+        command: vec![
+            "sh".into(),
+            "-c".into(),
+            format!(
+                "dbus-send --session --print-reply --reply-timeout=2000 \
+                 --dest=org.freedesktop.Notifications /org/freedesktop/Notifications \
+                 org.freedesktop.DBus.Peer.Ping && touch {}; touch {}",
+                reached.display(),
+                done.display()
+            ),
+        ],
+    });
+    assert!(matches!(reply, Reply::Launched { .. }), "{reply:?}");
+    wait_for(Duration::from_secs(10), || done.exists().then_some(()))
+        .expect("the agent's program finished");
+    assert!(
+        !reached.exists(),
+        "the agent's program reached the user's D-Bus session"
+    );
+    let _ = std::fs::remove_dir_all(&bin);
+}
