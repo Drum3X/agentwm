@@ -10,6 +10,7 @@ mod cursor;
 mod cursor_hide;
 mod desktop;
 mod effects;
+mod events;
 mod fullscreen;
 mod gamma;
 mod gestures;
@@ -158,6 +159,9 @@ enum MsgCmd {
     Replay {
         agent: String,
     },
+    /// Prints a JSON line for every change from now on: windows opening, closing, moving or
+    /// changing title, focus changes, workspaces shown.
+    Events,
     /// Programs sharing your screens or windows now; `agentwm msg action stop-casts` stops them.
     Casts,
     /// What agents may do on your desktop, and for how long.
@@ -198,7 +202,15 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
+    if let MsgCmd::Events = cmd {
+        let socket = agentwm_ipc::socket_from_env()?;
+        for line in agentwm_ipc::subscribe(&socket)? {
+            println!("{}", serde_json::to_string(&line?)?);
+        }
+        return Ok(());
+    }
     let request = match cmd {
+        MsgCmd::Events => unreachable!("handled above"),
         MsgCmd::Version => Request::Version,
         MsgCmd::Windows => Request::Windows,
         MsgCmd::Outputs => Request::Outputs,

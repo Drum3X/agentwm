@@ -615,3 +615,16 @@ niri'nin "recent windows" seçicisinin mantığı uyarlandı (niri 87b8944, `src
 Kanıt: seçim mantığının birim testleri ve niri'deki gibi rastgele işlem testi; tr,us düzeni ve Alt+Shift ile düzen değiştirmeyle Alt+Shift+Tab ve Türkçe klavyedeki tuşla aynı uygulama süzgecinin iç içe testi (seçili pencere her zaman görünenlerden biri); iç içe çalıştırmada hızlı Alt+Tab ile geçip geri dönme, basılı tutunca karartma ve üç pencerenin canlı önizlemesi (ekran görüntüsü sohbette), Esc ile vazgeçme, başka çalışma alanındaki pencereye geçme, `q` ile kapatma.
 
 Elle denemen gerekenler: birkaç pencere açıp `Alt+Tab`'ı dene; hızlı basınca iki pencere arasında gidip gelmeli, basılı tutunca seçici açılmalı; birkaç Chrome penceresiyle `Alt` + `"` tuşunu dene.
+
+## Aşama 6: Ajan özellikleri derinleşiyor
+
+### 6.1 Olay akışı
+
+- Ajan artık ekranında olanları sormadan öğrenebiliyor: yeni MCP aracı `events`, son çağrıdan beri açılan ve kapanan pencereleri, değişen başlıkları, başka çalışma alanına taşınan pencereleri, odak ve çalışma alanı değişikliklerini veriyor. `wait_ms` ile bir sonraki olayı bekliyor; örneğin bir kaydetme penceresinin açılmasını `list_windows`'u tekrar tekrar çağırmadan bekleyebiliyor.
+- `agentwm msg events` aynı olayları JSON satırları olarak yazıyor (senin panel betiklerin için de kullanılabilir).
+- Ajan yalnızca kendi ekranının olaylarını alıyor; senin pencerelerinin açılıp kapandığını göremiyor. Ajanın başlattığı bir program `agentwm msg events` çalıştırsa da aynı.
+- CI düzeltmesi: headless arka uç GPU ile çizmeye başladığından beri CI makinesinde (GPU'su yok) bütün iç içe testler açılamıyordu; artık CI geliştirme ortamındaki Mesa'nın yazılımla çizimini kullanıyor. Yavaş CI makinesi için MCP test istemcisi cevabı daha uzun bekliyor.
+
+Kanıt: olay farkının birim testleri; iç içe çalıştırmada kullanıcının olayları duyduğu, ajanın kendi penceresinin açılışını kendi koordinatlarıyla aldığı, ajanın ve ajanın programının kullanıcının pencerelerini duymadığı test (ajan süzgeci kapatılınca kırılıyor); bütün testler yazılımla çizimle de geçiyor.
+
+Elle denemen gereken bir şey yok.

@@ -215,6 +215,9 @@
             # gtk4-demo-application, a GTK program for the accessibility tests.
             gtk4.dev
           ];
+          # Mesa's EGL, for machines without system drivers such as CI: there the tests run with
+          # __EGL_VENDOR_LIBRARY_DIRS set to this and software rendering.
+          AGENTWM_MESA_EGL_VENDORS = "${pkgs.mesa}/share/glvnd/egl_vendor.d";
           AGENTWM_AT_SPI_BUS_LAUNCHER = "${pkgs.at-spi2-core}/libexec/at-spi-bus-launcher";
           # GTK 4's settings schemas, for the GTK programs scripts/agent-tasks starts outside this shell.
           AGENTWM_GTK4_SCHEMAS = "${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}";

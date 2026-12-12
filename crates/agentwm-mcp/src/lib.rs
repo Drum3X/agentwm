@@ -92,6 +92,8 @@ themselves (a password, a payment, a captcha), use hand_over and wait.
 
 Start programs with launch, then wait_for_window. Look with screenshot; after an \
 action, screen_changes shows only what changed since your last look, which costs far less. \
+events tells what happened on your screen (windows opened or closed, focus, workspaces) and \
+can wait for the next change instead of asking again and again. \
 Coordinates are logical pixels: relative to a window's top-left corner when you pass its id \
 as `window`, otherwise relative to your screen. A screenshot says how its pixels map to those \
 coordinates. Type text with type_text (any character of the keyboard layout, Turkish \
@@ -125,12 +127,25 @@ pub struct Server {
     /// The accessibility bus of the user's session, likewise.
     user_a11y: A11yCache,
     elements: Arc<std::sync::Mutex<Elements>>,
+    /// Events from agentwm not yet handed to the agent.
+    feed: Arc<EventFeed>,
     /// The last outline the agent saw of each window (and element), for `changes`.
     trees: Arc<std::sync::Mutex<Trees>>,
     /// The last picture of the agent's screen, which screen_changes compares against.
     last_look: Arc<std::sync::Mutex<Option<(String, Picture)>>>,
     tool_router: ToolRouter<Self>,
 }
+
+/// Events read from agentwm in the background, waiting for the `events` tool.
+#[derive(Default)]
+struct EventFeed {
+    queue: std::sync::Mutex<std::collections::VecDeque<agentwm_ipc::EventLine>>,
+    arrived: tokio::sync::Notify,
+    started: std::sync::atomic::AtomicBool,
+}
+
+/// Events kept for the agent at most; older ones are dropped.
+const MAX_EVENTS: usize = 1000;
 
 /// Which part of a window's tree to show, and whether only its changes.
 struct Show {
@@ -460,6 +475,16 @@ struct WaitWindowArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct EventsArgs {
+    /// When nothing happened yet, wait up to this long for something. Default 0, at most
+    /// 60000.
+    wait_ms: Option<u64>,
+    /// Only these kinds: window-opened, window-closed, title-changed, window-moved,
+    /// focus-changed, workspace-shown. Others are dropped.
+    kinds: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct WaitIdleArgs {
     /// A window id; without it, every shown window on your screen.
     window: Option<u64>,
@@ -547,6 +572,7 @@ impl Server {
             user_a11y: Arc::default(),
             elements: Arc::default(),
             trees: Arc::default(),
+            feed: Arc::default(),
             last_look: Arc::default(),
             tool_router: Self::tool_router(),
         }
@@ -766,6 +792,53 @@ impl Server {
         }
         content.push(ContentBlock::text(notes.join("\n")));
         Ok(CallToolResult::success(content))
+    }
+
+    #[tool(
+        description = "What happened on your screen since your last call (or your first tool \
+                       call): windows opened and closed, titles changed, windows moved to \
+                       another workspace, focus changes, workspaces shown. With wait_ms it \
+                       waits for the next one, e.g. for a window or a dialog to appear, instead \
+                       of calling list_windows again and again."
+    )]
+    async fn events(&self, Parameters(args): Parameters<EventsArgs>) -> ToolResult {
+        let screen = self.screen().await?;
+        let wait = Duration::from_millis(args.wait_ms.unwrap_or(0).min(60_000));
+        let deadline = Instant::now() + wait;
+        loop {
+            let notified = self.feed.arrived.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let lines: Vec<agentwm_ipc::EventLine> =
+                self.feed.queue.lock().unwrap().drain(..).collect();
+            let got: Vec<serde_json::Value> = lines
+                .into_iter()
+                .filter(|l| l.event.output() == screen.output)
+                .filter_map(|l| {
+                    let mut value = serde_json::to_value(&l).ok()?;
+                    let kind = value["event"].as_str().unwrap_or_default().to_string();
+                    if args.kinds.as_ref().is_some_and(|k| !k.contains(&kind)) {
+                        return None;
+                    }
+                    if let agentwm_ipc::Event::WindowOpened { window } = l.event {
+                        value["window"] =
+                            serde_json::to_value(Window::new(&screen, window)).ok()?;
+                    }
+                    if let Some(map) = value.as_object_mut() {
+                        map.remove("output");
+                    }
+                    Some(value)
+                })
+                .collect();
+            if !got.is_empty() {
+                return json(&got);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok("[] (nothing happened on your screen)".into());
+            }
+            let _ = tokio::time::timeout(left, notified).await;
+        }
     }
 
     #[tool(
@@ -1452,6 +1525,33 @@ impl Server {
         Ok(())
     }
 
+    /// Starts reading events from agentwm in the background, once.
+    fn listen(&self) {
+        if self.feed.started.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let socket = self.socket.clone();
+        let feed = self.feed.clone();
+        std::thread::spawn(move || {
+            let Ok(socket) = socket.map_or_else(find_socket, Ok) else {
+                return;
+            };
+            let Ok(lines) = agentwm_ipc::subscribe(&socket) else {
+                return;
+            };
+            for line in lines {
+                let Ok(line) = line else { break };
+                let mut queue = feed.queue.lock().unwrap();
+                queue.push_back(line);
+                while queue.len() > MAX_EVENTS {
+                    queue.pop_front();
+                }
+                drop(queue);
+                feed.arrived.notify_waiters();
+            }
+            feed.started.store(false, Ordering::Relaxed);
+        });
+    }
     async fn screen(&self) -> Result<Screen, String> {
         let Reply::Agents { agents } = self.call(Request::Agents).await? else {
             return Err("unexpected reply from agentwm".into());
@@ -1480,6 +1580,9 @@ impl Server {
             .into_iter()
             .find(|o| o.name == me.output)
             .ok_or_else(|| format!("agentwm has no screen {}", me.output))?;
+        // Listening starts once agentwm knows this process speaks for the agent, so it only
+        // ever gets the agent's own events.
+        self.listen();
         Ok(Screen {
             output: me.output,
             x: output.x,

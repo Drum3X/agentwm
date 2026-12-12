@@ -166,6 +166,8 @@ pub struct State {
     pub switcher: Option<crate::switcher::SwitcherUi>,
     /// What a key pressed while it is open asked of it, done once the key is handled.
     pub pending_switcher: Option<crate::switcher::SwitcherOp>,
+    /// Connections that get a line for every change on the desktop.
+    pub events: crate::events::Events,
     /// The input being handled was sent over IPC rather than by a device.
     pub synthetic_input: bool,
     pub pointer_idle: Option<smithay::reexports::calloop::RegistrationToken>,
@@ -391,6 +393,7 @@ impl State {
             focus_stamps: Default::default(),
             switcher: None,
             pending_switcher: None,
+            events: Default::default(),
             synthetic_input: false,
             pointer_idle: None,
             wallpapers: Default::default(),

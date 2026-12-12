@@ -76,6 +76,13 @@ impl State {
                             buf.extend_from_slice(&chunk[..n]);
                             if let Some(end) = buf.iter().position(|b| *b == b'\n') {
                                 let reply = match serde_json::from_slice::<Request>(&buf[..end]) {
+                                    Ok(Request::Events) => {
+                                        let agent = peer.and_then(|pid| state.caller_agent(pid));
+                                        if let Ok(kept) = stream.try_clone() {
+                                            state.subscribe(kept, agent.as_deref());
+                                        }
+                                        return Ok(PostAction::Remove);
+                                    }
                                     Ok(req) => {
                                         state.redraw_requested = true;
                                         // Looked up per request: the agent may have said hello since.
@@ -185,6 +192,9 @@ impl State {
                     .into_iter()
                     .map(|(program, shares)| agentwm_ipc::CastInfo { program, shares })
                     .collect(),
+            },
+            Request::Events => Reply::Error {
+                message: "events need a connection of their own".into(),
             },
             Request::Permissions => Reply::Permissions {
                 grants: self.grant_info(None),
@@ -395,7 +405,8 @@ fn agent_may(name: &str, own: Option<&str>, request: &Request) -> Result<(), Str
         | Request::Outputs
         | Request::Windows
         | Request::Workspaces
-        | Request::Permissions => Ok(()),
+        | Request::Permissions
+        | Request::Events => Ok(()),
         // An agent may give up its own grants, never touch another's.
         Request::Revoke {
             agent: Some(agent), ..

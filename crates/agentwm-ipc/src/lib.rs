@@ -131,6 +131,10 @@ pub enum Request {
     AgentReplay {
         agent: String,
     },
+    /// Keeps the connection open and sends an `Event` line for every change from then on: windows
+    /// opening, closing, changing title or moving, focus changes, workspaces shown. An agent gets
+    /// only those on its own screen. The first line is the reply `ok`.
+    Events,
     /// The programs sharing the user's screens or windows now.
     Casts,
     /// What agents may do on the user's desktop now; an agent sees only its own grants.
@@ -223,6 +227,62 @@ pub struct AgentInfo {
     /// The user has taken over this agent's screen; its input requests are refused meanwhile.
     #[serde(default)]
     pub taken_over: bool,
+}
+
+/// Something that changed, sent to `events` subscribers with the time it happened.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventLine {
+    /// Unix time in milliseconds.
+    pub time_ms: u64,
+    #[serde(flatten)]
+    pub event: Event,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "kebab-case")]
+pub enum Event {
+    WindowOpened {
+        window: WindowInfo,
+    },
+    WindowClosed {
+        id: u64,
+        app_id: Option<String>,
+        output: String,
+    },
+    TitleChanged {
+        id: u64,
+        title: Option<String>,
+        output: String,
+    },
+    /// To another workspace or screen.
+    WindowMoved {
+        id: u64,
+        output: String,
+        workspace: usize,
+    },
+    /// The window with the keyboard focus of the screen's seat; none when it went away.
+    FocusChanged {
+        output: String,
+        window: Option<u64>,
+    },
+    WorkspaceShown {
+        output: String,
+        number: usize,
+    },
+}
+
+impl Event {
+    /// The screen it happened on.
+    pub fn output(&self) -> &str {
+        match self {
+            Event::WindowOpened { window } => &window.output,
+            Event::WindowClosed { output, .. }
+            | Event::TitleChanged { output, .. }
+            | Event::WindowMoved { output, .. }
+            | Event::FocusChanged { output, .. }
+            | Event::WorkspaceShown { output, .. } => output,
+        }
+    }
 }
 
 /// A program sharing a screen or a window.
@@ -452,6 +512,22 @@ pub fn encode<T: Serialize>(msg: &T) -> Vec<u8> {
     let mut line = serde_json::to_vec(msg).expect("IPC messages always serialize");
     line.push(b'\n');
     line
+}
+
+/// Subscribes to events; each item is one line from the compositor.
+pub fn subscribe(socket: &Path) -> Result<impl Iterator<Item = Result<EventLine, Error>>, Error> {
+    let mut stream = UnixStream::connect(socket)?;
+    stream.write_all(&encode(&Request::Events))?;
+    let mut lines = BufReader::new(stream).lines();
+    let first = lines.next().ok_or(Error::NoSocket)??;
+    match serde_json::from_str::<Reply>(&first)? {
+        Reply::Ok => {}
+        Reply::Error { message } => {
+            return Err(Error::Io(std::io::Error::other(message)));
+        }
+        _ => return Err(Error::Io(std::io::Error::other("unexpected reply"))),
+    }
+    Ok(lines.map(|line| Ok(serde_json::from_str(&line?)?)))
 }
 
 pub fn send(socket: &Path, request: &Request) -> Result<Reply, Error> {

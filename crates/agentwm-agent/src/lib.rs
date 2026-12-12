@@ -4,6 +4,7 @@
 //! replays of their sessions.
 
 pub mod access;
+pub mod events;
 pub mod log;
 pub mod permissions;
 pub mod replay;

@@ -38,4 +38,6 @@ jobs:
       - name: Clippy
         run: nix develop -c cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
-        run: nix develop -c cargo test --workspace
+        # The runner has no GPU and no system EGL: the compositor draws with Mesa's software
+        # renderer from the dev shell.
+        run: nix develop -c sh -c '__EGL_VENDOR_LIBRARY_DIRS=$AGENTWM_MESA_EGL_VENDORS LIBGL_ALWAYS_SOFTWARE=1 cargo test --workspace'

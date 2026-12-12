@@ -1955,7 +1955,7 @@ impl McpClient {
         loop {
             let line = self
                 .lines
-                .recv_timeout(Duration::from_secs(20))
+                .recv_timeout(Duration::from_secs(60))
                 .unwrap_or_else(|_| panic!("no reply to {method}"));
             let message: serde_json::Value = serde_json::from_str(&line).unwrap();
             if message["id"] == id {
@@ -2044,6 +2044,7 @@ fn the_mcp_server_drives_only_the_agents_screen() {
             "double_click",
             "drag",
             "element_action",
+            "events",
             "find_element",
             "focus",
             "hand_over",
@@ -4638,4 +4639,89 @@ fn alt_tab_works_with_a_turkish_keyboard_that_switches_layouts_on_alt_shift() {
     agentwm.key(ALT, false);
     wait_for(Duration::from_secs(5), || (!dimmed(&agentwm)).then_some(()))
         .expect("the switcher never closed");
+}
+
+#[test]
+fn events_tell_what_changed_and_agents_hear_only_their_own_screen() {
+    use serde_json::json;
+    let agentwm = Agentwm::start("events", "[animations]\nenabled = false\n");
+    let (tx, heard) = std::sync::mpsc::channel();
+    let socket = agentwm.socket.clone();
+    std::thread::spawn(move || {
+        for line in agentwm_ipc::subscribe(&socket).expect("subscribe") {
+            let Ok(line) = line else { break };
+            if tx.send(line.event).is_err() {
+                break;
+            }
+        }
+    });
+    let next = |want: &dyn Fn(&agentwm_ipc::Event) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match heard.recv_timeout(left) {
+                Ok(e) if want(&e) => return e,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        panic!("the event never came");
+    };
+    std::thread::sleep(Duration::from_millis(300));
+
+    // The user hears windows open and close and workspaces change.
+    agentwm.spawn_client("user", "ff0000");
+    let opened = next(
+        &|e| matches!(e, agentwm_ipc::Event::WindowOpened { window } if window.app_id.as_deref() == Some("user")),
+    );
+    let agentwm_ipc::Event::WindowOpened { window } = opened else {
+        unreachable!()
+    };
+    next(
+        &|e| matches!(e, agentwm_ipc::Event::FocusChanged { window: Some(id), .. } if *id == window.id),
+    );
+    agentwm.action("focus-workspace 2");
+    next(&|e| matches!(e, agentwm_ipc::Event::WorkspaceShown { number: 2, .. }));
+    agentwm.action("focus-workspace 1");
+    next(&|e| matches!(e, agentwm_ipc::Event::WorkspaceShown { number: 1, .. }));
+
+    // The agent hears its own window open, and nothing of the user's.
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    assert!(mcp.ok("events", json!({})).starts_with("[]"));
+    let out = agentwm.dir.join("agent-events.txt");
+    mcp.ok(
+        "launch",
+        json!({ "command": ["sh", "-c", format!("AGENTWM_SOCKET={} timeout 3 {AGENTWM} msg events > {}", agentwm.socket.display(), out.display())] }),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    mcp.ok(
+        "launch",
+        json!({ "command": [CLIENT, "--app-id", "target", "--color", "00ff00"] }),
+    );
+    agentwm.spawn_client("user2", "0000ff");
+    let said = mcp.ok(
+        "events",
+        json!({ "wait_ms": 5000, "kinds": ["window-opened"] }),
+    );
+    let events: serde_json::Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(events[0]["event"], "window-opened", "{said}");
+    assert_eq!(events[0]["window"]["app_id"], "target", "{said}");
+    assert_eq!(
+        events[0]["window"]["x"], 8,
+        "in the agent's own coordinates: {said}"
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    let later = mcp.ok("events", json!({ "wait_ms": 500 }));
+    assert!(!later.contains("user2"), "{later}");
+    next(
+        &|e| matches!(e, agentwm_ipc::Event::WindowOpened { window } if window.app_id.as_deref() == Some("user2")),
+    );
+    let agent_heard = wait_for(Duration::from_secs(6), || {
+        let text = std::fs::read_to_string(&out).ok()?;
+        text.contains("target").then_some(text)
+    })
+    .expect("the agent's own program heard nothing");
+    assert!(
+        !agent_heard.contains("user2") && !agent_heard.contains("\"user\""),
+        "an agent's program heard the user's windows: {agent_heard}"
+    );
 }
