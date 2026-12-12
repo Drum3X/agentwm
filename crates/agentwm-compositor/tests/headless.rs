@@ -4734,6 +4734,7 @@ fn events_tell_what_changed_and_agents_hear_only_their_own_screen() {
 /// A session bus of the test's own, with a notification server that records what it gets.
 struct TestBus {
     daemon: Child,
+    socket: std::path::PathBuf,
     address: String,
     got: std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
     _server: zbus::blocking::Connection,
@@ -4764,8 +4765,15 @@ impl Server {
 impl TestBus {
     fn start() -> TestBus {
         use std::io::BufRead;
+        // A short path of its own: the default may be an abstract socket or a path too long.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let socket =
+            std::path::PathBuf::from(format!("/tmp/agentwm-test-bus-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_file(&socket);
         let mut daemon = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
+            .arg(format!("--address=unix:path={}", socket.display()))
             .stdout(std::process::Stdio::piped())
             .spawn()
             .expect("dbus-daemon is in the dev shell");
@@ -4785,6 +4793,7 @@ impl TestBus {
             .expect("the test's notification server");
         TestBus {
             daemon,
+            socket,
             address,
             got,
             _server: server,
@@ -4796,6 +4805,7 @@ impl Drop for TestBus {
     fn drop(&mut self) {
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
+        let _ = std::fs::remove_file(&self.socket);
     }
 }
 
