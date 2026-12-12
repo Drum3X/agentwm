@@ -5178,6 +5178,10 @@ fn without_a_bus_of_their_own_agents_programs_never_reach_the_users() {
 /// A wallpaper whose red counts x and green counts y (both wrapping at 256), so a pixel's
 /// colour says where on the screen it came from.
 fn coordinate_wallpaper(name: &str) -> std::path::PathBuf {
+    wallpaper(name, |x, y| [(x % 256) as u8, (y % 256) as u8, 128])
+}
+
+fn wallpaper(name: &str, colour: impl Fn(u32, u32) -> [u8; 3]) -> std::path::PathBuf {
     let (w, h) = (1280u32, 720u32);
     let path = std::env::temp_dir().join(format!("agentwm-{name}-{}.png", std::process::id()));
     let file = std::fs::File::create(&path).unwrap();
@@ -5187,7 +5191,7 @@ fn coordinate_wallpaper(name: &str) -> std::path::PathBuf {
     let mut data = Vec::with_capacity((w * h * 3) as usize);
     for y in 0..h {
         for x in 0..w {
-            data.extend_from_slice(&[(x % 256) as u8, (y % 256) as u8, 128]);
+            data.extend_from_slice(&colour(x, y));
         }
     }
     encoder
@@ -5196,6 +5200,56 @@ fn coordinate_wallpaper(name: &str) -> std::path::PathBuf {
         .write_image_data(&data)
         .unwrap();
     path
+}
+
+#[test]
+fn moving_glass_over_lines_of_text_keeps_its_tint_instead_of_flickering() {
+    // Bright lines on dark, as a terminal, at the brightness where the tint turns light.
+    let wall = wallpaper("glass-lines", |_, y| {
+        if y % 14 < 6 {
+            [74, 222, 128]
+        } else {
+            [28, 28, 30]
+        }
+    });
+    let agentwm = Agentwm::start(
+        "glass-lines",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            wall.display()
+        ),
+    );
+    agentwm.wait_for(|s| s.rgb(5, 1) == [74, 222, 128], "the wallpaper");
+    let mean = |y: u32, tint: f64| {
+        let groups = serde_json::from_value(serde_json::json!(
+            [{ "shapes": [[300, y, 276, 140, 70]], "blend": 90, "tint": tint }]
+        ))
+        .unwrap();
+        agentwm.send(Request::DebugGlass {
+            slow: None,
+            output: None,
+            groups,
+        });
+        let shot = agentwm.screenshot();
+        let mut sum = 0u64;
+        for py in y + 28..y + 112 {
+            for px in 338..538 {
+                sum += shot.rgb(px, py).iter().map(|c| u64::from(*c)).sum::<u64>();
+            }
+        }
+        sum as f64 / (84.0 * 200.0 * 3.0)
+    };
+    // One line apart, what is under the glass is the same on the whole: so must its tint be.
+    let tints: Vec<f64> = (150..164)
+        .step_by(2)
+        .map(|y| mean(y, 0.45) - mean(y, 0.0))
+        .collect();
+    let spread = tints.iter().cloned().fold(f64::MIN, f64::max)
+        - tints.iter().cloned().fold(f64::MAX, f64::min);
+    assert!(
+        spread < 15.0,
+        "the tint swings by {spread} as the glass moves: {tints:?}"
+    );
 }
 
 #[test]

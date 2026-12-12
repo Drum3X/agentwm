@@ -498,7 +498,6 @@ fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
                     f1("shadow_radius"),
                     f1("glow"),
                     f1("fixed_tint"),
-                    f2("middle"),
                 ],
             )
             .map_err(|e| tracing::warn!("glass is off, its shader did not compile: {e:?}"))
@@ -626,13 +625,6 @@ impl GlassElement {
                 Uniform::new("shadow_radius", g.shadow_radius),
                 Uniform::new("glow", view.glow),
                 Uniform::new("fixed_tint", if g.fixed_tint { 1.0f32 } else { 0.0 }),
-                Uniform::new(
-                    "middle",
-                    [
-                        shapes[0][0] + shapes[0][2] / 2.0,
-                        shapes[0][1] + shapes[0][3] / 2.0,
-                    ],
-                ),
             ];
             out.push(GlassElement {
                 id: ids()[i].clone(),

@@ -23,7 +23,6 @@ uniform float shadow;
 uniform float shadow_radius;
 uniform float glow;
 uniform float fixed_tint;
-uniform vec2 middle;
 
 float group_sdf(vec2 p) {
     float d = sd_round_rect(p, shape0, radii.x);
@@ -55,6 +54,20 @@ float shift(float d, float k) {
 vec4 behind(vec2 p) {
     vec2 at = clamp(p, vec2(0.5 / scale), size - vec2(0.5 / scale));
     return texture2D(tex, at / size);
+}
+
+// How light what is behind the first shape is on the whole. The points follow a sequence that
+// never repeats (R2), so they do not fall into step with lines of text under moving glass and make
+// it flicker between light and dark.
+float brightness_behind() {
+    vec4 r = shape0;
+    float sum = 0.0;
+    for (int i = 0; i < 64; i++) {
+        vec2 k = fract(0.5 + float(i) * vec2(0.7548777, 0.5698403));
+        vec2 at = r.xy + r.zw * vec2(0.15 + 0.7 * k.x, 0.1 + 0.8 * k.y);
+        sum += dot(behind(at).rgb, vec3(0.2126, 0.7152, 0.0722));
+    }
+    return sum / 64.0;
 }
 
 vec4 frosted(vec2 p) {
@@ -101,9 +114,7 @@ void main() {
     float luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
     color.rgb = clamp(mix(vec3(luma), color.rgb, saturation), 0.0, 1.0) * color.a;
     // Over dark things the glass tints darker, over light things lighter.
-    vec4 around = (behind(middle) + behind(middle + vec2(size.x * 0.2, 0.0))
-        + behind(middle - vec2(size.x * 0.2, 0.0))) / 3.0;
-    float bg = dot(around.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float bg = brightness_behind();
     vec3 tint_colour = glass_tint.a > 0.0 ? glass_tint.rgb / glass_tint.a : vec3(1.0);
     if (fixed_tint < 0.5) {
         tint_colour = mix(vec3(0.12), tint_colour, smoothstep(0.22, 0.5, bg));
