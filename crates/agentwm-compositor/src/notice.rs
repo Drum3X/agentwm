@@ -20,6 +20,10 @@ pub enum NoticeKind {
     Info,
     /// An agent's question to the user; it stays until answered.
     Question,
+    /// A window's title under its preview in the recent windows switcher.
+    Title,
+    /// The line naming the switcher's scope.
+    Panel,
     /// The tag in a screen corner while a program shares the screen.
     Sharing,
     /// The small tag naming the agent on a window it works in.
@@ -177,6 +181,8 @@ fn draw(
         NoticeKind::Question => [0.13, 0.27, 0.55, 0.97],
         NoticeKind::Agent => [0.95, 0.55, 0.1, 1.0],
         NoticeKind::Sharing => [0.75, 0.1, 0.12, 0.96],
+        NoticeKind::Title => [0.0, 0.0, 0.0, 0.0],
+        NoticeKind::Panel => [0.16, 0.16, 0.18, 0.92],
     };
     let Some(font) = font else {
         let (w, h) = (max_width.min(400), 2 * pad);

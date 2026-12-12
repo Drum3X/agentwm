@@ -65,6 +65,8 @@ pub struct Overlay {
     pub agent: [f32; 4],
     pub wallpaper: Option<crate::wallpaper::Shown>,
     pub blur_layers: Vec<String>,
+    /// The recent windows switcher, on the screen it is open on.
+    pub switcher: Option<crate::switcher::SwitcherView>,
     /// The tag in the top right corner while a program shares the screen.
     pub sharing: Option<Banner>,
 }
@@ -161,6 +163,9 @@ where
             Ok(e) => out.push(OutputElement::Notice(e)),
             Err(e) => tracing::warn!("cannot draw the sharing tag: {e:?}"),
         }
+    }
+    if let Some(view) = &overlay.switcher {
+        out.extend(switcher_elements(renderer, view, output_scale, view.size));
     }
     out.extend(frame_elements(renderer, overlay, output_loc, output_scale));
     if let Some(view) = preview {
@@ -632,6 +637,7 @@ impl State {
                 wallpaper: None,
                 blur_layers: Vec::new(),
                 sharing: None,
+                switcher: None,
             };
         }
         let focused =
@@ -647,6 +653,7 @@ impl State {
         } else {
             self.sharing_picture(scale)
         };
+        let switcher = self.switcher_view(output, scale);
         self.touched
             .retain(|_, t| t.at.elapsed() < crate::touch::FRAME_FOR);
         let Some(area) = self.space.output_geometry(output) else {
@@ -660,6 +667,7 @@ impl State {
                 wallpaper,
                 blur_layers: self.config.background.blur_layers.clone(),
                 sharing,
+                switcher,
             };
         };
         let mut frames = Vec::new();
@@ -686,6 +694,7 @@ impl State {
             wallpaper,
             blur_layers: self.config.background.blur_layers.clone(),
             sharing,
+            switcher,
         }
     }
 
@@ -1099,5 +1108,136 @@ where
         [0.0, 0.0, 0.0, 1.0],
         Kind::Unspecified,
     )));
+    out
+}
+
+/// Ids for the switcher's plain-colour fills: backdrop, highlight and its four border sides.
+fn switcher_ids() -> &'static [Id; 6] {
+    static IDS: std::sync::OnceLock<[Id; 6]> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| std::array::from_fn(|_| Id::new()))
+}
+
+/// The recent windows switcher, front to back: the scope line, titles, live previews, the
+/// selected preview's highlight and the backdrop over the whole screen. As niri draws it.
+fn switcher_elements<R>(
+    renderer: &mut R,
+    view: &crate::switcher::SwitcherView,
+    output_scale: f64,
+    output_size: Size<i32, Physical>,
+) -> Vec<OutputElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem + AsGles,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    use agentwm_layout::switcher::{BORDER, PADDING};
+    use smithay::backend::renderer::element::AsRenderElements;
+    let scale = Scale::from(output_scale);
+    let px = |v: f64| (v * output_scale).round() as i32;
+    let mut out = Vec::new();
+    let mut texture = |out: &mut Vec<OutputElement<R>>, buffer, at: Point<f64, Physical>| {
+        match MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            at,
+            buffer,
+            None,
+            None,
+            None,
+            Kind::Unspecified,
+        ) {
+            Ok(e) => out.push(OutputElement::Notice(e)),
+            Err(e) => tracing::warn!("cannot draw the switcher's text: {e:?}"),
+        }
+    };
+    if let Some((buffer, (w, _))) = &view.panel {
+        let at = Point::from((((output_size.w - w) / 2) as f64, px(24.) as f64));
+        texture(&mut out, buffer, at);
+    }
+    for p in &view.previews {
+        if let Some((buffer, (w, _))) = &p.title {
+            let x = px(p.rect.x) + (px(p.rect.w) - w) / 2;
+            let y = px(p.rect.bottom() + crate::switcher::TITLE_GAP);
+            texture(&mut out, buffer, Point::from((x as f64, y as f64)));
+        }
+    }
+    let [backdrop, highlight, top, bottom, left, right] = switcher_ids().clone();
+    let fill = |id, rect, color| {
+        OutputElement::Fill(SolidColorRenderElement::new(
+            id,
+            rect,
+            0,
+            color,
+            Kind::Unspecified,
+        ))
+    };
+    let mut highlights = Vec::new();
+    for p in &view.previews {
+        let geo = p.window.geometry();
+        let corner = Point::<i32, Physical>::from((px(p.rect.x), px(p.rect.y)));
+        let size = Size::<i32, Physical>::from((px(p.rect.w), px(p.rect.h)));
+        let shrink = p.rect.w / geo.size.w.max(1) as f64;
+        // Drawn so the window's own top-left lands on the preview's, then shrunk around it.
+        let at = corner - geo.loc.to_physical_precise_round(scale);
+        let elements: Vec<WaylandSurfaceRenderElement<R>> =
+            p.window.render_elements(renderer, at, scale, 1.0);
+        let frame = Rectangle::new(corner, size);
+        out.extend(elements.into_iter().filter_map(|e| {
+            CropRenderElement::from_element(
+                RescaleRenderElement::from_element(e, corner, shrink),
+                scale,
+                frame,
+            )
+            .map(OutputElement::Cropped)
+        }));
+        if p.selected {
+            let title_h = p.title.as_ref().map_or(0, |(_, (_, h))| *h);
+            let pad = px(PADDING);
+            let mut h = size.h + 2 * pad;
+            if title_h > 0 {
+                h += px(crate::switcher::TITLE_GAP) + title_h - pad / 2;
+            }
+            let rect = Rectangle::new(
+                corner - Point::from((pad, pad)),
+                Size::from((size.w + 2 * pad, h)),
+            );
+            let b = px(BORDER).max(1);
+            let border = [0.6, 0.6, 0.6, 1.0];
+            highlights.push(fill(
+                top.clone(),
+                Rectangle::new(
+                    rect.loc - Point::from((b, b)),
+                    Size::from((rect.size.w + 2 * b, b)),
+                ),
+                border,
+            ));
+            highlights.push(fill(
+                bottom.clone(),
+                Rectangle::new(
+                    rect.loc + Point::from((-b, rect.size.h)),
+                    Size::from((rect.size.w + 2 * b, b)),
+                ),
+                border,
+            ));
+            highlights.push(fill(
+                left.clone(),
+                Rectangle::new(rect.loc - Point::from((b, 0)), Size::from((b, rect.size.h))),
+                border,
+            ));
+            highlights.push(fill(
+                right.clone(),
+                Rectangle::new(
+                    rect.loc + Point::from((rect.size.w, 0)),
+                    Size::from((b, rect.size.h)),
+                ),
+                border,
+            ));
+            highlights.push(fill(highlight.clone(), rect, [0.3, 0.3, 0.3, 0.5]));
+        }
+    }
+    out.extend(highlights);
+    out.push(fill(
+        backdrop,
+        Rectangle::new(Point::default(), output_size),
+        [0.0, 0.0, 0.0, 0.8],
+    ));
     out
 }

@@ -33,6 +33,11 @@ pub enum Action {
     /// Opens in the browser the replay of the agent in the preview, or of the one that acted
     /// last: its actions this session with a picture of its screen after each.
     OpenAgentReplay,
+    /// Opens the recent windows switcher (Alt+Tab) or selects the next window in it; with
+    /// `true`, only windows of the selected window's app.
+    NextWindow(bool),
+    /// Likewise, the previous window.
+    PreviousWindow(bool),
     /// Stops every program sharing a screen or a window.
     StopCasts,
     /// Shows the focused window over its whole screen, panels included, or back in the layout.
@@ -79,6 +84,10 @@ impl FromStr for Action {
             "revoke-permissions" => no_arg(Action::RevokePermissions),
             "open-agent-replay" => no_arg(Action::OpenAgentReplay),
             "stop-casts" => no_arg(Action::StopCasts),
+            "next-window" => no_arg(Action::NextWindow(false)),
+            "previous-window" => no_arg(Action::PreviousWindow(false)),
+            "next-window-same-app" => no_arg(Action::NextWindow(true)),
+            "previous-window-same-app" => no_arg(Action::PreviousWindow(true)),
             "toggle-fullscreen" => no_arg(Action::ToggleFullscreen),
             "power-off-monitors" => no_arg(Action::PowerOffMonitors),
             "focus-output-left" => no_arg(Action::FocusOutput(Left)),
@@ -218,6 +227,10 @@ impl fmt::Display for Action {
             Action::RevokePermissions => f.write_str("revoke-permissions"),
             Action::OpenAgentReplay => f.write_str("open-agent-replay"),
             Action::StopCasts => f.write_str("stop-casts"),
+            Action::NextWindow(false) => f.write_str("next-window"),
+            Action::PreviousWindow(false) => f.write_str("previous-window"),
+            Action::NextWindow(true) => f.write_str("next-window-same-app"),
+            Action::PreviousWindow(true) => f.write_str("previous-window-same-app"),
             Action::ToggleFullscreen => f.write_str("toggle-fullscreen"),
             Action::PowerOffMonitors => f.write_str("power-off-monitors"),
             Action::FocusOutput(d) => write!(f, "focus-output-{}", dir(d)),
@@ -277,6 +290,10 @@ mod tests {
             "revoke-permissions",
             "open-agent-replay",
             "stop-casts",
+            "next-window",
+            "previous-window",
+            "next-window-same-app",
+            "previous-window-same-app",
             "toggle-fullscreen",
             "power-off-monitors",
             "focus-left",

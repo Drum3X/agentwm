@@ -444,6 +444,8 @@ impl State {
                     | Action::RevokePermissions
                     | Action::OpenAgentReplay
                     | Action::StopCasts
+                    | Action::NextWindow(_)
+                    | Action::PreviousWindow(_)
                     | Action::PowerOffMonitors,
                 ) => {
                     return error(format!(

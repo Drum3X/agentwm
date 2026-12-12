@@ -30,6 +30,7 @@ mod session;
 mod snapshot;
 mod spawn;
 mod state;
+mod switcher;
 mod touch;
 mod typing;
 mod user_a11y;

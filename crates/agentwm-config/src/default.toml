@@ -246,6 +246,19 @@ inactive_color = "#00000048"
 "Mod+Ctrl+P" = "open-agent-replay"
 # Stops every program sharing your screen (a red tag in the corner shows who does).
 "Mod+Ctrl+S" = "stop-casts"
+# The recent windows switcher, as in niri: hold Alt (or Mod) and press Tab to go through your
+# windows in the order you used them, with live previews; let go to switch. ` (grave) shows
+# only the windows of the selected app. While it is open: arrows, Home and End move, Enter or
+# Space switch, Esc leaves it, q closes the selected window, a, w and o show all windows, the
+# workspace's or the screen's, s goes through those three.
+"Alt+Tab" = "next-window"
+"Alt+Shift+Tab" = "previous-window"
+"Mod+Tab" = "next-window"
+"Mod+Shift+Tab" = "previous-window"
+"Alt+grave" = "next-window-same-app"
+"Alt+Shift+grave" = "previous-window-same-app"
+"Mod+grave" = "next-window-same-app"
+"Mod+Shift+grave" = "previous-window-same-app"
 # The launcher, the lock screen and screenshots (a whole screen; with Shift, a region).
 "Mod+Space" = "spawn fuzzel"
 "Mod+Alt+L" = "spawn agentwm-defaults hyprlock"

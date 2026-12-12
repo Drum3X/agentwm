@@ -160,6 +160,12 @@ pub struct State {
     pub session: bool,
     /// The pointer is not drawn: hidden while typing or after it stood still.
     pub pointer_hidden: bool,
+    /// When the user's windows were last used, for the recent windows switcher.
+    pub focus_stamps: crate::switcher::FocusStamps,
+    /// The recent windows switcher while it is open.
+    pub switcher: Option<crate::switcher::SwitcherUi>,
+    /// What a key pressed while it is open asked of it, done once the key is handled.
+    pub pending_switcher: Option<crate::switcher::SwitcherOp>,
     /// The input being handled was sent over IPC rather than by a device.
     pub synthetic_input: bool,
     pub pointer_idle: Option<smithay::reexports::calloop::RegistrationToken>,
@@ -382,6 +388,9 @@ impl State {
             monitors_off: false,
             session: false,
             pointer_hidden: false,
+            focus_stamps: Default::default(),
+            switcher: None,
+            pending_switcher: None,
             synthetic_input: false,
             pointer_idle: None,
             wallpapers: Default::default(),
@@ -690,6 +699,7 @@ impl State {
     }
 
     pub fn remove_window(&mut self, id: WindowId) {
+        self.forget_focus(id);
         let snapshot = self
             .take_snapshot(id)
             .or_else(|| self.snapshots.remove(&id));
@@ -760,6 +770,7 @@ impl State {
         self.placements = self.workspaces.arrange(&areas);
         let fullscreen = self.place_fullscreen();
         let focused = self.workspaces.focused();
+        self.note_focus(focused);
         let agent_focused = self.agent_focused_windows();
         let mut targets = Vec::new();
         for p in &self.placements {
@@ -1000,6 +1011,18 @@ impl State {
             Action::TakeOverAgent => self.toggle_takeover(true),
             Action::ShowAgents => self.show_agents(),
             Action::OpenAgentReplay => self.open_agent_replay(),
+            Action::NextWindow(same_app) => {
+                self.switcher_op(crate::switcher::SwitcherOp::Advance {
+                    forward: true,
+                    same_app,
+                })
+            }
+            Action::PreviousWindow(same_app) => {
+                self.switcher_op(crate::switcher::SwitcherOp::Advance {
+                    forward: false,
+                    same_app,
+                })
+            }
             Action::StopCasts => {
                 let count = self.stop_casts();
                 self.show_notice(

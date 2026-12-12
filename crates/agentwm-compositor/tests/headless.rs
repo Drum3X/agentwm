@@ -4472,3 +4472,100 @@ fn a_tag_shows_who_shares_the_screen_and_a_key_stops_them() {
     .expect("the program never heard its cast stop");
     wait_for(Duration::from_secs(3), || (!tagged(&agentwm)).then_some(())).expect("the tag stayed");
 }
+
+#[test]
+fn alt_tab_goes_through_windows_in_the_order_they_were_used() {
+    const ALT: u32 = 56;
+    const TAB: u32 = 15;
+    const ESC: u32 = 1;
+    const Q: u32 = 16;
+    let agentwm = Agentwm::start(
+        "switcher",
+        "[animations]\nenabled = false\n[input.keyboard]\nlayout = \"us\"\n",
+    );
+    let tap = |code: u32| {
+        agentwm.key(code, true);
+        agentwm.key(code, false);
+    };
+    let focused = |agentwm: &Agentwm| {
+        agentwm
+            .windows()
+            .into_iter()
+            .find(|w| w.focused)
+            .and_then(|w| w.app_id)
+            .unwrap_or_default()
+    };
+    let wait_focus = |agentwm: &Agentwm, app: &str| {
+        wait_for(Duration::from_secs(5), || {
+            (focused(agentwm) == app).then_some(())
+        })
+        .unwrap_or_else(|| panic!("{app} never got the focus; {} has it", focused(agentwm)));
+    };
+    for (app, color) in [("red", "ff0000"), ("green", "00ff00"), ("blue", "0000ff")] {
+        agentwm.spawn_client(app, color);
+        agentwm.wait_for_window(app);
+        wait_focus(&agentwm, app);
+    }
+
+    // A quick Alt+Tab goes back to the window used before, and another one returns.
+    agentwm.key(ALT, true);
+    tap(TAB);
+    agentwm.key(ALT, false);
+    wait_focus(&agentwm, "green");
+    agentwm.key(ALT, true);
+    tap(TAB);
+    agentwm.key(ALT, false);
+    wait_focus(&agentwm, "blue");
+
+    // Held, it shows the windows dimmed behind live previews; Tab twice selects the oldest.
+    agentwm.key(ALT, true);
+    tap(TAB);
+    tap(TAB);
+    std::thread::sleep(Duration::from_millis(400));
+    let shot = agentwm.screenshot();
+    let dim = shot.rgb(1270, 700);
+    assert!(
+        dim.iter().all(|c| *c < 70),
+        "the backdrop dims the screen: {dim:?}"
+    );
+    let colors: Vec<[u8; 3]> = (0..1280).step_by(4).map(|x| shot.rgb(x, 360)).collect();
+    for want in [[255, 0, 0], [0, 255, 0], [0, 0, 255]] {
+        assert!(
+            colors.iter().any(|c| close(*c, want)),
+            "a live preview of {want:?} along the middle"
+        );
+    }
+    // Escape leaves it without switching.
+    tap(ESC);
+    agentwm.key(ALT, false);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(focused(&agentwm), "blue");
+    agentwm.wait_for_pixels(&[((1270, 700), [0, 0, 255])]);
+
+    // Letting go switches, also to a window on another workspace.
+    agentwm.action("move-to-workspace 2");
+    agentwm.action("focus-workspace 1");
+    wait_for(Duration::from_secs(5), || {
+        (!agentwm.window("blue").visible).then_some(())
+    })
+    .expect("blue never left");
+    std::thread::sleep(Duration::from_millis(900));
+    let now = focused(&agentwm);
+    agentwm.key(ALT, true);
+    tap(TAB);
+    agentwm.key(ALT, false);
+    wait_focus(&agentwm, "blue");
+    assert!(agentwm.window("blue").visible, "its workspace is shown");
+    assert_ne!(now, "blue");
+
+    // q closes the selected window and the switcher stays open on the rest.
+    agentwm.key(ALT, true);
+    tap(TAB);
+    std::thread::sleep(Duration::from_millis(250));
+    tap(Q);
+    agentwm.key(ALT, false);
+    wait_for(Duration::from_secs(5), || {
+        (agentwm.windows().len() == 2).then_some(())
+    })
+    .expect("q closed nothing");
+}

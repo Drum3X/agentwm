@@ -148,6 +148,12 @@ impl State {
             time,
             |state, mods, handle| {
                 if key_state == KeyState::Released {
+                    // Letting go of every modifier switches to the selected window, as in niri.
+                    if state.switcher.is_some()
+                        && !(mods.alt || mods.ctrl || mods.logo || mods.shift)
+                    {
+                        state.pending_switcher = Some(crate::switcher::SwitcherOp::Confirm);
+                    }
                     if state.agent_keys.remove(&raw) {
                         state.key_to_agent = true;
                         return FilterResult::Intercept(None);
@@ -205,6 +211,23 @@ impl State {
                     matches(b, mods, held, sym)
                         || us_sym.is_some_and(|us| matches(b, mods, held, us))
                 });
+                // While the switcher is open its keys work with any modifiers, its own binds
+                // still move it, and nothing else reaches the windows or runs.
+                if state.switcher.is_some() {
+                    state.suppressed_keys.insert(raw);
+                    if let Some(bind) = hit
+                        && matches!(
+                            bind.action,
+                            Action::NextWindow(_) | Action::PreviousWindow(_)
+                        )
+                    {
+                        return FilterResult::Intercept(Some(bind.action.clone()));
+                    }
+                    let base = handle.raw_syms().first().copied().unwrap_or(sym);
+                    state.pending_switcher =
+                        crate::switcher::key_op(base).or(crate::switcher::key_op(sym));
+                    return FilterResult::Intercept(None);
+                }
                 match hit {
                     Some(bind) => {
                         state.suppressed_keys.insert(raw);
@@ -227,6 +250,13 @@ impl State {
             self.takeover_input(event, Point::default());
         }
         tracing::debug!(code = raw, ?key_state, ?action, "key");
+        if let Some(op) = self.pending_switcher.take() {
+            self.switcher_op(op);
+        }
+        // A key typed into a window makes it count as used at once.
+        if action.is_none() && key_state == KeyState::Pressed {
+            self.commit_focus();
+        }
         if let Some(vt) = self.pending_vt.take() {
             self.change_vt(vt);
         }
@@ -333,11 +363,14 @@ impl State {
             self.takeover_input(agentwm_ipc::SeatEvent::Motion { x: 0.0, y: 0.0 }, pos);
             return;
         }
-        let under = match self.drag {
+        let drag = self.drag;
+        let under = match drag {
             Some(drag) => {
                 self.drag_to(drag, pos);
                 None
             }
+            // Over the switcher the pointer selects previews and rests on no window.
+            None if self.switcher_pointer(pos) => None,
             None => self.surface_under(pos),
         };
         pointer.motion(
@@ -361,6 +394,12 @@ impl State {
             return;
         }
         let serial = SERIAL_COUNTER.next_serial();
+        if self.switcher_shown() {
+            if state == ButtonState::Pressed {
+                self.switcher_click(pointer.current_location());
+            }
+            return;
+        }
         if let Some(drag) = self.drag {
             if state == ButtonState::Released && button == drag.button {
                 self.drag = None;

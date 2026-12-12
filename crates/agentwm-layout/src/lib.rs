@@ -13,6 +13,7 @@ pub mod monocle;
 pub mod scrolling;
 mod snap;
 pub mod strip;
+pub mod switcher;
 pub mod workspace;
 pub mod workspaces;
 
