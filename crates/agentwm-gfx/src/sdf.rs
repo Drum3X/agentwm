@@ -111,6 +111,14 @@ pub fn round_rect(x: f32, y: f32, rect: Rect, radius: f32) -> f32 {
     outside + qx.max(qy).min(0.0) - r
 }
 
+/// How much of `blend` applies while shapes are still `remaining` pixels from where they are
+/// going: all of it on the way, fading out over the last `reach` pixels, none at rest. Shapes at
+/// rest keep their own outlines; only moving ones reach for each other and grow a neck.
+pub fn settling_blend(blend: f32, remaining: f32, reach: f32) -> f32 {
+    let t = (remaining / reach.max(1e-3)).clamp(0.0, 1.0);
+    blend * t * t * (3.0 - 2.0 * t)
+}
+
 /// The smaller of two distances, rounded off where they are within `k` of each other: two
 /// shapes joined this way grow a neck between them as they come close.
 pub fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
@@ -180,6 +188,33 @@ mod tests {
             let d = group.distance(100.0 + g / 2.0, 20.0);
             assert!(d <= last + 1e-4, "the neck shrank at gap {g}");
             last = d;
+        }
+    }
+
+    #[test]
+    fn shapes_blend_only_while_they_move() {
+        assert_eq!(settling_blend(60.0, 0.0, 40.0), 0.0);
+        assert_eq!(settling_blend(60.0, 200.0, 40.0), 60.0);
+        let mut last = 0.0;
+        for r in 0..=40 {
+            let b = settling_blend(60.0, r as f32, 40.0);
+            assert!(b >= last, "the blend should grow with what is left to move");
+            last = b;
+        }
+        // At rest, a shape hidden inside another leaves the outer one as it is.
+        let rest = Group {
+            shapes: vec![
+                pill(0.0),
+                Shape::new(Rect::new(30.0, 5.0, 40.0, 30.0), 15.0),
+            ],
+            blend: settling_blend(60.0, 0.0, 40.0),
+        };
+        let alone = Group {
+            shapes: vec![pill(0.0)],
+            blend: 0.0,
+        };
+        for (x, y) in [(50.0, -1.0), (50.0, 41.0), (-1.0, 20.0), (101.0, 20.0)] {
+            assert_eq!(rest.contains(x, y), alone.contains(x, y), "({x}, {y})");
         }
     }
 

@@ -734,3 +734,11 @@ Elle denemen gereken bir şey yok.
 Kanıt: şekil ve cam matematiğinin birim testleri (boyun yalnızca yakın şekiller arasında, yaklaştıkça düzgünce kalınlaşıyor, kenar içeri büküyor); iç içe çalıştırmada her pikselin rengi kendi koordinatını söyleyen bir duvar kağıdıyla: hiçbir şeyi değiştirmeyen cam altını birebir gösteriyor (kopya bir piksel bile kaymıyor; kopyayı 3 piksel kaydırınca test kırılıyor), gerçek camın ortası yalnızca renkleniyor, kenarı 20 piksel içeriyi gösteriyor, uzak iki ada ayrı, yakın iki ada boyunla birleşik.
 
 Elle denemen gereken (gerçek ekranda, NVIDIA'da çalıştığını görmek için): bir terminalde `agentwm msg debug-glass demo` ve ardından `agentwm msg debug-glass demo-open` çalıştır, birkaç kez ikisi arasında gidip gel; adalar görünmeli, kart ortadaki adadan damla gibi çıkıp geri girmeli. Sonra `agentwm msg debug-glass '[]'`.
+
+### 7.1a Duran adalar normal görünüyor
+
+- Senin denemende ortadaki ada dururken şişkin ve yamuk görünüyordu; açılan kart ayrıldıktan sonra da ada ile kart birbirine doğru eğik kalıyordu. Sebep: şekilleri damla gibi birleştiren yumuşatma her zaman açıktı. Artık yalnızca şekiller hareket ederken açık; yerlerine son 48 pikselde yaklaşırken sönüyor. Duran her şekil kendi düzgün haline dönüyor; boyun yalnızca çıkarken ve girerken görünüyor.
+
+Kanıt: birim testi (duran şekillerde yumuşatma sıfır; içine gizlenmiş şekil dış şekli değiştirmiyor); iç içe çalıştırmada duran iki yakın hap arasında boyun yok ve haplar şişmiyor (eski davranışta bu test kırılıyor); hareket eden hap yolda boyunla bağlanıyor, yerine oturunca bırakıyor.
+
+Elle denemen gereken: yeniden girişten sonra `agentwm msg debug-glass demo`, ardından `demo-open`; ada ve kart dururken düzgün olmalı.

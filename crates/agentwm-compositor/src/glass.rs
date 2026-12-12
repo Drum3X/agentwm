@@ -109,7 +109,21 @@ impl State {
             .get(output)
             .into_iter()
             .flatten()
-            .map(|island| View {
+            .map(|island| {
+                let remaining = island
+                    .shapes
+                    .iter()
+                    .map(|(anim, _)| {
+                        let (now, to) = (anim.value(now), anim.target());
+                        (0..4).map(|k| (now[k] - to[k]).abs()).fold(0.0, f64::max)
+                    })
+                    .fold(0.0, f64::max);
+                (
+                    island,
+                    agentwm_gfx::sdf::settling_blend(island.blend as f32, remaining as f32, SETTLE),
+                )
+            })
+            .map(|(island, blend)| View {
                 group: Group {
                     shapes: island
                         .shapes
@@ -122,7 +136,7 @@ impl State {
                             )
                         })
                         .collect(),
-                    blend: island.blend as f32,
+                    blend,
                 },
                 glass: island.glass,
             })
@@ -140,6 +154,8 @@ impl State {
 }
 
 const MAX_ISLANDS: usize = 8;
+/// Over the last this many pixels of their way, shapes let go of each other.
+const SETTLE: f32 = 48.0;
 
 fn ids() -> &'static [Id; MAX_ISLANDS] {
     static IDS: std::sync::OnceLock<[Id; MAX_ISLANDS]> = std::sync::OnceLock::new();

@@ -5157,7 +5157,7 @@ fn coordinate_wallpaper(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn glass_shows_what_is_under_it_bent_at_its_rim_and_close_islands_melt_together() {
+fn glass_shows_what_is_under_it_bent_at_its_rim_and_keeps_shapes_at_rest_as_they_are() {
     let wall = coordinate_wallpaper("glass-wall");
     let agentwm = Agentwm::start(
         "glass",
@@ -5216,30 +5216,68 @@ fn glass_shows_what_is_under_it_bent_at_its_rim_and_close_islands_melt_together(
     assert_eq!(shot.rgb(250, 260), base.rgb(250, 260));
     assert_eq!(shot.rgb(460, 330), base.rgb(460, 330));
 
-    // Two pills: far apart there is no glass between them; close, a neck joins them.
+    // At rest, close pills keep their own outlines: no neck, nothing swollen.
     let pills = |gap: f64| {
         serde_json::json!([{
             "shapes": [[300, 400, 200, 60, 30], [500.0 + gap, 400, 200, 60, 30]],
-            "blend": 40, "refraction": 0, "frost": 0, "highlight": 0
+            "blend": 60, "refraction": 0, "frost": 0, "highlight": 0
         }])
     };
-    let between = |gap: f64| ((500.0 + gap / 2.0) as u32, 430);
-    glass(pills(60.0));
-    let (x, y) = between(60.0);
-    assert_eq!(
-        agentwm.screenshot().rgb(x, y),
-        base.rgb(x, y),
-        "apart, yet joined"
-    );
     glass(pills(14.0));
-    let (x, y) = between(14.0);
-    let joined = agentwm.screenshot().rgb(x, y);
-    assert_ne!(joined, base.rgb(x, y), "close, yet no neck between them");
-    // The neck is thinner than the pills.
-    assert_eq!(agentwm.screenshot().rgb(x, 403), base.rgb(x, 403));
+    let rest = agentwm.screenshot();
+    assert_eq!(
+        rest.rgb(507, 430),
+        base.rgb(507, 430),
+        "a neck between pills at rest"
+    );
+    assert_eq!(
+        rest.rgb(400, 398),
+        base.rgb(400, 398),
+        "a pill at rest is swollen"
+    );
+    assert_ne!(rest.rgb(400, 402), base.rgb(400, 402), "no pill at all");
 
     glass(serde_json::json!([]));
     assert_eq!(agentwm.screenshot().rgb(460, 260), base.rgb(460, 260));
+    let _ = std::fs::remove_file(&wall);
+}
+
+#[test]
+fn moving_islands_reach_for_each_other_and_let_go_once_they_settle() {
+    let wall = coordinate_wallpaper("glass-move");
+    let agentwm = Agentwm::start(
+        "glass-move",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nslowdown = 15.0\n",
+            wall.display()
+        ),
+    );
+    agentwm.wait_for(|s| s.rgb(300, 250) == [44, 250, 128], "the wallpaper");
+    let base = agentwm.screenshot();
+    let glass = |second_x: f64| {
+        let groups = serde_json::from_value(serde_json::json!([{
+            "shapes": [[300, 400, 200, 60, 30], [second_x, 400, 200, 60, 30]],
+            "blend": 60, "refraction": 0, "frost": 0, "highlight": 0
+        }]))
+        .unwrap();
+        agentwm.send(Request::DebugGlass {
+            output: None,
+            groups,
+        });
+    };
+    // The second pill starts hidden in the first and moves out to 14 pixels past it.
+    glass(300.0);
+    std::thread::sleep(Duration::from_millis(300));
+    glass(514.0);
+    let between = (507, 430);
+    agentwm.wait_for(
+        |s| s.rgb(between.0, between.1) != base.rgb(between.0, between.1),
+        "a neck while the pill moves out",
+    );
+    agentwm.wait_for(
+        |s| s.rgb(between.0, between.1) == base.rgb(between.0, between.1),
+        "the neck letting go once the pill settles",
+    );
     let _ = std::fs::remove_file(&wall);
 }
 
