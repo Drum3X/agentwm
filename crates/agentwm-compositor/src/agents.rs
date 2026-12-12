@@ -84,6 +84,9 @@ impl Drop for Bus {
         let _ = self.child.wait();
         if let Some(dir) = &self.services {
             let _ = std::fs::remove_dir_all(dir);
+            if let Some(base) = dir.to_str().and_then(|d| d.strip_suffix("-bus")) {
+                let _ = std::fs::remove_file(format!("{base}.bus"));
+            }
         }
     }
 }
@@ -164,6 +167,9 @@ fn bus_dir(agent: &str, data_dirs: &std::ffi::OsStr) -> anyhow::Result<std::path
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     let dir = runtime.join(format!("agentwm-{}-{agent}-bus", std::process::id()));
+    // Beside the directory, not in it: a socket path may be at most 107 bytes long.
+    let socket = runtime.join(format!("agentwm-{}-{agent}.bus", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
     let _ = std::fs::remove_dir_all(&dir);
     let services = dir.join("services");
     std::fs::create_dir_all(&services).context("creating the bus directory")?;
@@ -217,11 +223,11 @@ fn bus_dir(agent: &str, data_dirs: &std::ffi::OsStr) -> anyhow::Result<std::path
             "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\"\n \
              \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n\
              <busconfig>\n  <type>session</type>\n  <keep_umask/>\n  \
-             <listen>unix:dir={}</listen>\n  <auth>EXTERNAL</auth>\n  \
+             <listen>unix:path={}</listen>\n  <auth>EXTERNAL</auth>\n  \
              <servicedir>{}</servicedir>\n  <policy context=\"default\">\n    \
              <allow send_destination=\"*\" eavesdrop=\"true\"/>\n    \
              <allow eavesdrop=\"true\"/>\n    <allow own=\"*\"/>\n  </policy>\n</busconfig>\n",
-            xml(&dir),
+            xml(&socket),
             xml(&services)
         ),
     )
@@ -265,7 +271,9 @@ fn start_bus(agent: &str, wayland: &std::ffi::OsStr) -> anyhow::Result<Bus> {
         .env_remove(agentwm_ipc::SOCKET_ENV)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(
+            std::fs::File::create(dir.join("bus.log")).map_or_else(|_| Stdio::null(), Stdio::from),
+        );
     // SAFETY: prctl is async-signal-safe; the daemon goes away with agentwm even if it crashes.
     unsafe {
         cmd.pre_exec(|| {
@@ -282,7 +290,8 @@ fn start_bus(agent: &str, wayland: &std::ffi::OsStr) -> anyhow::Result<Bus> {
     let address = address.trim().to_string();
     if address.is_empty() {
         let _ = child.kill();
-        anyhow::bail!("dbus-daemon gave no address");
+        let log = std::fs::read_to_string(dir.join("bus.log")).unwrap_or_default();
+        anyhow::bail!("dbus-daemon gave no address: {}", log.trim());
     }
     Ok(Bus {
         address,
