@@ -69,6 +69,8 @@ pub struct Overlay {
     pub switcher: Option<crate::switcher::SwitcherView>,
     /// The tag in the top right corner while a program shares the screen.
     pub sharing: Option<Banner>,
+    /// Glass islands, logical from the screen's corner.
+    pub glass: Vec<crate::glass::View>,
 }
 
 /// Ids for the four sides of each frame.
@@ -94,6 +96,7 @@ render_elements! {
     PreviewCropped=CropRenderElement<RescaleRenderElement<CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>>,
     Rounded=Rounded<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>,
     Shader=ShaderElement,
+    Glass=crate::glass::GlassElement,
     PreviewRounded=CropRenderElement<RescaleRenderElement<Rounded<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>>,
     PreviewShader=CropRenderElement<RescaleRenderElement<ShaderElement>>,
     Blur=Rounded<MemoryRenderBufferRenderElement<R>>,
@@ -168,6 +171,16 @@ where
         out.extend(switcher_elements(renderer, view, output_scale, view.size));
     }
     out.extend(frame_elements(renderer, overlay, output_loc, output_scale));
+    if let (false, Some(mode)) = (
+        overlay.glass.is_empty(),
+        output.and_then(|o| o.current_mode()),
+    ) {
+        out.extend(
+            crate::glass::GlassElement::of(renderer, &overlay.glass, output_scale, mode.size)
+                .into_iter()
+                .map(OutputElement::Glass),
+        );
+    }
     if let Some(view) = preview {
         out.extend(preview_elements(
             renderer,
@@ -638,6 +651,7 @@ impl State {
                 blur_layers: Vec::new(),
                 sharing: None,
                 switcher: None,
+                glass: Vec::new(),
             };
         }
         let focused =
@@ -654,6 +668,7 @@ impl State {
             self.sharing_picture(scale)
         };
         let switcher = self.switcher_view(output, scale);
+        let glass = self.glass_views(&output.name());
         self.touched
             .retain(|_, t| t.at.elapsed() < crate::touch::FRAME_FOR);
         let Some(area) = self.space.output_geometry(output) else {
@@ -668,6 +683,7 @@ impl State {
                 blur_layers: self.config.background.blur_layers.clone(),
                 sharing,
                 switcher,
+                glass,
             };
         };
         let mut frames = Vec::new();
@@ -695,6 +711,7 @@ impl State {
             blur_layers: self.config.background.blur_layers.clone(),
             sharing,
             switcher,
+            glass,
         }
     }
 

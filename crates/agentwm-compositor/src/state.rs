@@ -168,6 +168,8 @@ pub struct State {
     pub pending_switcher: Option<crate::switcher::SwitcherOp>,
     /// Connections that get a line for every change on the desktop.
     pub events: crate::events::Events,
+    /// Glass islands on each screen.
+    pub glass: crate::glass::Islands,
     /// Notifications programs sent the user, for agents allowed to read them.
     pub notifications: crate::notifications::Notifications,
     /// The input being handled was sent over IPC rather than by a device.
@@ -396,6 +398,7 @@ impl State {
             switcher: None,
             pending_switcher: None,
             events: Default::default(),
+            glass: Default::default(),
             notifications: Default::default(),
             synthetic_input: false,
             pointer_idle: None,

@@ -15,6 +15,7 @@ mod events;
 mod fullscreen;
 mod gamma;
 mod gestures;
+mod glass;
 mod handlers;
 mod input;
 mod ipc;
@@ -128,6 +129,14 @@ enum Cmd {
 #[derive(Subcommand)]
 enum MsgCmd {
     Version,
+    /// Puts glass islands on a screen, for trying the glass until the shell draws it: a JSON
+    /// list like `[{"shapes": [[x, y, w, h, radius]], "blend": 40}]`, `demo` for a sample
+    /// (`demo-open` with a popup out of the middle island), or `[]` to take them away.
+    DebugGlass {
+        islands: String,
+        #[arg(long)]
+        output: Option<String>,
+    },
     Windows,
     Outputs,
     Workspaces,
@@ -229,6 +238,14 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
         },
         MsgCmd::Replay { agent } => Request::AgentReplay { agent },
         MsgCmd::Casts => Request::Casts,
+        MsgCmd::DebugGlass { islands, output } => Request::DebugGlass {
+            output,
+            groups: serde_json::from_str(match islands.as_str() {
+                "demo" => GLASS_DEMO_CLOSED,
+                "demo-open" => GLASS_DEMO_OPEN,
+                other => other,
+            })?,
+        },
         MsgCmd::Permissions => Request::Permissions,
         MsgCmd::Revoke { agent, target } => Request::Revoke { agent, target },
         MsgCmd::Key { code, state } => Request::Key {
@@ -579,3 +596,15 @@ fn local_time(unix_ms: u64) -> String {
     };
     format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
 }
+
+/// Islands along the top of a screen; the open one has a popup out of the middle island.
+const GLASS_DEMO_CLOSED: &str = r#"[
+    {"shapes": [[12, 10, 240, 36, 18]]},
+    {"shapes": [[540, 10, 200, 36, 18], [580, 12, 120, 32, 16]], "blend": 60},
+    {"shapes": [[1000, 10, 268, 36, 18]]}
+]"#;
+const GLASS_DEMO_OPEN: &str = r#"[
+    {"shapes": [[12, 10, 240, 36, 18]]},
+    {"shapes": [[540, 10, 200, 36, 18], [490, 80, 300, 150, 30]], "blend": 60},
+    {"shapes": [[1000, 10, 268, 36, 18]]}
+]"#;

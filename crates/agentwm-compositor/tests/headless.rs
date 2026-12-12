@@ -5132,3 +5132,167 @@ fn without_a_bus_of_their_own_agents_programs_never_reach_the_users() {
     );
     let _ = std::fs::remove_dir_all(&bin);
 }
+
+/// A wallpaper whose red counts x and green counts y (both wrapping at 256), so a pixel's
+/// colour says where on the screen it came from.
+fn coordinate_wallpaper(name: &str) -> std::path::PathBuf {
+    let (w, h) = (1280u32, 720u32);
+    let path = std::env::temp_dir().join(format!("agentwm-{name}-{}.png", std::process::id()));
+    let file = std::fs::File::create(&path).unwrap();
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut data = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            data.extend_from_slice(&[(x % 256) as u8, (y % 256) as u8, 128]);
+        }
+    }
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&data)
+        .unwrap();
+    path
+}
+
+#[test]
+fn glass_shows_what_is_under_it_bent_at_its_rim_and_close_islands_melt_together() {
+    let wall = coordinate_wallpaper("glass-wall");
+    let agentwm = Agentwm::start(
+        "glass",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            wall.display()
+        ),
+    );
+    let glass = |groups: serde_json::Value| {
+        let groups = serde_json::from_value(groups).unwrap();
+        assert_eq!(
+            agentwm.send(Request::DebugGlass {
+                output: None,
+                groups
+            }),
+            Reply::Ok
+        );
+    };
+    agentwm.wait_for(|s| s.rgb(300, 250) == [44, 250, 128], "the wallpaper");
+    let base = agentwm.screenshot();
+
+    // Clear glass changes nothing: the copy of the screen under it lines up exactly.
+    glass(serde_json::json!([{ "shapes": [[260, 200, 400, 120, 40]], "clear": true }]));
+    let clear = agentwm.screenshot();
+    for (x, y) in [(300, 250), (270, 260), (650, 210), (460, 315), (400, 205)] {
+        assert_eq!(
+            clear.rgb(x, y),
+            base.rgb(x, y),
+            "clear glass changed ({x}, {y})"
+        );
+    }
+
+    // Real glass: tinted, flat in the middle, and at its rim it shows what lies further in.
+    glass(serde_json::json!([{
+        "shapes": [[260, 200, 400, 120, 40]],
+        "refraction": 20, "frost": 0, "highlight": 0
+    }]));
+    let shot = agentwm.screenshot();
+    let tinted = |c: u8, tint: f32| c as f32 * 0.88 + tint * 255.0;
+    let middle = shot.rgb(460, 260);
+    let under = base.rgb(460, 260);
+    assert!(
+        (middle[0] as f32 - tinted(under[0], 0.04)).abs() <= 3.0
+            && (middle[1] as f32 - tinted(under[1], 0.04)).abs() <= 3.0,
+        "the middle should only be tinted: {middle:?} over {under:?}"
+    );
+    // One pixel inside the left edge, the red (x) comes from about 20 pixels further right.
+    let rim = shot.rgb(262, 260);
+    let seen_x = (rim[0] as f32 - 0.04 * 255.0) / 0.88;
+    let at_x = base.rgb(262, 260)[0] as f32;
+    assert!(
+        seen_x > at_x + 12.0,
+        "the rim shows x {seen_x}, not further in than {at_x}"
+    );
+    // Outside the glass nothing changed.
+    assert_eq!(shot.rgb(250, 260), base.rgb(250, 260));
+    assert_eq!(shot.rgb(460, 330), base.rgb(460, 330));
+
+    // Two pills: far apart there is no glass between them; close, a neck joins them.
+    let pills = |gap: f64| {
+        serde_json::json!([{
+            "shapes": [[300, 400, 200, 60, 30], [500.0 + gap, 400, 200, 60, 30]],
+            "blend": 40, "refraction": 0, "frost": 0, "highlight": 0
+        }])
+    };
+    let between = |gap: f64| ((500.0 + gap / 2.0) as u32, 430);
+    glass(pills(60.0));
+    let (x, y) = between(60.0);
+    assert_eq!(
+        agentwm.screenshot().rgb(x, y),
+        base.rgb(x, y),
+        "apart, yet joined"
+    );
+    glass(pills(14.0));
+    let (x, y) = between(14.0);
+    let joined = agentwm.screenshot().rgb(x, y);
+    assert_ne!(joined, base.rgb(x, y), "close, yet no neck between them");
+    // The neck is thinner than the pills.
+    assert_eq!(agentwm.screenshot().rgb(x, 403), base.rgb(x, 403));
+
+    glass(serde_json::json!([]));
+    assert_eq!(agentwm.screenshot().rgb(460, 260), base.rgb(460, 260));
+    let _ = std::fs::remove_file(&wall);
+}
+
+/// Not a check: draws glass islands over a wallpaper and saves the frames of a popup leaving
+/// its island and coming back, for showing the glass. Run with `--ignored` and
+/// AGENTWM_DEMO_WALLPAPER and AGENTWM_DEMO_DIR set.
+#[test]
+#[ignore]
+fn glass_demo() {
+    let wall = std::env::var("AGENTWM_DEMO_WALLPAPER").expect("AGENTWM_DEMO_WALLPAPER");
+    let out =
+        std::path::PathBuf::from(std::env::var("AGENTWM_DEMO_DIR").expect("AGENTWM_DEMO_DIR"));
+    std::fs::create_dir_all(&out).unwrap();
+    let agentwm = Agentwm::start_full(
+        "glass-demo",
+        &format!(
+            "[background]\nimage = \"{wall}\"\nfit = \"fill\"\n\
+             [animations]\nslowdown = 12.0\n"
+        ),
+        &[],
+        "1280x720",
+    );
+    agentwm.wait_for(|s| s.rgb(5, 5) != s.rgb(1270, 700), "the wallpaper");
+    let set = |popup: [f64; 5]| {
+        let groups = serde_json::from_value(serde_json::json!([
+            { "shapes": [[12, 10, 240, 36, 18]] },
+            { "shapes": [[540, 10, 200, 36, 18], popup], "blend": 60 },
+            { "shapes": [[1000, 10, 268, 36, 18]] },
+        ]))
+        .unwrap();
+        agentwm.send(Request::DebugGlass {
+            output: None,
+            groups,
+        });
+    };
+    let shoot = |path: std::path::PathBuf| {
+        agentwm.send(Request::Screenshot { path, output: None });
+    };
+    let inside = [580.0, 12.0, 120.0, 32.0, 16.0];
+    let open = [490.0, 80.0, 300.0, 150.0, 30.0];
+    set(inside);
+    std::thread::sleep(Duration::from_millis(500));
+    shoot(out.join("closed.png"));
+    let mut n = 0;
+    for target in [open, inside] {
+        set(target);
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_millis(7000) {
+            shoot(out.join(format!("frame{n:04}.png")));
+            n += 1;
+        }
+    }
+    set(open);
+    std::thread::sleep(Duration::from_millis(1500));
+    shoot(out.join("open.png"));
+}

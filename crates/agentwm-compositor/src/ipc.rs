@@ -359,6 +359,17 @@ impl State {
             Request::AgentNotify { agent, text } => self
                 .agent_notify(&agent, &text)
                 .map_or_else(|message| Reply::Error { message }, |()| Reply::Ok),
+            Request::DebugGlass { output, groups } => {
+                let output = output.unwrap_or_else(|| self.workspaces.focused_screen().to_string());
+                if self.space.outputs().any(|o| o.name() == output) {
+                    self.set_glass(output, groups);
+                    Reply::Ok
+                } else {
+                    Reply::Error {
+                        message: format!("no screen {output}"),
+                    }
+                }
+            }
             Request::AgentClipboard { agent, text } => {
                 let seat = match self.acting(&agent) {
                     Ok(a) => a.seat.clone(),
@@ -475,6 +486,7 @@ fn agent_may(name: &str, own: Option<&str>, request: &Request) -> Result<(), Str
         | Request::PointerButton { .. }
         | Request::Revoke { .. }
         | Request::AgentReplay { .. }
+        | Request::DebugGlass { .. }
         | Request::Casts => refused(),
     }
 }

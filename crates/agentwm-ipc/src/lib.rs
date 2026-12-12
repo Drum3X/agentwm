@@ -106,6 +106,14 @@ pub enum Request {
         #[serde(default)]
         text: Option<String>,
     },
+    /// Puts glass islands on a screen (the focused one by default), replacing those there;
+    /// shapes that were there move to their new places. For trying the glass until the shell
+    /// draws it.
+    DebugGlass {
+        #[serde(default)]
+        output: Option<String>,
+        groups: Vec<GlassSpec>,
+    },
     /// Sends the user a desktop notification from an agent, through their notification server.
     AgentNotification {
         agent: String,
@@ -649,4 +657,23 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// One body of glass for `debug-glass`: shapes that melt into one another when close.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GlassSpec {
+    /// Each shape as [x, y, width, height, corner radius], logical, from the screen's corner.
+    pub shapes: Vec<[f64; 5]>,
+    /// How far apart shapes reach for each other.
+    #[serde(default)]
+    pub blend: f64,
+    /// Glass that changes nothing, to check that what is under it shows through exactly.
+    #[serde(default)]
+    pub clear: bool,
+    #[serde(default)]
+    pub refraction: Option<f64>,
+    #[serde(default)]
+    pub frost: Option<f64>,
+    #[serde(default)]
+    pub highlight: Option<f64>,
 }

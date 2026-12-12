@@ -83,6 +83,7 @@ impl State {
         let now = self.anim_now();
         self.workspace_switch.is_some()
             || !self.closing.is_empty()
+            || self.glass_animating(now)
             || self
                 .anims
                 .values()

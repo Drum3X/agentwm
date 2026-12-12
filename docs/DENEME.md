@@ -720,3 +720,17 @@ Elle denemen gereken bir şey yok.
 Kanıt: iki test CI uzunluğundaki bir geçici yolla düzeltmeden önce kırılıyor, sonra geçiyor; yeni iç içe test dbus-daemon bulunamadığında ajanın programının senin oturumundaki bir servise ulaşamadığını gösteriyor (eski davranışta kırılıyor).
 
 Elle denemen gereken bir şey yok.
+
+## Aşama 7: Kendi shell'imiz ve cam motoru
+
+### 7.1 Cam motoru (ilk parça)
+
+- Yeni ortak crate `agentwm-gfx`: yuvarlak köşeli şekiller uzaklık alanlarıyla (SDF) tanımlanıyor; yakın şekiller yumuşakça birleşip aralarında boyun oluşturuyor (damla etkisi). Aynı matematik Rust'ta (testler ve ileride tıklama alanı için) ve GLSL'de (çizim için) var; shell de bunu kullanacak.
+- Compositor cam adaları çiziyor: ada çizildiği anda altındaki ekranı kopyalıyor, kenarında mercek gibi içeri doğru büküyor, hafif buzlu ve renkli yapıyor, kenarına ışık vuruyor, kenarda hafif renk ayrışması var. Arkadaki gerçek görüntü bükülüyor (yalnızca duvar kağıdı değil, pencereler de).
+- Şekiller yay animasyonlarıyla yer değiştiriyor; bir ada ötekinden çıkarken aradaki boyun uzayıp kopuyor, geri dönerken eriyip birleşiyor.
+- Shell protokolü gelene kadar denemek için: `agentwm msg debug-glass demo` (üstte üç ada), `agentwm msg debug-glass demo-open` (ortadaki adadan bir kart çıkıyor; ikisi arasında gidip gelince damla animasyonu görünüyor), `agentwm msg debug-glass '[]'` (kaldırır).
+- Henüz yok: döndürülmüş ekranlarda cam çizilmiyor; ayarlar (`[theme]` altında cam ayarları) ve compositor'ın kendi arayüzünün (Alt-Tab, izin soruları) cama geçmesi sırada.
+
+Kanıt: şekil ve cam matematiğinin birim testleri (boyun yalnızca yakın şekiller arasında, yaklaştıkça düzgünce kalınlaşıyor, kenar içeri büküyor); iç içe çalıştırmada her pikselin rengi kendi koordinatını söyleyen bir duvar kağıdıyla: hiçbir şeyi değiştirmeyen cam altını birebir gösteriyor (kopya bir piksel bile kaymıyor; kopyayı 3 piksel kaydırınca test kırılıyor), gerçek camın ortası yalnızca renkleniyor, kenarı 20 piksel içeriyi gösteriyor, uzak iki ada ayrı, yakın iki ada boyunla birleşik.
+
+Elle denemen gereken (gerçek ekranda, NVIDIA'da çalıştığını görmek için): bir terminalde `agentwm msg debug-glass demo` ve ardından `agentwm msg debug-glass demo-open` çalıştır, birkaç kez ikisi arasında gidip gel; adalar görünmeli, kart ortadaki adadan damla gibi çıkıp geri girmeli. Sonra `agentwm msg debug-glass '[]'`.
