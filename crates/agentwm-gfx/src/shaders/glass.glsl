@@ -22,6 +22,7 @@ uniform vec2 light;
 uniform float shadow;
 uniform float shadow_radius;
 uniform float glow;
+uniform float fixed_tint;
 uniform vec2 middle;
 
 float group_sdf(vec2 p) {
@@ -104,7 +105,9 @@ void main() {
         + behind(middle - vec2(size.x * 0.2, 0.0))) / 3.0;
     float bg = dot(around.rgb, vec3(0.2126, 0.7152, 0.0722));
     vec3 tint_colour = glass_tint.a > 0.0 ? glass_tint.rgb / glass_tint.a : vec3(1.0);
-    tint_colour = mix(vec3(0.12), tint_colour, smoothstep(0.22, 0.5, bg));
+    if (fixed_tint < 0.5) {
+        tint_colour = mix(vec3(0.12), tint_colour, smoothstep(0.22, 0.5, bg));
+    }
     // The rim shows more of what it bends and less of the tint, which gives the glass its depth.
     float rim = thickness > 0.0 ? shift(d, 1.0) / thickness : 0.0;
     float tint_amount = glass_tint.a * (1.0 - 0.6 * rim);

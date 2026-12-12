@@ -49,6 +49,12 @@ fn glass_of(spec: &Spec) -> Glass {
         let t = t.clamp(0.0, 1.0) as f32;
         glass.tint = [t; 4];
     }
+    if spec.dark {
+        let t = spec.tint.unwrap_or(0.62).clamp(0.0, 1.0) as f32;
+        glass.tint = [0.03 * t, 0.03 * t, 0.04 * t, t];
+        glass.fixed_tint = true;
+        glass.frost = spec.frost.unwrap_or(0.0) as f32;
+    }
     if let Some(h) = spec.highlight {
         glass.highlight = h as f32;
         if h == 0.0 {
@@ -91,6 +97,8 @@ struct Island {
     slow: f32,
     /// How its shapes travel.
     travel: jelly::Spring,
+    /// The screen edge it hangs from, if any.
+    edge: Option<Edge>,
     /// Whether its thickness and rim follow its size; not when they were given.
     sized: bool,
 }
@@ -109,6 +117,52 @@ pub struct View {
     pub glass: Glass,
     /// Light from within, 0 to 1.
     pub glow: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Edge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Edge {
+    fn parse(name: &str) -> Option<Edge> {
+        Some(match name {
+            "top" => Edge::Top,
+            "bottom" => Edge::Bottom,
+            "left" => Edge::Left,
+            "right" => Edge::Right,
+            _ => return None,
+        })
+    }
+
+    /// `rect` just beyond this edge of a screen of `size`, smaller, about to come out.
+    fn hidden(self, [x, y, w, h]: [f32; 4], size: (f32, f32)) -> [f32; 4] {
+        let (sw, sh) = (w * 0.55, h * 0.55);
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        match self {
+            Edge::Top => [cx - sw / 2.0, -sh * 0.9, sw, sh],
+            Edge::Bottom => [cx - sw / 2.0, size.1 - sh * 0.1, sw, sh],
+            Edge::Left => [-sw * 0.9, cy - sh / 2.0, sw, sh],
+            Edge::Right => [size.0 - sw * 0.1, cy - sh / 2.0, sw, sh],
+        }
+    }
+
+    /// The liquid beyond the edge next to `near`, for the glass to melt into: all off the
+    /// screen, reaching `margin` past `near` along the edge.
+    fn beyond(self, size: (f32, f32), near: agentwm_gfx::Rect, margin: f32) -> agentwm_gfx::Rect {
+        let depth = 400.0;
+        let (x, w) = (near.x - margin, near.w + 2.0 * margin);
+        let (y, h) = (near.y - margin, near.h + 2.0 * margin);
+        match self {
+            Edge::Top => agentwm_gfx::Rect::new(x, -depth, w, depth),
+            Edge::Bottom => agentwm_gfx::Rect::new(x, size.1, w, depth),
+            Edge::Left => agentwm_gfx::Rect::new(-depth, y, depth, h),
+            Edge::Right => agentwm_gfx::Rect::new(size.0, y, depth, h),
+        }
+    }
 }
 
 /// Shapes closer than this to their places count as arrived.
@@ -131,12 +185,16 @@ impl State {
             self.glass.last = None;
         }
         let animate = self.config.animations.enabled;
+        let size = screen_size(self, &output);
         let islands = self.glass.screens.entry(output).or_default();
         for (i, spec) in specs.iter().enumerate() {
+            let edge = spec.edge.as_deref().and_then(Edge::parse);
+            // The edge's liquid takes one of the shapes.
+            let room = MAX_SHAPES - usize::from(edge.is_some());
             let wanted: Vec<([f32; 4], f32)> = spec
                 .shapes
                 .iter()
-                .take(MAX_SHAPES)
+                .take(room)
                 .map(|s| {
                     (
                         [s[0] as f32, s[1] as f32, s[2] as f32, s[3] as f32],
@@ -149,7 +207,14 @@ impl State {
                     parts: wanted
                         .iter()
                         .map(|(r, radius)| Part {
-                            body: Body::new(*r),
+                            body: match (edge, animate) {
+                                (Some(e), true) => {
+                                    let mut b = Body::new(e.hidden(*r, size));
+                                    b.target = *r;
+                                    b
+                                }
+                                _ => Body::new(*r),
+                            },
                             radius: *radius,
                             leaving: false,
                         })
@@ -165,11 +230,13 @@ impl State {
                     joined: false,
                     slow: 1.0,
                     travel: Feel::default().travel,
+                    edge: None,
                     sized: true,
                 });
             }
             let island = &mut islands[i];
             island.blend = spec.blend as f32;
+            island.edge = edge;
             island.glass = glass_of(spec);
             island.slow = slow.clamp(0.1, 100.0) as f32;
             let default = Feel::default().travel;
@@ -187,7 +254,10 @@ impl State {
             let origin = island.parts.first().map(|p| p.body);
             for (j, (rect, radius)) in wanted.iter().enumerate() {
                 if j == island.parts.len() {
-                    let body = origin.map_or(Body::new(*rect), |o| Body::new(o.at));
+                    let body = match edge {
+                        Some(e) => Body::new(e.hidden(*rect, size)),
+                        None => origin.map_or(Body::new(*rect), |o| Body::new(o.at)),
+                    };
                     island.parts.push(Part {
                         body,
                         radius: *radius,
@@ -205,8 +275,10 @@ impl State {
             let home = wanted.first().map(|w| w.0);
             for part in island.parts.iter_mut().skip(wanted.len()) {
                 part.leaving = true;
-                if let Some(home) = home {
-                    part.body.target = home;
+                match (edge, home) {
+                    (Some(e), _) => part.body.target = e.hidden(part.body.target, size),
+                    (None, Some(home)) => part.body.target = home,
+                    (None, None) => {}
                 }
             }
             island.set_off();
@@ -223,7 +295,17 @@ impl State {
             }
         }
         for island in islands.iter_mut().skip(specs.len()) {
-            island.presence.target = 0.0;
+            match island.edge {
+                // Held by an edge, it goes back into it.
+                Some(e) => {
+                    for part in island.parts.iter_mut() {
+                        part.leaving = true;
+                        part.body.target = e.hidden(part.body.target, size);
+                    }
+                    island.set_off();
+                }
+                None => island.presence.target = 0.0,
+            }
         }
         if !animate {
             islands.truncate(specs.len());
@@ -280,10 +362,10 @@ impl State {
                 island.presence.step(&feel.presence, dt);
                 island.glow.step(&feel.glow, dt);
             }
-            while islands
-                .last()
-                .is_some_and(|i| i.presence.target == 0.0 && i.presence.value <= 0.001)
-            {
+            while islands.last().is_some_and(|i| {
+                (i.presence.target == 0.0 && i.presence.value <= 0.001)
+                    || (i.edge.is_some() && i.parts.is_empty())
+            }) {
                 islands.pop();
             }
         }
@@ -291,6 +373,7 @@ impl State {
 
     /// The islands of `output` as they are now.
     pub fn glass_views(&self, output: &str) -> Vec<View> {
+        let screen = screen_size(self, output);
         self.glass
             .screens
             .get(output)
@@ -316,6 +399,17 @@ impl State {
                         )
                     })
                     .collect();
+                let mut shapes = shapes;
+                if let (Some(edge), Some(span)) = (
+                    island.edge,
+                    shapes
+                        .iter()
+                        .map(|s| s.rect)
+                        .reduce(agentwm_gfx::Rect::union),
+                ) {
+                    let margin = island.blend * 1.5;
+                    shapes.push(Shape::new(edge.beyond(screen, span, margin), 0.0));
+                }
                 let size = shapes.first().map_or(0.0, |s| s.rect.w.min(s.rect.h));
                 View {
                     group: Group {
@@ -401,6 +495,7 @@ fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
                     f1("shadow"),
                     f1("shadow_radius"),
                     f1("glow"),
+                    f1("fixed_tint"),
                     f2("middle"),
                 ],
             )
@@ -528,6 +623,7 @@ impl GlassElement {
                 Uniform::new("shadow", g.shadow),
                 Uniform::new("shadow_radius", g.shadow_radius),
                 Uniform::new("glow", view.glow),
+                Uniform::new("fixed_tint", if g.fixed_tint { 1.0f32 } else { 0.0 }),
                 Uniform::new(
                     "middle",
                     [
@@ -656,4 +752,14 @@ impl Island {
             .fold(0.0, f32::max);
         self.joined = self.span > ARRIVED;
     }
+}
+
+/// The logical size of the screen called `output`.
+fn screen_size(state: &State, output: &str) -> (f32, f32) {
+    state
+        .space
+        .outputs()
+        .find(|o| o.name() == output)
+        .and_then(|o| state.space.output_geometry(o))
+        .map_or((1920.0, 1080.0), |g| (g.size.w as f32, g.size.h as f32))
 }

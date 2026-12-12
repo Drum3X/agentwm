@@ -24,8 +24,10 @@ pub struct Glass {
     pub frost: f32,
     /// More than 1 makes what is seen through it more colourful.
     pub saturation: f32,
-    /// Colour laid over it, premultiplied; its alpha says how much.
+    /// Colour laid over it, premultiplied; its alpha says how much. Unless `fixed_tint`, it is
+    /// the colour over light things, and a dark one is used over dark things.
     pub tint: [f32; 4],
+    pub fixed_tint: bool,
     /// How bright the line of light along the edge is, 0 to 1.
     pub highlight: f32,
     /// Where the light comes from, in degrees (0 from the right, -90 from above).
@@ -51,6 +53,7 @@ impl Default for Glass {
             frost: 4.0,
             saturation: 1.15,
             tint: [0.45, 0.45, 0.45, 0.45],
+            fixed_tint: false,
             highlight: 0.55,
             light_angle: -45.0,
             shadow: 0.16,
@@ -69,6 +72,7 @@ impl Glass {
         frost: 0.0,
         saturation: 1.0,
         tint: [0.0; 4],
+        fixed_tint: false,
         highlight: 0.0,
         light_angle: -125.0,
         shadow: 0.0,

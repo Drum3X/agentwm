@@ -676,6 +676,10 @@ pub struct GlassSpec {
     /// Lights the glass up from within for a moment, as a touch does.
     #[serde(default)]
     pub glow: bool,
+    /// A screen edge ("top", "bottom", "left" or "right") the glass is held by like a drop of
+    /// liquid: shapes come out of it and go back into it, pulling the edge along.
+    #[serde(default)]
+    pub edge: Option<String>,
     /// How long one swing of its shapes' spring takes, in seconds, and how little it
     /// bounces (1 does not); for quick pops and slow morphs.
     #[serde(default)]
@@ -693,6 +697,9 @@ pub struct GlassSpec {
     /// How much white (or, over dark things, dark) is laid over it, 0 to 1.
     #[serde(default)]
     pub tint: Option<f64>,
+    /// Dark glass whatever is behind it, like Siri's orb.
+    #[serde(default)]
+    pub dark: bool,
     #[serde(default)]
     pub highlight: Option<f64>,
 }
