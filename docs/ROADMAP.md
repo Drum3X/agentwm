@@ -263,18 +263,27 @@ Parçalar:
 
 **Durum:** bitti ve onaylandı (`stage-6`).
 
-### Aşama 7: Kendi shell'imiz
+### Aşama 7: Kendi shell'imiz ve cam motoru
 
-- **İlke:** shell'in bütün parçaları projenin kendi kodu ve tek bir tasarım dilini kullanıyor (renkler, yazı tipi, köşeler, gölgeler ve animasyonlar `[theme]` ayarından). Waybar, fuzzel, swaync, hyprlock, hypridle gibi dış araçlar kullanılmıyor: farklı programlarla tasarım bütünlüğü sağlanamıyor. Tasarım günümüz standartlarında ve kaliteli olmalı; örnek alınacak tasarımlar araştırmada derleniyor.
-- **İki kullanım şekli:** agentwm tek başına bir pencere yöneticisi olarak kullanılabilir olmaya devam ediyor (standart protokoller korunuyor, isteyen kendi panelini kullanıyor); kendi shell'imizle birlikte de tam bir masaüstü ortamı oluyor. Shell ayrı bir bileşen, compositor ona bağımlı değil.
-- **Parçalar:** panel (çalışma alanları, pencereler, saat, sistem tepsisi, ses, ağ, pil, bildirimler, ajanların durumu ve ekran paylaşımı göstergesi), başlatıcı, bildirim sunucusu ve bildirim merkezi, kilit ekranı ve boşta kalma, ses ve parlaklık göstergeleri (OSD), hızlı ayarlar (ağ, bluetooth, ses, gece ışığı), polkit şifre penceresi, ekran görüntüsü ve bölge seçme arayüzü, oturum menüsü, pano geçmişi.
-- **Başında araştırma:** shell compositor'ın içinde mi çizilecek (en tutarlı animasyonlar, ajan API'sine doğrudan erişim) yoksa ayrı layer-shell programları mı olacak; hangi arayüz kütüphanesi (iced, Slint, GTK4, kendi çizimimiz ve diğerleri). Seçenekler artıları ve eksileriyle kullanıcıya sunulup birlikte seçiliyor.
-- Shell parçaları durumlarını doğrudan ajan API'sine veriyor; ajan paneli görüntüden okumak zorunda kalmıyor.
-- Sıra: önce panel ve başlatıcı, sonra bildirimler, kilit ekranı, OSD ve hızlı ayarlar, en son geri kalanlar. Her parça bitince Config'teki dış aracın yerini alıyor.
+Karar (2026-12-12, araştırma 07): agentwm kendi başına bir masaüstü ortamına dönüşüyor. Shell ayrı bir program; cam ve şekil malzemesini compositor çiziyor, içeriği shell kendi küçük arayüz kütüphanemizle çiziyor. Bağımlılıklar olabildiğince az.
 
-**Kabul:** Config'ten Waybar, fuzzel, swaync, hyprlock, hypridle ve polkit ajanı çıkarılıyor, yerlerini shell alıyor; tasarım ekran görüntüleriyle kullanıcıya gösterilip onaylanıyor.
+- **İlke:** bütün parçalar projenin kendi kodu ve tek tasarım dili. Waybar, fuzzel, swaync, hyprlock, hypridle gibi dış araçlar kullanılmıyor. agentwm shell olmadan da tek başına pencere yöneticisi olarak kullanılabilir kalıyor.
+- **Tasarım:** küçük adalar şeklinde arayüz parçaları; ortada Apple'ın Dynamic Island'ına benzeyen, içeriğe göre şekil değiştiren bir ada. Malzeme liquid glass: arkasındakini mercek gibi büken, kenarı parlayan cam (örnek: bilalgursen/liquid-glass, MIT). Açılan parçalar ekran kenarından ya da kendi adasından damla gibi ayrılıyor: aradaki boyun uzuyor ve kopuyor.
+- **Neden compositor:** Wayland'de bir program arkasında ne olduğunu göremiyor; cam ve adalar arası damla birleşmesi ancak compositor'da yapılabiliyor.
+- **Ortak çizim çekirdeği (`agentwm-gfx`):** şekiller uzaklık alanlarıyla (SDF) shader içinde çiziliyor; compositor ve shell aynı shader'ları ve aynı yay animasyonlarını (`agentwm-anim`) kullanıyor. wgpu, vello gibi büyük kütüphaneler yok; OpenGL ES.
+- **Dışarıdan alınanlar:** wayland-client ve protokoller, xkbcommon, ince bir GL yükleyici, ttf-parser, rustybuzz, calloop, zbus, PipeWire, PAM, küçük resim çözücüleri. Yerleşim, bileşenler, metin düzeni ve düzenleme, simge çizimi, yazı tipi bulma bizim.
 
-**Zorluk:** yüksek. En çok tasarım ve arayüz işi bu aşamada; arayüz kütüphanesi seçimi sonrasını belirliyor.
+Alt adımlar, her biri ayrı denenip gösteriliyor:
+
+- **7.1 Cam motoru:** ortak çizim çekirdeği; compositor'da cam ada (arkadaki gerçek görüntüyü büken), iki adanın damla gibi birleşip ayrılması, yay animasyonlarıyla. Compositor'ın kendi çizdikleri (Alt-Tab, izin soruları) de bu malzemeye geçiyor.
+- **7.2 Shell protokolü:** shell'in compositor'a "şurada şu şekilde, şu gruba yapışabilen bir ada var, hedefi şu" dediği agentwm'e özel Wayland protokolü; şeffaf shell yüzeyi; şekil ve içerik animasyonlarının aynı saatle eşlenmesi.
+- **7.3 Metin:** yazı tipi bulma ve okuma, şekillendirme (rustybuzz), harf atlası, satır kırma, emoji; ilk ada olarak saat.
+- **7.4 Arayüz kütüphanesi:** yerleşim, bileşenler (düğme, kaydırıcı, anahtar, liste, takvim, metin kutusu), girdi ve metin girişi protokolü, ajan API'sine bileşen ağacı; çalışma alanları adası ve Dynamic Island.
+- **7.5 Sistem bağlantıları ve diğer adalar:** medya (MPRIS), hızlı ayarlar (NetworkManager, BlueZ, ses), pil, bildirim sunucusu ve merkezi, takvim, başlatıcı, kilit ekranı (PAM) ve boşta kalma, OSD, polkit şifre penceresi, oturum menüsü. Her parça bitince Config'teki dış aracın yerini alıyor.
+
+**Kabul:** Config'ten Waybar, fuzzel, swaync, hyprlock, hypridle ve polkit ajanı çıkarılıyor, yerlerini shell alıyor; cam, damla ve Dynamic Island videolarla gösterilip kullanıcı onaylıyor.
+
+**Zorluk:** çok yüksek; projenin en uzun aşaması. En riskli parça cam motoru ve kare kare eşzamanlı şekil animasyonu, en uzun parçalar metin ve sistem bağlantıları.
 
 ### Aşama 8: Görsellik ve ileri özellikler
 

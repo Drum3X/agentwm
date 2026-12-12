@@ -47,8 +47,23 @@ Sonuç: shell ayrı programlar olarak yazılıyor. Compositor'ın kendi çizdiğ
 
 Seçim kullanıcıda. Seçildikten sonra ilk iş: örnek alınacak tasarımları derleyip panelin taslağını ekran görüntüsüyle göstermek.
 
+## Karar (kullanıcıyla tartışıldı, 2026-12-12)
+
+Yukarıdaki öneriler aşıldı. Kullanıcının istekleri: masaüstü ortamı kadar uyumlu, kendi başına bir ortam; liquid glass malzeme; Apple'ın damla gibi ayrılan açılır pencereleri; küçük adalar ve ortada Dynamic Island benzeri bir ada; bağımlılıklar olabildiğince az; uzun çalışmaya razı.
+
+Bundan çıkan yapı:
+
+- Büyük DE'ler (KDE, COSMIC, Xfce) compositor'ı ayrı, shell'i ve ortamın pencerelerini tek araç takımıyla yazıyor; GNOME shell'i compositor'ın içine koyuyor, ama o zaman shell'deki bir hata oturumu düşürüyor ve compositor tek başına kullanılamıyor. agentwm KDE ve COSMIC yolunu izliyor.
+- Cam ve damla birleşmesi compositor'da: Wayland'de bir program arkasında ne olduğunu göremiyor (Quickshell shell'leri bu yüzden duvar kağıdı kopyasıyla taklit ediyor) ve ayrı yüzeyler arasındaki boyunu yalnızca compositor görüyor.
+- Hazır araç takımları (GTK, Qt, iced) kendi animasyon döngülerini yönetiyor; compositor'la kare kare eşzamanlı şekil değişimi onlarla zorlanarak olur. Bu yüzden shell kendi küçük arayüz kütüphanemizle yazılıyor.
+- Bu kütüphane yazması gerçekten zor ve standart olan parçaları dışarıdan alıyor (Wayland bağlantısı, xkbcommon, ttf-parser, rustybuzz, zbus), gerisini kendisi yazıyor. Çizim compositor'la ortak bir crate'te (`agentwm-gfx`), OpenGL ES ve SDF shader'larıyla.
+- GNOME uygulamaları (libadwaita) dışarıdan tema almıyor; ortam onlara portal üzerinden koyu/açık tercihi, vurgu rengi ve yazı tipini iletiyor.
+
+Adımlar ROADMAP'te Aşama 7.1–7.5 olarak.
+
 ## Kaynaklar
 
 - [Quickshell, Arch paketi](https://archlinux.org/packages/extra/x86_64/quickshell/), [Quickshell nedir](https://www.starryhope.com/linux/what-is-quickshell/), [DankMaterialShell](https://github.com/AvengeMedia/DankMaterialShell)
 - [iced_layershell](https://docs.rs/iced_layershell), [libcosmic](https://www.github.com/pop-os/libcosmic)
 - [Slint layer-shell tartışması](https://github.com/slint-ui/slint/discussions/1765), [layer-shika](https://docs.rs/crate/layer-shika/latest)
+- [liquid-glass (React ve WebGL, MIT)](https://github.com/bilalgursen/liquid-glass)
