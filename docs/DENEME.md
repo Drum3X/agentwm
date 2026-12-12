@@ -662,3 +662,44 @@ Kanıt: iç içe çalıştırmada ajan kendi panosuna Türkçe metin koyup GTK P
 Elle denemen gereken: bir ajana "panoma şunu koy" de ve izin sorusuna evet de; sonra kendi bir pencerende Ctrl+V ile yapıştır.
 
 **Aşama 6 bitti.** Olay akışı, bildirim, dosya seçici ve pano araçları yapıldı. Onaylarsan (ya da "devam et" dersen) `stage-6` etiketlenip Aşama 7'ye (kendi shell'imiz) geçilecek.
+
+### Aşama 6 ajan deneme komutları
+
+agentwm MCP'sine bağlı bir ajan oturumuna (Claude Code) sırayla yapıştır. Her birinin altında ne görmen gerektiği yazıyor.
+
+1. Olay akışı:
+   > agentwm'de kendi ekranında gnome-text-editor'ü başlat. Pencerenin açılmasını list_windows'u tekrar tekrar çağırmadan, events aracıyla bekle. Sonra aldığın olayları bana liste halinde göster.
+
+   Beklenen: ajan `window-opened` (ve odak) olayını söylüyor; senin pencerelerinle ilgili bir olay listede yok.
+
+2. Bildirim gönderme:
+   > send_notification ile bana başlığı "Aşama 6 denemesi", metni "Bu bildirim ajandan geldi" olan bir bildirim gönder.
+
+   Beklenen: bildirim ekranında beliriyor ve bildirim listende "agentwm: claude" adıyla kalıyor.
+
+3. Bildirimleri okuma (izin sorusu):
+   > user_notifications ile son bildirimlerimi oku ve bana hangi uygulamadan ne geldiğini özetle.
+
+   Beklenen: ekranında "programların sana gönderdiği bildirimleri okumak" izni soruluyor. Evet dersen ajan 2. adımdaki bildirimi de listeliyor. Bir kez de "hayır" de: ajan izin verilmediğini söylemeli.
+
+4. Dosya seçici:
+   > Kendi ekranındaki Text Editor'a "agentwm dosya seçici denemesi" yaz, Ctrl+S ile kaydetme penceresini aç ve choose_file ile ~/agentwm-kaydet.txt olarak kaydet. Sonra dosyanın kaydedildiğini doğrula.
+
+   Beklenen: ajan klasörlerde tıklamadan kaydediyor; ev klasöründe `agentwm-kaydet.txt` oluşuyor ve içinde o metin var.
+
+5. Ajanın kendi panosu:
+   > clipboard aracıyla kendi panona "ajan panosu: çğışöü" koy, Text Editor'da yeni bir satıra Ctrl+V ile yapıştır ve ekran görüntüsünü bana göster.
+
+   Beklenen: metin Türkçe harfleriyle yapıştırılmış; senin panon değişmemiş (kendi bir pencerende Ctrl+V eskisini yapıştırır).
+
+6. Senin panonu okuma (izin sorusu): önce kendi pencerelerinden birinde bir metni kopyala, sonra:
+   > user_clipboard ile panomda ne olduğunu oku ve bana söyle.
+
+   Beklenen: "panonu okumak" izni soruluyor; evet dersen kopyaladığın metni söylüyor.
+
+7. Senin panona yazma (izin sorusu):
+   > user_clipboard ile panoma "https://github.com/Drum3X/agentwm" koy.
+
+   Beklenen: "panonu okumak ve panona yazmak" izni soruluyor; evet dedikten sonra kendi pencerende Ctrl+V bu bağlantıyı yapıştırıyor.
+
+Sonra ajan penceresini kapatıp `agentwm msg revoke claude --target clipboard` ve `--target notifications` ile izinleri geri alabilirsin.
