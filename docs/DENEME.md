@@ -703,3 +703,11 @@ agentwm MCP'sine bağlı bir ajan oturumuna (Claude Code) sırayla yapıştır. 
    Beklenen: "panonu okumak ve panona yazmak" izni soruluyor; evet dedikten sonra kendi pencerende Ctrl+V bu bağlantıyı yapıştırıyor.
 
 Sonra ajan penceresini kapatıp `agentwm msg revoke claude --target clipboard` ve `--target notifications` ile izinleri geri alabilirsin.
+
+### 6.5 Hemen kapanan programlar
+
+- `launch` artık başlattığı program bir saniye içinde kapanırsa bunu ajana söylüyor: program ya hata verdi ya da işi ekranda zaten açık olan kopyasına devretti (gnome-text-editor gibi tek kopya çalışan programlar). Cevapta ekrandaki pencereler ve `--new-window` gibi bir seçenek gerekebileceği yazıyor. Böylece ajan hiç açılmayacak bir pencereyi boşuna beklemiyor. Bedeli: `launch` cevabı bir saniye geç geliyor.
+
+Kanıt: iç içe çalıştırmada hemen kapanan bir program için bu uyarı geliyor, açık kalan için gelmiyor.
+
+Elle denemen gereken bir şey yok.

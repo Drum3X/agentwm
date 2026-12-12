@@ -261,7 +261,7 @@ Parçalar:
 
 **Kabul:** ajan bir programın açılmasını olayla bekliyor; kullanıcıya bildirim gönderiyor ve izinle bildirimlerini okuyor; kendi programındaki kaydetme penceresine dosya yolunu araçla veriyor; kullanıcının panosundan izinle metin alıyor.
 
-**Durum:** bitti, onay bekliyor.
+**Durum:** bitti ve onaylandı (`stage-6`).
 
 ### Aşama 7: Kendi shell'imiz
 

@@ -5042,3 +5042,14 @@ fn agents_have_a_clipboard_of_their_own_and_reach_the_users_with_permission() {
     );
     assert_eq!(mcp.ok("clipboard", json!({})), "copied by the editor");
 }
+
+#[test]
+fn launch_tells_the_agent_when_a_program_exits_at_once() {
+    use serde_json::json;
+    let agentwm = Agentwm::start("early-exit", "[animations]\nenabled = false\n");
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    let gone = mcp.ok("launch", json!({ "command": ["true"] }));
+    assert!(gone.contains("exited within a second"), "{gone}");
+    let stays = mcp.ok("launch", json!({ "command": ["sleep", "5"] }));
+    assert!(stays.starts_with("started, pid"), "{stays}");
+}

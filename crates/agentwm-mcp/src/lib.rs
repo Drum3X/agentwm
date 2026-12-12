@@ -1134,6 +1134,8 @@ impl Server {
     #[tool(
         description = "Starts a program on your screen and returns its pid. It gets its own \
                        D-Bus session and X11 display, so it never joins a copy the user runs. \
+                       Says so when the program exits within a second (a copy already on your \
+                       screen may have taken over). \
                        Follow with wait_for_window."
     )]
     async fn launch(&self, Parameters(args): Parameters<LaunchArgs>) -> ToolResult {
@@ -1148,7 +1150,31 @@ impl Server {
             })
             .await?
         {
-            Reply::Launched { pid } => Ok(format!("started, pid {pid}")),
+            Reply::Launched { pid } => {
+                let start = Instant::now();
+                while start.elapsed() < EARLY_EXIT {
+                    if !running(pid) {
+                        let (_, windows) = self.windows().await?;
+                        let others: Vec<String> = windows
+                            .iter()
+                            .map(|w| format!("{} ({})", w.id, w.app_id.as_deref().unwrap_or("?")))
+                            .collect();
+                        return Ok(format!(
+                            "started pid {pid}, but it exited within a second. It may have \
+                             failed, or handed the request to a copy already running on your \
+                             screen (windows now: {}); single-copy programs then need an \
+                             option such as --new-window",
+                            if others.is_empty() {
+                                "none".into()
+                            } else {
+                                others.join(", ")
+                            }
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Ok(format!("started, pid {pid}"))
+            }
             other => Err(unexpected(other)),
         }
     }
@@ -2158,4 +2184,16 @@ async fn read_tree(
         popups.push(bus.tree(frame, false, &mut budget).await);
     }
     Ok((root, popups))
+}
+
+/// How long launch watches a program for exiting at once.
+const EARLY_EXIT: Duration = Duration::from_secs(1);
+
+/// Whether process `pid` still runs (a zombie waiting to be reaped does not).
+fn running(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .is_some_and(|state| state != "Z" && state != "X")
+    })
 }
