@@ -130,13 +130,16 @@ enum Cmd {
 enum MsgCmd {
     Version,
     /// Puts glass islands on a screen, for trying the glass until the shell draws it: a JSON
-    /// list like `[{"shapes": [[x, y, w, h, radius]], "blend": 40}]`, `demo` for a sample
-    /// (`demo-open` with a popup out of the middle island), or `[]` to take them away.
+    /// list like `[{"shapes": [[x, y, w, h, radius]], "blend": 40}]`, or `[]` to take them away.
+    /// Samples for a 1920x1080 screen: `demo` and `demo-open` (islands along the top, a popup
+    /// out of the middle one), `demo-select` and `demo-split` (a button lighting up and
+    /// splitting into three, as in Apple's "Meet Liquid Glass"), `demo-siri` (a dark orb coming
+    /// out of the top edge; `[]` sends it back).
     DebugGlass {
         islands: String,
         #[arg(long)]
         output: Option<String>,
-        /// Moves take this many times longer (the demos: 4 unless given).
+        /// Moves take this many times longer, for watching them.
         #[arg(long)]
         slow: Option<f64>,
     },
@@ -247,10 +250,13 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
             slow,
         } => Request::DebugGlass {
             output,
-            slow: slow.or(islands.starts_with("demo").then_some(4.0)),
+            slow,
             groups: serde_json::from_str(match islands.as_str() {
                 "demo" => GLASS_DEMO_CLOSED,
                 "demo-open" => GLASS_DEMO_OPEN,
+                "demo-select" => GLASS_DEMO_SELECT,
+                "demo-split" => GLASS_DEMO_SPLIT,
+                "demo-siri" => GLASS_DEMO_SIRI,
                 other => other,
             })?,
         },
@@ -615,4 +621,17 @@ const GLASS_DEMO_OPEN: &str = r#"[
     {"shapes": [[12, 10, 240, 36, 18]]},
     {"shapes": [[540, 10, 200, 36, 18], [490, 80, 300, 150, 30]], "blend": 60},
     {"shapes": [[1000, 10, 268, 36, 18]]}
+]"#;
+/// One button, then three coming out of it when touched; then back.
+const GLASS_DEMO_SELECT: &str = r#"[
+    {"shapes": [[810, 470, 300, 140, 70]], "blend": 90, "glow": true}
+]"#;
+const GLASS_DEMO_SPLIT: &str = r#"[
+    {"shapes": [[986, 470, 276, 140, 70], [818, 473, 132, 132, 66], [651, 473, 133, 133, 66.5]],
+     "blend": 90, "glow": true}
+]"#;
+/// A dark orb held by the top edge, as Siri's in iOS 27.
+const GLASS_DEMO_SIRI: &str = r#"[
+    {"shapes": [[860, 14, 200, 150, 75]], "dark": true, "edge": "top", "blend": 100,
+     "response": 0.55, "damping": 0.62}
 ]"#;

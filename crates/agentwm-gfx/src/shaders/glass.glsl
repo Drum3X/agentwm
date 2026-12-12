@@ -111,6 +111,10 @@ void main() {
     // The rim shows more of what it bends and less of the tint, which gives the glass its depth.
     float rim = thickness > 0.0 ? shift(d, 1.0) / thickness : 0.0;
     float tint_amount = glass_tint.a * (1.0 - 0.6 * rim);
+    if (fixed_tint > 0.5) {
+        // Dark glass like Siri's orb: dark above, clear below, where it shows what it bends.
+        tint_amount = mix(0.94, glass_tint.a * 0.15, smoothstep(0.38, 0.66, (p.y - shape0.y) / max(shape0.w, 1.0)));
+    }
     color.rgb = color.rgb * (1.0 - tint_amount) + tint_colour * tint_amount * color.a;
     // Light from above: the upper part is a little brighter.
     color.rgb += vec3(highlight * 0.07 * (1.0 - p.y / size.y)) * color.a;

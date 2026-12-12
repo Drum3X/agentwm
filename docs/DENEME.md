@@ -758,3 +758,19 @@ Elle denemen gereken: yeniden girişten sonra `demo` ve `demo-open` arasında gi
 - Daha bitmedi: Apple'ın videosuyla kare kare karşılaştırma bekliyor; ona kadar denemen gereken bir şey yok.
 
 Kanıt: birim testleri (kenar squircle; ışık yalnızca kenar boyunca ve içe bükülüyor; indis ve kalınlık arttıkça daha çok; şekil yerine biraz geçip yerleşiyor; uzayıp basılıp en az iki kez sallanıyor; alanı ve ortası korunuyor; geri dönen şekil adayı sallıyor, tek başına ada sallanmıyor); iç içe çalıştırmada önceki cam testleri yeni modelle de geçiyor.
+
+### 7.1d Apple'ın videosuyla eşleştirilmiş cam
+
+Apple'ın WWDC25 "Meet Liquid Glass" videosu (ve iOS 27 Siri videosu) indirildi, sahneler kare kare agentwm'de aynı arka planla yeniden kurulup yan yana karşılaştırıldı:
+
+- Kırılma: ufuk üstündeki haptan ölçülen eğri (kenarda kısa kenarın 0.45'i kadar içeriden, (1 - derinlik/kenar)^1.6, kenar bandı kısa kenarın 0.26'sı).
+- Dokununca: cam içten beyaz ışıyor ve hafif şişiyor, şekiller 0.16 sn sonra yola çıkıyor; bölünmede gövde büyük hedefe uzuyor, loblara ayrılıyor, boyunlar incelip bir kez kopuyor (toplam ~0.9 sn, Apple'ınkiyle aynı sürede).
+- Menü gibi hızlı açılmalar için ayrı yay ayarı (Apple'da ~0.25 sn).
+- Birleşirken gövde bir kez basılıp uzayarak sallanıyor.
+- Ekran kenarından damla gibi çıkan koyu küre (iOS 27 Siri): kenara yapışık çıkıyor, boyun kopuyor, yerine sekerek oturuyor; kaldırılınca kenara geri giriyor. Üstü koyu, altı berrak.
+- Sınır: iPad'deki Siri çıkışının net bir referansı bulunamadı (Apple'ın videosunda yalnızca iPhone sürümü var); zamanlaması diğer sahnelere göre ayarlandı. Cam içindeki içeriğin bükülmesi ve hareket eden ışık shell ile (7.2) gelecek.
+
+Elle denemen gereken (gerçek ekranda, gözle):
+1. `agentwm msg debug-glass demo-select`, sonra `agentwm msg debug-glass demo-split`, sonra yine `demo-select`: düğme ışıyıp üçe bölünmeli, geri birleşirken sallanmalı.
+2. `agentwm msg debug-glass demo-siri`, sonra `agentwm msg debug-glass '[]'`: koyu küre üst kenardan damla gibi çıkıp geri girmeli.
+3. Yavaş izlemek için komutun sonuna `--slow 4` ekle.
