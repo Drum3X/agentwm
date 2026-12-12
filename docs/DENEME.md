@@ -639,3 +639,13 @@ Elle denemen gereken bir şey yok.
 Kanıt: izin birim testleri (masaüstü izni bildirimleri ve panoyu kapsamıyor); iç içe çalıştırmada testin kendi D-Bus oturumu ve sahte bildirim sunucusuyla: bir programın bildirimi kullanıcının olaylarına düşüyor, ajanınkine düşmüyor; izinli ajan okuyabiliyor (Türkçe metin dahil); ajanın bildirimi sunucuya "agentwm: claude" adıyla ulaşıyor.
 
 Elle denemen gereken: bir ajana "bana bildirim gönder" de; bildirim listende görünmeli.
+
+### 6.3 Dosya seçici aracı
+
+- Yeni MCP aracı `choose_file`: ajanın programı "Aç" ya da "Kaydet" penceresi açtığında ajan klasörlerde tek tek tıklamak yerine dosya yolunu veriyor; araç yolu pencereye yazıp onaylıyor ve pencerenin kapandığını bekliyor. `~/` ile başlayan yolları da anlıyor. Pencere kapanmazsa (örneğin "üzerine yazılsın mı?" sorusu) bunu söylüyor.
+- Tasarım kararı: ajanın programlarının kendi D-Bus oturumunda portal yok; programlar kendi araç takımlarının dosya penceresini açıyor. Kendi portal arka ucumuzu yazmak yerine bu pencereyi doldurmak daha çok programda çalışıyor (Qt ve KDE programları portalı çoğu zaman kullanmıyor).
+- Sınır: yalnızca GTK'nin dosya penceresiyle denendi; Qt ve KDE pencereleri aynı yolla (yolu yazıp Enter) çalışmalı ama test ortamında bu programlar yok.
+
+Kanıt: iç içe çalıştırmada ajan GTK Print Editor'da File > Open ile dosya penceresini açıyor, `choose_file` ile yolu veriyor; pencere kapanıyor ve dosyanın içeriği programın metin kutusunda görünüyor. Göreli yol reddediliyor.
+
+Elle denemen gereken bir şey yok.

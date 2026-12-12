@@ -495,6 +495,15 @@ struct WaitIdleArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct ChooseFileArgs {
+    /// The full path of the file to open or to save as, e.g. "~/notes/today.txt".
+    path: String,
+    /// The file window's id from list_windows; by default the newest window on your
+    /// screen.
+    window: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct SendNotificationArgs {
     /// The title line.
     summary: String,
@@ -1320,6 +1329,65 @@ impl Server {
         })
         .await?;
         Ok("shown".into())
+    }
+
+    #[tool(
+        description = "Answers an open or save window (file chooser) of a program on your \
+                       screen with a path, without clicking through its folders: types the \
+                       path into it and confirms (made for GTK, Qt and KDE file windows; \
+                       tested with GTK's; if one stays open, look with screenshot). \
+                       Then the program opens or saves that file."
+    )]
+    async fn choose_file(&self, Parameters(args): Parameters<ChooseFileArgs>) -> ToolResult {
+        self.screen().await?;
+        let path = match args.path.strip_prefix("~/") {
+            Some(rest) => std::env::var("HOME").map_err(|e| e.to_string())? + "/" + rest,
+            None => args.path.clone(),
+        };
+        if !path.starts_with('/') {
+            return Err("give the full path, starting with / or ~/".into());
+        }
+        let (_, windows) = self.windows().await?;
+        let dialog = match args.window {
+            Some(id) => windows.iter().find(|w| w.id == id),
+            // A file window is the newest one: ids only grow.
+            None => windows.iter().filter(|w| w.visible).max_by_key(|w| w.id),
+        }
+        .ok_or("no such window on your screen; pass the file window's id from list_windows")?
+        .id;
+        self.input(SeatEvent::Focus { window: dialog }).await?;
+        // Ctrl+L opens the typed location in GTK's window and focuses it in KDE's; Ctrl+A then
+        // replaces whatever name is there.
+        for keys in [
+            vec!["Control_L".into(), "l".into()],
+            vec!["Control_L".into(), "a".into()],
+        ] {
+            self.input(SeatEvent::Keys { keys }).await?;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        self.input(SeatEvent::Text { text: path.clone() }).await?;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        // GTK's first Enter may only take its completion; a second one, sent only while the
+        // window is still open, confirms.
+        for _ in 0..2 {
+            self.input(SeatEvent::Keys {
+                keys: vec!["Return".into()],
+            })
+            .await?;
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(2500) {
+                let (_, windows) = self.windows().await?;
+                if !windows.iter().any(|w| w.id == dialog) {
+                    return Ok(format!("chose {path}; the file window closed"));
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+
+        Err(format!(
+            "typed {path} and pressed Enter, but window {dialog} is still open: it may ask \
+             something (overwrite?) or the path may not exist; look with screenshot"
+        ))
     }
 
     #[tool(

@@ -2039,6 +2039,7 @@ fn the_mcp_server_drives_only_the_agents_screen() {
     assert_eq!(
         names,
         [
+            "choose_file",
             "click",
             "close",
             "double_click",
@@ -4890,4 +4891,77 @@ fn agents_send_notifications_and_read_the_users_with_permission() {
         "Görev bitti".into(),
         "Rapor kaydedildi".into()
     )));
+}
+
+#[test]
+fn the_agent_answers_a_file_window_with_a_path() {
+    use serde_json::json;
+    let demo = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|d| d.join("gtk4-print-editor"))
+        .find(|p| p.is_file())
+        .expect("gtk4-print-editor is in the dev shell; run the tests in `nix develop`");
+    let agentwm = Agentwm::start(
+        "choose-file",
+        "[animations]\nenabled = false\n[input.keyboard]\nlayout = \"us\"\n",
+    );
+    let home = agentwm.dir.join("home");
+    std::fs::create_dir_all(home.join("belgeler")).unwrap();
+    let file = home.join("belgeler/not.txt");
+    std::fs::write(&file, "agentwm dosya penceresi denemesi\n").unwrap();
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    mcp.ok(
+        "launch",
+        json!({ "command": [
+            "env",
+            format!("HOME={}", home.display()),
+            format!("XDG_CONFIG_HOME={}", home.join(".config").display()),
+            "GSETTINGS_BACKEND=memory",
+            "GSK_RENDERER=cairo",
+            format!("GSETTINGS_SCHEMA_DIR={}/glib-2.0/schemas", std::env::var("AGENTWM_GTK4_SCHEMAS").expect("run the tests in nix develop")),
+            demo,
+        ] }),
+    );
+    let window: serde_json::Value = serde_json::from_str(&mcp.ok(
+        "wait_for_window",
+        json!({ "app_id": "org.gtk.PrintEditor4", "timeout_ms": 20000 }),
+    ))
+    .unwrap();
+    let id = window["id"].as_u64().unwrap();
+    mcp.ok("wait_for_idle", json!({ "quiet_ms": 200 }));
+    mcp.ok("events", json!({}));
+    // File, then Open: the print editor has no key for it.
+    let file_menu = mcp.ok(
+        "find_element",
+        json!({ "window": id, "role": "menu item", "name": "file" }),
+    );
+    mcp.ok(
+        "element_action",
+        json!({ "element": element(file_menu.lines().next().unwrap()).0 }),
+    );
+    let open = mcp.ok(
+        "wait_for_element",
+        json!({ "window": id, "role": "menu item", "name": "open" }),
+    );
+    mcp.ok(
+        "element_action",
+        json!({ "element": element(open.lines().next().unwrap()).0 }),
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    let opened = mcp.ok(
+        "events",
+        json!({ "wait_ms": 10000, "kinds": ["window-opened"] }),
+    );
+    assert!(opened.contains("window-opened"), "no file window: {opened}");
+    mcp.ok("wait_for_idle", json!({ "quiet_ms": 300 }));
+    let chosen = mcp.ok("choose_file", json!({ "path": file.display().to_string() }));
+    assert!(chosen.contains("closed"), "{chosen}");
+    let shown = mcp.ok(
+        "wait_for_element",
+        json!({ "window": id, "text": "dosya penceresi denemesi", "timeout_ms": 10000 }),
+    );
+    assert!(
+        shown.contains("agentwm dosya penceresi denemesi"),
+        "{shown}"
+    );
+    mcp.fails("choose_file", json!({ "path": "belgeler/not.txt" }));
 }
