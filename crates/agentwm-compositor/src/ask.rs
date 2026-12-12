@@ -444,6 +444,14 @@ impl State {
                 app(self, *window),
             ),
             UserOp::Notifications { .. } => (Access::See, Target::Notifications),
+            UserOp::Clipboard { text } => (
+                if text.is_some() {
+                    Access::Touch
+                } else {
+                    Access::See
+                },
+                Target::Clipboard,
+            ),
             UserOp::Desktop | UserOp::Screenshot { .. } => (Access::See, Target::Desktop),
             _ => (Access::Touch, Target::Desktop),
         };
@@ -466,6 +474,20 @@ impl State {
             self.relayout();
         }
         let reply = match op {
+            UserOp::Clipboard { text: Some(text) } => {
+                let seat = self.seat.clone();
+                self.write_clipboard(&seat, text);
+                Reply::Clipboard {
+                    text: String::new(),
+                }
+            }
+            UserOp::Clipboard { text: None } => {
+                let seat = self.seat.clone();
+                match self.read_clipboard(&seat) {
+                    Ok(text) => Reply::Clipboard { text },
+                    Err(message) => Reply::Error { message },
+                }
+            }
             UserOp::Notifications { limit } => Reply::Notifications {
                 notifications: self.latest_notifications(limit.clamp(1, 50)),
             },

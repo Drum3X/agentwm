@@ -253,15 +253,15 @@ Parçalar:
 ### Aşama 6: Ajan özellikleri derinleşiyor
 
 - Yapıldı: iki ajanın aynı anda çalışması (5.17), ajan oturumunu sonradan izleme (5.25), ajana yalnızca değişen ekran bölgelerini ve erişilebilirlik ağacının farkını verme (5.21, 5.23).
-- **Olay akışı:** ajan pencere açılması ve kapanması, odak değişmesi, çalışma alanı değişmesi, bildirim gelmesi gibi olayları beklemeden haber alıyor; MCP'de olayları okuyan ve bekleyen araçlar, IPC'de `agentwm msg events`.
-- **Bildirim araçları:** ajan kullanıcıya bildirim gönderiyor; kullanıcının bildirimlerini izinle okuyor.
-- **Dosya seçici aracı:** ajanın programı "aç" ya da "kaydet" penceresi açtığında ajan, pencerede tek tek tıklamak yerine dosya yolunu bir araçla veriyor (ajan oturumları için kendi dosya seçici portalımız).
-- **Pano aracı:** ajan kendi panosunu okuyup yazıyor; kullanıcının panosuna izinle (izin sorusuyla) ulaşıyor. Gerçek koruma Aşama 9'daki yalıtımla geliyor; o zamana kadar bu izin kurallara uyan ajanlar için.
+- **Olay akışı (yapıldı, 6.1):** MCP'de `events` aracı (bekleyebiliyor), IPC'de `agentwm msg events`; ajan yalnızca kendi ekranının olaylarını alıyor, bildirimler yalnızca kullanıcının aboneliklerine gidiyor.
+- **Bildirim araçları (yapıldı, 6.2):** `send_notification` ve izinli `user_notifications`; agentwm bildirimleri oturum veriyolunda kendisi dinliyor.
+- **Dosya seçici aracı (yapıldı, 6.3):** `choose_file` yolu programın kendi dosya penceresine yazıp onaylıyor. Kendi portal arka ucumuz yazılmadı: Qt ve KDE programları portalı çoğu zaman kullanmıyor, bu yol daha çok programda çalışıyor. Yalnızca GTK penceresiyle denendi.
+- **Pano aracı (yapıldı, 6.4):** `clipboard` ajanın kendi panosu, `user_clipboard` kullanıcının panosu (okuma ve yazma ayrı izin). Gerçek koruma Aşama 9'daki yalıtımla geliyor; o zamana kadar bu izin kurallara uyan ajanlar için.
 - Kaldırıldı: metin olarak ajan genel bakışı (5.27); kullanıcı gerek görmedi.
 
 **Kabul:** ajan bir programın açılmasını olayla bekliyor; kullanıcıya bildirim gönderiyor ve izinle bildirimlerini okuyor; kendi programındaki kaydetme penceresine dosya yolunu araçla veriyor; kullanıcının panosundan izinle metin alıyor.
 
-**Zorluk:** orta. Dosya seçici için kendi portal arka ucumuz gerekiyor.
+**Durum:** bitti, onay bekliyor.
 
 ### Aşama 7: Kendi shell'imiz
 

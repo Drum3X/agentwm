@@ -2041,6 +2041,7 @@ fn the_mcp_server_drives_only_the_agents_screen() {
         [
             "choose_file",
             "click",
+            "clipboard",
             "close",
             "double_click",
             "drag",
@@ -2063,6 +2064,7 @@ fn the_mcp_server_drives_only_the_agents_screen() {
             "type_text",
             "ui_tree",
             "user_action",
+            "user_clipboard",
             "user_desktop",
             "user_find_element",
             "user_input",
@@ -4964,4 +4966,79 @@ fn the_agent_answers_a_file_window_with_a_path() {
         "{shown}"
     );
     mcp.fails("choose_file", json!({ "path": "belgeler/not.txt" }));
+}
+
+#[test]
+fn agents_have_a_clipboard_of_their_own_and_reach_the_users_with_permission() {
+    use serde_json::json;
+    let editor = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|d| d.join("gtk4-print-editor"))
+        .find(|p| p.is_file())
+        .expect("gtk4-print-editor is in the dev shell; run the tests in `nix develop`");
+    let agentwm = Agentwm::start(
+        "clipboard",
+        "[animations]\nenabled = false\n[input.keyboard]\nlayout = \"us\"\n",
+    );
+    let home = agentwm.dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    mcp.fails("clipboard", json!({}));
+    mcp.ok(
+        "launch",
+        json!({ "command": [
+            "env",
+            format!("HOME={}", home.display()),
+            "GSETTINGS_BACKEND=memory",
+            "GSK_RENDERER=cairo",
+            format!(
+                "GSETTINGS_SCHEMA_DIR={}/glib-2.0/schemas",
+                std::env::var("AGENTWM_GTK4_SCHEMAS").expect("run the tests in nix develop")
+            ),
+            editor,
+        ] }),
+    );
+    let window: serde_json::Value = serde_json::from_str(&mcp.ok(
+        "wait_for_window",
+        json!({ "app_id": "org.gtk.PrintEditor4", "timeout_ms": 20000 }),
+    ))
+    .unwrap();
+    let id = window["id"].as_u64().unwrap();
+    mcp.ok("wait_for_idle", json!({ "quiet_ms": 200 }));
+    mcp.ok("click", json!({ "window": id, "x": 400, "y": 300 }));
+
+    // What the agent copies, a program on its screen pastes.
+    mcp.ok("clipboard", json!({ "text": "ajanın panosu: çğış" }));
+    assert_eq!(mcp.ok("clipboard", json!({})), "ajanın panosu: çğış");
+    mcp.ok("key", json!({ "keys": "ctrl+v" }));
+    let pasted = mcp.ok(
+        "wait_for_element",
+        json!({ "window": id, "text": "ajanın panosu", "timeout_ms": 10000 }),
+    );
+    assert!(pasted.contains("çğış"), "{pasted}");
+
+    // What a program on its screen copies, the agent reads.
+    // Select everything with the cursor keys: the print editor gives ctrl+a no meaning.
+    mcp.ok("key", json!({ "keys": "ctrl+End ctrl+shift+Home Delete" }));
+    mcp.ok("type_text", json!({ "text": "copied by the editor" }));
+    mcp.ok("key", json!({ "keys": "ctrl+End ctrl+shift+Home ctrl+c" }));
+    mcp.ok("wait_for_idle", json!({ "quiet_ms": 200 }));
+    assert_eq!(mcp.ok("clipboard", json!({})), "copied by the editor");
+
+    // The user's clipboard is another one, reached only with their yes.
+    std::fs::write(
+        agentwm.dir.join("cfg/agentwm/permissions.toml"),
+        "[[allow]]\nagent = \"claude\"\naccess = \"touch\"\ntarget = \"clipboard\"\n",
+    )
+    .unwrap();
+    let (users, _) = mcp.call("user_clipboard", json!({ "reason": "to check" }));
+    assert!(!users.contains("copied by the editor"), "{users}");
+    mcp.ok(
+        "user_clipboard",
+        json!({ "text": "for the user", "reason": "the link they asked for" }),
+    );
+    assert_eq!(
+        mcp.ok("user_clipboard", json!({ "reason": "to check" })),
+        "for the user"
+    );
+    assert_eq!(mcp.ok("clipboard", json!({})), "copied by the editor");
 }

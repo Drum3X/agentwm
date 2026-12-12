@@ -5,6 +5,7 @@ mod anim;
 mod ask;
 mod backend;
 mod caller;
+mod clipboard;
 mod constraints;
 mod cursor;
 mod cursor_hide;
@@ -321,6 +322,7 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
         }
         Reply::Launched { pid } => println!("{pid}"),
         Reply::Revoked { count } => println!("took back {count}"),
+        Reply::Clipboard { text } => print!("{text}"),
         Reply::Notifications { notifications } => {
             for n in notifications {
                 println!(

@@ -436,7 +436,19 @@ impl SeatHandler for State {
 }
 
 impl SelectionHandler for State {
-    type SelectionUserData = ();
+    /// Clipboard text agentwm itself holds, for agents.
+    type SelectionUserData = std::sync::Arc<str>;
+
+    fn send_selection(
+        &mut self,
+        _ty: smithay::wayland::selection::SelectionTarget,
+        _mime_type: String,
+        fd: std::os::fd::OwnedFd,
+        _seat: Seat<Self>,
+        text: &Self::SelectionUserData,
+    ) {
+        crate::clipboard::hand_over(text.clone(), fd);
+    }
 }
 
 impl DataDeviceHandler for State {

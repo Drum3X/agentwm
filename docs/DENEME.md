@@ -649,3 +649,16 @@ Elle denemen gereken: bir ajana "bana bildirim gönder" de; bildirim listende g�
 Kanıt: iç içe çalıştırmada ajan GTK Print Editor'da File > Open ile dosya penceresini açıyor, `choose_file` ile yolu veriyor; pencere kapanıyor ve dosyanın içeriği programın metin kutusunda görünüyor. Göreli yol reddediliyor.
 
 Elle denemen gereken bir şey yok.
+
+### 6.4 Pano aracı
+
+- `clipboard`: ajanın kendi panosu. Ajan ekranındaki programların kopyaladığını okuyabiliyor, kendi koyduğunu o programlara yapıştırabiliyor. Senin panona dokunmuyor.
+- `user_clipboard`: senin panon; okumak ve yazmak ayrı izinler ("panonu okumak", "panonu okumak ve panona yazmak"). Örneğin ajan senden istediğin bir bağlantıyı panona koyabiliyor, sen yapıştırıyorsun.
+- Yalnızca metin. Panoyu tutan program 0,5 saniyede vermezse araç bunu söylüyor.
+- Not: ajanın kabuk komutları hâlâ senin hesabınla çalışıyor; bu izin kurallara uyan ajanlar için. Gerçek koruma Aşama 9'daki yalıtımla.
+
+Kanıt: iç içe çalıştırmada ajan kendi panosuna Türkçe metin koyup GTK Print Editor'a Ctrl+V ile yapıştırıyor; editörde kopyalananı okuyor; kullanıcının panosu ayrı (ajanın kopyaladığı orada yok); izinle kullanıcının panosuna yazıp geri okuyor, bu sırada ajanın panosu değişmiyor.
+
+Elle denemen gereken: bir ajana "panoma şunu koy" de ve izin sorusuna evet de; sonra kendi bir pencerende Ctrl+V ile yapıştır.
+
+**Aşama 6 bitti.** Olay akışı, bildirim, dosya seçici ve pano araçları yapıldı. Onaylarsan (ya da "devam et" dersen) `stage-6` etiketlenip Aşama 7'ye (kendi shell'imiz) geçilecek.

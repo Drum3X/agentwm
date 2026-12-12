@@ -99,6 +99,13 @@ pub enum Request {
         agent: String,
         window: u64,
     },
+    /// Reads the agent's own clipboard, or with `text` puts that on it; replies `clipboard`
+    /// (the text, or empty after writing).
+    AgentClipboard {
+        agent: String,
+        #[serde(default)]
+        text: Option<String>,
+    },
     /// Sends the user a desktop notification from an agent, through their notification server.
     AgentNotification {
         agent: String,
@@ -190,6 +197,11 @@ pub enum UserOp {
     Input { window: u64, events: Vec<SeatEvent> },
     /// The latest notifications programs sent the user, oldest first; replies `notifications`.
     Notifications { limit: usize },
+    /// Reads the user's clipboard, or with `text` puts that on it; replies `clipboard`.
+    Clipboard {
+        #[serde(default)]
+        text: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -406,6 +418,9 @@ pub enum Reply {
     },
     Notifications {
         notifications: Vec<NotificationInfo>,
+    },
+    Clipboard {
+        text: String,
     },
     Casts {
         casts: Vec<CastInfo>,

@@ -359,6 +359,24 @@ impl State {
             Request::AgentNotify { agent, text } => self
                 .agent_notify(&agent, &text)
                 .map_or_else(|message| Reply::Error { message }, |()| Reply::Ok),
+            Request::AgentClipboard { agent, text } => {
+                let seat = match self.acting(&agent) {
+                    Ok(a) => a.seat.clone(),
+                    Err(message) => return Reply::Error { message },
+                };
+                match text {
+                    Some(text) => {
+                        self.write_clipboard(&seat, text);
+                        Reply::Clipboard {
+                            text: String::new(),
+                        }
+                    }
+                    None => self.read_clipboard(&seat).map_or_else(
+                        |message| Reply::Error { message },
+                        |text| Reply::Clipboard { text },
+                    ),
+                }
+            }
             Request::AgentNotification {
                 agent,
                 summary,
@@ -431,6 +449,7 @@ fn agent_may(name: &str, own: Option<&str>, request: &Request) -> Result<(), Str
         | Request::AgentClose { agent, .. }
         | Request::AgentNotify { agent, .. }
         | Request::AgentNotification { agent, .. }
+        | Request::AgentClipboard { agent, .. }
         | Request::RecordAgentAction { agent, .. }
         | Request::AgentLog { agent, .. }
         | Request::AgentInput { agent, .. }

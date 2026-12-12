@@ -504,6 +504,20 @@ struct ChooseFileArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct ClipboardArgs {
+    /// Text to put on the clipboard; leave out to read it.
+    text: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UserClipboardArgs {
+    /// Text to put on the user's clipboard; leave out to read it.
+    text: Option<String>,
+    /// Why you need it, shown to the user when they are asked.
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct SendNotificationArgs {
     /// The title line.
     summary: String,
@@ -1329,6 +1343,44 @@ impl Server {
         })
         .await?;
         Ok("shown".into())
+    }
+
+    #[tool(
+        description = "Your own clipboard, which the programs on your screen copy to and paste \
+                       from: without text, answers what is on it; with text, puts that on it \
+                       (then paste with key ctrl+v). Text only."
+    )]
+    async fn clipboard(&self, Parameters(args): Parameters<ClipboardArgs>) -> ToolResult {
+        self.screen().await?;
+        let writing = args.text.is_some();
+        match self
+            .call(Request::AgentClipboard {
+                agent: self.agent.to_string(),
+                text: args.text,
+            })
+            .await?
+        {
+            Reply::Clipboard { .. } if writing => Ok("copied".into()),
+            Reply::Clipboard { text } => Ok(text),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    #[tool(
+        description = "The user's clipboard: without text, answers what they copied; with \
+                       text, puts that on it for them to paste. Asks the user first, like \
+                       user_desktop; reading and writing are asked for separately."
+    )]
+    async fn user_clipboard(&self, Parameters(args): Parameters<UserClipboardArgs>) -> ToolResult {
+        let writing = args.text.is_some();
+        match self
+            .on_user_desktop(UserOp::Clipboard { text: args.text }, args.reason)
+            .await?
+        {
+            Reply::Clipboard { .. } if writing => Ok("copied to the user's clipboard".into()),
+            Reply::Clipboard { text } => Ok(text),
+            other => Err(unexpected(other)),
+        }
     }
 
     #[tool(
