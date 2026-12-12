@@ -4569,3 +4569,79 @@ fn alt_tab_goes_through_windows_in_the_order_they_were_used() {
     })
     .expect("q closed nothing");
 }
+
+#[test]
+fn alt_tab_works_with_a_turkish_keyboard_that_switches_layouts_on_alt_shift() {
+    const ALT: u32 = 56;
+    const SHIFT: u32 = 42;
+    const TAB: u32 = 15;
+    const GRAVE: u32 = 41;
+    let agentwm = Agentwm::start(
+        "switcher-tr",
+        "[animations]\nenabled = false\n[input.keyboard]\nlayout = \"tr,us\"\n\
+         options = \"grp:alt_shift_toggle\"\n",
+    );
+    let tap = |code: u32| {
+        agentwm.key(code, true);
+        agentwm.key(code, false);
+    };
+    let focused = |agentwm: &Agentwm| {
+        agentwm
+            .windows()
+            .into_iter()
+            .find(|w| w.focused)
+            .and_then(|w| w.app_id)
+            .unwrap_or_default()
+    };
+    let wait_focus = |agentwm: &Agentwm, app: &str| {
+        wait_for(Duration::from_secs(5), || {
+            (focused(agentwm) == app).then_some(())
+        })
+        .unwrap_or_else(|| panic!("{app} never got the focus; {} has it", focused(agentwm)));
+    };
+    for (app, color) in [("red", "ff0000"), ("green", "00ff00"), ("blue", "0000ff")] {
+        agentwm.spawn_client(app, color);
+        agentwm.wait_for_window(app);
+        wait_focus(&agentwm, app);
+    }
+    let dimmed = |agentwm: &Agentwm| agentwm.screenshot().rgb(1270, 700).iter().all(|c| *c < 70);
+
+    // Tab twice to the oldest, then Shift+Tab back one: Alt+Shift switching the layout must
+    // not end the switcher, which stays until Alt is let go.
+    agentwm.key(ALT, true);
+    tap(TAB);
+    tap(TAB);
+    agentwm.key(SHIFT, true);
+    tap(TAB);
+    agentwm.key(SHIFT, false);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(dimmed(&agentwm), "the switcher closed while Alt was held");
+    assert_eq!(focused(&agentwm), "blue");
+    agentwm.key(ALT, false);
+    wait_focus(&agentwm, "green");
+
+    // The key above Tab (" on a Turkish keyboard) shows only the selected app's windows.
+    agentwm.spawn_client("green", "00aa00");
+    wait_for(Duration::from_secs(5), || {
+        (agentwm.windows().len() == 4).then_some(())
+    })
+    .expect("the second green window never came");
+    std::thread::sleep(Duration::from_millis(200));
+    agentwm.key(ALT, true);
+    tap(GRAVE);
+    std::thread::sleep(Duration::from_millis(300));
+    let shot = agentwm.screenshot();
+    let row: Vec<[u8; 3]> = (0..1280).step_by(4).map(|x| shot.rgb(x, 360)).collect();
+    assert!(
+        row.iter().any(|c| close(*c, [0, 255, 0])),
+        "the other green window"
+    );
+    assert!(
+        !row.iter()
+            .any(|c| close(*c, [255, 0, 0]) || close(*c, [0, 0, 255])),
+        "other apps are left out"
+    );
+    agentwm.key(ALT, false);
+    wait_for(Duration::from_secs(5), || (!dimmed(&agentwm)).then_some(()))
+        .expect("the switcher never closed");
+}

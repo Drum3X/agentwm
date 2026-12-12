@@ -259,6 +259,11 @@ inactive_color = "#00000048"
 "Alt+Shift+grave" = "previous-window-same-app"
 "Mod+grave" = "next-window-same-app"
 "Mod+Shift+grave" = "previous-window-same-app"
+# The same key on a Turkish keyboard, where it types " and é.
+"Alt+quotedbl" = "next-window-same-app"
+"Alt+Shift+eacute" = "previous-window-same-app"
+"Mod+quotedbl" = "next-window-same-app"
+"Mod+Shift+eacute" = "previous-window-same-app"
 # The launcher, the lock screen and screenshots (a whole screen; with Shift, a region).
 "Mod+Space" = "spawn fuzzel"
 "Mod+Alt+L" = "spawn agentwm-defaults hyprlock"

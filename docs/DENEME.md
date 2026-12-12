@@ -604,11 +604,12 @@ niri'nin "recent windows" seçicisinin mantığı uyarlandı (niri 87b8944, `src
 - `Alt+Tab` (ya da `Mod+Tab`): pencereler en son kullandığın sırayla. Hızlıca basıp bırakınca bir önceki pencereye geçiyor; bir daha basınca geri dönüyor. Tuşu basılı tutunca 150 ms sonra seçici açılıyor: ekran kararıyor, ortada bütün pencerelerin canlı küçük görüntüleri (video oynuyorsa orada da oynuyor), altlarında başlıkları, seçili olanın arkası gri.
 - Basılıyken: `Tab` ve `Shift+Tab` ileri/geri, ok tuşları ve `h`/`l` de öyle; `Home`/`End` ilk ve son; `Enter` ya da boşluk geçer; `Esc` vazgeçer; `q` seçili pencereyi kapatır; `a` bütün pencereler, `w` yalnızca bu çalışma alanı, `o` yalnızca bu ekran, `s` bu üçü arasında dolaşır. Bir önizlemenin üstüne fareyle gelmek onu seçer, tıklamak oraya geçer.
 - Tuşu (bütün değiştirici tuşları) bırakınca seçilen pencereye geçiyor; başka çalışma alanındaysa o çalışma alanı açılıyor.
-- ``Alt+` `` (Tab'ın üstündeki tuş, Türkçe klavyede `"` / `é` tuşu): yalnızca seçili uygulamanın pencereleri (örneğin yalnızca Chrome pencereleri).
+- `Alt` + Tab'ın üstündeki tuş (Türkçe klavyede `"` / `é` tuşu, İngilizcede `` ` ``): yalnızca seçili uygulamanın pencereleri (örneğin yalnızca Chrome pencereleri). İki düzen için de bağlı.
+- Senin ayarındaki gibi Alt+Shift ile klavye düzeni değişirken de çalışıyor: Alt+Shift+Tab seçiciyi kapatmıyor, Alt bırakılınca geçiyor (düzen eski haline dönüyor).
 - niri'deki gibi bir pencere ancak odakta 0,75 saniye kalınca ya da içine bir tuşa basılınca "kullanıldı" sayılıyor; yön tuşlarıyla üstünden geçtiğin pencereler sırayı bozmuyor.
 - Ajanların pencereleri listede yok.
 - niri'den farkı: animasyonlar (açılıp kapanma, kayma) yok; önizlemelerin köşeleri yuvarlanmıyor.
 
-Kanıt: seçim mantığının birim testleri ve niri'deki gibi rastgele işlem testi (seçili pencere her zaman görünenlerden biri); iç içe çalıştırmada hızlı Alt+Tab ile geçip geri dönme, basılı tutunca karartma ve üç pencerenin canlı önizlemesi (ekran görüntüsü sohbette), Esc ile vazgeçme, başka çalışma alanındaki pencereye geçme, `q` ile kapatma.
+Kanıt: seçim mantığının birim testleri ve niri'deki gibi rastgele işlem testi; tr,us düzeni ve Alt+Shift ile düzen değiştirmeyle Alt+Shift+Tab ve Türkçe klavyedeki tuşla aynı uygulama süzgecinin iç içe testi (seçili pencere her zaman görünenlerden biri); iç içe çalıştırmada hızlı Alt+Tab ile geçip geri dönme, basılı tutunca karartma ve üç pencerenin canlı önizlemesi (ekran görüntüsü sohbette), Esc ile vazgeçme, başka çalışma alanındaki pencereye geçme, `q` ile kapatma.
 
-Elle denemen gerekenler: birkaç pencere açıp `Alt+Tab`'ı dene; hızlı basınca iki pencere arasında gidip gelmeli, basılı tutunca seçici açılmalı. Türkçe klavyede ``Alt+` `` tuşunun hangisine denk geldiğini söylersen ona göre ayarlarım.
+Elle denemen gerekenler: birkaç pencere açıp `Alt+Tab`'ı dene; hızlı basınca iki pencere arasında gidip gelmeli, basılı tutunca seçici açılmalı; birkaç Chrome penceresiyle `Alt` + `"` tuşunu dene.

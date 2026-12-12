@@ -135,6 +135,12 @@ impl State {
                 keyboard.with_xkb_state(self, |ctx| ctx.xkb().lock().unwrap().active_layout()),
             );
         }
+        // What is still held once this key is let go, read as `held` is.
+        let held_after = self
+            .us_keymap
+            .as_ref()
+            .map(|k| held_mods(k, pressed.iter().copied().filter(|c| *c != keycode)))
+            .unwrap_or_default();
         let held = self
             .us_keymap
             .as_ref()
@@ -149,9 +155,13 @@ impl State {
             |state, mods, handle| {
                 if key_state == KeyState::Released {
                     // Letting go of every modifier switches to the selected window, as in niri.
-                    if state.switcher.is_some()
-                        && !(mods.alt || mods.ctrl || mods.logo || mods.shift)
-                    {
+                    // Read from the keys held: with `grp:alt_shift_toggle` xkb drops Alt while
+                    // Shift is down, which would switch in the middle of Alt+Shift+Tab.
+                    let any =
+                        held_after.alt || held_after.ctrl || held_after.logo || held_after.shift;
+                    let any =
+                        any || (state.us_keymap.is_none() && (mods.alt || mods.ctrl || mods.shift));
+                    if state.switcher.is_some() && !(any || mods.logo) {
                         state.pending_switcher = Some(crate::switcher::SwitcherOp::Confirm);
                     }
                     if state.agent_keys.remove(&raw) {
