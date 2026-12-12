@@ -742,3 +742,11 @@ Elle denemen gereken (gerçek ekranda, NVIDIA'da çalıştığını görmek içi
 Kanıt: birim testi (duran şekillerde yumuşatma sıfır; içine gizlenmiş şekil dış şekli değiştirmiyor); iç içe çalıştırmada duran iki yakın hap arasında boyun yok ve haplar şişmiyor (eski davranışta bu test kırılıyor); hareket eden hap yolda boyunla bağlanıyor, yerine oturunca bırakıyor.
 
 Elle denemen gereken: yeniden girişten sonra `agentwm msg debug-glass demo`, ardından `demo-open`; ada ve kart dururken düzgün olmalı.
+
+### 7.1b Yavaşlatılmış deneme
+
+- `agentwm msg debug-glass demo` ve `demo-open` artık hareketi 4 kat yavaş oynatıyor, böylece damla anı net görünüyor. İstediğin hızı `--slow` ile verebilirsin: `--slow 8` daha da yavaş, `--slow 1` gerçek hız. Yalnızca camı etkiliyor; pencere animasyonları aynı kalıyor.
+
+Kanıt: birim testi (yavaşlatılmış yay her an, normalinin dört katı zamandaki yerinde).
+
+Elle denemen gereken: yeniden girişten sonra `demo` ve `demo-open` arasında gidip gel.

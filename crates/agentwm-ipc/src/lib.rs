@@ -113,6 +113,9 @@ pub enum Request {
         #[serde(default)]
         output: Option<String>,
         groups: Vec<GlassSpec>,
+        /// Moves take this many times longer, for watching them.
+        #[serde(default)]
+        slow: Option<f64>,
     },
     /// Sends the user a desktop notification from an agent, through their notification server.
     AgentNotification {

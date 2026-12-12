@@ -7,7 +7,7 @@
 
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 
-use agentwm_anim::AnimatedRect;
+use agentwm_anim::{AnimatedRect, Motion};
 use agentwm_gfx::{Glass, Group, MAX_SHAPES, Rect, Shape};
 use smithay::{
     backend::{
@@ -65,10 +65,14 @@ pub struct View {
 
 impl State {
     /// Puts `specs` on `output`, moving shapes that were there already to their new places.
-    pub fn set_glass(&mut self, output: String, specs: Vec<Spec>) {
+    pub fn set_glass(&mut self, output: String, specs: Vec<Spec>, slow: f64) {
         let now = self.anim_now();
-        let motion = self.motion(&self.config.animations.window_movement);
-        let resize = self.motion(&self.config.animations.window_resize);
+        let motion = self
+            .motion(&self.config.animations.window_movement)
+            .map(|m| slowed(m, slow));
+        let resize = self
+            .motion(&self.config.animations.window_resize)
+            .map(|m| slowed(m, slow));
         let islands = self.glass.0.entry(output).or_default();
         islands.truncate(specs.len());
         for (i, spec) in specs.iter().enumerate() {
@@ -422,5 +426,46 @@ impl<R: AsGles> RenderElement<R> for GlassElement {
 
     fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
         None
+    }
+}
+
+/// `motion` taking `by` times as long.
+fn slowed(motion: Motion, by: f64) -> Motion {
+    let by = by.clamp(0.1, 20.0);
+    match motion {
+        Motion::Spring(mut p) => {
+            p.stiffness /= by * by;
+            Motion::Spring(p)
+        }
+        Motion::Easing { duration, curve } => Motion::Easing {
+            duration: duration.mul_f64(by),
+            curve,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agentwm_anim::{Animated, SpringParams};
+
+    #[test]
+    fn a_slowed_move_takes_that_many_times_longer() {
+        let normal = Motion::Spring(SpringParams::default());
+        let slow = slowed(normal, 4.0);
+        let at = |motion: Motion, t: Duration| {
+            let mut a = Animated::new(0.0);
+            a.set_target(100.0, Duration::ZERO, motion);
+            a.value(t)
+        };
+        for ms in [20, 60, 120, 250] {
+            let t = Duration::from_millis(ms);
+            let (n, s) = (at(normal, t), at(slow, t * 4));
+            assert!(
+                (n - s).abs() < 0.01,
+                "at {ms} ms: {n} vs {s} at four times that"
+            );
+            assert!(at(slow, t) < n, "the slow one is not behind at {ms} ms");
+        }
     }
 }

@@ -359,10 +359,14 @@ impl State {
             Request::AgentNotify { agent, text } => self
                 .agent_notify(&agent, &text)
                 .map_or_else(|message| Reply::Error { message }, |()| Reply::Ok),
-            Request::DebugGlass { output, groups } => {
+            Request::DebugGlass {
+                output,
+                groups,
+                slow,
+            } => {
                 let output = output.unwrap_or_else(|| self.workspaces.focused_screen().to_string());
                 if self.space.outputs().any(|o| o.name() == output) {
-                    self.set_glass(output, groups);
+                    self.set_glass(output, groups, slow.unwrap_or(1.0));
                     Reply::Ok
                 } else {
                     Reply::Error {

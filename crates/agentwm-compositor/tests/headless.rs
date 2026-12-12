@@ -5170,6 +5170,7 @@ fn glass_shows_what_is_under_it_bent_at_its_rim_and_keeps_shapes_at_rest_as_they
         let groups = serde_json::from_value(groups).unwrap();
         assert_eq!(
             agentwm.send(Request::DebugGlass {
+                slow: None,
                 output: None,
                 groups
             }),
@@ -5261,6 +5262,7 @@ fn moving_islands_reach_for_each_other_and_let_go_once_they_settle() {
         }]))
         .unwrap();
         agentwm.send(Request::DebugGlass {
+            slow: None,
             output: None,
             groups,
         });
@@ -5309,6 +5311,7 @@ fn glass_demo() {
         ]))
         .unwrap();
         agentwm.send(Request::DebugGlass {
+            slow: None,
             output: None,
             groups,
         });

@@ -136,6 +136,9 @@ enum MsgCmd {
         islands: String,
         #[arg(long)]
         output: Option<String>,
+        /// Moves take this many times longer (the demos: 4 unless given).
+        #[arg(long)]
+        slow: Option<f64>,
     },
     Windows,
     Outputs,
@@ -238,8 +241,13 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
         },
         MsgCmd::Replay { agent } => Request::AgentReplay { agent },
         MsgCmd::Casts => Request::Casts,
-        MsgCmd::DebugGlass { islands, output } => Request::DebugGlass {
+        MsgCmd::DebugGlass {
+            islands,
             output,
+            slow,
+        } => Request::DebugGlass {
+            output,
+            slow: slow.or(islands.starts_with("demo").then_some(4.0)),
             groups: serde_json::from_str(match islands.as_str() {
                 "demo" => GLASS_DEMO_CLOSED,
                 "demo-open" => GLASS_DEMO_OPEN,
