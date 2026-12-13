@@ -3,14 +3,22 @@
 //! Tiled windows have nothing but the wallpaper behind them, so the copy is blurred once, when
 //! the picture or the screen changes, instead of on every frame.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 use agentwm_config::Fit;
 use image::{RgbaImage, imageops};
 use smithay::{
     backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
     output::Output,
-    reexports::calloop::channel::{Event, Sender, channel},
+    reexports::calloop::{
+        RegistrationToken,
+        channel::{Event, Sender, channel},
+        timer::{TimeoutAction, Timer},
+    },
     utils::Transform,
 };
 
@@ -33,10 +41,30 @@ struct Key {
 #[derive(Clone)]
 pub struct Shown {
     pub image: MemoryRenderBuffer,
+    /// The picture before it, while it fades out.
+    pub fading: Option<Fading>,
     /// The blurred copy, `BLUR_SHRINK` times smaller.
     pub blurred: Option<MemoryRenderBuffer>,
     /// Its size in pixels.
     pub blurred_size: (f64, f64),
+}
+
+/// How long one picture of a slideshow takes to fade into the next.
+const FADE: Duration = Duration::from_millis(1200);
+
+/// A picture fading out under the one that replaced it.
+#[derive(Clone)]
+pub struct Fading {
+    pub image: MemoryRenderBuffer,
+    since: Instant,
+}
+
+impl Fading {
+    /// How far the new picture has come in, 0 to 1, eased.
+    pub fn progress(&self) -> f32 {
+        let t = (self.since.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
 }
 
 impl Shown {
@@ -57,6 +85,47 @@ pub struct Wallpapers {
     /// What could not be made for each screen; not tried again until the settings change.
     failed: HashMap<String, Key>,
     send: Option<Sender<Made>>,
+    slides: Slides,
+}
+
+/// The pictures of a folder shown one after another.
+#[derive(Default)]
+struct Slides {
+    folder: Option<PathBuf>,
+    interval: f64,
+    /// Its pictures in a shuffled order, and which one is shown.
+    order: Vec<PathBuf>,
+    at: usize,
+    timer: Option<RegistrationToken>,
+    seed: u64,
+}
+
+impl Slides {
+    fn shuffle(&mut self) {
+        for i in (1..self.order.len()).rev() {
+            self.seed ^= self.seed << 13;
+            self.seed ^= self.seed >> 7;
+            self.seed ^= self.seed << 17;
+            self.order.swap(i, (self.seed % (i as u64 + 1)) as usize);
+        }
+    }
+}
+
+/// The pictures in `folder`, by name.
+fn pictures(folder: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                ["png", "jpg", "jpeg", "webp", "jxl"].contains(&e.to_ascii_lowercase().as_str())
+            })
+        })
+        .collect();
+    found.sort();
+    found
 }
 
 impl State {
@@ -64,7 +133,7 @@ impl State {
     /// the screen changed; until it is ready the one before stays.
     pub fn wallpaper(&mut self, output: &Output) -> Option<Shown> {
         let name = output.name();
-        let Some(path) = self.config.background.image.clone() else {
+        let Some(path) = self.picture_now() else {
             self.wallpapers.shown.remove(&name);
             return None;
         };
@@ -88,6 +157,80 @@ impl State {
             self.ask_wallpaper(name.clone(), key);
         }
         self.wallpapers.shown.get(&name).map(|(_, s)| s.clone())
+    }
+
+    /// The picture to show now: the one set, or a folder's current one, starting the folder's
+    /// slideshow when it is new.
+    fn picture_now(&mut self) -> Option<PathBuf> {
+        let Some(image) = self.config.background.image.clone() else {
+            self.stop_slides();
+            return None;
+        };
+        let interval = self.config.background.interval;
+        let slides = &self.wallpapers.slides;
+        if slides.folder.as_ref() == Some(&image) && slides.interval == interval {
+            return slides.order.get(slides.at).cloned();
+        }
+        if !image.is_dir() {
+            self.stop_slides();
+            return Some(image);
+        }
+        self.stop_slides();
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_nanos() as u64)
+            | 1;
+        let order = pictures(&image);
+        let timer = Timer::from_duration(Duration::from_secs_f64(interval));
+        let token = self
+            .loop_handle
+            .insert_source(timer, |_, _, state| {
+                state.next_slide();
+                TimeoutAction::ToDuration(Duration::from_secs_f64(state.config.background.interval))
+            })
+            .map_err(|e| tracing::warn!("cannot change the wallpaper over time: {e}"))
+            .ok();
+        let slides = &mut self.wallpapers.slides;
+        *slides = Slides {
+            folder: Some(image),
+            interval,
+            order,
+            at: 0,
+            timer: token,
+            seed,
+        };
+        slides.shuffle();
+        slides.order.first().cloned()
+    }
+
+    fn stop_slides(&mut self) {
+        if let Some(token) = self.wallpapers.slides.timer.take() {
+            self.loop_handle.remove(token);
+        }
+        self.wallpapers.slides.folder = None;
+    }
+
+    /// On to the next picture of the folder, shuffled again (and read again, for pictures put
+    /// in it since) once all were shown.
+    fn next_slide(&mut self) {
+        let slides = &mut self.wallpapers.slides;
+        slides.at += 1;
+        if slides.at >= slides.order.len() {
+            if let Some(folder) = &slides.folder {
+                slides.order = pictures(folder);
+            }
+            slides.shuffle();
+            slides.at = 0;
+        }
+        self.redraw_requested = true;
+    }
+
+    /// Whether a wallpaper is fading into the next.
+    pub fn wallpaper_fading(&self) -> bool {
+        self.wallpapers
+            .shown
+            .values()
+            .any(|(_, s)| s.fading.as_ref().is_some_and(|f| f.progress() < 1.0))
     }
 
     fn ask_wallpaper(&mut self, output: String, key: Key) {
@@ -126,7 +269,17 @@ impl State {
         match made.result {
             Ok((image, blurred)) => {
                 self.wallpapers.failed.remove(&made.output);
+                let before = self
+                    .wallpapers
+                    .shown
+                    .get(&made.output)
+                    .filter(|(k, _)| k.path != made.key.path)
+                    .map(|(_, s)| s.image.clone());
                 let shown = Shown {
+                    fading: before.map(|image| Fading {
+                        image,
+                        since: Instant::now(),
+                    }),
                     image: buffer(&image),
                     blurred: blurred.as_ref().map(buffer),
                     blurred_size: blurred.as_ref().map_or((0.0, 0.0), |b| {
@@ -237,7 +390,7 @@ fn place(picture: &RgbaImage, fit: Fit, (w, h): (u32, u32)) -> RgbaImage {
 }
 
 /// GL draws textures as premultiplied alpha.
-fn premultiply(image: &mut RgbaImage) {
+pub(crate) fn premultiply(image: &mut RgbaImage) {
     for p in image.pixels_mut() {
         let a = u16::from(p[3]);
         for c in &mut p.0[..3] {

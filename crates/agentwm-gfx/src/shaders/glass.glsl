@@ -171,7 +171,7 @@ void main() {
     if (fixed_tint < 0.5) {
         tint_amount = min(tint_amount * mix(1.6, 1.0, light_behind), 1.0);
     }
-    if (fixed_tint > 0.5) {
+    if (fixed_tint > 0.5 && fixed_tint < 1.5) {
         // Dark glass like Siri's orb: dark above, clear below, where it shows what it bends.
         tint_amount = mix(0.94, glass_tint.a * 0.15, smoothstep(0.38, 0.66, (p.y - shape0.y) / max(shape0.w, 1.0)));
     }

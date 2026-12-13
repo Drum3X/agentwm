@@ -177,6 +177,7 @@ pub struct State {
     pub synthetic_input: bool,
     pub pointer_idle: Option<smithay::reexports::calloop::RegistrationToken>,
     pub wallpapers: crate::wallpaper::Wallpapers,
+    pub icons: crate::icons::Icons,
     next_window_id: u64,
     pub needs_relayout: bool,
     /// Something from outside (a program, input, a request) may have changed the screens.
@@ -404,6 +405,7 @@ impl State {
             synthetic_input: false,
             pointer_idle: None,
             wallpapers: Default::default(),
+            icons: Default::default(),
             next_window_id: 1,
             needs_relayout: false,
             redraw_requested: true,

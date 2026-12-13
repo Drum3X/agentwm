@@ -4515,6 +4515,30 @@ fn a_tag_shows_who_shares_the_screen_and_a_key_stops_them() {
     wait_for(Duration::from_secs(3), || (!tagged(&agentwm)).then_some(())).expect("the tag stayed");
 }
 
+/// Whether a colour is one of the test windows' own, untouched.
+fn pure(c: [u8; 3]) -> bool {
+    c.iter().all(|c| matches!(c, 0 | 170 | 255))
+}
+
+/// How many icons lie in the switcher's band across the middle of the screen: places along
+/// it that look unlike the band just above the icons.
+fn icons_in_row(shot: &Image) -> usize {
+    let icon = |x: u32| {
+        let (a, b) = (shot.rgb(x, 360), shot.rgb(x, 312));
+        a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > 40)
+    };
+    // Runs of such places closer than a few pixels count once.
+    let mut count = 0;
+    let mut last: Option<u32> = None;
+    for x in (0..shot.width).filter(|x| icon(*x)) {
+        if last.is_none_or(|l| x - l > 4) {
+            count += 1;
+        }
+        last = Some(x);
+    }
+    count
+}
+
 #[test]
 fn alt_tab_goes_through_windows_in_the_order_they_were_used() {
     const ALT: u32 = 56;
@@ -4559,24 +4583,23 @@ fn alt_tab_goes_through_windows_in_the_order_they_were_used() {
     agentwm.key(ALT, false);
     wait_focus(&agentwm, "blue");
 
-    // Held, it shows the windows dimmed behind live previews; Tab twice selects the oldest.
+    // Held, it shows a band across the middle with an icon for each app; Tab twice selects the
+    // oldest.
     agentwm.key(ALT, true);
     tap(TAB);
     tap(TAB);
     std::thread::sleep(Duration::from_millis(400));
     let shot = agentwm.screenshot();
-    let dim = shot.rgb(1270, 700);
-    assert!(
-        dim.iter().all(|c| *c < 180),
-        "the backdrop dims the screen: {dim:?}"
-    );
-    let colors: Vec<[u8; 3]> = (0..1280).step_by(4).map(|x| shot.rgb(x, 360)).collect();
-    for want in [[255, 0, 0], [0, 255, 0], [0, 0, 255]] {
-        assert!(
-            colors.iter().any(|c| close(*c, want)),
-            "a live preview of {want:?} along the middle"
-        );
+    let band = shot.rgb(1270, 360);
+    if let Ok(dir) = std::env::var("AGENTWM_SHOT_DIR") {
+        std::fs::copy(
+            agentwm.dir.join("shot.png"),
+            std::path::Path::new(&dir).join("switcher-test.png"),
+        )
+        .unwrap();
     }
+    assert!(!pure(band), "the band lies over the windows: {band:?}");
+    assert_eq!(icons_in_row(&shot), 3);
     // Escape leaves it without switching.
     tap(ESC);
     agentwm.key(ALT, false);
@@ -4647,13 +4670,7 @@ fn alt_tab_works_with_a_turkish_keyboard_that_switches_layouts_on_alt_shift() {
         wait_focus(&agentwm, app);
     }
     // The test windows are of pure colours; under the switcher's veil they are not.
-    let dimmed = |agentwm: &Agentwm| {
-        !agentwm
-            .screenshot()
-            .rgb(1270, 700)
-            .iter()
-            .all(|c| matches!(c, 0 | 170 | 255))
-    };
+    let dimmed = |agentwm: &Agentwm| !pure(agentwm.screenshot().rgb(1270, 360));
 
     // Tab twice to the oldest, then Shift+Tab back one: Alt+Shift switching the layout must
     // not end the switcher, which stays until Alt is let go.
@@ -4679,16 +4696,10 @@ fn alt_tab_works_with_a_turkish_keyboard_that_switches_layouts_on_alt_shift() {
     agentwm.key(ALT, true);
     tap(GRAVE);
     std::thread::sleep(Duration::from_millis(300));
-    let shot = agentwm.screenshot();
-    let row: Vec<[u8; 3]> = (0..1280).step_by(4).map(|x| shot.rgb(x, 360)).collect();
-    assert!(
-        row.iter().any(|c| close(*c, [0, 255, 0])),
-        "the other green window"
-    );
-    assert!(
-        !row.iter()
-            .any(|c| close(*c, [255, 0, 0]) || close(*c, [0, 0, 255])),
-        "other apps are left out"
+    assert_eq!(
+        icons_in_row(&agentwm.screenshot()),
+        2,
+        "both green windows and no other app"
     );
     agentwm.key(ALT, false);
     wait_for(Duration::from_secs(5), || (!dimmed(&agentwm)).then_some(()))
@@ -5210,6 +5221,37 @@ fn wallpaper(name: &str, colour: impl Fn(u32, u32) -> [u8; 3]) -> std::path::Pat
 }
 
 #[test]
+fn a_folder_of_wallpapers_is_shown_one_after_another_fading_between_them() {
+    let folder = std::env::temp_dir().join(format!("agentwm-pictures-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    for (name, colour) in [("a", [200, 30, 30]), ("b", [30, 30, 200])] {
+        let made = wallpaper(&format!("slide-{name}"), move |_, _| colour);
+        std::fs::rename(made, folder.join(format!("{name}.png"))).unwrap();
+    }
+    std::fs::write(folder.join("notes.txt"), "not a picture").unwrap();
+    let agentwm = Agentwm::start(
+        "slides",
+        &format!(
+            "[background]\nimage = \"{}\"\ninterval = 5\n[animations]\nenabled = false\n",
+            folder.display()
+        ),
+    );
+    let colour = |agentwm: &Agentwm| agentwm.screenshot().rgb(5, 5);
+    let (red, blue) = ([200, 30, 30], [30, 30, 200]);
+    agentwm.wait_for(|s| [red, blue].contains(&s.rgb(5, 5)), "the first picture");
+    let first = colour(&agentwm);
+    let other = if first == red { blue } else { red };
+    // Halfway through the fade both show.
+    wait_for(Duration::from_secs(8), || {
+        let c = colour(&agentwm);
+        (c[0] > 60 && c[2] > 60).then_some(c)
+    })
+    .expect("no fade with both pictures showing");
+    agentwm.wait_for(|s| s.rgb(5, 5) == other, "the second picture");
+    std::fs::remove_dir_all(&folder).ok();
+}
+
+#[test]
 fn glass_turned_off_takes_islands_away_and_refuses_new_ones() {
     let agentwm = Agentwm::start("glass-off", "[animations]\nenabled = false\n");
     let island = || {
@@ -5713,34 +5755,37 @@ fn glass_shot() {
     });
 }
 
-/// Not a check: the switcher and a notice on glass over three windows, saved to AGENTWM_SHOT_OUT.
+/// Not a check: the switcher over four windows of real apps, with their icons, saved to
+/// AGENTWM_SHOT_OUT; AGENTWM_SHOT_WALL picks the wallpaper.
 #[test]
 #[ignore]
 fn glass_panels_shot() {
     const ALT: u32 = 56;
     const TAB: u32 = 15;
-    let wall = coordinate_wallpaper("glass-panels");
+    let wall = std::env::var("AGENTWM_SHOT_WALL")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| coordinate_wallpaper("glass-panels"));
     let agentwm = Agentwm::start(
         "glass-panels",
         &format!(
-            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n[input.keyboard]\nlayout = \"us\"\n",
+            "[background]\nimage = \"{}\"\n[animations]\nenabled = false\n[input.keyboard]\nlayout = \"us\"\n[layout]\ngap = 12\nouter_gap = 24\n",
             wall.display()
         ),
     );
-    for (app, color) in [("red", "ff0000"), ("green", "00ff00"), ("blue", "0000ff")] {
+    for (app, color) in [
+        ("org.gnome.Nautilus", "3d6fb4"),
+        ("thunderbird", "e8e8ee"),
+        ("org.gnome.Ptyxis", "1e1e22"),
+        ("google-chrome", "f4f4f6"),
+    ] {
         agentwm.spawn_client(app, color);
         agentwm.wait_for_window(app);
     }
-    std::fs::write(
-        agentwm.dir.join("cfg/agentwm/config.toml"),
-        "[layout]\ngap = \"wide\"\n",
-    )
-    .unwrap();
-    agentwm.action("reload-config");
+    std::thread::sleep(Duration::from_millis(1500));
     agentwm.key(ALT, true);
     agentwm.key(TAB, true);
     agentwm.key(TAB, false);
-    std::thread::sleep(Duration::from_millis(600));
+    std::thread::sleep(Duration::from_millis(1500));
     agentwm.send(Request::Screenshot {
         path: std::env::var("AGENTWM_SHOT_OUT").unwrap().into(),
         output: None,

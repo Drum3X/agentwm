@@ -36,7 +36,7 @@ impl GlassElement {
 
 pub const PANELS: usize = 0;
 
-pub fn backdrop(_rect: [f32; 4]) -> Option<View> {
+pub fn band(_rect: [f32; 4]) -> Option<View> {
     None
 }
 

@@ -704,7 +704,7 @@ impl GlassElement {
             // The light turns with the bright edge, as far as it turned from straight down.
             let (c, s) = (down[1], -down[0]);
             let light = [own[0] * c - own[1] * s, own[0] * s + own[1] * c];
-            let adaptive = g.tint[3] > 0.0 && !g.fixed_tint;
+            let adaptive = g.tint[3] > 0.0 && !g.fixed_tint && view.blur == 0;
             let probe = adaptive.then(|| probe_for(renderer.gles(), i));
             let behind = probe
                 .as_ref()
@@ -740,7 +740,17 @@ impl GlassElement {
                 Uniform::new("shadow", g.shadow),
                 Uniform::new("shadow_radius", g.shadow_radius),
                 Uniform::new("glow", view.glow),
-                Uniform::new("fixed_tint", if g.fixed_tint { 1.0f32 } else { 0.0 }),
+                // 0 tints for what is behind, 1 as Siri's orb, 2 (materials) just as given.
+                Uniform::new(
+                    "fixed_tint",
+                    if view.blur > 0 {
+                        2.0f32
+                    } else if g.fixed_tint {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                ),
             ];
             for (j, name) in BACKDROPS.iter().enumerate() {
                 uniforms.push(Uniform::new(*name, backdrop(j)));
@@ -1028,10 +1038,10 @@ impl Island {
     }
 }
 
-/// A frosted backdrop over the rectangle `rect` (logical, from the screen's corner), as Apple's
-/// standard materials behind large things: what is behind it widely blurred, darkened and a
-/// little more vivid, with no bending and no edge.
-pub fn backdrop(rect: [f32; 4]) -> Option<View> {
+/// The band of glass across the screen the switcher's icons lie on, as macOS Tahoe's: what is
+/// behind it softly blurred, lightened and more vivid, with a fine line along its edges and no
+/// bending, which would only repeat what lies along them.
+pub fn band(rect: [f32; 4]) -> Option<View> {
     let [x, y, w, h] = rect;
     Some(View {
         group: Group {
@@ -1039,19 +1049,17 @@ pub fn backdrop(rect: [f32; 4]) -> Option<View> {
             blend: 0.0,
         },
         glass: Glass {
-            frost: 6.0,
-            saturation: 1.1,
-            tint: [0.0, 0.0, 0.0, 0.5],
+            frost: 3.0,
+            saturation: 1.35,
+            tint: [0.42, 0.42, 0.42, 0.42],
+            highlight: 0.35,
             ..Glass::IDENTITY
         },
         glow: 0.0,
         glint: None,
-        blur: BACKDROP_BLUR,
+        blur: 2,
     })
 }
-
-/// How many times a backdrop halves what is behind it: 16 times smaller.
-const BACKDROP_BLUR: u32 = 4;
 
 /// Glass under one of the compositor's own panels: `shapes` are logical from the screen's
 /// corner with their radii. A lens is the glass of something picked, as a control under a

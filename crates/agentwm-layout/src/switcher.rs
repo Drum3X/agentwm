@@ -1,9 +1,9 @@
 //! The recent windows switcher (Alt+Tab): the windows in the order they were last focused,
-//! shown as a strip of previews across the screen, with one of them selected.
+//! one per app unless only one app's are shown, as a row of icons across the screen with one
+//! of them selected, as macOS Tahoe's app switcher.
 //!
 //! Adapted from niri (github.com/YaLTeR/niri, 87b8944), src/ui/mru.rs: the order, moving the
-//! selection, scopes, the same-app filter, removing windows, the preview sizes and the view
-//! position follow it. Animations are left out.
+//! selection, scopes, the same-app filter and removing windows follow it; the look is macOS's.
 
 use crate::{Rect, WindowId};
 
@@ -43,20 +43,14 @@ pub struct Candidate {
     pub height: f64,
 }
 
-/// Previews are no taller than this...
-pub const MAX_HEIGHT: f64 = 480.;
-/// ...nor larger than this part of their window or the screen.
-pub const MAX_SCALE: f64 = 0.5;
-/// Windows up to this size are not made any smaller.
-const MIN_SIZE: f64 = 16.;
-/// Room around the selected preview, which its highlight fills.
-pub const PADDING: f64 = 30.;
-/// Width of the selected preview's border.
-pub const BORDER: f64 = 2.;
-/// Space between two previews' highlights.
-const GAP: f64 = 16.;
-/// How much of the next preview always shows at the side of the screen.
-const STRUT: f64 = 192.;
+/// An icon's size in logical pixels, as on macOS Tahoe's app switcher...
+pub const ICON: f64 = 64.;
+/// ...the room between two, as a share of it...
+const GAP_SHARE: f64 = 0.32;
+/// ...the band's height, as a share of it...
+const BAND_SHARE: f64 = 1.75;
+/// ...and the least room at the screen's sides.
+const ICON_GAP: f64 = 24.;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Switcher {
@@ -101,17 +95,28 @@ impl Switcher {
         self.items.iter().filter(|c| self.matches(c))
     }
 
-    fn matches(&self, c: &Candidate) -> bool {
-        let in_scope = match self.scope {
+    fn in_scope(&self, c: &Candidate) -> bool {
+        match self.scope {
             Scope::All => true,
             Scope::Workspace => c.on_workspace,
             Scope::Output => c.on_output,
-        };
-        in_scope
-            && self
-                .app_filter
-                .as_deref()
-                .is_none_or(|app| c.app_id.as_deref() == Some(app))
+        }
+    }
+
+    fn matches(&self, c: &Candidate) -> bool {
+        if !self.in_scope(c) {
+            return false;
+        }
+        match (self.app_filter.as_deref(), c.app_id.as_deref()) {
+            (Some(app), id) => id == Some(app),
+            // One per app: its most recent window stands for it.
+            (None, Some(app)) => !self
+                .items
+                .iter()
+                .take_while(|d| !std::ptr::eq(*d, c))
+                .any(|d| self.in_scope(d) && d.app_id.as_deref() == Some(app)),
+            (None, None) => true,
+        }
     }
 
     fn first_id(&self) -> Option<WindowId> {
@@ -212,6 +217,10 @@ impl Switcher {
             self.current = None;
         }
         self.items.remove(i);
+        // Another window of its app may stand for it now.
+        if self.current.is_none() {
+            self.current = self.first_id();
+        }
         self.items.is_empty()
     }
 
@@ -223,82 +232,62 @@ impl Switcher {
         }
     }
 
-    /// The previews on a screen of `screen` size, scrolled by `view` (the strip's x at the
-    /// screen's left edge), in screen coordinates: those at least partly on screen.
-    pub fn previews(&self, screen: Rect, view: f64) -> Vec<(WindowId, Rect)> {
-        self.strip(screen)
-            .map(|(id, r)| (id, Rect::new(r.x - view + screen.x, r.y, r.w, r.h)))
-            .filter(|(_, r)| r.right() > screen.x && r.x < screen.right())
-            .collect()
+    /// The icons on a screen of `screen` size: the band across it they lie on, their size, and
+    /// where each one is, as macOS Tahoe's app switcher. They shrink to fit when there are many.
+    pub fn strip(&self, screen: Rect) -> Strip {
+        let count = self.shown().count() as f64;
+        let room = (screen.w - 2. * ICON_GAP).max(1.);
+        let icon = ICON
+            .min(room / (count * (1. + GAP_SHARE)).max(1.))
+            .floor()
+            .max(16.);
+        let pitch = icon * (1. + GAP_SHARE);
+        let band_h = (icon * BAND_SHARE).round();
+        let band = Rect::new(
+            screen.x,
+            screen.y + ((screen.h - band_h) / 2.).round(),
+            screen.w,
+            band_h,
+        );
+        let start = screen.x + ((screen.w - pitch * count) / 2.).round() + icon * GAP_SHARE / 2.;
+        let top = band.y + ((band_h - icon) / 2.).round();
+        let icons = self
+            .shown()
+            .enumerate()
+            .map(|(i, c)| {
+                (
+                    c.id,
+                    Rect::new((start + pitch * i as f64).round(), top, icon, icon),
+                )
+            })
+            .collect();
+        Strip { band, icon, icons }
     }
 
-    /// Preview rectangles along the strip, which starts at x 0; y is on the screen.
-    fn strip(&self, screen: Rect) -> impl Iterator<Item = (WindowId, Rect)> + '_ {
-        let gap = PADDING + BORDER + GAP + PADDING + BORDER;
-        let mut x = 0.;
-        self.shown().map(move |c| {
-            let (w, h) = preview_size(c.width, c.height, screen.w, screen.h);
-            let r = Rect::new(x, screen.y + ((screen.h - h) / 2.).round(), w, h);
-            x += w + gap;
-            (c.id, r)
-        })
-    }
-
-    /// Where the view should be so that the selected preview is on screen, moving it as little
-    /// as possible from `view`; the whole strip is centred when it fits.
-    pub fn view(&self, screen: Rect, view: f64) -> f64 {
-        let Some(current) = self.current else {
-            return 0.;
-        };
-        let working_x = STRUT + GAP;
-        let working_w = (screen.w - working_x * 2.).max(0.);
-        let mut selected = Rect::new(0., 0., 0., 0.);
-        let mut strip_w = 0.;
-        for (id, r) in self.strip(screen) {
-            if id == current {
-                selected = r;
-            }
-            strip_w = r.right();
-        }
-        if strip_w <= working_w {
-            return -(screen.w - strip_w) / 2.;
-        }
-        let left = view + working_x;
-        if left <= selected.x && selected.right() <= left + working_w {
-            return view;
-        }
-        let to_left = (left - selected.x).abs();
-        let to_right = (left + working_w - selected.right()).abs();
-        if to_left <= to_right {
-            selected.x - working_x
-        } else {
-            selected.right() - working_w - working_x
-        }
-    }
-
-    /// The window whose preview (with its highlight) is under `point`.
-    pub fn under(&self, screen: Rect, view: f64, x: f64, y: f64) -> Option<WindowId> {
-        let pad = PADDING + BORDER;
-        self.previews(screen, view)
+    /// The window whose icon, with the room around it, is under `(x, y)`.
+    pub fn under(&self, screen: Rect, x: f64, y: f64) -> Option<WindowId> {
+        let strip = self.strip(screen);
+        let half = strip.icon * GAP_SHARE / 2.;
+        strip
+            .icons
             .into_iter()
             .find(|(_, r)| {
-                x >= r.x - pad && x < r.right() + pad && y >= r.y - pad && y < r.bottom() + pad
+                x >= r.x - half
+                    && x < r.right() + half
+                    && y >= strip.band.y
+                    && y < strip.band.bottom()
             })
             .map(|(id, _)| id)
     }
 }
 
-/// The size of a window's preview on a screen of `screen_w` × `screen_h`.
-pub fn preview_size(width: f64, height: f64, screen_w: f64, screen_h: f64) -> (f64, f64) {
-    let (width, height) = (width.max(1.), height.max(1.));
-    let max_h = MAX_HEIGHT.min(screen_h * MAX_SCALE).max(1.);
-    let max_w = max_h * screen_w / screen_h.max(1.);
-    let min_scale = (MIN_SIZE / width.max(height)).min(1.);
-    let scale = (max_w / width)
-        .min(max_h / height)
-        .min(MAX_SCALE)
-        .max(min_scale);
-    ((width * scale).round(), (height * scale).round())
+/// The switcher's band and icons, in screen coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Strip {
+    pub band: Rect,
+    /// The icons' size.
+    pub icon: f64,
+    pub icons: Vec<(WindowId, Rect)>,
 }
 
 #[cfg(test)]
@@ -328,7 +317,7 @@ mod tests {
         let mut s = Switcher::new(vec![
             window(1, Some(10), "a", true, true),
             window(2, None, "b", false, true),
-            window(3, Some(30), "a", false, false),
+            window(3, Some(30), "d", false, false),
             window(4, Some(20), "c", true, true),
         ]);
         assert_eq!(ids(&s), [3, 4, 1, 2]);
@@ -351,7 +340,7 @@ mod tests {
         let mut s = Switcher::new(vec![
             window(1, Some(40), "a", true, true),
             window(2, Some(30), "b", false, true),
-            window(3, Some(20), "a", false, false),
+            window(3, Some(20), "c", false, false),
             window(4, Some(10), "b", true, true),
         ]);
         s.forward();
@@ -365,7 +354,7 @@ mod tests {
             "the nearest one to the left"
         );
         s.set_scope(Scope::Output);
-        assert_eq!(ids(&s), [1, 2, 4]);
+        assert_eq!(ids(&s), [1, 2], "one per app");
         s.set_scope(Scope::All);
         s.select(WindowId(2));
         s.filter_same_app(true);
@@ -374,8 +363,12 @@ mod tests {
         s.forward();
         assert_eq!(s.current(), Some(WindowId(4)));
         s.filter_same_app(false);
-        assert_eq!(ids(&s), [1, 2, 3, 4]);
-        assert_eq!(s.current(), Some(WindowId(4)));
+        assert_eq!(ids(&s), [1, 2, 3]);
+        assert_eq!(
+            s.current(),
+            Some(WindowId(3)),
+            "its app stands for it again"
+        );
         assert_eq!(Scope::All.next().next().next(), Scope::All);
     }
 
@@ -383,7 +376,7 @@ mod tests {
     fn removing_the_selected_window_selects_the_next() {
         let mut s = Switcher::new(vec![
             window(1, Some(2), "a", true, true),
-            window(2, Some(1), "a", true, true),
+            window(2, Some(1), "b", true, true),
         ]);
         s.forward();
         assert!(!s.remove(WindowId(2)));
@@ -393,49 +386,47 @@ mod tests {
     }
 
     #[test]
-    fn previews_fit_the_screen_and_the_selection_stays_in_view() {
-        assert_eq!(preview_size(1920., 1080., 1920., 1080.), (853., 480.));
-        assert_eq!(preview_size(400., 300., 1920., 1080.), (200., 150.));
-        assert_eq!(preview_size(10., 10., 1920., 1080.), (10., 10.));
+    fn icons_lie_in_a_row_across_the_middle_one_per_app_and_shrink_to_fit() {
         let screen = Rect::new(0., 0., 1920., 1080.);
-        let few = Switcher::new(
-            (1..=2)
-                .map(|i| window(i, Some(i), "a", true, true))
-                .collect(),
+        let s = Switcher::new(vec![
+            window(1, Some(3), "a", true, true),
+            window(2, Some(2), "b", true, true),
+            window(3, Some(1), "a", true, true),
+        ]);
+        assert_eq!(ids(&s), [1, 2], "the older window of a is left out");
+        let strip = s.strip(screen);
+        assert_eq!(strip.icon, ICON);
+        assert_eq!(
+            (strip.band.x, strip.band.w),
+            (0., 1920.),
+            "across the screen"
         );
-        let view = few.view(screen, 0.);
-        let shown = few.previews(screen, view);
-        let left = shown[0].1.x;
-        let right = 1920. - shown[1].1.right();
-        assert!((left - right).abs() < 1., "centred: {shown:?}");
+        assert!((strip.band.y + strip.band.h / 2. - 540.).abs() <= 1.);
+        let [(a, ra), (b, rb)] = strip.icons[..] else {
+            panic!("two icons: {strip:?}")
+        };
+        assert_eq!((a, b), (WindowId(1), WindowId(2)));
         assert!(
-            shown
-                .iter()
-                .all(|(_, r)| (r.y + r.h / 2. - 540.).abs() < 1.)
+            (ra.x - (1920. - rb.right())).abs() <= 1.,
+            "centred: {ra:?} {rb:?}"
         );
+        assert!(ra.y > strip.band.y && rb.bottom() < strip.band.bottom());
+        assert_eq!(s.under(screen, rb.x + 5., rb.y + 5.), Some(WindowId(2)));
+        assert_eq!(s.under(screen, rb.x + 5., 5.), None);
 
-        let mut many = Switcher::new(
-            (1..=12)
-                .map(|i| window(i, Some(i), "a", true, true))
+        let many = Switcher::new(
+            (1..=60)
+                .map(|i| window(i, Some(i), &format!("app{i}"), true, true))
                 .collect(),
         );
-        let mut view = many.view(screen, 0.);
-        for _ in 0..30 {
-            many.forward();
-            view = many.view(screen, view);
-            let selected = many
-                .previews(screen, view)
-                .into_iter()
-                .find(|(id, _)| Some(*id) == many.current())
-                .expect("the selected preview is drawn");
-            assert!(
-                selected.1.x >= 0. && selected.1.right() <= 1920.,
-                "{selected:?}"
-            );
-        }
-        let (id, r) = many.previews(screen, view)[0];
-        assert_eq!(many.under(screen, view, r.x + 5., r.y + 5.), Some(id));
-        assert_eq!(many.under(screen, view, r.x + 5., 5.), None);
+        let strip = many.strip(screen);
+        assert!(strip.icon < ICON);
+        assert!(
+            strip
+                .icons
+                .iter()
+                .all(|(_, r)| r.x >= 0. && r.right() <= 1920.)
+        );
     }
 
     #[derive(Debug, Clone)]

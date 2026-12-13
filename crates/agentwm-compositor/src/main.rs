@@ -21,6 +21,7 @@ mod glass;
 #[path = "glass_off.rs"]
 mod glass;
 mod handlers;
+mod icons;
 mod input;
 mod ipc;
 mod layers;

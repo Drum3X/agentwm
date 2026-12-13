@@ -34,8 +34,6 @@ use crate::{
 pub const OPEN_DELAY: Duration = Duration::from_millis(150);
 /// How long a window keeps the focus before it counts as used, as niri's `debounce-ms`.
 const DEBOUNCE: Duration = Duration::from_millis(750);
-/// Space between a preview and its title.
-pub const TITLE_GAP: f64 = 14.;
 
 /// When each window was last used, in milliseconds since agentwm started.
 #[derive(Default)]
@@ -50,11 +48,9 @@ pub struct SwitcherUi {
     pub list: Switcher,
     /// The screen it is on.
     pub output: String,
-    /// The strip's x at the screen's left edge.
-    pub view: f64,
     opened: Instant,
-    titles: HashMap<WindowId, Notice>,
-    panel: Option<(Scope, Option<String>, Notice)>,
+    /// The line under the row of icons.
+    label: Option<Notice>,
 }
 
 /// What the switcher does with a key or a click.
@@ -70,20 +66,22 @@ pub enum SwitcherOp {
     CloseSelected,
 }
 
-/// A preview to draw: the window, its place on the screen (logical, relative to the screen),
-/// whether it is selected, and its title.
-pub struct Preview {
-    pub window: smithay::desktop::Window,
+/// An app's icon to draw: its place (logical, from the screen's corner), whether it is
+/// selected, and its picture once it is read.
+pub struct IconView {
     pub rect: Rect,
     pub selected: bool,
-    pub title: Option<crate::render::Banner>,
+    pub image: Option<smithay::backend::renderer::element::memory::MemoryRenderBuffer>,
 }
 
 /// What the switcher draws on its screen.
 pub struct SwitcherView {
-    pub previews: Vec<Preview>,
-    /// The line naming the scope, at the top.
-    pub panel: Option<crate::render::Banner>,
+    /// The glass band across the screen the icons lie on.
+    pub band: Rect,
+    pub icon: f64,
+    pub icons: Vec<IconView>,
+    /// A line under the band.
+    pub label: Option<crate::render::Banner>,
 }
 
 /// The switcher's action for a key pressed while it is open, as niri's binds for the open
@@ -233,7 +231,6 @@ impl State {
                 }
             }
         }
-        self.scroll_switcher();
     }
 
     fn open_switcher(&mut self, forward: bool, same_app: bool) {
@@ -285,12 +282,9 @@ impl State {
         self.switcher = Some(SwitcherUi {
             list,
             output: screen,
-            view: 0.,
             opened: Instant::now(),
-            titles: HashMap::new(),
-            panel: None,
+            label: None,
         });
-        self.scroll_switcher();
         let _ = self
             .loop_handle
             .insert_source(Timer::from_duration(OPEN_DELAY), |_, _, state| {
@@ -313,17 +307,6 @@ impl State {
         Some((output, area))
     }
 
-    /// Moves the strip so the selected preview is on screen.
-    fn scroll_switcher(&mut self) {
-        let Some((_, area)) = self.switcher_area() else {
-            return;
-        };
-        let local = Rect::new(0., 0., area.w, area.h);
-        if let Some(ui) = &mut self.switcher {
-            ui.view = ui.list.view(local, ui.view);
-        }
-    }
-
     /// The pointer moved to `pos`: the preview under it is selected. True when the switcher
     /// took the motion.
     pub fn switcher_pointer(&mut self, pos: Point<f64, Logical>) -> bool {
@@ -335,9 +318,7 @@ impl State {
         };
         let local = Rect::new(0., 0., area.w, area.h);
         if let Some(ui) = &mut self.switcher
-            && let Some(id) = ui
-                .list
-                .under(local, ui.view, pos.x - area.x, pos.y - area.y)
+            && let Some(id) = ui.list.under(local, pos.x - area.x, pos.y - area.y)
             && ui.list.current() != Some(id)
         {
             ui.list.select(id);
@@ -354,8 +335,7 @@ impl State {
         let under = self.switcher_area().and_then(|(_, area)| {
             let ui = self.switcher.as_ref()?;
             let local = Rect::new(0., 0., area.w, area.h);
-            ui.list
-                .under(local, ui.view, pos.x - area.x, pos.y - area.y)
+            ui.list.under(local, pos.x - area.x, pos.y - area.y)
         });
         match under {
             Some(id) => {
@@ -376,74 +356,58 @@ impl State {
         }
         let (_, area) = self.switcher_area()?;
         let local = Rect::new(0., 0., area.w, area.h);
-        let ui = self.switcher.as_mut()?;
-        for (id, w) in &self.windows {
-            let size = w.geometry().size;
-            ui.list.resize(*id, size.w as f64, size.h as f64);
-        }
+        let ui = self.switcher.as_ref()?;
+        let strip = ui.list.strip(local);
         let current = ui.list.current();
-        let mut previews = Vec::new();
-        for (id, rect) in ui.list.previews(local, ui.view) {
-            let Some(window) = self.windows.get(&id).cloned() else {
-                continue;
-            };
-            let title = window
-                .toplevel()
-                .and_then(|t| crate::state::toplevel_names(t).1)
+        let apps: HashMap<WindowId, Option<String>> =
+            ui.list.shown().map(|c| (c.id, c.app_id.clone())).collect();
+        let px = (strip.icon * scale as f64).round() as u32;
+        let icons = strip
+            .icons
+            .iter()
+            .map(|(id, rect)| IconView {
+                rect: *rect,
+                selected: Some(*id) == current,
+                image: apps
+                    .get(id)
+                    .cloned()
+                    .flatten()
+                    .and_then(|app| self.app_icon(&app, px)),
+            })
+            .collect();
+        // Under the row: the picked window's title while only one app's windows show, or which
+        // windows show when not all of them.
+        let ui = self.switcher.as_ref()?;
+        let text = if ui.list.app_filter().is_some() {
+            current
+                .and_then(|id| self.windows.get(&id))
+                .and_then(|w| w.toplevel().and_then(|t| crate::state::toplevel_names(t).1))
                 .filter(|t| !t.trim().is_empty())
-                .map(|t| {
-                    let width = (rect.w * scale as f64).max(1.) as u32;
-                    let shown: String = t.chars().take((rect.w / 7.).max(4.) as usize).collect();
-                    let notice = ui
-                        .titles
-                        .entry(id)
-                        .or_insert_with(|| Notice::new(NoticeKind::Title, shown.clone()));
-                    if notice.text != shown {
-                        *notice = Notice::new(NoticeKind::Title, shown);
-                    }
-                    let (buffer, size) = notice.picture(&mut self.fonts, width, scale);
-                    (buffer.clone(), size)
-                });
-            previews.push(Preview {
-                window,
-                rect,
-                selected: Some(id) == current,
-                title,
-            });
-        }
-        let scope = ui.list.scope();
-        let app = ui.list.app_filter().map(str::to_string);
-        if ui
-            .panel
-            .as_ref()
-            .is_none_or(|(s, a, _)| *s != scope || *a != app)
-        {
-            let mark = |s: Scope, name: &str| {
-                if s == scope {
-                    format!("[ {name} ]")
-                } else {
-                    name.to_string()
-                }
-            };
-            let mut text = format!(
-                "{}   {}   {}",
-                mark(Scope::All, "a: tüm pencereler"),
-                mark(Scope::Workspace, "w: çalışma alanı"),
-                mark(Scope::Output, "o: ekran"),
-            );
-            if let Some(app) = &app {
-                text += &format!("   (yalnızca {app})");
+        } else {
+            match ui.list.scope() {
+                Scope::All => None,
+                Scope::Workspace => Some("Bu çalışma alanındakiler".to_string()),
+                Scope::Output => Some("Bu ekrandakiler".to_string()),
             }
-            ui.panel = Some((scope, app, Notice::new(NoticeKind::Panel, text)));
-        }
+        };
         let on_glass = cfg!(feature = "glass") && self.config.glass.enabled;
-        let panel = ui.panel.as_mut().map(|(_, _, notice)| {
+        let ui = self.switcher.as_mut()?;
+        let label = text.map(|text| {
+            if ui.label.as_ref().is_none_or(|n| n.text != text) {
+                ui.label = Some(Notice::new(NoticeKind::Panel, text));
+            }
+            let notice = ui.label.as_mut().expect("set above");
             notice.set_glass(on_glass);
             let (buffer, size) =
                 notice.picture(&mut self.fonts, (area.w as i32 * scale) as u32, scale);
             (buffer.clone(), size)
         });
-        Some(SwitcherView { previews, panel })
+        Some(SwitcherView {
+            band: strip.band,
+            icon: strip.icon,
+            icons,
+            label,
+        })
     }
 }
 

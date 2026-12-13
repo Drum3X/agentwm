@@ -214,7 +214,6 @@ where
             renderer,
             view,
             output_scale,
-            screen,
             overlay.glass_ui.then_some((screen, turned)),
         ));
     }
@@ -257,17 +256,29 @@ where
     ));
     if let (Some(wallpaper), true) = (&overlay.wallpaper, output.is_some()) {
         let size = screen.to_f64().to_logical(output_scale).to_i32_round();
-        match MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            (0.0, 0.0),
-            &wallpaper.image,
-            None,
-            None,
-            Some(size),
-            Kind::Unspecified,
-        ) {
-            Ok(e) => out.push(OutputElement::Notice(e)),
-            Err(e) => tracing::warn!("cannot draw the wallpaper: {e:?}"),
+        // While a new picture fades in, the one before stays under it.
+        let fading = wallpaper
+            .fading
+            .as_ref()
+            .map(|f| (f.image.clone(), f.progress()))
+            .filter(|(_, p)| *p < 1.0);
+        let mut layers = vec![(&wallpaper.image, fading.as_ref().map(|(_, p)| *p))];
+        if let Some((before, _)) = &fading {
+            layers.push((before, None));
+        }
+        for (image, alpha) in layers {
+            match MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                (0.0, 0.0),
+                image,
+                alpha,
+                None,
+                Some(size),
+                Kind::Unspecified,
+            ) {
+                Ok(e) => out.push(OutputElement::Notice(e)),
+                Err(e) => tracing::warn!("cannot draw the wallpaper: {e:?}"),
+            }
         }
     }
     out
@@ -1202,183 +1213,154 @@ fn switcher_ids() -> &'static [Id; 6] {
     IDS.get_or_init(|| std::array::from_fn(|_| Id::new()))
 }
 
-/// The recent windows switcher, front to back: the scope line, titles, live previews, the
-/// selected preview's highlight and the backdrop over the whole screen. As niri draws it.
+/// The recent windows switcher, front to back, as macOS Tahoe's app switcher: a line under the
+/// band when there is one, the app icons, a soft square behind the selected one, and the band
+/// of glass across the screen they lie on.
 fn switcher_elements<R>(
     renderer: &mut R,
     view: &crate::switcher::SwitcherView,
     output_scale: f64,
-    output_size: Size<i32, Physical>,
     glass: Option<(Size<i32, Physical>, bool)>,
 ) -> Vec<OutputElement<R>>
 where
     R: Renderer + ImportAll + ImportMem + AsGles,
     R::TextureId: Clone + Texture + Send + 'static,
 {
-    use agentwm_layout::switcher::{BORDER, PADDING};
-    use smithay::backend::renderer::element::AsRenderElements;
-    let scale = Scale::from(output_scale);
     let px = |v: f64| (v * output_scale).round() as i32;
     let s = output_scale as f32;
     let mut out = Vec::new();
-    // On glass: the scope line lies on a pill, the previews on a tray, the picked one in a lens.
-    let mut panel_glass: Option<(usize, [f32; 4], f32)> = None;
-    let mut lens: Option<[f32; 4]> = None;
-    let mut texture = |out: &mut Vec<OutputElement<R>>, buffer, at: Point<f64, Physical>| {
-        match MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            at,
-            buffer,
-            None,
-            None,
-            None,
-            Kind::Unspecified,
-        ) {
-            Ok(e) => out.push(OutputElement::Notice(e)),
-            Err(e) => tracing::warn!("cannot draw the switcher's text: {e:?}"),
-        }
-    };
-    if let Some((buffer, (w, h))) = &view.panel {
-        let at = Point::from((((output_size.w - w) / 2) as f64, px(24.) as f64));
-        texture(&mut out, buffer, at);
-        let rect = [
-            at.x as f32 / s,
-            at.y as f32 / s,
-            *w as f32 / s,
-            *h as f32 / s,
-        ];
-        let r = crate::notice::glass_radius(*h as f32, s) / s;
-        panel_glass = Some((out.len(), rect, r));
-    }
-    for p in &view.previews {
-        if let Some((buffer, (w, _))) = &p.title {
-            let x = px(p.rect.x) + (px(p.rect.w) - w) / 2;
-            let y = px(p.rect.bottom() + crate::switcher::TITLE_GAP);
-            texture(&mut out, buffer, Point::from((x as f64, y as f64)));
-        }
-    }
-    let [backdrop, highlight, top, bottom, left, right] = switcher_ids().clone();
-    let fill = |id, rect, color| {
-        OutputElement::Fill(SolidColorRenderElement::new(
-            id,
-            rect,
-            0,
-            color,
-            Kind::Unspecified,
-        ))
-    };
-    let mut highlights = Vec::new();
-    for p in &view.previews {
-        let geo = p.window.geometry();
-        let corner = Point::<i32, Physical>::from((px(p.rect.x), px(p.rect.y)));
-        let size = Size::<i32, Physical>::from((px(p.rect.w), px(p.rect.h)));
-        let shrink = p.rect.w / geo.size.w.max(1) as f64;
-        // Drawn so the window's own top-left lands on the preview's, then shrunk around it.
-        let at = corner - geo.loc.to_physical_precise_round(scale);
-        let elements: Vec<WaylandSurfaceRenderElement<R>> =
-            p.window.render_elements(renderer, at, scale, 1.0);
-        let frame = Rectangle::new(corner, size);
-        out.extend(elements.into_iter().filter_map(|e| {
-            CropRenderElement::from_element(
-                RescaleRenderElement::from_element(e, corner, shrink),
-                scale,
-                frame,
-            )
-            .map(OutputElement::Cropped)
-        }));
-        if p.selected {
-            let title_h = p.title.as_ref().map_or(0, |(_, (_, h))| *h);
-            let pad = px(PADDING);
-            let mut h = size.h + 2 * pad;
-            if title_h > 0 {
-                h += px(crate::switcher::TITLE_GAP) + title_h - pad / 2;
-            }
-            let rect = Rectangle::new(
-                corner - Point::from((pad, pad)),
-                Size::from((size.w + 2 * pad, h)),
-            );
-            if glass.is_some() {
-                lens = Some([
-                    rect.loc.x as f32 / s,
-                    rect.loc.y as f32 / s,
-                    rect.size.w as f32 / s,
-                    rect.size.h as f32 / s,
-                ]);
-                continue;
-            }
-            let b = px(BORDER).max(1);
-            let border = [0.6, 0.6, 0.6, 1.0];
-            highlights.push(fill(
-                top.clone(),
-                Rectangle::new(
-                    rect.loc - Point::from((b, b)),
-                    Size::from((rect.size.w + 2 * b, b)),
-                ),
-                border,
-            ));
-            highlights.push(fill(
-                bottom.clone(),
-                Rectangle::new(
-                    rect.loc + Point::from((-b, rect.size.h)),
-                    Size::from((rect.size.w + 2 * b, b)),
-                ),
-                border,
-            ));
-            highlights.push(fill(
-                left.clone(),
-                Rectangle::new(rect.loc - Point::from((b, 0)), Size::from((b, rect.size.h))),
-                border,
-            ));
-            highlights.push(fill(
-                right.clone(),
-                Rectangle::new(
-                    rect.loc + Point::from((rect.size.w, 0)),
-                    Size::from((b, rect.size.h)),
-                ),
-                border,
-            ));
-            highlights.push(fill(highlight.clone(), rect, [0.3, 0.3, 0.3, 0.5]));
-        }
-    }
-    out.extend(highlights);
-    if let Some((screen, turned)) = glass {
-        let glass_of = |renderer: &mut R, views: Vec<crate::glass::View>, first| {
-            crate::glass::GlassElement::of(renderer, &views, output_scale, screen, first, turned)
-                .into_iter()
-                .map(OutputElement::Glass)
-                .collect::<Vec<_>>()
-        };
-        // As Apple keeps glass to small controls: a lens behind the picked window only.
-        let views = lens
-            .and_then(|r| crate::glass::panel(&[(r, 18.0)], true))
-            .into_iter()
-            .collect();
-        out.extend(glass_of(renderer, views, crate::glass::PANELS + 2));
-        if let Some((at, rect, r)) = panel_glass {
-            let pill = crate::glass::panel(&[(rect, r)], false);
-            let made = glass_of(
+    let mut texture =
+        |out: &mut Vec<OutputElement<R>>, buffer: &MemoryRenderBuffer, at: (i32, i32), size| {
+            match MemoryRenderBufferRenderElement::from_buffer(
                 renderer,
-                pill.into_iter().collect(),
-                crate::glass::PANELS + 1,
-            );
-            out.splice(at..at, made);
+                Point::<f64, Physical>::from((at.0 as f64, at.1 as f64)),
+                buffer,
+                None,
+                None,
+                size,
+                Kind::Unspecified,
+            ) {
+                Ok(e) => out.push(OutputElement::Notice(e)),
+                Err(e) => tracing::warn!("cannot draw the switcher: {e:?}"),
+            }
+        };
+    let mut label_glass = None;
+    if let Some((buffer, (w, h))) = &view.label {
+        let band_bottom = px(view.band.bottom());
+        let x = (px(view.band.x) + px(view.band.w) - w) / 2;
+        let y = band_bottom + px(16.);
+        texture(&mut out, buffer, (x, y), None);
+        let rect = [x as f32 / s, y as f32 / s, *w as f32 / s, *h as f32 / s];
+        label_glass = Some((rect, crate::notice::glass_radius(*h as f32, s) / s));
+    }
+    let icon_px = px(view.icon);
+    for icon in &view.icons {
+        let at = (px(icon.rect.x), px(icon.rect.y));
+        let size = Some(Size::<i32, Logical>::from((
+            icon.rect.w.round() as i32,
+            icon.rect.h.round() as i32,
+        )));
+        match &icon.image {
+            Some(image) => texture(&mut out, image, at, size),
+            None => texture(&mut out, &rounded(icon_px, PLACEHOLDER), at, None),
         }
-        // Everything else lies on a frosted, darkened screen.
-        let whole = [0.0, 0.0, screen.w as f32 / s, screen.h as f32 / s];
-        let made = glass_of(
+    }
+    if let Some(icon) = view.icons.iter().find(|i| i.selected) {
+        let pad = px(view.icon * 0.14);
+        let at = (px(icon.rect.x) - pad, px(icon.rect.y) - pad);
+        texture(&mut out, &rounded(icon_px + 2 * pad, SELECTED), at, None);
+    }
+    let band = [
+        view.band.x as f32,
+        view.band.y as f32,
+        view.band.w as f32,
+        view.band.h as f32,
+    ];
+    if let Some((screen, turned)) = glass {
+        let mut views: Vec<crate::glass::View> = Vec::new();
+        views
+            .extend(label_glass.and_then(|(r, radius)| crate::glass::panel(&[(r, radius)], false)));
+        views.extend(crate::glass::band(band));
+        let made: Vec<_> = crate::glass::GlassElement::of(
             renderer,
-            crate::glass::backdrop(whole).into_iter().collect(),
-            crate::glass::PANELS + 3,
-        );
+            &views,
+            output_scale,
+            screen,
+            crate::glass::PANELS + 1,
+            turned,
+        )
+        .into_iter()
+        .map(OutputElement::Glass)
+        .collect();
         if !made.is_empty() {
             out.extend(made);
             return out;
         }
     }
-    out.push(fill(
-        backdrop,
-        Rectangle::new(Point::default(), output_size),
-        [0.0, 0.0, 0.0, 0.8],
-    ));
+    let [id, ..] = switcher_ids().clone();
+    out.push(OutputElement::Fill(SolidColorRenderElement::new(
+        id,
+        Rectangle::new(
+            Point::from((px(view.band.x), px(view.band.y))),
+            Size::from((px(view.band.w), px(view.band.h))),
+        ),
+        0,
+        [0.1, 0.1, 0.11, 0.88],
+        Kind::Unspecified,
+    )));
     out
+}
+
+/// What a rounded square of the switcher is: the soft one behind the selected icon, or the
+/// stand-in for an icon not found (yet).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Square {
+    Selected,
+    Placeholder,
+}
+const SELECTED: Square = Square::Selected;
+const PLACEHOLDER: Square = Square::Placeholder;
+
+/// A rounded square `size` pixels across, drawn once per size.
+fn rounded(size: i32, kind: Square) -> MemoryRenderBuffer {
+    thread_local! {
+        static MADE: std::cell::RefCell<std::collections::HashMap<(i32, Square), MemoryRenderBuffer>> =
+            Default::default();
+    }
+    MADE.with_borrow_mut(|made| {
+        made.entry((size, kind))
+            .or_insert_with(|| {
+                let n = size.max(1);
+                let r = n as f32 * 0.24;
+                // Premultiplied BGRA... as Argb8888 is laid out in memory.
+                let colour: [f32; 4] = match kind {
+                    Square::Selected => [0.0, 0.0, 0.0, 0.22],
+                    Square::Placeholder => [0.55, 0.56, 0.6, 0.9],
+                };
+                let mut pixels = vec![0u8; (n * n * 4) as usize];
+                for y in 0..n {
+                    for x in 0..n {
+                        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                        let cx = px.clamp(r, n as f32 - r);
+                        let cy = py.clamp(r, n as f32 - r);
+                        let cover = (r + 0.5 - (px - cx).hypot(py - cy)).clamp(0.0, 1.0);
+                        let a = colour[3] * cover;
+                        let i = ((y * n + x) * 4) as usize;
+                        pixels[i] = (colour[2] * a * 255.0).round() as u8;
+                        pixels[i + 1] = (colour[1] * a * 255.0).round() as u8;
+                        pixels[i + 2] = (colour[0] * a * 255.0).round() as u8;
+                        pixels[i + 3] = (a * 255.0).round() as u8;
+                    }
+                }
+                MemoryRenderBuffer::from_slice(
+                    &pixels,
+                    Fourcc::Argb8888,
+                    (n, n),
+                    1,
+                    smithay::utils::Transform::Normal,
+                    None,
+                )
+            })
+            .clone()
+    })
 }

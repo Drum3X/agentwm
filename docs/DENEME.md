@@ -802,3 +802,16 @@ Ajan testleri gösterdi: döndürülmüş ekranda camın altındaki renkler doğ
 Elle denemen gereken (gerçek ekranda, gözle):
 1. Alt+Tab'ı basılı tutup Tab'la gez: cam tepsi ve mercek hoşuna gidiyor mu, yazılar okunuyor mu.
 2. Bir ada açıp (`agentwm msg debug-glass demo-select`) imleci yanında gezdir: parlak kenar imlece dönüyor mu, rahatsız ediyor mu.
+
+### 7.1g macOS Tahoe gibi Alt-Tab ve duvar kağıdı slaytı
+
+- Alt-Tab, macOS Tahoe'nun uygulama değiştiricisi gibi: ekranın ortasında, baştan sona uzanan açık, buzlu bir cam şerit; üstünde her uygulamanın simgesi bir kez (en son kullandığın penceresiyle). Seçili simgenin arkasında yumuşak koyu bir kare. Ekran kararmıyor. Pencere önizlemeleri ve camın kenar bükülmesi kaldırıldı.
+- Simgeler uygulamanın masaüstü dosyasından ve simge temasından (`[theme] icon_theme`, yoksa hicolor, Adwaita, breeze) okunuyor; PNG ve SVG. Bulunamayan uygulamaya genel bir simge çıkıyor.
+- Aynı uygulamanın pencereleri arasında: Alt basılıyken Tab'ın üstündeki tuş (Türkçe klavyede "). O zaman şeritte o uygulamanın her penceresi var ve altta seçili pencerenin başlığı yazıyor. `w` ve `o` ile çalışma alanı ya da ekranla sınırlayınca altta bunu söyleyen bir satır çıkıyor.
+- Duvar kağıdı: `[background] image` bir klasör olabiliyor; resimler karışık sırayla, `interval` saniyede bir (varsayılan 60) yumuşak bir geçişle değişiyor. Config'te `~/Pictures/Wallpapers`, dakikada bir (Plasma'daki gibi).
+
+Ajan testleri gösterdi: her uygulamanın bir kez görünmesi, simgelerin ekrana sığması, simge bulma (masaüstü dosyası, tema, SVG ve PNG), Alt-Tab sırası ve aynı uygulama süzgeci, klasörden duvar kağıtlarının geçişle değişmesi.
+
+Elle denemen gereken (gerçek ekranda, gözle):
+1. Alt+Tab'ı basılı tut: şerit ve simgeler Apple'ınkine benziyor mu, simgelerin hepsi doğru mu?
+2. Bir dakika bekle: duvar kağıdı yumuşakça değişiyor mu?
