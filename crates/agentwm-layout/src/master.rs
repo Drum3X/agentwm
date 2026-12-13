@@ -134,8 +134,10 @@ impl Master {
                 .iter()
                 .map(|id| self.min(*id).1)
                 .collect();
+            // (As `fit` gives them out: every window at least a pixel.)
             mins.iter().all(|h| *h <= 0.0)
-                || mins.iter().sum::<f64>() + (c.len() as f64 - 1.0) * gap <= height + 1e-6
+                || mins.iter().map(|h| h.max(1.0)).sum::<f64>() + (c.len() as f64 - 1.0) * gap
+                    <= height + 1e-6
         };
         (1..=stack.len())
             .map(|k| chunks(stack.clone(), k))

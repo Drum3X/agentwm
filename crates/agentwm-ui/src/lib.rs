@@ -5,7 +5,10 @@
 
 use std::collections::HashMap;
 
+mod icons;
+
 use agentwm_gfx::liquid::{Button, Lens, Pointer};
+pub use icons::{Icon, Icons};
 pub use agentwm_text::{Fonts, Run, Style};
 
 pub type Rgb = [f32; 3];
