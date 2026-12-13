@@ -841,3 +841,4 @@ Oturumu kapatıp yeniden aç. Sonra:
 4. `agentwm msg debug-glass demo` ile eski adalar artık Liquid Glass UI camıyla çiziliyor; duvar kağıdına göre beyaz ya da siyah cam çıkıyor mu?
 
 Beğenmediğin her şeyi (renk, boyut, hız, his) yazman yeterli.
+- Düzeltme (d204c10): Kontroller imleç yaklaşınca titriyordu (gerçek ekran yalnızca değişen yeri yeniden çizdiği için kenarları üst üste biniyordu); shell paketlenmiş hâliyle hiç açılmıyordu. Oturumu yeniden açıp yukarıdaki adımlara dön.
