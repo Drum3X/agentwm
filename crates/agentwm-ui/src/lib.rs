@@ -110,6 +110,15 @@ pub enum Node {
         colour: Colour,
         filled: bool,
     },
+    /// The kit's GlassSelect: a label over a glass control showing the choice (or `placeholder`);
+    /// a click swells its list out of it as one body of glass. `options` are (label, disabled).
+    Select {
+        id: u32,
+        label: String,
+        placeholder: String,
+        options: Vec<(String, bool)>,
+        width: f32,
+    },
     /// The kit's GlassTabs: `options` side by side on a track, the selected one on a white
     /// pill; choosing another slides a lens of clear glass to it that bends the labels it passes.
     /// `selected` is where it starts: after that the choice is its own.
@@ -226,6 +235,12 @@ pub fn button(
 /// What a laid out tree draws.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
+    /// A popup surface's drop shadow around `rect`, `amount` of it.
+    Shadow {
+        rect: [f32; 4],
+        radius: f32,
+        amount: f32,
+    },
     /// Text cut to a rounded box (`clip`, corners of `radius`): a label as it reads under a lens.
     Clipped {
         run: Run,
@@ -297,6 +312,7 @@ pub struct Ui {
     /// How dark each glass turned out (0 light to 1 dark), where the program was told.
     darks: HashMap<u32, f32>,
     tabs: HashMap<u32, Tabs>,
+    selects: HashMap<u32, Select>,
 }
 
 impl Ui {
@@ -311,6 +327,7 @@ impl Ui {
             was_down: false,
             darks: HashMap::new(),
             tabs: HashMap::new(),
+            selects: HashMap::new(),
             buttons: HashMap::new(),
         }
     }
@@ -357,6 +374,7 @@ impl Ui {
                 ..
             } => [self.fonts.shape(text, style).width, *height],
             Node::Dim { child, .. } => self.measure(child),
+            Node::Select { width, .. } => [*width, SELECT_LABEL + SELECT_GAP + SELECT_HEIGHT],
             Node::Tabs { options, size, .. } => {
                 let (h, room, font) = tab_metrics(*size);
                 let style = Style::new(font, 600);
@@ -568,6 +586,13 @@ impl Ui {
                     alpha: 1.0,
                 });
             }
+            Node::Select {
+                id,
+                label,
+                placeholder,
+                options,
+                width,
+            } => self.place_select(*id, label, placeholder, options, *width, at, dark, out),
             Node::Tabs {
                 id,
                 options,
@@ -748,6 +773,7 @@ impl Ui {
         }
         moving |= self.step_parts(pointer, dt);
         moving |= self.step_tabs(pointer, dt);
+        moving |= self.step_selects(pointer, dt);
         moving
     }
 
@@ -917,6 +943,19 @@ impl Ui {
                     width,
                 ),
                 Item::Lens { .. } => {}
+                Item::Shadow {
+                    rect,
+                    radius,
+                    amount,
+                } => shadow(
+                    *rect,
+                    *radius,
+                    &SURFACE_SHADOW,
+                    *amount,
+                    scale,
+                    layer,
+                    width,
+                ),
                 Item::Glass {
                     body,
                     radius,
@@ -1218,10 +1257,30 @@ fn fill(
 /// The kit's card shadow (GlassCard's SHADOW, two soft layers of CSS box-shadow): drawn around
 /// the card only, as an outer box-shadow is, since the card's own glass lies over the inside.
 fn card_shadow(body: [f32; 4], radius: f32, scale: f32, layer: &mut [[f32; 4]], width: usize) {
-    const LAYERS: [(f32, f32, f32); 2] = [(16.5, 36.0, 0.08), (26.4, 55.9, 0.08)];
+    shadow(body, radius, &CARD_SHADOW, 1.0, scale, layer, width);
+}
+
+/// GlassCard's SHADOW: each layer's offset down, blur and alpha.
+const CARD_SHADOW: [(f32, f32, f32); 2] = [(16.5, 36.0, 0.08), (26.4, 55.9, 0.08)];
+/// A popup surface's shadow (`data-glass-card-shadow`).
+const SURFACE_SHADOW: [(f32, f32, f32); 2] = [(20.0, 48.0, 0.105), (3.0, 10.0, 0.045)];
+
+/// Soft layers of CSS box-shadow around a rounded box, `amount` of them, outside it only.
+fn shadow(
+    body: [f32; 4],
+    radius: f32,
+    layers: &[(f32, f32, f32)],
+    amount: f32,
+    scale: f32,
+    layer: &mut [[f32; 4]],
+    width: usize,
+) {
     let [x, y, w, h] = body;
     let height = layer.len() / width.max(1);
-    let reach = 3.0 * 55.9 / 2.0 + 26.4;
+    let reach = layers
+        .iter()
+        .map(|(dy, blur, _)| 1.5 * blur + dy)
+        .fold(0.0, f32::max);
     let x0 = ((x - reach) * scale).floor().max(0.0) as usize;
     let y0 = ((y - reach) * scale).floor().max(0.0) as usize;
     let x1 = (((x + w + reach) * scale).ceil().max(0.0) as usize).min(width);
@@ -1243,11 +1302,11 @@ fn card_shadow(body: [f32; 4], radius: f32, scale: f32, layer: &mut [[f32; 4]], 
                 continue;
             }
             let mut a = 0.0;
-            for (dy, blur, alpha) in LAYERS {
+            for &(dy, blur, alpha) in layers {
                 let sigma = blur / 2.0;
                 a += alpha * span(lx, x, x + w, sigma) * span(ly, y + dy, y + dy + h, sigma);
             }
-            let a = (a * outside).min(1.0);
+            let a = (a * outside * amount).min(1.0);
             let p = &mut layer[py * width + px];
             for c in p.iter_mut().take(3) {
                 *c *= 1.0 - a;
@@ -1613,6 +1672,552 @@ impl Ui {
     }
 }
 
+/// GlassSelect's layout: the label's line, the gap under it, the control's height and its room
+/// either side, the gap to the list, the list's padding, an option's height and its room, and
+/// the list's corners.
+const SELECT_LABEL: f32 = 20.0;
+const SELECT_GAP: f32 = 8.0;
+const SELECT_HEIGHT: f32 = 48.0;
+const SELECT_LEFT: f32 = 21.0;
+const SELECT_RIGHT: f32 = 17.0;
+const SELECT_OFFSET: f32 = 12.0;
+const SELECT_PAD: f32 = 6.0;
+const OPTION_HEIGHT: f32 = 40.0;
+const OPTION_ROOM: f32 = 14.0;
+const PANEL_RADIUS: f32 = 24.0;
+
+/// The gooey popup (the kit's GOOEY): how heavy the two halves are, the opening and closing
+/// springs, when the surface lets go of its control, how fast the neck snaps, its softness and
+/// pull, the jolts, how far the control sags while held, and the options' arrival.
+mod gooey {
+    pub const WEIGHT: f32 = 6.0;
+    pub const OPEN_SPEED: f32 = 11.0;
+    pub const OPEN_DAMPING: f32 = 1.0;
+    pub const CLOSE_SPEED: f32 = 26.0;
+    pub const DETACH_AT: f32 = 0.1;
+    pub const SNAP_SPEED: f32 = 5.6;
+    pub const NECK_SOFTNESS: f32 = 50.0;
+    pub const NECK_PULL: f32 = 11.0;
+    pub const KICK: f32 = 6.0;
+    pub const RECOIL_SPEED: f32 = 4.0;
+    pub const RECOIL_DAMPING: f32 = 1.0;
+    pub const TRIGGER_SAG: f32 = 6.0;
+    pub const ITEMS_AT: f32 = 0.85;
+    pub const ITEMS_GAP: f32 = 0.06;
+    pub const ITEMS_FADE: f32 = 0.22;
+    pub const SMALL_NECK_SOFTNESS: f32 = 14.0;
+    /// The bridge forms fast (ATTACH); once the thread has broken what is left lets go (LET_GO).
+    pub const ATTACH: f32 = 28.0;
+    pub const LET_GO: f32 = 16.0;
+    /// How far through the opening the near edge has crossed the gap and the list shows; how
+    /// long the list takes to go ahead of the glass when it closes (seconds).
+    pub const NEAR_EDGE: f32 = 0.3;
+    pub const LIST_OUT: f32 = 0.07;
+}
+
+/// One frame of an opening, kept so closing can play it backwards.
+#[derive(Clone, Copy)]
+struct Played {
+    t: f32,
+    open: f32,
+    bridge: f32,
+    recoil: f32,
+    reveal: f32,
+    snapped: bool,
+}
+
+/// A Select's state: its choice, whether it is open, the popup's springs and the opening as it
+/// played, where its control and list lie, and the option under the pointer.
+#[derive(Default)]
+struct Select {
+    chosen: Option<usize>,
+    goal: bool,
+    open: Spring,
+    bridge: Spring,
+    recoil: Spring,
+    pushed: bool,
+    snapped: bool,
+    joined: bool,
+    was_joined: bool,
+    reveal: f32,
+    out: f32,
+    played: Vec<Played>,
+    played_t: f32,
+    rewind: Option<f32>,
+    control: [f32; 4],
+    panel: [f32; 4],
+    options: usize,
+    disabled: Vec<bool>,
+    hover: Option<usize>,
+    down_on: Option<Target>,
+    was_down: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Control,
+    Option(usize),
+    Elsewhere,
+}
+
+/// The popup's shape this frame: the control's body (centre, half size) and the surface as a
+/// blob melted into it (centre from the body's, half size, radius, softness, neck width), and how
+/// far the surface sticks out (0 to 1).
+struct Shape {
+    body: [f32; 4],
+    blob: [f32; 6],
+    neck: f32,
+    out: f32,
+    joined: bool,
+}
+
+fn smoothstep(a: f32, b: f32, v: f32) -> f32 {
+    let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+impl Select {
+    /// GlassPopup's `measure` for a surface that stretches out below its control.
+    fn shape(&self) -> Shape {
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let [ax, ay, aw, ah] = self.control;
+        let [cx, cy, cw, ch] = self.panel;
+        let b = self.bridge.x.clamp(0.0, 1.1);
+        let rc = (self.recoil.x * 128.0).round() / 128.0;
+        let hold = b * smoothstep(0.0, 0.6, self.open.x.clamp(0.0, 1.0));
+        let body = [
+            ax + aw / 2.0,
+            ay + ah / 2.0 + gooey::TRIGGER_SAG * hold,
+            aw / 2.0 - 1.5 * hold + 3.2 * rc,
+            ah / 2.0 + hold - 2.0 * rc,
+        ];
+        let y = self.open.x.clamp(-0.04, 1.08);
+        let t = y.clamp(0.0, 1.0);
+        let edge = ay + ah;
+        let near = lerp(
+            edge - 6.0,
+            cy - gooey::NECK_PULL * b,
+            smoothstep(0.0, gooey::NEAR_EDGE, t),
+        );
+        let far = lerp(edge - 1.0, cy + ch, y);
+        let hx = lerp(aw * 0.3, cw / 2.0, y) * (1.0 - 0.012 * rc);
+        let hy = ((far - near).abs() / 2.0).max(0.5);
+        let small = 1.0 - smoothstep(2.0, 2.4, aw / ah);
+        let k = (lerp(gooey::NECK_SOFTNESS, gooey::SMALL_NECK_SOFTNESS, small)
+            * b
+            * smoothstep(0.0, 90.0, far - edge))
+        .max(0.05);
+        let joined = k > 2.0 * (near - (body[1] + body[3])).max(0.0);
+        Shape {
+            body,
+            blob: [
+                lerp(ax + aw / 2.0, cx + cw / 2.0, t) - body[0],
+                (near + far) / 2.0 - body[1],
+                hx,
+                hy,
+                lerp(PANEL_RADIUS, PANEL_RADIUS * 1.8, b).min(hx).min(hy),
+                k,
+            ],
+            neck: (aw * lerp(0.2, 0.6, b.clamp(0.0, 1.0)))
+                .max(small * ah * lerp(0.6, 1.2, b.clamp(0.0, 1.0))),
+            out: smoothstep(0.0, 48.0, far - edge),
+            joined,
+        }
+    }
+
+    /// The popup's springs `dt` on, toward open or shut; true while anything moves. Closing
+    /// plays the opening backwards, as the kit does.
+    fn step(&mut self, dt: f32) -> bool {
+        use agentwm_gfx::liquid::Motion;
+        let goal = self.goal;
+        if !goal && self.rewind.is_none() && self.played.len() > 1 && self.open.x > 0.004 {
+            let shown = self.options as f32 * gooey::ITEMS_GAP + gooey::ITEMS_FADE;
+            let mut i = self.played.len() - 1;
+            let rested = |f: &Played| f.open >= 0.995 && f.bridge <= 0.02 && f.reveal >= shown;
+            while i > 0 && rested(&self.played[i]) {
+                i -= 1;
+            }
+            self.rewind = Some(self.played[(i + 1).min(self.played.len() - 1)].t);
+        }
+        if goal && let Some(at) = self.rewind.take() {
+            // Opened again on the way back: the opening carries on from this frame.
+            self.played.retain(|f| f.t <= at);
+            self.played_t = at;
+            self.open.v = 0.0;
+            self.bridge.v = 0.0;
+            self.recoil.v = 0.0;
+            self.pushed = self.open.x > 0.02;
+        }
+        if let Some(rewind) = self.rewind.as_mut() {
+            *rewind -= dt * gooey::CLOSE_SPEED / gooey::OPEN_SPEED;
+            self.out = (self.out - dt / gooey::LIST_OUT).max(0.0);
+            if *rewind <= 0.0 {
+                self.rewind = None;
+                self.played.clear();
+                self.open = Spring::default();
+                self.bridge = Spring::default();
+                self.recoil = Spring::default();
+                self.pushed = false;
+                self.snapped = false;
+                self.was_joined = false;
+                self.reveal = 0.0;
+                self.out = 0.0;
+                return false;
+            }
+            let at = *rewind;
+            let mut j = self.played.len() - 2;
+            while j > 0 && self.played[j].t > at {
+                j -= 1;
+            }
+            let (f0, f1) = (self.played[j], self.played[j + 1]);
+            let u = ((at - f0.t) / (f1.t - f0.t).max(1e-4)).clamp(0.0, 1.0);
+            let lerp = |a: f32, b: f32| a + (b - a) * u;
+            self.open = Spring::at(lerp(f0.open, f1.open));
+            self.bridge = Spring::at(lerp(f0.bridge, f1.bridge));
+            self.recoil = Spring::at(lerp(f0.recoil, f1.recoil));
+            self.snapped = f0.snapped;
+            self.was_joined = self.joined;
+            return true;
+        }
+        let kick = gooey::KICK / gooey::WEIGHT;
+        let m1 = self.open.step(
+            if goal { 1.0 } else { 0.0 },
+            if goal {
+                Motion {
+                    omega: gooey::OPEN_SPEED,
+                    zeta: gooey::OPEN_DAMPING,
+                }
+            } else {
+                Motion {
+                    omega: gooey::CLOSE_SPEED,
+                    zeta: 0.7,
+                }
+            },
+            dt,
+        );
+        let attached = if goal {
+            self.open.x < gooey::DETACH_AT
+        } else {
+            true
+        };
+        let omega = if attached || !goal {
+            gooey::ATTACH
+        } else if self.snapped {
+            gooey::LET_GO
+        } else {
+            gooey::SNAP_SPEED
+        };
+        let m2 = self.bridge.step(
+            if attached { 1.0 } else { 0.0 },
+            Motion { omega, zeta: 1.0 },
+            dt,
+        );
+        if goal && !self.pushed && self.open.x > 0.02 {
+            self.pushed = true;
+            self.recoil.v += kick * 0.5;
+        }
+        if !goal {
+            self.pushed = false;
+            self.snapped = false;
+        }
+        self.joined = self.shape().joined;
+        if self.was_joined && !self.joined && goal && !self.snapped {
+            self.snapped = true;
+            self.recoil.v += kick;
+        }
+        if !self.was_joined && self.joined && !goal {
+            self.recoil.v += kick * 0.5;
+        }
+        self.was_joined = self.joined;
+        let mut m3 = self.recoil.step(
+            0.0,
+            Motion {
+                omega: gooey::RECOIL_SPEED / gooey::WEIGHT.sqrt(),
+                zeta: gooey::RECOIL_DAMPING.min(0.999),
+            },
+            dt,
+        );
+        if m3 && self.recoil.x.abs() < 0.006 && self.recoil.v.abs() < 0.02 {
+            self.recoil = Spring::default();
+            m3 = false;
+        }
+        let shown = self.options as f32 * gooey::ITEMS_GAP + gooey::ITEMS_FADE;
+        let m4 = if goal {
+            self.out = 1.0;
+            if self.open.x > gooey::ITEMS_AT {
+                self.reveal = (self.reveal + dt).min(99.0);
+            }
+            self.reveal < shown
+        } else {
+            self.out = (self.out - dt / gooey::LIST_OUT).max(0.0);
+            if self.out == 0.0 {
+                self.reveal = 0.0;
+            }
+            self.out > 0.0
+        };
+        let moving = m1 || m2 || m3 || m4;
+        if goal && moving && self.played.len() < 1500 {
+            self.played_t += dt;
+            self.played.push(Played {
+                t: self.played_t,
+                open: self.open.x,
+                bridge: self.bridge.x,
+                recoil: self.recoil.x,
+                reveal: self.reveal,
+                snapped: self.snapped,
+            });
+        }
+        moving
+    }
+
+    /// Whether the popup shows at all.
+    fn showing(&self) -> bool {
+        self.goal || self.open.x > 0.004 || self.rewind.is_some()
+    }
+
+    /// The control's glass (GlassButton's) with the surface melted into it (Card's glass).
+    fn lens(&self, surface: Rgb) -> Lens {
+        let s = self.shape();
+        let [cx, cy, hx, hy] = s.body;
+        let mut lens = Lens::button(cx - hx, cy - hy, 2.0 * hx, 2.0 * hy, None, surface);
+        if let Some(r) = lens.refraction.as_mut() {
+            r.frost = 0.6;
+        }
+        lens.border = Some([0.0; 3]);
+        lens.border_alpha = 0.1;
+        lens.border_width = 1.0;
+        if self.showing() {
+            // The canvas reaches over the list too, with the kit's room around it.
+            let [px, py, pw, ph] = self.panel;
+            let left = (cx - hx).min(px) - 28.0;
+            let top = cy - hy - 28.0;
+            let right = (cx + hx).max(px + pw) + 28.0;
+            let bottom = (py + ph).max(cy + hy) + 56.0;
+            lens.left = left;
+            lens.top = top;
+            lens.width = right - left;
+            lens.height = bottom - top;
+            lens.cx = cx - left;
+            lens.cy = cy - top;
+            lens.blob = Some(s.blob);
+            lens.blob_neck = Some([0.0, s.neck]);
+            lens.blob_fade = Some([0.0, 0.5]);
+            lens.blob_material = Some(agentwm_gfx::liquid::BlobMaterial {
+                frost: 0.6,
+                blur: 10.25,
+                bend_curve: 12.0,
+                bend_depth: 0.7,
+                border_width: 0.3,
+                border_alpha: 0.08,
+                border_shade: 0.0,
+                color: [1.0; 3],
+                saturation: 1.5,
+            });
+        }
+        lens
+    }
+}
+
+impl Ui {
+    /// The choice of Select `id`, if one was made.
+    pub fn chosen(&self, id: u32) -> Option<usize> {
+        self.selects.get(&id).and_then(|s| s.chosen)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn place_select(
+        &mut self,
+        id: u32,
+        label: &str,
+        placeholder: &str,
+        options: &[(String, bool)],
+        width: f32,
+        at: [f32; 2],
+        dark: f32,
+        out: &mut Vec<Item>,
+    ) {
+        let mix = |a: Rgb, b: Rgb| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * dark);
+        let ink = mix([23.0 / 255.0; 3], [1.0; 3]);
+        let shape = |fonts: &mut Fonts, text: &str, size: f32, weight: u16| {
+            fonts.shape(text, &Style::new(size, weight))
+        };
+        let line = |run: Run, x: f32, top: f32, height: f32, colour: Rgb, alpha: f32| Item::Text {
+            baseline: top + (height - run.height()) / 2.0 + run.ascent,
+            run,
+            x,
+            colour,
+            alpha,
+        };
+        out.push(line(
+            shape(&mut self.fonts, label, 14.0, 500),
+            at[0],
+            at[1],
+            SELECT_LABEL,
+            ink,
+            1.0,
+        ));
+        let control = [
+            at[0],
+            at[1] + SELECT_LABEL + SELECT_GAP,
+            width,
+            SELECT_HEIGHT,
+        ];
+        let panel_h = 2.0 * SELECT_PAD + OPTION_HEIGHT * options.len() as f32;
+        let panel = [
+            control[0],
+            control[1] + control[3] + SELECT_OFFSET,
+            width,
+            panel_h,
+        ];
+        let state = self.selects.entry(id).or_default();
+        state.control = control;
+        state.panel = panel;
+        state.options = options.len();
+        state.disabled = options.iter().map(|o| o.1).collect();
+        let (chosen, showing, reveal, list_out, hover) = (
+            state.chosen,
+            state.showing(),
+            state.reveal,
+            state.out,
+            state.hover,
+        );
+        let shape_now = state.shape();
+        let lens = state.lens([1.0; 3]);
+        // The control: the choice, or the placeholder, and the chevron.
+        let value = chosen.and_then(|i| options.get(i)).map(|o| o.0.as_str());
+        let (text, colour) = match value {
+            Some(v) => (v, ink),
+            None => (placeholder, ink),
+        };
+        let mid = control[1] + SELECT_HEIGHT / 2.0;
+        let [cx, cy, _, _] = shape_now.body;
+        let sag = cy - mid;
+        out.push(line(
+            shape(&mut self.fonts, text, 15.0, 500),
+            control[0] + SELECT_LEFT,
+            control[1] + sag,
+            SELECT_HEIGHT,
+            colour,
+            1.0,
+        ));
+        let _ = cx;
+        out.push(Item::Icon {
+            icon: Icon::ChevronDown,
+            at: [control[0] + width - SELECT_RIGHT - 16.0, mid - 8.0 + sag],
+            size: 16.0,
+            // (The chevron at 60 % over the glass.)
+            colour: mix([116.0 / 255.0; 3], [163.0 / 255.0; 3]),
+            filled: false,
+        });
+        if showing {
+            let [bx, by] = [shape_now.body[0], shape_now.body[1]];
+            let b = shape_now.blob;
+            let surface = [bx + b[0] - b[2], by + b[1] - b[3], 2.0 * b[2], 2.0 * b[3]];
+            out.push(Item::Shadow {
+                rect: surface,
+                radius: b[4],
+                amount: shape_now.out,
+            });
+            // The options come in one after another, each rising 6 px as it fades in; the list
+            // shows only inside the surface while it arrives.
+            for (i, (label, disabled)) in options.iter().enumerate() {
+                let arrive =
+                    ((reveal - i as f32 * gooey::ITEMS_GAP) / gooey::ITEMS_FADE).clamp(0.0, 1.0);
+                let alpha = list_out * arrive * if *disabled { 0.4 } else { 1.0 };
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let row = [
+                    panel[0] + SELECT_PAD,
+                    panel[1] + SELECT_PAD + OPTION_HEIGHT * i as f32 + (1.0 - arrive) * 6.0,
+                    width - 2.0 * SELECT_PAD,
+                    OPTION_HEIGHT,
+                ];
+                if hover == Some(i) && !disabled {
+                    out.push(Item::Fill {
+                        rect: row,
+                        radius: 16.0,
+                        colour: mix([0.0; 3], [1.0; 3]),
+                        alpha: (0.08 + 0.04 * dark) * alpha,
+                    });
+                }
+                let weight = if chosen == Some(i) { 600 } else { 500 };
+                out.push(line(
+                    shape(&mut self.fonts, label, 15.0, weight),
+                    row[0] + OPTION_ROOM,
+                    row[1],
+                    OPTION_HEIGHT,
+                    ink,
+                    alpha,
+                ));
+            }
+        }
+        out.push(Item::Lens {
+            id,
+            lens: Box::new(lens),
+        });
+    }
+
+    /// Opens a Select on a click on its control, chooses on a click on an option, shuts on a
+    /// click anywhere else; moves the popups on. True while any moves.
+    fn step_selects(&mut self, pointer: Pointer, dt: f32) -> bool {
+        let mut moving = false;
+        for state in self.selects.values_mut() {
+            let inside = |r: [f32; 4]| {
+                pointer.at.is_some_and(|[x, y]| {
+                    x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]
+                })
+            };
+            let option_at = |state: &Select| {
+                if !state.goal || state.reveal <= 0.0 {
+                    return None;
+                }
+                (0..state.options).find(|&i| {
+                    inside([
+                        state.panel[0] + SELECT_PAD,
+                        state.panel[1] + SELECT_PAD + OPTION_HEIGHT * i as f32,
+                        state.panel[2] - 2.0 * SELECT_PAD,
+                        OPTION_HEIGHT,
+                    ])
+                })
+            };
+            let target = if inside(state.control) {
+                Target::Control
+            } else if let Some(i) = option_at(state) {
+                Target::Option(i)
+            } else {
+                Target::Elsewhere
+            };
+            // An open list keeps an option highlighted: the first at first (as UI SDK has it), then
+            // the last the pointer was over.
+            if let Target::Option(i) = target {
+                state.hover = Some(i);
+            }
+            if pointer.down && !state.was_down {
+                state.down_on = Some(target);
+            } else if !pointer.down && state.was_down {
+                match (state.down_on.take(), target) {
+                    (Some(Target::Control), Target::Control) => {
+                        state.goal = !state.goal;
+                        state.hover = state.disabled.iter().position(|d| !d);
+                    }
+                    (Some(Target::Option(i)), Target::Option(j))
+                        if i == j && !state.disabled.get(i).copied().unwrap_or(true) =>
+                    {
+                        state.chosen = Some(i);
+                        state.goal = false;
+                    }
+                    (Some(Target::Elsewhere), Target::Elsewhere) => state.goal = false,
+                    _ => {}
+                }
+            }
+            state.was_down = pointer.down;
+            moving |= state.step(dt);
+        }
+        moving
+    }
+}
+
 /// A button at rest (its `Default` has no scale yet: `new` gives it one).
 fn resting() -> Button {
     Button::new()
@@ -1905,6 +2510,59 @@ mod tests {
         assert!(
             highlight.is_some_and(|r| (r[0] - 218.85).abs() < 0.1),
             "on Year: {highlight:?}"
+        );
+    }
+
+    #[test]
+    fn a_select_opens_on_a_click_chooses_and_shuts_by_the_same_motion_backwards() {
+        let mut ui = ui();
+        let node = Node::Select {
+            id: 1,
+            label: "Delivery".into(),
+            placeholder: "Choose a speed".into(),
+            options: vec![
+                ("Standard".into(), false),
+                ("Express".into(), false),
+                ("Pickup".into(), true),
+            ],
+            width: 256.0,
+        };
+        let frames = |ui: &mut Ui, at: [f32; 2], down: bool, n: usize| {
+            let mut lenses = Vec::new();
+            for _ in 0..n {
+                let items = ui.layout(&node, [0.0, 0.0], 0.0);
+                lenses.push(ui.lenses(&items, [1.0; 3]).remove(0));
+                ui.step(&items, Pointer { at: Some(at), down }, 1.0 / 60.0);
+            }
+            lenses
+        };
+        let control = [100.0, 52.0];
+        frames(&mut ui, control, true, 1);
+        let opening = frames(&mut ui, control, false, 90);
+        // The surface swells out of the control, holds on by a neck, and lets go.
+        assert!(
+            opening.iter().any(|l| l.blob.is_some_and(|b| b[5] > 20.0)),
+            "joined at first"
+        );
+        let open = opening.last().unwrap().blob.unwrap();
+        assert!(open[5] < 1.0, "the neck has snapped: {open:?}");
+        assert!(
+            (open[3] * 2.0 - (12.0 + 3.0 * 40.0)).abs() < 2.0,
+            "as tall as its list: {open:?}"
+        );
+        // Express, the second option, is chosen; Pickup is not to be chosen.
+        let express = [100.0, 76.0 + 12.0 + 6.0 + 40.0 + 20.0];
+        frames(&mut ui, express, false, 1);
+        frames(&mut ui, express, true, 1);
+        let closing = frames(&mut ui, express, false, 60);
+        assert_eq!(ui.chosen(1), Some(1));
+        assert!(
+            closing.iter().any(|l| l.blob.is_some_and(|b| b[5] > 20.0)),
+            "joined again on the way back"
+        );
+        assert!(
+            closing.last().unwrap().blob.is_none(),
+            "back in its control"
         );
     }
 

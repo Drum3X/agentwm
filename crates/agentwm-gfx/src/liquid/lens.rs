@@ -34,6 +34,15 @@ pub struct Lens {
     /// A second rounded box melted into the body: centre from the body's, half size, radius,
     /// softness.
     pub blob: Option<[f32; 6]>,
+    /// The bridge to the blob as a neck: its centre x and width (none: the whole width).
+    #[serde(default)]
+    pub blob_neck: Option<[f32; 2]>,
+    /// How much the bridge softness fades towards the body's far edge, and how far in it recovers.
+    #[serde(default)]
+    pub blob_fade: Option<[f32; 2]>,
+    /// The blob's own glass (a popup's surface, where the body is its control).
+    #[serde(default)]
+    pub blob_material: Option<BlobMaterial>,
     /// Bevel width, design units.
     pub bevel: f32,
     pub band: Option<f32>,
@@ -242,6 +251,9 @@ impl Lens {
             droplet: None,
             droplets: Vec::new(),
             blob: None,
+            blob_neck: None,
+            blob_fade: None,
+            blob_material: None,
             bevel: match corner {
                 None => bevel,
                 Some(_) => bevel.min(radius / unit * 1.2),
@@ -497,18 +509,39 @@ impl Lens {
         let [bx, by, bhx, bhy, br, bk] = self.blob.unwrap_or([0.0; 6]);
         u.push(("uBlob", F4([bx / unit, by / unit, bhx / unit, bhy / unit])));
         u.push(("uBlobShape", F2([br / unit, bk / unit])));
-        u.push(("uBlobNeck", F2([0.0, 0.0])));
-        u.push(("uBlobFade", F2([0.0, 0.5])));
-        u.push(("uBlobMat", F4([0.0, 0.0, 1.6, 0.35])));
-        u.push(("uBlobLine", F4([0.0, 0.0, 0.0, 1.0])));
+        let [nx, nw] = self.blob_neck.unwrap_or([0.0; 2]);
+        u.push(("uBlobNeck", F2([nx / unit, nw / unit])));
+        u.push(("uBlobFade", F2(self.blob_fade.unwrap_or([0.0, 0.5]))));
+        let m = self.blob_material;
+        u.push((
+            "uBlobMat",
+            F4(match m {
+                Some(m) => [
+                    m.frost.clamp(0.0, 1.0),
+                    m.blur.max(0.0) / unit,
+                    m.bend_curve.max(0.05),
+                    0.35 * m.bend_depth.max(0.05),
+                ],
+                None => [0.0, 0.0, 1.6, 0.35],
+            }),
+        ));
+        u.push((
+            "uBlobLine",
+            F4(match m {
+                Some(m) => [
+                    m.border_width.max(0.0) / unit,
+                    m.border_alpha.clamp(0.0, 1.0),
+                    1.0,
+                    m.border_shade.clamp(0.0, 1.0),
+                ],
+                None => [0.0, 0.0, 0.0, 1.0],
+            }),
+        ));
+        let look = m.map_or(self.color, |m| m.color);
+        let saturation = m.map_or(k.saturation, |m| m.saturation);
         u.push((
             "uBlobLook",
-            F4([
-                self.color[0],
-                self.color[1],
-                self.color[2],
-                k.saturation.max(0.0),
-            ]),
+            F4([look[0], look[1], look[2], saturation.max(0.0)]),
         ));
         u.push(("uBevel", F1(self.bevel.max(2.0))));
         let s = self.strength;
@@ -942,4 +975,19 @@ mod tests {
         assert_eq!(get(&u, "uBorderAlpha"), Value::F1(0.45));
         assert_eq!(get(&u, "uFrost"), Value::F1(0.62));
     }
+}
+
+/// The glass of a lens's blob where it has its own (`material` of the kit's blob): a popup's
+/// surface, Card's glass, beside its control's.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BlobMaterial {
+    pub frost: f32,
+    pub blur: f32,
+    pub bend_curve: f32,
+    pub bend_depth: f32,
+    pub border_width: f32,
+    pub border_alpha: f32,
+    pub border_shade: f32,
+    pub color: Rgb,
+    pub saturation: f32,
 }

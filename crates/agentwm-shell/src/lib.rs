@@ -112,10 +112,10 @@ pub fn run(options: Options) {
             (at[0] - 40.0).max(0.0).floor(),
             (at[1] - 40.0).max(0.0).floor(),
         ];
-        // (Below, room for a card's shadow.)
+        // (Below, room for a card's shadow and a popup's list.)
         size = (
             (w + 240.0 + at[0] - corner[0]).ceil() as u32,
-            (h + 120.0 + at[1] - corner[1]).ceil() as u32,
+            (h + 300.0 + at[1] - corner[1]).ceil() as u32,
         );
         layer.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer.set_margin(corner[1] as i32, 0, 0, corner[0] as i32);
@@ -661,6 +661,18 @@ fn gallery(name: &str, ui: &Ui) -> Node {
         "badge" => agentwm_ui::badge(40, "New", rgb(245, 73, 0), [1.0; 3]),
         "cards" => cards(),
         "tabs" => tabs(ui.selected(60).unwrap_or(1)),
+        "select" => Node::Select {
+            id: 70,
+            label: "Delivery".into(),
+            placeholder: "Choose a speed".into(),
+            options: vec![
+                ("Standard".into(), false),
+                ("Express".into(), false),
+                ("Same day".into(), false),
+                ("Pickup (closed today)".into(), true),
+            ],
+            width: 256.0,
+        },
         _ => Node::Space { size: [0.0, 0.0] },
     }
 }
