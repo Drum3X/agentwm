@@ -320,29 +320,32 @@ impl Lens {
     /// Takes the colours the kit gives it on a page of colour `surface`: white glass on a light
     /// page, and on a dark one black (a button) or dark grey with a line inside its rim (a card).
     pub fn on_page(&mut self, surface: Rgb) {
+        let light = if luminance(surface) > 0.5 { 1.0 } else { 0.0 };
+        self.on_page_eased(surface, light);
+    }
+
+    /// As `on_page`, part of the way from the dark page's look (`light` 0) to the light page's
+    /// (1), so the glass can fade from one to the other as what is behind it changes.
+    pub fn on_page_eased(&mut self, surface: Rgb, light: f32) {
         self.surface = surface;
-        let light_page = luminance(surface) > 0.5;
+        let t = light.clamp(0.0, 1.0);
+        let mix = |a: f32, b: f32| a + (b - a) * t;
         match self.kind {
-            Kind::Button => self.color = if light_page { [1.0; 3] } else { [0.0; 3] },
+            Kind::Button => self.color = [t; 3],
             Kind::Tinted => {}
             Kind::Card => {
-                let (color, tint) = if light_page {
-                    ([1.0; 3], 0.85)
-                } else {
-                    ([40.0 / 255.0; 3], 0.62)
-                };
-                self.color = color;
+                self.color = [mix(40.0 / 255.0, 1.0); 3];
                 if let Some(r) = self.refraction.as_mut() {
-                    r.frost = tint;
+                    r.frost = mix(0.62, 0.85);
                 }
-                if light_page {
+                if t >= 1.0 {
                     self.border = None;
                     self.outline = None;
                 } else {
                     self.border = Some([1.0; 3]);
-                    self.border_alpha = 0.45;
+                    self.border_alpha = 0.45 * (1.0 - t);
                     self.border_width = 0.95;
-                    self.outline = Some(([0.0; 3], 0.17, 0.1));
+                    self.outline = Some(([0.0; 3], 0.17 * (1.0 - t), 0.1));
                 }
             }
         }

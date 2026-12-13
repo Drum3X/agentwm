@@ -260,12 +260,13 @@ impl LiquidElement {
             // one, black on a dark one. Here the page is what is really under it.
             let mut lens = lens.clone();
             let probe = Some(super::probe_for(renderer.gles(), first + i));
-            if let Some(seen) = probe
-                .as_ref()
-                .and_then(|p| p.borrow_mut().update(renderer.gles()))
-            {
+            if let Some((seen, light)) = probe.as_ref().and_then(|p| {
+                let mut p = p.borrow_mut();
+                let seen = p.update(renderer.gles())?;
+                Some((seen, p.light().unwrap_or(1.0)))
+            }) {
                 let frost = lens.refraction.map(|r| r.frost);
-                lens.on_page(seen[0]);
+                lens.on_page_eased(seen[0], light);
                 // A tint given for the glass stays as it was given.
                 if let (Some(f), Some(r), agentwm_gfx::liquid::Kind::Button) =
                     (frost, lens.refraction.as_mut(), lens.kind)

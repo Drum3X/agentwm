@@ -39,18 +39,16 @@ impl Colour {
         dark: [1.0, 1.0, 1.0],
     };
 
-    fn pick(self, dark: bool) -> Rgb {
+    /// The colour on glass `dark` of the way from light (0) to dark (1).
+    fn pick(self, dark: f32) -> Rgb {
         match self {
             Colour::Fixed(c) => c,
             Colour::OnGlass {
                 light,
                 dark: on_dark,
             } => {
-                if dark {
-                    on_dark
-                } else {
-                    light
-                }
+                let t = dark.clamp(0.0, 1.0);
+                [0, 1, 2].map(|i| light[i] + (on_dark[i] - light[i]) * t)
             }
         }
     }
@@ -374,15 +372,15 @@ impl Ui {
         }
     }
 
-    /// `node` laid out with its top left corner at `at`; content on glass takes the colour for
-    /// `dark` glass or light.
-    pub fn layout(&mut self, node: &Node, at: [f32; 2], dark: bool) -> Vec<Item> {
+    /// `node` laid out with its top left corner at `at`; content on glass takes its colour
+    /// `dark` of the way from light glass (0) to dark (1).
+    pub fn layout(&mut self, node: &Node, at: [f32; 2], dark: f32) -> Vec<Item> {
         let mut items = Vec::new();
         self.place(node, at, dark, &mut items);
         items
     }
 
-    fn place(&mut self, node: &Node, at: [f32; 2], dark: bool, out: &mut Vec<Item>) {
+    fn place(&mut self, node: &Node, at: [f32; 2], dark: f32, out: &mut Vec<Item>) {
         let size = self.measure(node);
         match node {
             Node::Row {
@@ -634,7 +632,7 @@ impl Ui {
         align: Align,
         mut pen: [f32; 2],
         inner: f32,
-        dark: bool,
+        dark: f32,
         out: &mut Vec<Item>,
     ) {
         let across = 1 - along;
@@ -1207,7 +1205,7 @@ mod tests {
         let size = ui.measure(&row);
         assert!((size[0] - (a[0] + b[0] + 8.0 + 20.0)).abs() < 1e-3);
         assert!((size[1] - (a[1].max(b[1]) + 8.0)).abs() < 1e-3);
-        let items = ui.layout(&row, [100.0, 50.0], false);
+        let items = ui.layout(&row, [100.0, 50.0], 0.0);
         let xs: Vec<f32> = items
             .iter()
             .map(|i| match i {
@@ -1230,7 +1228,7 @@ mod tests {
             material: Material::CLEAR,
         };
         let t = ui.measure(&text("14:32"));
-        let items = ui.layout(&node, [0.0, 0.0], true);
+        let items = ui.layout(&node, [0.0, 0.0], 1.0);
         assert_eq!(
             items[0],
             Item::Glass {
@@ -1374,7 +1372,7 @@ mod tests {
             align: Align::Baseline,
         };
         assert_eq!(ui.measure(&node)[0], 214.0);
-        let items = ui.layout(&node, [0.0, 0.0], false);
+        let items = ui.layout(&node, [0.0, 0.0], 0.0);
         let (
             Item::Text { baseline: a, .. },
             Item::Text {
@@ -1413,7 +1411,7 @@ mod tests {
             pad: [0.0; 4],
             align: Align::Start,
         };
-        let items = ui.layout(&row, [0.0, 0.0], false);
+        let items = ui.layout(&row, [0.0, 0.0], 0.0);
         let Item::Fill { rect, .. } = items[0] else {
             panic!("a fill first");
         };
@@ -1439,7 +1437,7 @@ mod tests {
             )],
         );
         let closed = ui.measure(&node)[0];
-        let items = ui.layout(&node, [0.0, 0.0], false);
+        let items = ui.layout(&node, [0.0, 0.0], 0.0);
         let over = Pointer {
             at: Some([20.0, 20.0]),
             down: false,
@@ -1464,7 +1462,7 @@ mod tests {
             min: [120.0, 44.0],
             material: Material::CLEAR,
         };
-        let items = ui.layout(&node, [0.0, 0.0], false);
+        let items = ui.layout(&node, [0.0, 0.0], 0.0);
         let rest = ui.lenses(&items, [1.0; 3])[0].hx;
         let over = Pointer {
             at: Some([60.0, 22.0]),

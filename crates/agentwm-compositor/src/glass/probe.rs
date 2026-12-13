@@ -25,6 +25,8 @@ const GRID_LEVEL: i32 = 4;
 const SLOTS: usize = 3;
 /// How long the tint takes to get most of the way (1 - 1/e) to a new background, in seconds.
 const EASE: f32 = 0.18;
+/// How long glass takes to get most of the way between its dark look and its light one, in seconds.
+const FADE: f32 = 0.12;
 
 /// Whether some tint is still on its way to its background, so frames must keep coming.
 pub static SETTLING: AtomicBool = AtomicBool::new(false);
@@ -50,6 +52,10 @@ pub struct Probe {
     /// Eased colour under each shape; none until the first read comes back.
     colour: Option<[[f32; 3]; MAX_SHAPES]>,
     last: Option<Instant>,
+    /// How light a page the first shape is on, eased (0 dark, 1 light), and which it is heading
+    /// for: it turns only once the page is clearly past the middle, so it does not flicker.
+    light: Option<f32>,
+    light_page: bool,
 }
 
 pub type Shared = Rc<RefCell<Probe>>;
@@ -97,7 +103,31 @@ impl Probe {
         } else if self.slots.iter().any(|s| s.fence.is_some()) {
             SETTLING.store(true, Ordering::Relaxed);
         }
+        if let Some(c) = self.colour {
+            let l = 0.2126 * c[0][0] + 0.7152 * c[0][1] + 0.0722 * c[0][2];
+            if self.light.is_none() {
+                self.light_page = l > 0.5;
+            } else if self.light_page && l < 0.45 {
+                self.light_page = false;
+            } else if !self.light_page && l > 0.55 {
+                self.light_page = true;
+            }
+            let target = if self.light_page { 1.0 } else { 0.0 };
+            let now = self.light.unwrap_or(target);
+            let mut next = now + (target - now) * (1.0 - (-dt / FADE).exp());
+            if (next - target).abs() < 0.01 {
+                next = target;
+            } else {
+                SETTLING.store(true, Ordering::Relaxed);
+            }
+            self.light = Some(next);
+        }
         self.colour
+    }
+
+    /// How light a page the first shape is on, eased: 0 dark, 1 light.
+    pub fn light(&self) -> Option<f32> {
+        self.light
     }
 
     /// Starts reading what is in `copy` (the screen under an island, `w` by `h` physical

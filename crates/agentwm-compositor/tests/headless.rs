@@ -6330,6 +6330,53 @@ fn held_glass_melts_into_its_neighbour_and_comes_apart_again() {
     assert_eq!(gap(&gone), WALL, "apart once let go");
 }
 
+/// When what lies behind a program's glass turns from light to dark, the glass fades from white
+/// to black over a few frames rather than in one.
+#[test]
+#[cfg(feature = "glass")]
+fn glass_fades_between_light_and_dark_as_what_is_behind_turns() {
+    const LIGHT: [u8; 3] = [230, 230, 235];
+    const DARK: [u8; 3] = [30, 30, 36];
+    let light = wallpaper("tone-light", |_, _| LIGHT);
+    let dark = wallpaper("tone-dark", |_, _| DARK);
+    let config = |wall: &Path| {
+        format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            wall.display()
+        )
+    };
+    let agentwm = Agentwm::start("glass-tone", &config(&light));
+    agentwm.wait_for(|s| s.rgb(5, 5) == LIGHT, "the light wallpaper");
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 600.0 });
+    agentwm.action(&format!("spawn {SHELL}"));
+    // The island's glass, beside its text.
+    let at = (604, 26);
+    agentwm.wait_for(
+        |s| s.rgb(at.0, at.1)[0] > 200,
+        "white glass on the light page",
+    );
+    std::thread::sleep(Duration::from_millis(800));
+    std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), config(&dark)).unwrap();
+    let mut seen = Vec::new();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(4) {
+        let c = agentwm.screenshot().rgb(at.0, at.1)[0];
+        seen.push(c);
+        if c < 50 && seen.len() > 3 {
+            break;
+        }
+    }
+    assert!(
+        seen.last().is_some_and(|c| *c < 50),
+        "black glass at last: {seen:?}"
+    );
+    // White glass over the dark page first shows it through its tint (about 90); once agentwm
+    // sees the page is dark, the glass goes on toward black (about 60, then darker) through the
+    // shades between, not in one step.
+    let between = seen.iter().filter(|c| (63..=84).contains(*c)).count();
+    assert!(between >= 3, "a fade, not a jump: {seen:?}");
+}
+
 fn keep_shot(agentwm: &Agentwm, name: &str) {
     if let Ok(dir) = std::env::var("AGENTWM_SHOT_DIR") {
         std::fs::copy(

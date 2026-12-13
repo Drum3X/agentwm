@@ -36,6 +36,9 @@ use smithay_client_toolkit::{
 const SURFACE: (u32, u32) = (200, 64);
 /// Space windows keep clear below the top edge for the islands.
 const ZONE: i32 = 52;
+/// How long the text takes to get most of the way to its colour on newly light or dark glass
+/// (as agentwm fades the glass), in seconds.
+const TONE_FADE: f32 = 0.12;
 /// The page colour glass is shaded for before agentwm says what lies behind it.
 const PAGE: [f32; 3] = [0.87, 0.875, 0.886];
 
@@ -60,6 +63,8 @@ struct Shell {
     ui: Ui,
     pointer: Pointer,
     dark: bool,
+    /// How dark the text is now, fading toward `dark`.
+    dark_mix: Option<f32>,
     plain: bool,
     scale: i32,
     configured: bool,
@@ -134,6 +139,7 @@ pub fn run(options: Options) {
         ui,
         pointer: Pointer::default(),
         dark: false,
+        dark_mix: None,
         scale: 1,
         configured: false,
         waiting: false,
@@ -260,9 +266,17 @@ impl Shell {
                 (node, at)
             }
         };
+        // The text fades between its colours as the glass does between light and dark.
         let dark = self.dark && !self.plain;
-        let items = self.ui.layout(&node, at, dark);
-        let moving = !self.plain && self.ui.step(&items, self.pointer, dt);
+        let target = if dark { 1.0 } else { 0.0 };
+        let now = self.dark_mix.unwrap_or(target);
+        let mut mix = now + (target - now) * (1.0 - (-dt / TONE_FADE).exp());
+        if (mix - target).abs() < 0.01 {
+            mix = target;
+        }
+        self.dark_mix = Some(mix);
+        let items = self.ui.layout(&node, at, mix);
+        let moving = (!self.plain && self.ui.step(&items, self.pointer, dt)) || mix != target;
         let scale = self.scale.max(1);
         let (w, h) = (self.size.0 as i32 * scale, self.size.1 as i32 * scale);
         let mut canvas = Canvas::new(w as usize, h as usize, scale as f32);
