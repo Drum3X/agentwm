@@ -306,15 +306,19 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
         Reply::FrameStats { screens } => {
             for s in screens {
                 println!(
-                    "{}: {} frames; drawn in {:.2} ms on average, {:.2} at p95, {:.2} at most; every {:.2} ms on average, {:.2} at p95, {:.2} at most",
+                    "{}: {} frames; drawn in {:.2} ms on average, {:.2} at p95, {:.2} at most; started every {:.2} ms on average, {:.2} at p50, {:.2} at p95, {:.2} at most; shown every {:.2} ms on average, {:.2} at p50, {:.2} at p95",
                     s.output,
                     s.frames,
                     s.draw_ms_mean,
                     s.draw_ms_p95,
                     s.draw_ms_max,
                     s.interval_ms_mean,
+                    s.interval_ms_p50,
                     s.interval_ms_p95,
-                    s.interval_ms_max
+                    s.interval_ms_max,
+                    s.shown_ms_mean,
+                    s.shown_ms_p50,
+                    s.shown_ms_p95
                 );
             }
         }

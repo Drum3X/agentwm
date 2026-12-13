@@ -125,6 +125,7 @@ impl State {
     }
 
     fn headless_draw(&mut self, output: &Output) -> Option<(RenderElementStates, u32)> {
+        let frame_start = std::time::Instant::now();
         let mode = output.current_mode()?;
         let output_loc = self.space.output_geometry(output)?.loc;
         let items = self.render_items();
@@ -157,7 +158,6 @@ impl State {
                 },
             );
         }
-        let frame_start = std::time::Instant::now();
         let screen = data.screens.get_mut(&name)?;
         screen.cycle = screen.cycle.wrapping_add(1);
         // AGENTWM_HEADLESS_DAMAGE draws only what changed into the buffer as it was, as a real

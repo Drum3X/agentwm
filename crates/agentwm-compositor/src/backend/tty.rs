@@ -1114,6 +1114,7 @@ impl State {
 
     /// Renders the screen and queues the frame; whether a frame was queued.
     fn draw_tty(&mut self, crtc: Crtc, output: &Output) -> bool {
+        let frame_start = std::time::Instant::now();
         let Some(geometry) = self.space.output_geometry(output) else {
             return false;
         };
@@ -1124,7 +1125,6 @@ impl State {
         let pointer_pos = pointer.current_location();
         let cursor_status = self.shown_cursor();
         let pointer_hidden = self.pointer_hidden;
-        let frame_start = std::time::Instant::now();
         let recording = self.frames.recording;
         let time = self.start_time.elapsed();
         let Some(tty) = tty_of(&mut self.backend) else {

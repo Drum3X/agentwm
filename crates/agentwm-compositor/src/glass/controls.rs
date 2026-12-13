@@ -42,6 +42,10 @@ struct Item {
     lit: bool,
     drawn: Option<(Arc<Picture>, [f32; 4], [f32; 4])>,
     moving: bool,
+    /// Where the pointer was when it was last drawn.
+    seen: Option<[f32; 2]>,
+    /// Its shape as last drawn, kept for when only its light changes.
+    shape: Option<Drawn>,
 }
 
 /// The set of controls shown on a screen.
@@ -53,6 +57,8 @@ pub struct Shown {
     grabbed: bool,
     clock: f32,
     last: Option<Duration>,
+    /// The panel as painted for a scale, painted again only when that changes.
+    panel: Option<(f32, CommitCounter, Arc<Picture>)>,
 }
 
 /// A control's layer as uploaded (premultiplied bytes, bottom row first) and its uniforms.
@@ -60,11 +66,14 @@ pub struct Shown {
 pub struct Picture {
     width: i32,
     height: i32,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
+    /// Which bytes these are: the texture is uploaded again only when it changes.
+    stamp: u64,
     uniforms: Vec<(&'static str, Value)>,
 }
 
 fn picture(drawn: &Drawn, tokens: &Tokens, light: Light, dark: bool) -> Picture {
+    static STAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let Layer {
         width,
         height,
@@ -80,7 +89,8 @@ fn picture(drawn: &Drawn, tokens: &Tokens, light: Light, dark: bool) -> Picture 
     Picture {
         width: *width as i32,
         height: *height as i32,
-        bytes,
+        bytes: Arc::new(bytes),
+        stamp: STAMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         uniforms: controls::uniforms(drawn, tokens, None, light, dark),
     }
 }
@@ -121,6 +131,8 @@ impl Shown {
             lit: false,
             drawn: None,
             moving: true,
+            seen: None,
+            shape: None,
         };
         Shown {
             output,
@@ -143,6 +155,7 @@ impl Shown {
             grabbed: false,
             clock: 0.0,
             last: None,
+            panel: None,
         }
     }
 
@@ -219,16 +232,26 @@ impl State {
         };
         let mut views = Vec::new();
         let base = shown.panel_at();
-        let surface = View {
-            id: panel_id(),
-            commit: CommitCounter::default(),
-            canvas: [base[0], base[1], PANEL[0], PANEL[1]],
-            picture: Arc::new(picture(
+        if shown.panel.as_ref().is_none_or(|p| p.0 != scale) {
+            let mut commit = shown
+                .panel
+                .as_ref()
+                .map_or_else(CommitCounter::default, |p| p.1);
+            commit.increment();
+            let pic = picture(
                 &panel(PANEL, &tokens, scale),
                 &tokens,
                 Light::default(),
                 shown.dark,
-            )),
+            );
+            shown.panel = Some((scale, commit, Arc::new(pic)));
+        }
+        let (_, commit, pic) = shown.panel.as_ref().expect("painted above");
+        let surface = View {
+            id: panel_id(),
+            commit: *commit,
+            canvas: [base[0], base[1], PANEL[0], PANEL[1]],
+            picture: pic.clone(),
         };
         for item in shown.items.iter_mut() {
             let touch = Touch {
@@ -276,10 +299,29 @@ impl State {
                 aim_mix: aim.1,
                 press: (item.glow.x > 0.0).then_some((item.glow_at, item.glow.x)),
             };
+            // (The light follows the pointer: it is drawn again when the pointer moved.)
             let changed =
-                moved || glowing || item.moving || item.drawn.is_none() || pointer.is_some();
+                moved || glowing || item.moving || item.drawn.is_none() || pointer != item.seen;
+            item.seen = pointer;
             item.moving = moved || glowing;
-            if changed {
+            let reshape = moved || item.shape.is_none() || item.drawn.is_none();
+            if changed && !reshape {
+                // Only its light moved: the same layer with new uniforms.
+                if let (Some(shape), Some((old, lens, canvas))) = (&item.shape, &item.drawn) {
+                    let uniforms = controls::uniforms(shape, &tokens, None, light, shown.dark);
+                    if uniforms != old.uniforms {
+                        let pic = Picture {
+                            width: old.width,
+                            height: old.height,
+                            bytes: old.bytes.clone(),
+                            stamp: old.stamp,
+                            uniforms,
+                        };
+                        item.commit.increment();
+                        item.drawn = Some((Arc::new(pic), *lens, *canvas));
+                    }
+                }
+            } else if changed {
                 let drawn = item.control.draw(&tokens, scale);
                 let l = &drawn.lens;
                 let lens = [
@@ -294,14 +336,21 @@ impl State {
                     drawn.canvas[2],
                     drawn.canvas[3],
                 ];
-                let pic = picture(&drawn, &tokens, light, shown.dark);
+                let mut pic = picture(&drawn, &tokens, light, shown.dark);
+                if let Some((old, _, _)) = &item.drawn
+                    && old.bytes == pic.bytes
+                {
+                    pic.bytes = old.bytes.clone();
+                    pic.stamp = old.stamp;
+                }
                 let same = item.drawn.as_ref().is_some_and(|(old, _, _)| {
-                    old.bytes == pic.bytes && old.uniforms == pic.uniforms
+                    old.stamp == pic.stamp && old.uniforms == pic.uniforms
                 });
                 if !same {
                     item.commit.increment();
                     item.drawn = Some((Arc::new(pic), lens, canvas));
                 }
+                item.shape = Some(drawn);
             }
             let (pic, _, drawn_canvas) = item.drawn.as_ref().expect("drawn above");
             views.push(View {
@@ -347,7 +396,7 @@ struct Program {
     block: u32,
     offsets: Vec<usize>,
     size: usize,
-    layers: HashMap<Id, (u32, CommitCounter)>,
+    layers: HashMap<Id, (u32, u64)>,
 }
 
 type Made = Rc<RefCell<Option<Program>>>;
@@ -576,11 +625,11 @@ impl<R: AsGles> RenderElement<R> for ControlElement {
                 let (tex, had) = *program.layers.entry(view.id.clone()).or_insert_with(|| {
                     let mut t = 0;
                     gl.GenTextures(1, &mut t);
-                    (t, CommitCounter::default())
+                    (t, 0)
                 });
                 gl.ActiveTexture(ffi::TEXTURE0);
                 gl.BindTexture(ffi::TEXTURE_2D, tex);
-                if had != view.commit || had == CommitCounter::default() {
+                if had != pic.stamp {
                     // Whatever smithay left for its own uploads is put aside.
                     let (mut align, mut row, mut unpack) = (0, 0, 0);
                     gl.GetIntegerv(ffi::UNPACK_ALIGNMENT, &mut align);
@@ -604,7 +653,7 @@ impl<R: AsGles> RenderElement<R> for ControlElement {
                     gl.PixelStorei(ffi::UNPACK_ROW_LENGTH, row);
                     gl.BindBuffer(ffi::PIXEL_UNPACK_BUFFER, unpack as u32);
                     gl.GenerateMipmap(ffi::TEXTURE_2D);
-                    program.layers.insert(view.id.clone(), (tex, view.commit));
+                    program.layers.insert(view.id.clone(), (tex, pic.stamp));
                 }
                 gl.TexParameteri(
                     ffi::TEXTURE_2D,
