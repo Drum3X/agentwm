@@ -952,6 +952,7 @@ impl State {
         };
         surface.waiting_vblank = false;
         surface.last_vblank = Some(time);
+        let name = surface.output.name();
         surface.cycle = surface.cycle.wrapping_add(1);
         let refresh = refresh_interval(&surface.output);
         match surface.drm_output.frame_submitted() {
@@ -967,6 +968,7 @@ impl State {
             Ok(None) => {}
             Err(e) => tracing::warn!("frame not shown: {e:?}"),
         }
+        self.frames.shown(&name, std::time::Instant::now());
         self.next_frame(crtc);
     }
 

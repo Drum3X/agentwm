@@ -475,6 +475,11 @@ pub struct FrameStatsInfo {
     pub interval_ms_mean: f64,
     pub interval_ms_p95: f64,
     pub interval_ms_max: f64,
+    pub interval_ms_p50: f64,
+    /// From one frame shown on the screen to the next (its vblanks).
+    pub shown_ms_mean: f64,
+    pub shown_ms_p50: f64,
+    pub shown_ms_p95: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
