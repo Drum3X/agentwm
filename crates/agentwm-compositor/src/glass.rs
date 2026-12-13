@@ -31,6 +31,8 @@ use agentwm_ipc::GlassSpec as Spec;
 
 use crate::{effects::AsGles, state::State};
 
+mod probe;
+
 fn glass_of(spec: &Spec) -> Glass {
     if spec.identity {
         return Glass::IDENTITY;
@@ -444,6 +446,9 @@ impl State {
     }
 
     pub fn glass_animating(&self, _now: Duration) -> bool {
+        if probe::SETTLING.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
         self.glass.screens.values().flatten().any(|i| {
             !i.presence.at_rest()
                 || i.pending.is_some()
@@ -456,6 +461,7 @@ impl State {
 }
 
 const MAX_ISLANDS: usize = 8;
+const BACKDROPS: [&str; MAX_SHAPES] = ["backdrop0", "backdrop1", "backdrop2", "backdrop3"];
 
 fn ids() -> &'static [Id; MAX_ISLANDS] {
     static IDS: std::sync::OnceLock<[Id; MAX_ISLANDS]> = std::sync::OnceLock::new();
@@ -515,6 +521,10 @@ fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
                     f1("shadow_radius"),
                     f1("glow"),
                     f1("fixed_tint"),
+                    UniformName::new(BACKDROPS[0], UniformType::_4f),
+                    UniformName::new(BACKDROPS[1], UniformType::_4f),
+                    UniformName::new(BACKDROPS[2], UniformType::_4f),
+                    UniformName::new(BACKDROPS[3], UniformType::_4f),
                 ],
             )
             .map_err(|e| tracing::warn!("glass is off, its shader did not compile: {e:?}"))
@@ -525,6 +535,18 @@ fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
         .user_data()
         .insert_if_missing(|| Program(compiled.clone()));
     compiled
+}
+
+/// What lies under each island, read back as it changes, kept between frames.
+#[derive(Default)]
+struct Probes(RefCell<HashMap<usize, probe::Shared>>);
+
+fn probe_for(renderer: &mut GlesRenderer, index: usize) -> probe::Shared {
+    let data = renderer.egl_context().user_data();
+    data.insert_if_missing(Probes::default);
+    data.get::<Probes>()
+        .map(|p| p.0.borrow_mut().entry(index).or_default().clone())
+        .unwrap_or_default()
 }
 
 /// Textures that hold the screen under each island, kept between frames.
@@ -564,6 +586,8 @@ pub struct GlassElement {
     texture: GlesTexture,
     program: GlesTexProgram,
     uniforms: Vec<Uniform<'static>>,
+    /// Reads what is under the island for its adaptive tint, with the shapes to read it for.
+    probe: Option<(probe::Shared, [f32; 2], Vec<probe::Outline>)>,
 }
 
 impl GlassElement {
@@ -616,7 +640,19 @@ impl GlassElement {
                 radii[j] = s.radius;
             }
             let g = view.glass;
-            let uniforms = vec![
+            let outlines: Vec<probe::Outline> = (0..view.group.shapes.len().min(MAX_SHAPES))
+                .map(|j| (shapes[j], radii[j]))
+                .collect();
+            let adaptive = g.tint[3] > 0.0 && !g.fixed_tint;
+            let probe = adaptive.then(|| probe_for(renderer.gles(), i));
+            let behind = probe
+                .as_ref()
+                .and_then(|p| p.borrow_mut().update(renderer.gles()));
+            let backdrop = |j: usize| match behind {
+                Some(c) => [c[j][0], c[j][1], c[j][2], 1.0],
+                None => [0.0; 4],
+            };
+            let mut uniforms = vec![
                 Uniform::new("size", [size.w as f32, size.h as f32]),
                 Uniform::new("scale", scale as f32),
                 Uniform::new("shape0", shapes[0]),
@@ -647,6 +683,9 @@ impl GlassElement {
                 Uniform::new("glow", view.glow),
                 Uniform::new("fixed_tint", if g.fixed_tint { 1.0f32 } else { 0.0 }),
             ];
+            for (j, name) in BACKDROPS.iter().enumerate() {
+                uniforms.push(Uniform::new(*name, backdrop(j)));
+            }
             out.push(GlassElement {
                 id: ids()[i].clone(),
                 commit,
@@ -654,6 +693,7 @@ impl GlassElement {
                 texture,
                 program: program.clone(),
                 uniforms,
+                probe: probe.map(|p| (p, [size.w as f32, size.h as f32], outlines)),
             });
         }
         out
@@ -732,6 +772,9 @@ impl<R: AsGles> RenderElement<R> for GlassElement {
                 gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, read as u32);
                 gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, draw as u32);
                 gl.DeleteFramebuffers(1, &fbo);
+                if let Some((probe, size, outlines)) = &self.probe {
+                    probe.borrow_mut().read(gl, tex, w, h, *size, outlines);
+                }
                 if scissor {
                     gl.Enable(ffi::SCISSOR_TEST);
                 }

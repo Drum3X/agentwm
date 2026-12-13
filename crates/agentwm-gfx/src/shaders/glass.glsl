@@ -27,6 +27,11 @@ uniform float shadow;
 uniform float shadow_radius;
 uniform float glow;
 uniform float fixed_tint;
+// The eased colour under each shape, read back by the compositor; w is 0 until there is one.
+uniform vec4 backdrop0;
+uniform vec4 backdrop1;
+uniform vec4 backdrop2;
+uniform vec4 backdrop3;
 
 float group_sdf(vec2 p) {
     float d = sd_round_rect(p, shape0, radii.x);
@@ -71,13 +76,13 @@ vec4 behind(vec2 p) {
 // How light what is behind the first shape is on the whole. The points follow a sequence that
 // never repeats (R2), so they do not fall into step with lines of text under moving glass and make
 // it flicker between light and dark.
-float brightness_behind() {
+vec3 colour_behind() {
     vec4 r = shape0;
-    float sum = 0.0;
+    vec3 sum = vec3(0.0);
     for (int i = 0; i < 64; i++) {
         vec2 k = fract(0.5 + float(i) * vec2(0.7548777, 0.5698403));
         vec2 at = r.xy + r.zw * vec2(0.15 + 0.7 * k.x, 0.1 + 0.8 * k.y);
-        sum += dot(behind(at).rgb, vec3(0.2126, 0.7152, 0.0722));
+        sum += behind(at).rgb;
     }
     return sum / 64.0;
 }
@@ -126,14 +131,36 @@ void main() {
     float luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
     color.rgb = clamp(mix(vec3(luma), color.rgb, saturation), 0.0, 1.0) * color.a;
     // Over dark things the glass tints darker, over light things lighter.
-    float bg = brightness_behind();
+    vec3 around;
+    if (backdrop0.w > 0.5) {
+        // Each part of the glass follows what is behind its own shape; where shapes meet the
+        // colours blend.
+        float d0 = sd_round_rect(p, shape0, radii.x);
+        float d1 = count > 1.5 ? sd_round_rect(p, shape1, radii.y) : 1e6;
+        float d2 = count > 2.5 ? sd_round_rect(p, shape2, radii.z) : 1e6;
+        float d3 = count > 3.5 ? sd_round_rect(p, shape3, radii.w) : 1e6;
+        float lo = min(min(d0, d1), min(d2, d3));
+        float k = max(blend * 0.35, 4.0);
+        vec4 w = exp(-(vec4(d0, d1, d2, d3) - lo) / k);
+        around = (backdrop0.rgb * w.x + backdrop1.rgb * w.y + backdrop2.rgb * w.z + backdrop3.rgb * w.w)
+            / (w.x + w.y + w.z + w.w);
+    } else {
+        around = colour_behind();
+    }
+    float bg = dot(around, vec3(0.2126, 0.7152, 0.0722));
     vec3 tint_colour = glass_tint.a > 0.0 ? glass_tint.rgb / glass_tint.a : vec3(1.0);
+    float light_behind = smoothstep(0.22, 0.5, bg);
     if (fixed_tint < 0.5) {
-        tint_colour = mix(vec3(0.12), tint_colour, smoothstep(0.22, 0.5, bg));
+        // Over dark things it takes a deeper shade of their colour, and covers them more.
+        vec3 dark = around * 0.85 + vec3(0.02);
+        tint_colour = mix(dark, tint_colour, light_behind);
     }
     // The rim shows more of what it bends and less of the tint, which gives the glass its depth.
     float bent = thickness > 0.0 ? clamp(shift(d, 1.0) / thickness, 0.0, 1.0) : 0.0;
     float tint_amount = glass_tint.a * (1.0 - 0.6 * bent);
+    if (fixed_tint < 0.5) {
+        tint_amount = min(tint_amount * mix(1.6, 1.0, light_behind), 1.0);
+    }
     if (fixed_tint > 0.5) {
         // Dark glass like Siri's orb: dark above, clear below, where it shows what it bends.
         tint_amount = mix(0.94, glass_tint.a * 0.15, smoothstep(0.38, 0.66, (p.y - shape0.y) / max(shape0.w, 1.0)));
@@ -158,6 +185,12 @@ void main() {
         float band = (1.0 - depth / rim) * (1.0 - depth / rim);
         color.rgb += vec3(highlight * 0.45 * band * max(n.y, 0.0)) * color.a;
         color.rgb *= 1.0 - 0.12 * band * max(-n.y, 0.0);
+    }
+    // A soft gleam inside the edge that faces the light.
+    float gleam_width = rim > 0.0 ? rim * 1.2 : 0.0;
+    if (gleam_width > 0.0 && depth < gleam_width) {
+        float g = 1.0 - depth / gleam_width;
+        color.rgb += vec3(highlight * 0.3 * g * g * pow(max(facing, 0.0), 1.5)) * color.a;
     }
 
     gl_FragColor = (color * cover + under) * alpha;

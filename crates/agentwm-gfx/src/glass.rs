@@ -102,7 +102,9 @@ impl Glass {
     /// blurs a little, with hardly any tint.
     pub fn clear() -> Glass {
         Glass {
+            thickness: 0.2 * 40.0,
             frost: 2.5,
+            rim: 0.02 * 40.0,
             tint: [0.06; 4],
             sheen: 0.02,
             ..Glass::default()

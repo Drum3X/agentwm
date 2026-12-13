@@ -5238,6 +5238,44 @@ fn glass_turned_off_takes_islands_away_and_refuses_new_ones() {
 }
 
 #[test]
+fn each_shape_of_an_island_tints_for_what_is_behind_itself() {
+    // Dark on the left half of the screen, light on the right.
+    let wall = wallpaper("glass-halves", |x, _| {
+        if x < 640 {
+            [24, 24, 28]
+        } else {
+            [235, 235, 238]
+        }
+    });
+    let agentwm = Agentwm::start(
+        "glass-halves",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            wall.display()
+        ),
+    );
+    agentwm.wait_for(|s| s.rgb(5, 5) == [24, 24, 28], "the wallpaper");
+    let groups = serde_json::from_value(serde_json::json!(
+        [{ "shapes": [[380, 300, 160, 120, 60], [740, 300, 160, 120, 60]], "blend": 40 }]
+    ))
+    .unwrap();
+    agentwm.send(Request::DebugGlass {
+        slow: None,
+        output: None,
+        groups,
+    });
+    for _ in 0..3 {
+        agentwm.screenshot();
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    let shot = agentwm.screenshot();
+    let (left, right) = (shot.rgb(460, 360), shot.rgb(820, 360));
+    // The left one darkens with the dark behind it, the right one lightens.
+    assert!(left[0] < 40, "the shape over dark is {left:?}");
+    assert!(right[0] > 235, "the shape over light is {right:?}");
+}
+
+#[test]
 fn moving_glass_over_lines_of_text_keeps_its_tint_instead_of_flickering() {
     // Bright lines on dark, as a terminal, at the brightness where the tint turns light.
     let wall = wallpaper("glass-lines", |_, y| {
@@ -5265,6 +5303,11 @@ fn moving_glass_over_lines_of_text_keeps_its_tint_instead_of_flickering() {
             output: None,
             groups,
         });
+        // The tint eases toward what is behind; let it settle.
+        for _ in 0..3 {
+            agentwm.screenshot();
+            std::thread::sleep(Duration::from_millis(400));
+        }
         let shot = agentwm.screenshot();
         let mut sum = 0u64;
         for py in y + 28..y + 112 {

@@ -1,0 +1,318 @@
+//! What colour lies under each shape of an island, eased over time. Each frame the copy of the
+//! screen under the island is shrunk to a small grid on the GPU and read back without waiting;
+//! a later frame averages the cells under each shape. The glass tints from these averages, so
+//! it follows what is behind each part of it, and changes its tint gradually instead of jumping
+//! whenever text or edges pass under it.
+
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
+
+use agentwm_gfx::{MAX_SHAPES, sdf};
+use smithay::backend::renderer::gles::{GlesRenderer, ffi};
+
+const GRID_W: i32 = 32;
+const GRID_H: i32 = 16;
+/// The copy is first scaled to this, then halved by mipmaps down to the grid, so every cell is
+/// a true average of what it covers rather than a few points that may fall into step with
+/// lines of text.
+const STAGE_W: i32 = 512;
+const STAGE_H: i32 = 256;
+const GRID_LEVEL: i32 = 4;
+const SLOTS: usize = 3;
+/// How long the tint takes to get most of the way (1 - 1/e) to a new background, in seconds.
+const EASE: f32 = 0.18;
+
+/// Whether some tint is still on its way to its background, so frames must keep coming.
+pub static SETTLING: AtomicBool = AtomicBool::new(false);
+
+/// A shape in area-local logical pixels, with its radius.
+pub type Outline = ([f32; 4], f32);
+
+#[derive(Debug, Default)]
+struct Slot {
+    pbo: u32,
+    fence: Option<usize>,
+    /// The size of the area and the shapes the read was taken for.
+    size: [f32; 2],
+    shapes: Vec<Outline>,
+}
+
+#[derive(Debug, Default)]
+pub struct Probe {
+    grid: u32,
+    grid_fbo: u32,
+    slots: [Slot; SLOTS],
+    next: usize,
+    /// Eased colour under each shape; none until the first read comes back.
+    colour: Option<[[f32; 3]; MAX_SHAPES]>,
+    last: Option<Instant>,
+}
+
+pub type Shared = Rc<RefCell<Probe>>;
+
+impl Probe {
+    /// Takes in reads that have arrived and eases toward them; returns the colour under each
+    /// shape, if known.
+    pub fn update(&mut self, renderer: &mut GlesRenderer) -> Option<[[f32; 3]; MAX_SHAPES]> {
+        let mut measured = None;
+        let slots = &mut self.slots;
+        let _ = renderer.with_context(|gl| unsafe {
+            for slot in slots.iter_mut() {
+                let Some(fence) = slot.fence else { continue };
+                let sync = fence as ffi::types::GLsync;
+                let state = gl.ClientWaitSync(sync, 0, 0);
+                if state != ffi::ALREADY_SIGNALED && state != ffi::CONDITION_SATISFIED {
+                    continue;
+                }
+                gl.DeleteSync(sync);
+                slot.fence = None;
+                let bytes = (GRID_W * GRID_H * 4) as isize;
+                gl.BindBuffer(ffi::PIXEL_PACK_BUFFER, slot.pbo);
+                let ptr = gl.MapBufferRange(ffi::PIXEL_PACK_BUFFER, 0, bytes, ffi::MAP_READ_BIT);
+                if !ptr.is_null() {
+                    let cells = std::slice::from_raw_parts(ptr as *const u8, bytes as usize);
+                    measured = Some(averages(cells, slot.size, &slot.shapes));
+                    gl.UnmapBuffer(ffi::PIXEL_PACK_BUFFER);
+                }
+                gl.BindBuffer(ffi::PIXEL_PACK_BUFFER, 0);
+            }
+        });
+        let now = Instant::now();
+        let dt = self
+            .last
+            .map_or(0.0, |l| now.duration_since(l).as_secs_f32());
+        self.last = Some(now);
+        if let Some(m) = measured {
+            self.colour = Some(match self.colour {
+                None => m,
+                Some(c) => ease(c, m, dt),
+            });
+            if self.colour.is_some_and(|c| far(c, m)) {
+                SETTLING.store(true, Ordering::Relaxed);
+            }
+        } else if self.slots.iter().any(|s| s.fence.is_some()) {
+            SETTLING.store(true, Ordering::Relaxed);
+        }
+        self.colour
+    }
+
+    /// Starts reading what is in `copy` (the screen under an island, `w` by `h` physical
+    /// pixels), for the shapes as they are now. Runs while drawing; skipped if every slot is
+    /// still busy.
+    ///
+    /// # Safety
+    /// Needs the renderer's GL context current, as inside `with_context`.
+    pub unsafe fn read(
+        &mut self,
+        gl: &ffi::Gles2,
+        copy: u32,
+        w: i32,
+        h: i32,
+        size: [f32; 2],
+        shapes: &[Outline],
+    ) {
+        unsafe {
+            if self.grid == 0 {
+                gl.GenTextures(1, &mut self.grid);
+                gl.BindTexture(ffi::TEXTURE_2D, self.grid);
+                gl.TexImage2D(
+                    ffi::TEXTURE_2D,
+                    0,
+                    ffi::RGBA8 as i32,
+                    STAGE_W,
+                    STAGE_H,
+                    0,
+                    ffi::RGBA,
+                    ffi::UNSIGNED_BYTE,
+                    std::ptr::null(),
+                );
+                gl.GenerateMipmap(ffi::TEXTURE_2D);
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+                gl.GenFramebuffers(1, &mut self.grid_fbo);
+                for slot in &mut self.slots {
+                    gl.GenBuffers(1, &mut slot.pbo);
+                    gl.BindBuffer(ffi::PIXEL_PACK_BUFFER, slot.pbo);
+                    gl.BufferData(
+                        ffi::PIXEL_PACK_BUFFER,
+                        (GRID_W * GRID_H * 4) as isize,
+                        std::ptr::null(),
+                        ffi::STREAM_READ,
+                    );
+                }
+                gl.BindBuffer(ffi::PIXEL_PACK_BUFFER, 0);
+            }
+            let k = self.next;
+            if self.slots[k].fence.is_some() {
+                return;
+            }
+            self.next = (k + 1) % SLOTS;
+
+            let (mut read, mut draw) = (0, 0);
+            gl.GetIntegerv(ffi::READ_FRAMEBUFFER_BINDING, &mut read);
+            gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut draw);
+            let mut from = 0;
+            gl.GenFramebuffers(1, &mut from);
+            gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, from);
+            gl.FramebufferTexture2D(
+                ffi::READ_FRAMEBUFFER,
+                ffi::COLOR_ATTACHMENT0,
+                ffi::TEXTURE_2D,
+                copy,
+                0,
+            );
+            gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, self.grid_fbo);
+            gl.FramebufferTexture2D(
+                ffi::DRAW_FRAMEBUFFER,
+                ffi::COLOR_ATTACHMENT0,
+                ffi::TEXTURE_2D,
+                self.grid,
+                0,
+            );
+            gl.BlitFramebuffer(
+                0,
+                0,
+                w,
+                h,
+                0,
+                0,
+                STAGE_W,
+                STAGE_H,
+                ffi::COLOR_BUFFER_BIT,
+                ffi::LINEAR,
+            );
+            gl.BindTexture(ffi::TEXTURE_2D, self.grid);
+            gl.GenerateMipmap(ffi::TEXTURE_2D);
+            gl.BindTexture(ffi::TEXTURE_2D, 0);
+            gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, self.grid_fbo);
+            gl.FramebufferTexture2D(
+                ffi::READ_FRAMEBUFFER,
+                ffi::COLOR_ATTACHMENT0,
+                ffi::TEXTURE_2D,
+                self.grid,
+                GRID_LEVEL,
+            );
+            let slot = &mut self.slots[k];
+            gl.BindBuffer(ffi::PIXEL_PACK_BUFFER, slot.pbo);
+            gl.ReadPixels(
+                0,
+                0,
+                GRID_W,
+                GRID_H,
+                ffi::RGBA,
+                ffi::UNSIGNED_BYTE,
+                std::ptr::null_mut(),
+            );
+            gl.BindBuffer(ffi::PIXEL_PACK_BUFFER, 0);
+            slot.fence = Some(gl.FenceSync(ffi::SYNC_GPU_COMMANDS_COMPLETE, 0) as usize);
+            slot.size = size;
+            slot.shapes = shapes.to_vec();
+            gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, read as u32);
+            gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, draw as u32);
+            gl.DeleteFramebuffers(1, &from);
+        }
+    }
+}
+
+/// The mean colour of the grid cells under each shape (the nearest cell for a shape too small
+/// to cover one).
+fn averages(cells: &[u8], size: [f32; 2], shapes: &[Outline]) -> [[f32; 3]; MAX_SHAPES] {
+    let mut out = [[0.0; 3]; MAX_SHAPES];
+    let cell = |cx: i32, cy: i32| {
+        let i = ((cy * GRID_W + cx) * 4) as usize;
+        [cells[i], cells[i + 1], cells[i + 2]].map(|c| c as f32 / 255.0)
+    };
+    let at = |cx: i32, cy: i32| {
+        (
+            (cx as f32 + 0.5) / GRID_W as f32 * size[0],
+            (cy as f32 + 0.5) / GRID_H as f32 * size[1],
+        )
+    };
+    for (j, ([x, y, w, h], r)) in shapes.iter().take(MAX_SHAPES).enumerate() {
+        let rect = sdf::Rect::new(*x, *y, *w, *h);
+        let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+        for cy in 0..GRID_H {
+            for cx in 0..GRID_W {
+                let (px, py) = at(cx, cy);
+                if sdf::round_rect(px, py, rect, *r) < 0.0 {
+                    let c = cell(cx, cy);
+                    for k in 0..3 {
+                        sum[k] += c[k];
+                    }
+                    n += 1.0;
+                }
+            }
+        }
+        out[j] = if n > 0.0 {
+            sum.map(|s| s / n)
+        } else {
+            let cx = ((x + w / 2.0) / size[0].max(1.0) * GRID_W as f32) as i32;
+            let cy = ((y + h / 2.0) / size[1].max(1.0) * GRID_H as f32) as i32;
+            cell(cx.clamp(0, GRID_W - 1), cy.clamp(0, GRID_H - 1))
+        };
+    }
+    out
+}
+
+fn ease(
+    from: [[f32; 3]; MAX_SHAPES],
+    to: [[f32; 3]; MAX_SHAPES],
+    dt: f32,
+) -> [[f32; 3]; MAX_SHAPES] {
+    let k = 1.0 - (-dt / EASE).exp();
+    let mut out = from;
+    for (o, t) in out.iter_mut().zip(to) {
+        for (a, b) in o.iter_mut().zip(t) {
+            *a += (b - *a) * k;
+        }
+    }
+    out
+}
+
+fn far(a: [[f32; 3]; MAX_SHAPES], b: [[f32; 3]; MAX_SHAPES]) -> bool {
+    a.iter()
+        .flatten()
+        .zip(b.iter().flatten())
+        .any(|(x, y)| (x - y).abs() > 0.004)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_shape_takes_the_colour_under_itself() {
+        // Left half black, right half white.
+        let mut cells = vec![0u8; (GRID_W * GRID_H * 4) as usize];
+        for cy in 0..GRID_H {
+            for cx in GRID_W / 2..GRID_W {
+                let i = ((cy * GRID_W + cx) * 4) as usize;
+                cells[i..i + 3].copy_from_slice(&[255, 255, 255]);
+            }
+        }
+        let size = [320.0, 160.0];
+        let shapes = [
+            ([20.0, 40.0, 100.0, 80.0], 40.0),
+            ([200.0, 40.0, 100.0, 80.0], 40.0),
+        ];
+        let c = averages(&cells, size, &shapes);
+        assert!(c[0][0] < 0.01, "{:?}", c[0]);
+        assert!(c[1][0] > 0.99, "{:?}", c[1]);
+    }
+
+    #[test]
+    fn the_tint_eases_toward_a_new_background_instead_of_jumping() {
+        let dark = [[0.0; 3]; MAX_SHAPES];
+        let light = [[1.0; 3]; MAX_SHAPES];
+        let one_frame = ease(dark, light, 1.0 / 60.0)[0][0];
+        assert!(one_frame > 0.0 && one_frame < 0.2, "{one_frame}");
+        let half_second = ease(dark, light, 0.5)[0][0];
+        assert!(half_second > 0.9, "{half_second}");
+        // A line of text passing under for one frame barely moves it.
+        let blip = ease(ease(dark, light, 1.0 / 60.0), dark, 1.0 / 60.0)[0][0];
+        assert!(blip < 0.1, "{blip}");
+    }
+}
