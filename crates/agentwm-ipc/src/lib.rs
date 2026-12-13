@@ -703,6 +703,9 @@ pub struct GlassSpec {
     /// Dark glass whatever is behind it, like Siri's orb.
     #[serde(default)]
     pub dark: bool,
+    /// Liquid Glass UI's card instead of its button: frosted, bent at its rim, no light.
+    #[serde(default)]
+    pub card: bool,
     /// Glass a control turns into while it is touched: a clear lens with a thin rim.
     #[serde(default)]
     pub lens: bool,

@@ -1,0 +1,573 @@
+//! Draws Liquid Glass UI's glass (agentwm_gfx::liquid) with a GL program of its own: the kit's
+//! shader wants GLSL ES 3.00, mipmaps of what is behind and several textures, none of which
+//! smithay's texture shaders give. What is on screen under the glass's canvas is copied, its
+//! mipmaps made, and the shader drawn over the canvas.
+
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+use agentwm_gfx::liquid::{self, Frame, Lens, Value};
+use smithay::{
+    backend::renderer::{
+        Frame as _,
+        element::{Element, Id, Kind, RenderElement, UnderlyingStorage},
+        gles::{GlesRenderer, ffi},
+        utils::{CommitCounter, OpaqueRegions},
+    },
+    utils::{Buffer, Physical, Point, Rectangle, Scale, Size},
+};
+
+use crate::effects::AsGles;
+
+/// The program, its uniforms' places, its quad and a clear texture for the content layer.
+#[derive(Debug)]
+struct Program {
+    id: u32,
+    places: HashMap<&'static str, i32>,
+    quad: u32,
+    clear: u32,
+    /// Each glass's copy of what is behind, with room for its mipmaps: by slot, its size.
+    copies: HashMap<usize, (u32, i32, i32)>,
+}
+
+/// Made the first time a GL context draws liquid glass; None when it could not be.
+type Made = Rc<RefCell<Option<Program>>>;
+
+const SAMPLERS: [(&str, u32); 4] = [
+    ("uBack", 0),
+    ("uFront", 1),
+    ("uAround", 2),
+    ("uFrostPic", 3),
+];
+
+unsafe fn compile(gl: &ffi::Gles2, kind: u32, source: &str) -> Result<u32, String> {
+    unsafe {
+        let shader = gl.CreateShader(kind);
+        let text = std::ffi::CString::new(source).map_err(|e| e.to_string())?;
+        gl.ShaderSource(shader, 1, &text.as_ptr(), std::ptr::null());
+        gl.CompileShader(shader);
+        let mut ok = 0;
+        gl.GetShaderiv(shader, ffi::COMPILE_STATUS, &mut ok);
+        if ok == 0 {
+            let mut log = vec![0u8; 4096];
+            let mut len = 0;
+            gl.GetShaderInfoLog(shader, 4096, &mut len, log.as_mut_ptr() as *mut _);
+            gl.DeleteShader(shader);
+            return Err(String::from_utf8_lossy(&log[..len.max(0) as usize]).into_owned());
+        }
+        Ok(shader)
+    }
+}
+
+unsafe fn make(gl: &ffi::Gles2) -> Result<Program, String> {
+    unsafe {
+        let version = gl.GetString(ffi::SHADING_LANGUAGE_VERSION);
+        if version.is_null() {
+            return Err("no shading language version".into());
+        }
+        let vertex = compile(gl, ffi::VERTEX_SHADER, liquid::VERTEX)?;
+        let fragment = compile(gl, ffi::FRAGMENT_SHADER, &liquid::fragment())?;
+        let id = gl.CreateProgram();
+        gl.AttachShader(id, vertex);
+        gl.AttachShader(id, fragment);
+        gl.BindAttribLocation(id, 0, c"a".as_ptr());
+        gl.LinkProgram(id);
+        gl.DeleteShader(vertex);
+        gl.DeleteShader(fragment);
+        let mut ok = 0;
+        gl.GetProgramiv(id, ffi::LINK_STATUS, &mut ok);
+        if ok == 0 {
+            let mut log = vec![0u8; 4096];
+            let mut len = 0;
+            gl.GetProgramInfoLog(id, 4096, &mut len, log.as_mut_ptr() as *mut _);
+            return Err(String::from_utf8_lossy(&log[..len.max(0) as usize]).into_owned());
+        }
+        let mut quad = 0;
+        gl.GenBuffers(1, &mut quad);
+        let mut clear = 0;
+        gl.GenTextures(1, &mut clear);
+        gl.BindTexture(ffi::TEXTURE_2D, clear);
+        let none = [0u8; 4];
+        gl.TexImage2D(
+            ffi::TEXTURE_2D,
+            0,
+            ffi::RGBA as i32,
+            1,
+            1,
+            0,
+            ffi::RGBA,
+            ffi::UNSIGNED_BYTE,
+            none.as_ptr() as *const _,
+        );
+        gl.BindTexture(ffi::TEXTURE_2D, 0);
+        Ok(Program {
+            id,
+            places: HashMap::new(),
+            quad,
+            clear,
+            copies: HashMap::new(),
+        })
+    }
+}
+
+impl Program {
+    /// The copy texture of `slot`, `w` by `h` with every mip level, made or remade to that size.
+    unsafe fn copy(&mut self, gl: &ffi::Gles2, slot: usize, w: i32, h: i32) -> u32 {
+        if let Some(&(tex, cw, ch)) = self.copies.get(&slot) {
+            if (cw, ch) == (w, h) {
+                return tex;
+            }
+            unsafe { gl.DeleteTextures(1, &tex) };
+        }
+        let levels = (w.max(h).max(1) as f32).log2().floor() as i32 + 1;
+        let mut tex = 0;
+        unsafe {
+            gl.GenTextures(1, &mut tex);
+            gl.BindTexture(ffi::TEXTURE_2D, tex);
+            gl.TexStorage2D(ffi::TEXTURE_2D, levels, ffi::RGBA8, w, h);
+            gl.BindTexture(ffi::TEXTURE_2D, 0);
+        }
+        self.copies.insert(slot, (tex, w, h));
+        tex
+    }
+
+    unsafe fn place(&mut self, gl: &ffi::Gles2, name: &'static str) -> i32 {
+        *self.places.entry(name).or_insert_with(|| {
+            let text = std::ffi::CString::new(name).expect("uniform names have no nul");
+            unsafe { gl.GetUniformLocation(self.id, text.as_ptr()) }
+        })
+    }
+
+    unsafe fn set(&mut self, gl: &ffi::Gles2, name: &'static str, value: Value) {
+        unsafe {
+            let at = self.place(gl, name);
+            if at < 0 {
+                return;
+            }
+            match value {
+                Value::F1(a) => gl.Uniform1f(at, a),
+                Value::F2([a, b]) => gl.Uniform2f(at, a, b),
+                Value::F3([a, b, c]) => gl.Uniform3f(at, a, b, c),
+                Value::F4([a, b, c, d]) => gl.Uniform4f(at, a, b, c, d),
+            }
+        }
+    }
+}
+
+/// This GL context's program for liquid glass, made the first time; None when it cannot draw it.
+fn ready(renderer: &mut GlesRenderer) -> Option<Made> {
+    struct Held(Made);
+    let data = renderer.egl_context().user_data();
+    if let Some(Held(made)) = data.get::<Held>() {
+        return made.borrow().is_some().then(|| made.clone());
+    }
+    let made = renderer
+        .with_context(|gl| unsafe { make(gl) })
+        .map_err(|e| e.to_string())
+        .and_then(|r| r)
+        .map_err(|e| tracing::warn!("liquid glass is off, its shader did not compile: {e}"))
+        .ok();
+    let ok = made.is_some();
+    let made: Made = Rc::new(RefCell::new(made));
+    renderer
+        .egl_context()
+        .user_data()
+        .insert_if_missing(|| Held(made.clone()));
+    ok.then_some(made)
+}
+
+/// One glass on screen: its lens, its canvas on the screen and its own copy of what is behind.
+#[derive(Debug, Clone)]
+pub struct LiquidElement {
+    id: Id,
+    commit: CommitCounter,
+    /// The canvas, physical, on the screen as drawn; the part of it on screen.
+    canvas: Rectangle<i32, Physical>,
+    area: Rectangle<i32, Physical>,
+    /// Which copy it uses, what it copies (the canvas and as far around it as the rim
+    /// mirrors, on screen) and that copy's size as the framebuffer holds it.
+    slot: usize,
+    copy: Rectangle<i32, Physical>,
+    held: Size<i32, Physical>,
+    lens: Lens,
+    frame: Frame,
+    program: Made,
+    /// Reads what is under the glass, for the colour of the page it stands on: the body, physical
+    /// on the screen as drawn, its radius, and the screen's scale.
+    probe: Option<(super::probe::Shared, Rectangle<f64, Physical>, f32, f64)>,
+}
+
+impl LiquidElement {
+    /// The glass of `lenses` on a screen of `screen` physical size (as drawn) and `scale`; the
+    /// copies of what is behind are numbered from `first`.
+    pub fn of<R: AsGles>(
+        renderer: &mut R,
+        lenses: &[(Lens, Frame)],
+        scale: f64,
+        screen: Size<i32, Physical>,
+        first: usize,
+        turned: bool,
+    ) -> Vec<LiquidElement> {
+        static FRAME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let Some(program) = ready(renderer.gles()) else {
+            return Vec::new();
+        };
+        let commit = CommitCounter::from(FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let whole = Rectangle::from_size(screen);
+        let mut out = Vec::new();
+        for (i, (lens, frame)) in lenses.iter().enumerate() {
+            let canvas = Rectangle::new(
+                Point::<f64, Physical>::from((
+                    (lens.left as f64 * scale).round(),
+                    (lens.top as f64 * scale).round(),
+                )),
+                Size::from((
+                    (lens.width as f64 * scale).round().max(2.0),
+                    (lens.height as f64 * scale).round().max(2.0),
+                )),
+            )
+            .to_i32_round();
+            let Some(area) = canvas.intersection(whole) else {
+                continue;
+            };
+            let reach = (lens.mirror_reach() as f64 * scale).ceil() as i32 + 2;
+            let Some(copy) = Rectangle::new(
+                canvas.loc - Point::from((reach, reach)),
+                canvas.size + Size::from((2 * reach, 2 * reach)),
+            )
+            .intersection(whole) else {
+                continue;
+            };
+            let held = if turned {
+                Size::from((copy.size.h, copy.size.w))
+            } else {
+                copy.size
+            };
+            // The kit takes the colour of the page under the glass: white glass on a light
+            // one, black on a dark one. Here the page is what is really under it.
+            let mut lens = lens.clone();
+            let probe = Some(super::probe_for(renderer.gles(), first + i));
+            if let Some(seen) = probe
+                .as_ref()
+                .and_then(|p| p.borrow_mut().update(renderer.gles()))
+            {
+                let frost = lens.refraction.map(|r| r.frost);
+                lens.on_page(seen[0]);
+                // A tint given for the glass stays as it was given.
+                if let (Some(f), Some(r), agentwm_gfx::liquid::Kind::Button) =
+                    (frost, lens.refraction.as_mut(), lens.kind)
+                {
+                    r.frost = f;
+                }
+            }
+            let s = scale as f32;
+            let body = Rectangle::new(
+                Point::from((
+                    (lens.left + lens.cx - lens.hx) as f64 * scale,
+                    (lens.top + lens.cy - lens.hy) as f64 * scale,
+                )),
+                Size::from((2.0 * lens.hx as f64 * scale, 2.0 * lens.hy as f64 * scale)),
+            );
+            let radius = lens.radius.min(lens.hx).min(lens.hy);
+            out.push(LiquidElement {
+                id: super::ids()[first + i].clone(),
+                commit,
+                canvas,
+                area,
+                slot: first + i,
+                copy,
+                held,
+                lens,
+                frame: Frame {
+                    around: Some([
+                        (copy.loc.x - canvas.loc.x) as f32 / s,
+                        (copy.loc.y - canvas.loc.y) as f32 / s,
+                        copy.size.w as f32 / s,
+                        copy.size.h as f32 / s,
+                    ]),
+                    ..*frame
+                },
+                program: program.clone(),
+                probe: probe.map(|p| (p, body, radius, scale)),
+            });
+        }
+        // Buttons near each other melt into one body, with the colours they took here.
+        let mut melting: Vec<Lens> = out.iter().map(|e| e.lens.clone()).collect();
+        let aims: Vec<f32> = out.iter().map(|e| e.frame.aim).collect();
+        agentwm_gfx::liquid::cohere(&mut melting, &aims);
+        for (element, lens) in out.iter_mut().zip(melting) {
+            element.lens = lens;
+        }
+        out
+    }
+}
+
+impl Element for LiquidElement {
+    fn id(&self) -> &Id {
+        &self.id
+    }
+    fn current_commit(&self) -> CommitCounter {
+        self.commit
+    }
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        Rectangle::from_size((self.held.w as f64, self.held.h as f64).into())
+    }
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.area
+    }
+    fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        OpaqueRegions::default()
+    }
+    fn kind(&self) -> Kind {
+        Kind::Unspecified
+    }
+}
+
+/// The affine map through three points: where (0, 0), (1, 0) and (0, 1) go.
+fn affine(o: [f64; 2], x: [f64; 2], y: [f64; 2]) -> [[f64; 3]; 2] {
+    [
+        [x[0] - o[0], y[0] - o[0], o[0]],
+        [x[1] - o[1], y[1] - o[1], o[1]],
+    ]
+}
+
+fn apply(m: [[f64; 3]; 2], p: [f64; 2]) -> [f64; 2] {
+    [
+        m[0][0] * p[0] + m[0][1] * p[1] + m[0][2],
+        m[1][0] * p[0] + m[1][1] * p[1] + m[1][2],
+    ]
+}
+
+fn invert(m: [[f64; 3]; 2]) -> [[f64; 3]; 2] {
+    let [[a, b, c], [d, e, f]] = m;
+    let det = a * e - b * d;
+    let (ia, ib, id, ie) = (e / det, -b / det, -d / det, a / det);
+    [[ia, ib, -(ia * c + ib * f)], [id, ie, -(id * c + ie * f)]]
+}
+
+fn rows(m: [[f64; 3]; 2]) -> ([f32; 3], [f32; 3]) {
+    (m[0].map(|v| v as f32), m[1].map(|v| v as f32))
+}
+
+impl<R: AsGles> RenderElement<R> for LiquidElement {
+    fn draw(
+        &self,
+        frame: &mut R::Frame<'_, '_>,
+        _src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        _damage: &[Rectangle<i32, Physical>],
+        _opaque_regions: &[Rectangle<i32, Physical>],
+        _cache: Option<&smithay::utils::user_data::UserDataMap>,
+    ) -> Result<(), R::Error> {
+        let frame_gl = R::gles_frame(frame);
+        let turn = frame_gl.transformation();
+        let screen = frame_gl.output_size();
+        let native = turn.transform_size(screen);
+        let held = self.held;
+        let fb = turn.transform_rect_in(dst, &screen);
+        let fbc = turn.transform_rect_in(self.copy, &screen);
+        if (fbc.size.w, fbc.size.h) != (held.w, held.h) {
+            return Ok(());
+        }
+        // A point of the screen as drawn to where it lies in the framebuffer.
+        let to_fb = |p: [f64; 2]| {
+            let q = turn
+                .transform_point_in(Point::<f64, Physical>::from((p[0], p[1])), &screen.to_f64());
+            [q.x, q.y]
+        };
+        // From the canvas (device px, from its top left) to the framebuffer...
+        let c = self.canvas;
+        let (cx, cy) = (c.loc.x as f64, c.loc.y as f64);
+        let canvas_to_fb = affine(
+            to_fb([cx, cy]),
+            to_fb([cx + 1.0, cy]),
+            to_fb([cx, cy + 1.0]),
+        );
+        let (w, h) = (c.size.w as f64, c.size.h as f64);
+        // ...so a pixel of the framebuffer to WebGL's gl_FragCoord on the canvas (y up)...
+        let fb_to_canvas = invert(canvas_to_fb);
+        let flip = [[1.0, 0.0, 0.0], [0.0, -1.0, h]];
+        let frag = {
+            let [[a, b, c0], [d, e, f]] = fb_to_canvas;
+            [
+                [flip[0][0] * a, flip[0][0] * b, flip[0][0] * c0],
+                [flip[1][1] * d, flip[1][1] * e, flip[1][1] * f + flip[1][2]],
+            ]
+        };
+        // ...and the kit's texture coordinates (top at v = 1) of the canvas and of the picture of
+        // what surrounds it to the copy's.
+        let in_copy = |p: [f64; 2]| {
+            [
+                (p[0] - fbc.loc.x as f64) / fbc.size.w as f64,
+                (p[1] - fbc.loc.y as f64) / fbc.size.h as f64,
+            ]
+        };
+        let st_to_copy = {
+            let at = |s: f64, t: f64| in_copy(apply(canvas_to_fb, [s * w, (1.0 - t) * h]));
+            affine(at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0))
+        };
+        let around_to_copy = {
+            let k = self.copy;
+            let at = |s: f64, t: f64| {
+                in_copy(to_fb([
+                    k.loc.x as f64 + s * k.size.w as f64,
+                    k.loc.y as f64 + (1.0 - t) * k.size.h as f64,
+                ]))
+            };
+            affine(at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0))
+        };
+        let (around_x, around_y) = rows(around_to_copy);
+        let (frag_x, frag_y) = rows(frag);
+        let (back_x, back_y) = rows(st_to_copy);
+        let mut uniforms = self.lens.uniforms(&self.frame);
+        uniforms.push(("uSize", Value::F2([w as f32, h as f32])));
+        uniforms.push(("uFragX", Value::F3(frag_x)));
+        uniforms.push(("uFragY", Value::F3(frag_y)));
+        uniforms.push(("uBackX", Value::F3(back_x)));
+        uniforms.push(("uBackY", Value::F3(back_y)));
+        uniforms.push(("uAroundX", Value::F3(around_x)));
+        uniforms.push(("uAroundY", Value::F3(around_y)));
+        // The body as the copy holds it, turned with the screen, in logical px.
+        let probe_at = self.probe.as_ref().map(|(probe, body, radius, scale)| {
+            let a = to_fb([body.loc.x, body.loc.y]);
+            let b = to_fb([body.loc.x + body.size.w, body.loc.y + body.size.h]);
+            let s = *scale;
+            let rect = [
+                ((a[0].min(b[0]) - fbc.loc.x as f64) / s) as f32,
+                ((a[1].min(b[1]) - fbc.loc.y as f64) / s) as f32,
+                ((a[0] - b[0]).abs() / s) as f32,
+                ((a[1] - b[1]).abs() / s) as f32,
+            ];
+            let size = [
+                (fbc.size.w as f64 / s) as f32,
+                (fbc.size.h as f64 / s) as f32,
+            ];
+            (probe.clone(), size, vec![(rect, *radius)])
+        });
+        let made = self.program.clone();
+        frame_gl
+            .with_context(|gl| unsafe {
+                let mut made = made.borrow_mut();
+                let Some(program) = made.as_mut() else {
+                    return;
+                };
+                let tex = program.copy(gl, self.slot, fbc.size.w, fbc.size.h);
+                let (mut read, mut draw) = (0, 0);
+                gl.GetIntegerv(ffi::READ_FRAMEBUFFER_BINDING, &mut read);
+                gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut draw);
+                let scissor = gl.IsEnabled(ffi::SCISSOR_TEST) == ffi::TRUE;
+                gl.Disable(ffi::SCISSOR_TEST);
+                // The copy of what is behind, and its mipmaps for the frost.
+                let mut fbo = 0;
+                gl.GenFramebuffers(1, &mut fbo);
+                gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, draw as u32);
+                gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, fbo);
+                gl.FramebufferTexture2D(
+                    ffi::DRAW_FRAMEBUFFER,
+                    ffi::COLOR_ATTACHMENT0,
+                    ffi::TEXTURE_2D,
+                    tex,
+                    0,
+                );
+                gl.BlitFramebuffer(
+                    fbc.loc.x,
+                    fbc.loc.y,
+                    fbc.loc.x + fbc.size.w,
+                    fbc.loc.y + fbc.size.h,
+                    0,
+                    0,
+                    fbc.size.w,
+                    fbc.size.h,
+                    ffi::COLOR_BUFFER_BIT,
+                    ffi::NEAREST,
+                );
+                gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, read as u32);
+                gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, draw as u32);
+                gl.DeleteFramebuffers(1, &fbo);
+                if let Some((probe, size, outlines)) = &probe_at {
+                    probe
+                        .borrow_mut()
+                        .read(gl, tex, fbc.size.w, fbc.size.h, *size, outlines);
+                }
+                gl.BindTexture(ffi::TEXTURE_2D, tex);
+                gl.GenerateMipmap(ffi::TEXTURE_2D);
+                gl.TexParameteri(
+                    ffi::TEXTURE_2D,
+                    ffi::TEXTURE_MIN_FILTER,
+                    ffi::LINEAR_MIPMAP_LINEAR as i32,
+                );
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
+                gl.TexParameteri(
+                    ffi::TEXTURE_2D,
+                    ffi::TEXTURE_WRAP_S,
+                    ffi::CLAMP_TO_EDGE as i32,
+                );
+                gl.TexParameteri(
+                    ffi::TEXTURE_2D,
+                    ffi::TEXTURE_WRAP_T,
+                    ffi::CLAMP_TO_EDGE as i32,
+                );
+
+                gl.UseProgram(program.id);
+                for (name, unit) in SAMPLERS {
+                    let at = program.place(gl, name);
+                    gl.Uniform1i(at, unit as i32);
+                    gl.ActiveTexture(ffi::TEXTURE0 + unit);
+                    gl.BindTexture(
+                        ffi::TEXTURE_2D,
+                        if name == "uFront" { program.clear } else { tex },
+                    );
+                }
+                gl.ActiveTexture(ffi::TEXTURE0);
+                for (name, value) in uniforms {
+                    program.set(gl, name, value);
+                }
+                // The quad over the canvas's part on screen, in clip space.
+                let ndc = |x: f64, y: f64| {
+                    [
+                        (2.0 * x / native.w as f64 - 1.0) as f32,
+                        (2.0 * y / native.h as f64 - 1.0) as f32,
+                    ]
+                };
+                let (x0, y0, x1, y1) = (
+                    fb.loc.x as f64,
+                    fb.loc.y as f64,
+                    (fb.loc.x + fb.size.w) as f64,
+                    (fb.loc.y + fb.size.h) as f64,
+                );
+                let corners = [ndc(x0, y0), ndc(x1, y0), ndc(x0, y1), ndc(x1, y1)];
+                let mut vao = 0;
+                gl.GetIntegerv(ffi::VERTEX_ARRAY_BINDING, &mut vao);
+                gl.BindVertexArray(0);
+                gl.BindBuffer(ffi::ARRAY_BUFFER, program.quad);
+                gl.BufferData(
+                    ffi::ARRAY_BUFFER,
+                    std::mem::size_of_val(&corners) as isize,
+                    corners.as_ptr() as *const _,
+                    ffi::STREAM_DRAW,
+                );
+                gl.EnableVertexAttribArray(0);
+                gl.VertexAttribPointer(0, 2, ffi::FLOAT, ffi::FALSE, 0, std::ptr::null());
+                gl.Viewport(0, 0, native.w, native.h);
+                gl.Enable(ffi::BLEND);
+                gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
+                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                gl.DisableVertexAttribArray(0);
+                gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
+                gl.BindVertexArray(vao as u32);
+                gl.UseProgram(0);
+                for (_, unit) in SAMPLERS {
+                    gl.ActiveTexture(ffi::TEXTURE0 + unit);
+                    gl.BindTexture(ffi::TEXTURE_2D, 0);
+                }
+                gl.ActiveTexture(ffi::TEXTURE0);
+                if scissor {
+                    gl.Enable(ffi::SCISSOR_TEST);
+                }
+            })
+            .map_err(R::from_gles)
+    }
+
+    fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
+        None
+    }
+}

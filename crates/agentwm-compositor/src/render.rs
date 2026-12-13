@@ -73,6 +73,8 @@ pub struct Overlay {
     pub glass: Vec<crate::glass::View>,
     /// The compositor's own panels (notices, the switcher) lie on glass.
     pub glass_ui: bool,
+    /// Liquid glass, logical from the screen's corner.
+    pub liquid: crate::glass::Lenses,
 }
 
 /// Ids for the four sides of each frame.
@@ -99,6 +101,7 @@ render_elements! {
     Rounded=Rounded<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>,
     Shader=ShaderElement,
     Glass=crate::glass::GlassElement,
+    Liquid=crate::glass::LiquidElement,
     PreviewRounded=CropRenderElement<RescaleRenderElement<Rounded<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>>,
     PreviewShader=CropRenderElement<RescaleRenderElement<ShaderElement>>,
     Blur=Rounded<MemoryRenderBufferRenderElement<R>>,
@@ -218,6 +221,13 @@ where
         ));
     }
     out.extend(frame_elements(renderer, overlay, output_loc, output_scale));
+    if !overlay.liquid.is_empty() && output.is_some() {
+        out.extend(
+            crate::glass::liquid_elements(renderer, &overlay.liquid, output_scale, screen, turned)
+                .into_iter()
+                .map(OutputElement::Liquid),
+        );
+    }
     if !overlay.glass.is_empty() && output.is_some() {
         out.extend(
             crate::glass::GlassElement::of(
@@ -714,6 +724,7 @@ impl State {
                 switcher: None,
                 glass: Vec::new(),
                 glass_ui: false,
+                liquid: Vec::new(),
             };
         }
         let glass_ui = cfg!(feature = "glass") && self.config.glass.enabled;
@@ -732,7 +743,8 @@ impl State {
         };
         let switcher = self.switcher_view(output, scale);
         self.step_glass();
-        let glass = self.glass_views(&output.name());
+        let liquid = self.glass_lenses(&output.name());
+        let glass = Vec::new();
         self.touched
             .retain(|_, t| t.at.elapsed() < crate::touch::FRAME_FOR);
         let Some(area) = self.space.output_geometry(output) else {
@@ -749,6 +761,7 @@ impl State {
                 switcher,
                 glass,
                 glass_ui,
+                liquid,
             };
         };
         let mut frames = Vec::new();
@@ -778,6 +791,7 @@ impl State {
             switcher,
             glass,
             glass_ui,
+            liquid,
         }
     }
 

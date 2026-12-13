@@ -36,6 +36,19 @@ impl GlassElement {
 
 pub const PANELS: usize = 0;
 
+pub type Lenses = Vec<()>;
+pub enum LiquidElement {}
+
+pub fn liquid_elements<R: AsGles>(
+    _renderer: &mut R,
+    _lenses: &Lenses,
+    _scale: f64,
+    _screen: Size<i32, Physical>,
+    _turned: bool,
+) -> Vec<LiquidElement> {
+    Vec::new()
+}
+
 pub fn band(_rect: [f32; 4]) -> Option<View> {
     None
 }
@@ -47,7 +60,7 @@ pub fn panel(_shapes: &[([f32; 4], f32)], _lens: bool) -> Option<View> {
 impl State {
     pub fn set_glass(&mut self, _output: String, _specs: Vec<agentwm_ipc::GlassSpec>, _slow: f64) {}
     pub fn step_glass(&mut self) {}
-    pub fn glass_views(&self, _output: &str) -> Vec<View> {
+    pub fn glass_lenses(&self, _output: &str) -> Lenses {
         Vec::new()
     }
     pub fn glass_animating(&self, _now: Duration) -> bool {
@@ -72,6 +85,38 @@ impl Element for GlassElement {
 }
 
 impl<R: AsGles> RenderElement<R> for GlassElement {
+    fn draw(
+        &self,
+        _frame: &mut R::Frame<'_, '_>,
+        _src: Rectangle<f64, Buffer>,
+        _dst: Rectangle<i32, Physical>,
+        _damage: &[Rectangle<i32, Physical>],
+        _opaque_regions: &[Rectangle<i32, Physical>],
+        _cache: Option<&smithay::utils::user_data::UserDataMap>,
+    ) -> Result<(), R::Error> {
+        match *self {}
+    }
+
+    fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
+        match *self {}
+    }
+}
+impl Element for LiquidElement {
+    fn id(&self) -> &Id {
+        match *self {}
+    }
+    fn current_commit(&self) -> CommitCounter {
+        match *self {}
+    }
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        match *self {}
+    }
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        match *self {}
+    }
+}
+
+impl<R: AsGles> RenderElement<R> for LiquidElement {
     fn draw(
         &self,
         _frame: &mut R::Frame<'_, '_>,

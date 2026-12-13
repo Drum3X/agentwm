@@ -11,6 +11,7 @@
 
 pub mod glass;
 pub mod jelly;
+pub mod liquid;
 pub mod sdf;
 
 pub use glass::Glass;

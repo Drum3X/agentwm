@@ -44,6 +44,8 @@ Her adımın sonunda ajan, projenin canlı sitesindeki bileşenle bizimkini ayn�
 
 ### L1. Motorun çekirdeği
 
+Durum (2026-12-13): yapıldı. Shader kitteki gibi (yalnızca üç okuma uyarlandı), kendi GL programıyla ve mipmap'li kopya ile çiziliyor; cam modeli (button, card), yaylar, sabitler ve birleşme (COHESION) taşındı. Adalar artık bu camla çiziliyor; cam arkasındaki rengin açık ya da koyu olmasına göre beyaz ya da siyah oluyor (kit sayfa rengine göre seçiyor). İmleç ışığı (rim ışığının imlece eğilmesi) da eklendi. Sitedeki Button (açık ve koyu sayfada) ve Card, aynı arka plan üzerinde yan yana karşılaştırıldı. Kalan küçük fark: kit arka planı kendi ressamıyla yeniden çizdiği için ince çizgiler renk ayrışmasında bizde biraz farklı görünüyor. Alt-Tab şeridi ve bildirimler L6'ya kadar eski camla çiziliyor.
+
 - Shader'ı GLSL ES 3.0 olarak, kendi GL programımızla taşımak; Smithay'in doku shader'ı yerine camı kendi `draw` içinde çizmek. Ekran kopyasına mipmap.
 - `GlassLens` şekil modelini (gövde, dört köşe yarıçapı, damlalar, blob, boyun, kenar, gölge, ışık, malzeme) Rust'a taşımak.
 - Yaylar (`stepSpring`) ve bütün sabitler; TypeScript'teki değerlerle birebir aynı olduklarını gösteren testler.

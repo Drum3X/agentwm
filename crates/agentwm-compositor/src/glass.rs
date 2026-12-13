@@ -31,7 +31,36 @@ use agentwm_ipc::GlassSpec as Spec;
 
 use crate::{effects::AsGles, state::State};
 
+mod liquid;
 mod probe;
+
+pub use liquid::LiquidElement;
+
+/// The liquid glass of a screen, one lens for each shape.
+pub type Lenses = Vec<(agentwm_gfx::liquid::Lens, [f32; 2])>;
+
+/// The liquid glass of `lenses` on a screen of `screen` physical size (as drawn) at `scale`.
+pub fn liquid_elements<R: AsGles>(
+    renderer: &mut R,
+    lenses: &Lenses,
+    scale: f64,
+    screen: Size<i32, Physical>,
+    turned: bool,
+) -> Vec<LiquidElement> {
+    let logical = screen.to_f64().to_logical(scale);
+    let frames: Vec<_> = lenses
+        .iter()
+        .take(MAX_ISLANDS)
+        .map(|(lens, [aim, mix])| {
+            let mut frame =
+                agentwm_gfx::liquid::Frame::new(scale as f32, [logical.w as f32, logical.h as f32]);
+            frame.aim = *aim;
+            frame.aim_mix = *mix;
+            (lens.clone(), frame)
+        })
+        .collect();
+    LiquidElement::of(renderer, &frames, scale, screen, 0, turned)
+}
 
 fn glass_of(spec: &Spec) -> Glass {
     if spec.identity {
@@ -110,6 +139,10 @@ struct Island {
     edge: Option<Edge>,
     /// Whether its thickness and rim follow its size; not when they were given.
     sized: bool,
+    /// How much its tint covers what is behind, when it was given.
+    tint: Option<f32>,
+    /// Liquid Glass UI's card rather than its button.
+    card: bool,
     /// Which way its bright lower edge faces now, eased toward `glint_to` as the pointer
     /// moves near.
     glint: Option<[f32; 2]>,
@@ -167,26 +200,10 @@ impl Edge {
             Edge::Right => [size.0 - sw * 0.1, cy - sh / 2.0, sw, sh],
         }
     }
-
-    /// The liquid beyond the edge next to `near`, for the glass to melt into: all off the
-    /// screen, reaching `margin` past `near` along the edge.
-    fn beyond(self, size: (f32, f32), near: agentwm_gfx::Rect, margin: f32) -> agentwm_gfx::Rect {
-        let depth = 400.0;
-        let (x, w) = (near.x - margin, near.w + 2.0 * margin);
-        let (y, h) = (near.y - margin, near.h + 2.0 * margin);
-        match self {
-            Edge::Top => agentwm_gfx::Rect::new(x, -depth, w, depth),
-            Edge::Bottom => agentwm_gfx::Rect::new(x, size.1, w, depth),
-            Edge::Left => agentwm_gfx::Rect::new(-depth, y, depth, h),
-            Edge::Right => agentwm_gfx::Rect::new(size.0, y, depth, h),
-        }
-    }
 }
 
 /// Shapes closer than this to their places count as arrived.
 const ARRIVED: f32 = 1.5;
-/// How much bigger glass swells when it lights up.
-const SWELL: f32 = 0.07;
 /// How long glass stays lit after a touch, and how long after it its shapes start to move.
 const LIT_FOR: f32 = 0.42;
 const MOVE_AFTER: f32 = 0.16;
@@ -252,12 +269,16 @@ impl State {
                     sized: true,
                     glint: None,
                     glint_to: [0.0, 1.0],
+                    tint: None,
+                    card: false,
                 });
             }
             let island = &mut islands[i];
             island.blend = spec.blend as f32;
             island.edge = edge;
             island.glass = glass_of(spec);
+            island.tint = spec.tint.map(|t| t.clamp(0.0, 1.0) as f32);
+            island.card = spec.card;
             island.slow = slow.clamp(0.1, 100.0) as f32;
             let default = Feel::default().travel;
             island.travel = jelly::Spring {
@@ -404,63 +425,65 @@ impl State {
         }
     }
 
-    /// The islands of `output` as they are now.
-    pub fn glass_views(&self, output: &str) -> Vec<View> {
-        let screen = screen_size(self, output);
-        self.glass
-            .screens
-            .get(output)
-            .into_iter()
-            .flatten()
-            .map(|island| {
-                let glow = island.glow.value.clamp(0.0, 1.0);
-                let swell = 1.0 + SWELL * glow;
-                let shapes: Vec<Shape> = island
-                    .parts
-                    .iter()
-                    .map(|p| {
-                        let r = p.body.drawn();
-                        let (w, h) = (r.w * swell, r.h * swell);
-                        Shape::new(
-                            agentwm_gfx::Rect::new(
-                                r.x - (w - r.w) / 2.0,
-                                r.y - (h - r.h) / 2.0,
-                                w,
-                                h,
-                            ),
-                            p.radius * swell,
-                        )
-                    })
-                    .collect();
-                let mut shapes = shapes;
-                if let (Some(edge), Some(span)) = (
-                    island.edge,
-                    shapes
-                        .iter()
-                        .map(|s| s.rect)
-                        .reduce(agentwm_gfx::Rect::union),
-                ) {
-                    let margin = island.blend * 1.5;
-                    shapes.push(Shape::new(edge.beyond(screen, span, margin), 0.0));
+    /// The islands of `output` as liquid glass: a lens for each of their shapes, white glass
+    /// over light things and black over dark, as the kit picks it for its page.
+    pub fn glass_lenses(&self, output: &str) -> Lenses {
+        // The rim light leans toward the pointer while it is on this screen, as the kit's does
+        // toward a pointer on its page, turning in half-degree steps.
+        let pointer = self.seat.get_pointer().map(|p| p.current_location());
+        let corner = self
+            .space
+            .outputs()
+            .find(|o| o.name() == output)
+            .and_then(|o| self.space.output_geometry(o));
+        let local = pointer.zip(corner).and_then(|(p, g)| {
+            let (x, y) = (p.x - g.loc.x as f64, p.y - g.loc.y as f64);
+            (x >= 0.0 && y >= 0.0 && x < g.size.w as f64 && y < g.size.h as f64)
+                .then_some([x as f32, y as f32])
+        });
+        let aim = |lens: &agentwm_gfx::liquid::Lens| match local {
+            Some([px, py]) => {
+                let (dx, dy) = (px - (lens.left + lens.cx), py - (lens.top + lens.cy));
+                if dx.hypot(dy) > 0.5 {
+                    let a = (dy.atan2(dx) * (360.0 / std::f32::consts::PI)).round();
+                    [a * std::f32::consts::PI / 360.0, 1.0]
+                } else {
+                    [-std::f32::consts::FRAC_PI_2, 0.0]
                 }
-                let size = shapes.first().map_or(0.0, |s| s.rect.w.min(s.rect.h));
-                View {
-                    group: Group {
-                        shapes,
-                        blend: island.blend * island.merge.value.clamp(0.0, 1.0),
-                    },
-                    glass: if island.sized {
-                        island.glass.sized(size)
-                    } else {
-                        island.glass
-                    }
-                    .at(island.presence.value.max(0.0)),
-                    glow,
-                    glint: island.glint,
-                    blur: 0,
+            }
+            None => [-std::f32::consts::FRAC_PI_2, 0.0],
+        };
+        let mut lenses = Vec::new();
+        for island in self.glass.screens.get(output).into_iter().flatten() {
+            let presence = island.presence.value.clamp(0.0, 1.0);
+            if presence <= 0.01 || island.glass == Glass::IDENTITY {
+                continue;
+            }
+            let surface = if island.glass.tint[3] > 0.0 && island.glass.fixed_tint {
+                [0.1; 3]
+            } else {
+                [0.87, 0.875, 0.886]
+            };
+            for part in &island.parts {
+                let r = part.body.drawn();
+                if r.w < 2.0 || r.h < 2.0 {
+                    continue;
                 }
-            })
-            .collect()
+                let pill = part.radius >= r.w.min(r.h) / 2.0 - 0.5;
+                let corner = (!pill).then_some(part.radius);
+                let mut lens = if island.card {
+                    agentwm_gfx::liquid::Lens::card(r.x, r.y, r.w, r.h, part.radius, surface)
+                } else {
+                    agentwm_gfx::liquid::Lens::button(r.x, r.y, r.w, r.h, corner, surface)
+                };
+                if let (Some(t), Some(refraction)) = (island.tint, lens.refraction.as_mut()) {
+                    refraction.frost = t;
+                }
+                let aimed = aim(&lens);
+                lenses.push((lens, aimed));
+            }
+        }
+        lenses
     }
 
     /// Takes every island away at once, as when glass is turned off.
