@@ -404,6 +404,7 @@ impl State {
             self.takeover_input(event, pointer.current_location());
             return;
         }
+        self.glass_button(button, state == ButtonState::Pressed);
         let serial = SERIAL_COUNTER.next_serial();
         if self.switcher_shown() {
             if state == ButtonState::Pressed {

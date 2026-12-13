@@ -67,6 +67,8 @@ impl State {
         false
     }
     pub fn glass_off(&mut self) {}
+
+    pub fn glass_button(&mut self, _button: u32, _pressed: bool) {}
 }
 
 impl Element for GlassElement {

@@ -55,6 +55,8 @@ Durum (2026-12-13): yapıldı. Shader kitteki gibi (yalnızca üç okuma uyarlan
 
 ### L2. Işık, basma ve çekme
 
+Durum (2026-12-13): yapıldı. GlassLayer'ın üstüne gelince şişme ve basınca büyüme yayları, basılan noktada kalan basma ışığı (LIGHT), basınca yayılıp sönen parlama (GLOW) ve basılı tutulan imlecin camı birkaç piksel peşinden çekip esnetmesi (PULL) kitteki sayılarla taşındı (`agentwm-gfx` liquid/button.rs). Adalar compositor imleciyle bunlara tepki veriyor; tıklama yine alttaki pencereye gidiyor. Sitedeki Button ile durağan, üstüne gelinmiş ve basılı hâlleri aynı arka planda yan yana karşılaştırıldı.
+
 - İmleç ışığı (LIGHT), basınca parlama (GLOW), kenarın çevreyi yansıtması (MIRROR), çekme (PULL).
 - Projede bunlar fareyle çalışıyor; bizde compositor imleci ve tıklamayı biliyor. Shell yüzeyleri için bu bilgi protokolle gelir, compositor'ın kendi arayüzü doğrudan kullanır.
 - **Kanıt:** Button'ın üzerine gelme, basma ve çekme videosu, sitedekiyle yan yana.

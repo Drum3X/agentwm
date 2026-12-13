@@ -7,9 +7,11 @@
 //! terms of that copy: where a pixel lies in the glass's canvas, the picture of what is behind,
 //! and the picture of what surrounds the glass (the same copy).
 
+pub mod button;
 pub mod lens;
 pub mod tokens;
 
+pub use button::{Button, Pointer};
 pub use lens::{Frame, Kind, Lens, Refraction, Rgb, Tune, Value, cohere};
 pub use tokens::{Motion, Spring};
 

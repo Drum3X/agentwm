@@ -5746,6 +5746,7 @@ fn glass_shot() {
     );
     // The wallpaper loads on a thread of its own.
     std::thread::sleep(Duration::from_millis(4000));
+    agentwm.send(Request::PointerMotion { x: 0.0, y: 0.0 });
     let groups = serde_json::from_str(&var("AGENTWM_SHOT_GLASS")).unwrap();
     agentwm.send(Request::DebugGlass {
         output: None,
@@ -5756,6 +5757,23 @@ fn glass_shot() {
     for _ in 0..4 {
         std::thread::sleep(Duration::from_millis(400));
         agentwm.screenshot();
+    }
+    // AGENTWM_SHOT_POINTER="x,y" moves the pointer there, "x,y,down" holds its button too, and
+    // AGENTWM_SHOT_AFTER (ms) waits that long after.
+    if let Ok(p) = std::env::var("AGENTWM_SHOT_POINTER") {
+        let p: Vec<&str> = p.split(',').collect();
+        agentwm.send(Request::PointerMotion {
+            x: p[0].parse().unwrap(),
+            y: p[1].parse().unwrap(),
+        });
+        if p.get(2) == Some(&"down") {
+            agentwm.send(Request::PointerButton {
+                button: 272,
+                pressed: true,
+            });
+        }
+        let wait = std::env::var("AGENTWM_SHOT_AFTER").map_or(1500, |v| v.parse().unwrap());
+        std::thread::sleep(Duration::from_millis(wait));
     }
     agentwm.send(Request::Screenshot {
         path: var("AGENTWM_SHOT_OUT").into(),
@@ -5850,4 +5868,92 @@ fn glass_motion() {
         n += 1;
     }
     std::fs::write(dir.join("times"), times).unwrap();
+}
+
+#[test]
+fn glass_swells_under_the_pointer_flashes_when_pressed_and_is_pulled_after_it() {
+    let wall = wallpaper("glass-press", |_, _| [30, 32, 40]);
+    let agentwm = Agentwm::start(
+        "glass-press",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            wall.display()
+        ),
+    );
+    agentwm.wait_for(|s| s.rgb(5, 5) == [30, 32, 40], "the wallpaper");
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 5.0 });
+    let groups = serde_json::from_value(serde_json::json!(
+        [{ "shapes": [[490, 290, 300, 140, 70]], "blend": 0, "tint": 0 }]
+    ))
+    .unwrap();
+    agentwm.send(Request::DebugGlass {
+        slow: None,
+        output: None,
+        groups,
+    });
+    let settled = || {
+        std::thread::sleep(Duration::from_millis(1500));
+        agentwm.screenshot()
+    };
+    let light = |shot: &Image, x0: u32, x1: u32| -> u32 {
+        (x0..x1)
+            .flat_map(|x| (330..390).map(move |y| (x, y)))
+            .map(|(x, y)| shot.rgb(x, y).iter().map(|c| *c as u32).sum::<u32>())
+            .sum()
+    };
+    let rest = settled();
+    assert_eq!(
+        rest.rgb(483, 360),
+        [30, 32, 40],
+        "nothing beside the glass at rest"
+    );
+
+    agentwm.send(Request::PointerMotion { x: 640.0, y: 360.0 });
+    let hovered = settled();
+    assert_ne!(
+        hovered.rgb(483, 360),
+        [30, 32, 40],
+        "the hovered glass swells past its edge"
+    );
+
+    agentwm.send(Request::PointerButton {
+        button: 272,
+        pressed: true,
+    });
+    std::thread::sleep(Duration::from_millis(120));
+    let pressed = agentwm.screenshot();
+    assert!(
+        light(&pressed, 560, 720) > light(&hovered, 560, 720) * 21 / 20,
+        "a press lights the glass: {} -> {}",
+        light(&hovered, 560, 720),
+        light(&pressed, 560, 720)
+    );
+
+    // Held and dragged far to the right, the glass follows a few pixels.
+    let edge = |shot: &Image| (440..560).find(|x| shot.rgb(*x, 360) != [30, 32, 40]);
+    let middle = |shot: &Image| {
+        let right = (720..840u32)
+            .rev()
+            .find(|x| shot.rgb(*x, 360) != [30, 32, 40]);
+        (edge(shot).unwrap() + right.unwrap()) as f32 / 2.0
+    };
+    let held = settled();
+    agentwm.send(Request::PointerMotion {
+        x: 1100.0,
+        y: 360.0,
+    });
+    let pulled = settled();
+    let (was, now) = (middle(&held), middle(&pulled));
+    assert!(
+        now >= was + 5.0,
+        "pulled after the pointer: its middle {was} -> {now}"
+    );
+
+    agentwm.send(Request::PointerButton {
+        button: 272,
+        pressed: false,
+    });
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 5.0 });
+    let back = settled();
+    assert_eq!(edge(&back), edge(&rest), "and all of it settles back");
 }

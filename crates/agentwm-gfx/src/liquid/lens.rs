@@ -62,6 +62,10 @@ pub struct Lens {
     /// The glass it melts into (COHESION), nearest first, as its shader takes each: nine vec4s
     /// and a pair. Filled by [`cohere`].
     pub near: Vec<[f32; NEAR_VALUES]>,
+    /// The flash of a press (GLOW) and the light of a press (LIGHT): centre from the lens centre,
+    /// radius (logical px) and amount.
+    pub glow: Option<[f32; 4]>,
+    pub light: Option<[f32; 4]>,
 }
 
 /// How many numbers the shader takes for one glass a lens melts into.
@@ -263,6 +267,8 @@ impl Lens {
             cursor_light: true,
             kind: Kind::Button,
             near: Vec::new(),
+            glow: None,
+            light: None,
         }
     }
 
@@ -350,8 +356,6 @@ pub struct Frame {
     pub screen: [f32; 2],
     pub aim: f32,
     pub aim_mix: f32,
-    /// The light of a press: centre from the lens centre, radius (logical px) and amount.
-    pub press: Option<[f32; 4]>,
     /// The picture of what surrounds the glass, from the canvas's corner (logical x, y, w, h);
     /// None: the canvas itself.
     pub around: Option<[f32; 4]>,
@@ -364,7 +368,6 @@ impl Frame {
             screen,
             aim: -std::f32::consts::FRAC_PI_2,
             aim_mix: 0.0,
-            press: None,
             around: None,
         }
     }
@@ -596,10 +599,19 @@ impl Lens {
         };
         u.push(("uLightDir", F2([aim.cos(), aim.sin()])));
         u.push(("uLightMix", F1(mix)));
-        u.push(("uGlow", F4([0.0; 4])));
+        let glow = self.glow.unwrap_or([0.0, 0.0, 0.0, 0.0]);
+        u.push((
+            "uGlow",
+            F4([
+                glow[0] / unit,
+                glow[1] / unit,
+                glow[2] / unit,
+                glow[3].max(0.0),
+            ]),
+        ));
         u.push(("uGlowHalo", F2([0.0, 0.0])));
         u.push(("uGlowBlob", F1(1.0)));
-        match frame.press {
+        match self.light {
             Some([x, y, radius, amount]) => {
                 u.push(("uLight", F4([x / unit, y / unit, radius / unit, amount])));
             }
@@ -786,14 +798,14 @@ pub fn cohere(lenses: &mut [Lens], aims: &[f32]) {
                         reach * to,
                         soft * to,
                         if mine > 0.0 { mirror_of(m) / mine } else { 0.0 },
-                        0.0,
-                        0.0,
-                        1.0,
-                        0.0,
-                        0.0,
-                        0.0,
-                        1.0,
-                        0.0,
+                        m.glow.map_or(0.0, |g| (b.sx + g[0] - a.sx) * to),
+                        m.glow.map_or(0.0, |g| (b.sy + g[1] - a.sy) * to),
+                        m.glow.map_or(1.0, |g| g[2] * to),
+                        m.glow.map_or(0.0, |g| g[3].max(0.0)),
+                        m.light.map_or(0.0, |g| (b.sx + g[0] - a.sx) * to),
+                        m.light.map_or(0.0, |g| (b.sy + g[1] - a.sy) * to),
+                        m.light.map_or(1.0, |g| g[2] * to),
+                        m.light.map_or(0.0, |g| g[3]),
                         if ib > ia { 1.0 } else { 0.0 },
                         join,
                     ]

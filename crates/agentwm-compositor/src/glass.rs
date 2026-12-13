@@ -110,6 +110,9 @@ struct Part {
     body: Body,
     radius: f32,
     leaving: bool,
+    /// How it swells, presses, lights up and is pulled under the pointer.
+    button: agentwm_gfx::liquid::Button,
+    moving: bool,
 }
 
 /// A body of glass: its shapes as soft bodies on their way, appearing or going.
@@ -154,6 +157,8 @@ struct Island {
 pub struct Islands {
     screens: HashMap<String, Vec<Island>>,
     last: Option<Duration>,
+    /// The pointer buttons held down now.
+    held: std::collections::HashSet<u32>,
 }
 
 /// A body of glass as it is drawn now: logical, from the screen's corner.
@@ -252,6 +257,8 @@ impl State {
                             },
                             radius: *radius,
                             leaving: false,
+                            button: agentwm_gfx::liquid::Button::new(),
+                            moving: false,
                         })
                         .collect(),
                     blend: 0.0,
@@ -303,6 +310,8 @@ impl State {
                         body,
                         radius: *radius,
                         leaving: false,
+                        button: agentwm_gfx::liquid::Button::new(),
+                        moving: false,
                     });
                 }
                 let part = &mut island.parts[j];
@@ -370,6 +379,7 @@ impl State {
             .filter_map(|o| Some((o.name(), self.space.output_geometry(o)?.loc)))
             .map(|(n, l)| (n, (l.x as f64, l.y as f64)))
             .collect();
+        let held = !self.glass.held.is_empty();
         for (name, islands) in self.glass.screens.iter_mut() {
             let near = pointer
                 .zip(corners.get(name))
@@ -377,6 +387,17 @@ impl State {
             for island in islands.iter_mut() {
                 let dt = dt / island.slow;
                 island.follow_pointer(near, dt);
+                for part in island.parts.iter_mut() {
+                    let r = part.body.drawn();
+                    let pointer = agentwm_gfx::liquid::Pointer {
+                        at: near,
+                        down: held,
+                    };
+                    part.moving = !island.card
+                        && part
+                            .button
+                            .step([r.x, r.y, r.w, r.h], part.radius, pointer, dt);
+                }
                 island.lit += dt;
                 island.glow.target = if island.lit < LIT_FOR { 1.0 } else { 0.0 };
                 if island.lit >= MOVE_AFTER
@@ -474,7 +495,7 @@ impl State {
                 let mut lens = if island.card {
                     agentwm_gfx::liquid::Lens::card(r.x, r.y, r.w, r.h, part.radius, surface)
                 } else {
-                    agentwm_gfx::liquid::Lens::button(r.x, r.y, r.w, r.h, corner, surface)
+                    part.button.lens([r.x, r.y, r.w, r.h], corner, surface)
                 };
                 if let (Some(t), Some(refraction)) = (island.tint, lens.refraction.as_mut()) {
                     refraction.frost = t;
@@ -484,6 +505,15 @@ impl State {
             }
         }
         lenses
+    }
+
+    /// A pointer button went down or up: glass under the pointer is pressed while one is held.
+    pub fn glass_button(&mut self, button: u32, pressed: bool) {
+        if pressed {
+            self.glass.held.insert(button);
+        } else {
+            self.glass.held.remove(&button);
+        }
     }
 
     /// Takes every island away at once, as when glass is turned off.
@@ -505,7 +535,7 @@ impl State {
                 || i.glint.is_some_and(|l| {
                     (l[0] - i.glint_to[0]).abs() + (l[1] - i.glint_to[1]).abs() > 0.002
                 })
-                || i.parts.iter().any(|p| !p.body.at_rest())
+                || i.parts.iter().any(|p| !p.body.at_rest() || p.moving)
         })
     }
 }
