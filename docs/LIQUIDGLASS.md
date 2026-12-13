@@ -1,0 +1,102 @@
+# Liquid Glass UI'ı taşıma planı
+
+Karar (2026-12-13): Apple'ın Liquid Glass'ını baştan kopyalamaktan vazgeçildi. Onun yerine [Liquid Glass UI](https://liquidglass.onemorethink.dev/) projesindeki her şey agentwm'e taşınıyor: cam motoru, bütün arayüz parçaları ve hareketleri. Shell'in teması da bunun üzerine kuruluyor.
+
+Bu plan `liquidglass` dalında. Kullanıcı onaylayınca iş bu dalda yürür, her biten adım denenip onaylandıkça `main`'e birleştirilir.
+
+## 1. Kaynak
+
+- Proje: [bilalgursen/liquid-glass](https://github.com/bilalgursen/liquid-glass), MIT lisanslı. Taşıma `ce60ac1` sürümünden (v3.4) yapılır. Taşınan her dosyanın başına kaynak depo ve sürüm yazılır (AGENTS.md kuralı), lisans metni repoya eklenir.
+- Projenin "çekme" hareketi (basılı tutulan camın imleci izleyip uzaması) Glass HQ'nun [liquid-glass](https://github.com/Glass-HQ/liquid-glass) 0.0.2'sinden (MIT) alınmış. O da ayrıca anılır.
+- Projenin tek kuralı: "Görünüş shader sabitlerinde ve yay değerlerinde yaşıyor, motoru değiştirmeyin." Biz de sabitleri ve yay değerlerini aynen alıyoruz; uyarlama yalnızca web'e özgü kısımlarda yapılıyor.
+
+### Projede ne var
+
+| Parça | Ne yapıyor | Boyut |
+|---|---|---|
+| `engine.ts` | Tek cam shader'ı (yaklaşık 730 satır GLSL), yaylar, bütün görünüm sabitleri (GLOW, MIRROR, LIGHT, SPRINGS, PULL, COHESION, BUD, GOOEY, MORPH, MENU), damlalar, birleşme | 181 KB |
+| `controls/glass/*` | Slider, Switch, Checkbox'ın kendi küçük çizicisi: kırılma haritası, fizik, tema renkleri | 47 KB |
+| `glass-layer.tsx`, `glass-lens.tsx`, `glass-popup.tsx`, `glass-gather.ts` | Camı sayfaya yerleştiren katman, sekmelerin merceği, açılan yüzeyler (menü, açılır liste, popover), birleşip ayrılan camlar | 230 KB |
+| `dom-snapshot.ts` | Sayfanın camın arkasındaki görüntüsünü çıkarır | 48 KB |
+| 20 bileşen | Button, Action Button, Tabs, Badge, Slide to Confirm, Card, Slider, Switch, Checkbox, Select, Button Group, Dropdown Menu, Popover, Menu, Search, Input, Dialog, Accordion, Toast, Date Reel; ayrıca Sweep (sayfa geçişi) ve sayaç | yaklaşık 700 KB |
+
+### Bizdekinden farkı
+
+- **Arkadaki görüntü.** Web'de tarayıcı sayfanın arkasını vermediği için proje sayfayı kendisi resme çeviriyor (`dom-snapshot.ts`). Bizde compositor ekranın gerçek görüntüsünü zaten kopyalıyor, o yüzden bu parça taşınmıyor. Bu bizim lehimize: camın arkasında her şey, başka programların pencereleri de gerçek hâliyle görünür.
+- **Ölçü.** Projede her şey 120 birim yüksekliğindeki bir cama göre tasarlanmış ("design unit") ve boyuta göre ölçekleniyor. Bizim boyut kuralımız (kısa kenar / 40) bunun yerini alıyor.
+- **Buzlama.** Proje buzlamayı görüntünün küçültülmüş kopyalarından (mipmap) okuyor. Bizde bu Smithay'in kendi çizicisinde mümkün olmadığı için yarıya küçültme zinciriyle yapılıyordu. Yeni motor kendi GL programını kullanacağı için mipmap'i doğrudan okuyabilir.
+- **İçerik.** Projede camın içindeki yazı ve simgeler de camla birlikte bükülüyor (örneğin Badge'de harfler kenarda eğiliyor). Bunun için camın içeriği bir resim olarak shader'a veriliyor. Bizde bu, shell'in içeriğini compositor'a cam ile birlikte vermesi demek; shell protokolüyle (7.2) geliyor.
+
+## 2. Mimari kararı
+
+Projede her bileşen her karede camın şeklini hesaplıyor (nerede, ne büyüklükte, damla nerede, ne kadar parlıyor), motor da bunu çiziyor. Bunu agentwm'de şöyle bölüyoruz:
+
+- **`agentwm-gfx` (ortak çekirdek):** shader, yaylar, bütün sabitler ve cam şeklinin tanımı (projedeki `GlassLens`'in Rust karşılığı). Saf Rust ve GLSL; Wayland ya da Smithay'e bağlı değil, birim testleriyle sınanıyor.
+- **Compositor:** yalnızca çizer. Ekranın görüntüsünü kopyalar, mipmap'ini çıkarır, shader'ı kendi GL programıyla çalıştırır. Şekli kendisi hesaplamaz; şekil ya shell'den ya da compositor'ın kendi arayüzünden (Alt-Tab, bildirimler, izin soruları) gelir.
+- **Shell ve arayüz kütüphanesi (7.4):** bileşenlerin davranışı ve hareketleri burada. Her kare için cam şeklini hesaplar ve kendi yüzeyiyle aynı anda (aynı `commit` ile) compositor'a gönderir. Böylece içerik ve cam hiç kaymadan birlikte hareket eder.
+- **Compositor'ın kendi arayüzü** aynı kütüphaneyi kendi içinde kullanır; Alt-Tab, bildirimler ve izin soruları da bu bileşenlerle yeniden yapılır.
+
+Bu karar yol haritasının 7.2'sini (shell protokolü) değiştiriyor: protokol "şurada bir ada var" demek yerine "bu yüzeyin bu karedeki camı şu" der. Mevcut ada modeli (compositor'da yaylarla hareket eden adalar) yeni motorla değiştirilir.
+
+## 3. Aşamalar
+
+Her adımın sonunda ajan, projenin canlı sitesindeki bileşenle bizimkini aynı arka plan üzerinde yan yana karşılaştırır (sitenin ekran görüntüleri yalnızca yerelde tutulur, repoya girmez). Kullanıcıya yalnızca gözle bakması gerekenler bırakılır.
+
+### L1. Motorun çekirdeği
+
+- Shader'ı GLSL ES 3.0 olarak, kendi GL programımızla taşımak; Smithay'in doku shader'ı yerine camı kendi `draw` içinde çizmek. Ekran kopyasına mipmap.
+- `GlassLens` şekil modelini (gövde, dört köşe yarıçapı, damlalar, blob, boyun, kenar, gölge, ışık, malzeme) Rust'a taşımak.
+- Yaylar (`stepSpring`) ve bütün sabitler; TypeScript'teki değerlerle birebir aynı olduklarını gösteren testler.
+- Birleşme (COHESION): yan yana camların aralarında köprü kurup tek gövde gibi davranması.
+- Mevcut adalar ve `debug-glass` yeni motorla çalışacak şekilde değişir; eski Apple ayarları kalkar.
+- **Kanıt:** Card ve Button'ın durağan hâli sitedekiyle yan yana; birim testleri.
+
+### L2. Işık, basma ve çekme
+
+- İmleç ışığı (LIGHT), basınca parlama (GLOW), kenarın çevreyi yansıtması (MIRROR), çekme (PULL).
+- Projede bunlar fareyle çalışıyor; bizde compositor imleci ve tıklamayı biliyor. Shell yüzeyleri için bu bilgi protokolle gelir, compositor'ın kendi arayüzü doğrudan kullanır.
+- **Kanıt:** Button'ın üzerine gelme, basma ve çekme videosu, sitedekiyle yan yana.
+
+### L3. Kendi çizicisi olan kontroller
+
+- Slider, Switch, Checkbox: kırılma haritası, fizik, tema renkleri (`glassTokens`, açık ve koyu).
+- **Kanıt:** üçünün durağan ve hareketli hâli sitedekiyle yan yana.
+
+### L4. Shell protokolü (eski 7.2'nin yerine)
+
+- Yüzeye bağlı cam durumu: şekil, malzeme, içerik dokusu. Yüzeyle aynı `commit`'te uygulanır.
+- İmleç ve tıklama bilgisinin cama ulaşması; cam kapalıyken shell'e "düz çiz" denmesi.
+- Agent girdisinin hiçbir izin yüzeyine ulaşmaması kuralı burada da test edilir.
+- **Kanıt:** iç içe çalıştırmada küçük bir istemcinin cam düğmesi.
+
+### L5. Bileşenler (7.4 ile birlikte)
+
+Projedeki sırayla, her biri ayrı denenir. Her bileşen için davranış (klavye, odak) arayüz kütüphanesinden, görünüş ve hareket projeden gelir.
+
+1. Button, Button Group, Badge, Card
+2. Tabs (seçimin mercek olarak kayması), Select, Dropdown Menu, Popover, Menu (camın açılıp menüye dönüşmesi)
+3. Slider, Switch, Checkbox (L3'ün bileşen hâli)
+4. Input, Search (damla olarak ayrılan katmanlar)
+5. Dialog, Accordion, Toast
+6. Action Button, Slide to Confirm, Date Reel
+7. Sweep: sayfa geçişindeki renk dalgası. Bizde bütün ekranın geçişi (örneğin çalışma alanı değiştirme) için kullanılabilir.
+
+İçeriği bükülen bileşenler (Badge'in harfleri, Tabs'in merceği altındaki yazı) metin çizimi (7.3) geldikten sonra tamamlanır.
+
+### L6. Compositor'ın kendi arayüzü ve tema
+
+- Alt-Tab, bildirimler, izin soruları, ekran paylaşım etiketi bu bileşenlerle yeniden yapılır.
+- Tema: projenin açık ve koyu renkleri (`glassTokens`), clear ve tinted malzeme, "hızlı" tempo seçeneği. Config'te `[theme]` bunlara bağlanır.
+- **Kanıt:** her parçanın ekran görüntüsü.
+
+## 4. Zorluk ve süre
+
+- En zor kısım L1: 730 satırlık shader'ı aynen taşıyıp her uniform'u doğru beslemek ve kendi GL programına geçmek. Bir hata görünüşü bozar ama nerede olduğu yan yana karşılaştırmada hemen belli olur.
+- En uzun kısım L5: bileşenlerin toplamı yaklaşık 700 KB TypeScript. Her biri ayrı bir hareket tasarımı içeriyor.
+- L4 yol haritasındaki 7.2'nin yerini alır; L5 ve L6, 7.3 (metin) ve 7.4 (arayüz kütüphanesi) ile birlikte yürür.
+
+## 5. Mevcut işe etkisi
+
+- Apple'a göre ayarlanmış cam (lens, clear, regular, WWDC karşılaştırmaları) `main`'in geçmişinde kalır; yeni motor onun yerini alır.
+- Cam kapatılabilir kalır (`[glass] enabled`, `glass` özelliği).
+- Yeni Alt-Tab (macOS Tahoe şeridi) ve duvar kağıdı slaytı yerinde kalır; Alt-Tab L6'da yeni bileşenlerle yeniden çizilir.
