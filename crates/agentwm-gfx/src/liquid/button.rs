@@ -125,6 +125,9 @@ pub struct Button {
     held: Option<Held>,
     hovered: bool,
     pressed: bool,
+    /// Whether the pointer's button was down at the last step: a press begins only as it goes
+    /// down, so glass a held press is dragged over is not pressed too.
+    was_down: bool,
 }
 
 impl Button {
@@ -150,10 +153,15 @@ impl Button {
     pub fn step(&mut self, body: [f32; 4], radius: f32, pointer: Pointer, dt: f32) -> bool {
         let [x, y, w, h] = body;
         let centre = [x + w / 2.0, y + h / 2.0];
-        let over = pointer.at.is_some_and(|at| Button::over(body, radius, at));
+        // While a press holds other glass, the pointer belongs to that glass (as the kit's pointer
+        // capture has it): this one is not hovered.
+        let over = pointer.at.is_some_and(|at| Button::over(body, radius, at))
+            && (!pointer.down || self.pressed || !self.was_down);
         // A press begins on the glass; the glass stays held, pulled after the pointer, until it
         // lets go.
-        if pointer.down && !self.pressed && over {
+        let began = pointer.down && !self.was_down;
+        self.was_down = pointer.down;
+        if began && !self.pressed && over {
             let at = pointer.at.expect("over the glass");
             self.pressed = true;
             self.held = Some(Held {
@@ -446,6 +454,30 @@ mod tests {
             3.0,
         );
         assert_eq!(b.lens(BODY, None, [1.0; 3]), rest, "all of it settles back");
+    }
+
+    #[test]
+    fn a_press_held_from_elsewhere_and_dragged_over_it_neither_presses_nor_swells_it() {
+        let mut b = Button::new();
+        let rest = b.lens(BODY, None, [1.0; 3]);
+        run(
+            &mut b,
+            Pointer {
+                at: Some([10.0, 10.0]),
+                down: true,
+            },
+            0.2,
+        );
+        run(
+            &mut b,
+            Pointer {
+                at: Some([180.0, 124.0]),
+                down: true,
+            },
+            1.0,
+        );
+        assert_eq!(b.lens(BODY, None, [1.0; 3]), rest);
+        assert!(!b.pressed);
     }
 
     #[test]

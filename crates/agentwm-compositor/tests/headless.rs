@@ -6264,6 +6264,72 @@ fn frame_cost() {
     run("over the controls", 620.0, 350.0);
 }
 
+/// Glass held and pulled into its neighbour melts into it, and comes apart again when it is
+/// pulled back or let go, as on the kit's site.
+#[test]
+#[cfg(feature = "glass")]
+fn held_glass_melts_into_its_neighbour_and_comes_apart_again() {
+    const WALL: [u8; 3] = [200, 202, 210];
+    let wall = wallpaper("shell-melt", |_, _| WALL);
+    let agentwm = Agentwm::start(
+        "shell-melt",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n",
+            wall.display()
+        ),
+    );
+    agentwm.wait_for(|s| s.rgb(5, 5) == WALL, "the wallpaper");
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 600.0 });
+    let log = agentwm.dir.join("shell.log");
+    agentwm.action(&format!(
+        "spawn {SHELL} --gallery group 100,100 --log {}",
+        log.display()
+    ));
+    // Between the Archive/Report group (ends at 356.4) and Snooze (begins at 364.4).
+    let gap = |s: &Image| s.rgb(360, 121);
+    agentwm.wait_for(|s| s.rgb(385, 121) != WALL, "the group");
+    std::thread::sleep(Duration::from_millis(1500));
+    let rest = agentwm.screenshot();
+    keep_shot(&agentwm, "melt-rest");
+    assert_eq!(gap(&rest), WALL, "apart at rest");
+    let drag = |from: f64, to: f64| {
+        for i in 0..=20 {
+            let x = from + (to - from) * i as f64 / 20.0;
+            agentwm.send(Request::PointerMotion { x, y: 121.0 });
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        std::thread::sleep(Duration::from_millis(600));
+    };
+    agentwm.send(Request::PointerMotion { x: 385.0, y: 121.0 });
+    std::thread::sleep(Duration::from_millis(300));
+    agentwm.send(Request::PointerButton {
+        button: 272,
+        pressed: true,
+    });
+    drag(385.0, 330.0);
+    let held = agentwm.screenshot();
+    keep_shot(&agentwm, "melt-held");
+    assert_ne!(gap(&held), WALL, "melted while pulled in");
+    drag(330.0, 485.0);
+    let back = agentwm.screenshot();
+    keep_shot(&agentwm, "melt-back");
+    // Still held, Snooze is swollen and opens its word, so only a sliver of the wallpaper shows.
+    assert!(
+        (350..370).any(|x| back.rgb(x, 121)[0] < 225),
+        "apart once pulled the other way: {:?}",
+        (350..370).map(|x| back.rgb(x, 121)).collect::<Vec<_>>()
+    );
+    drag(485.0, 330.0);
+    agentwm.send(Request::PointerButton {
+        button: 272,
+        pressed: false,
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    let gone = agentwm.screenshot();
+    keep_shot(&agentwm, "melt-let-go");
+    assert_eq!(gap(&gone), WALL, "apart once let go");
+}
+
 fn keep_shot(agentwm: &Agentwm, name: &str) {
     if let Ok(dir) = std::env::var("AGENTWM_SHOT_DIR") {
         std::fs::copy(

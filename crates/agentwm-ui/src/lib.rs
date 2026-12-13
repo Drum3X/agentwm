@@ -239,6 +239,9 @@ pub struct Ui {
     places: HashMap<u32, ([f32; 4], Open)>,
     /// How far each badge's word has run, and how fast it runs now.
     badges: HashMap<u32, (f32, f32)>,
+    /// The item a press held now began on, and whether the button was down at the last step.
+    grabbed: Option<u32>,
+    was_down: bool,
 }
 
 impl Ui {
@@ -249,6 +252,8 @@ impl Ui {
             opens: HashMap::new(),
             places: HashMap::new(),
             badges: HashMap::new(),
+            grabbed: None,
+            was_down: false,
             buttons: HashMap::new(),
         }
     }
@@ -685,10 +690,28 @@ impl Ui {
     fn step_parts(&mut self, pointer: Pointer, dt: f32) -> bool {
         let mut moving = false;
         let ease = 1.0 - (-dt * 14.0).exp();
-        for (id, (rect, open)) in &self.places {
-            let over = pointer.at.is_some_and(|[x, y]| {
+        let inside = |rect: &[f32; 4]| {
+            pointer.at.is_some_and(|[x, y]| {
                 x >= rect[0] && y >= rect[1] && x < rect[0] + rect[2] && y < rect[1] + rect[3]
-            });
+            })
+        };
+        // An item pressed stays open while held, wherever the pointer goes, and while it is held
+        // no other item opens under the pointer (the kit's pointer capture).
+        if pointer.down && !self.was_down {
+            self.grabbed = self
+                .places
+                .iter()
+                .find(|(_, (r, _))| inside(r))
+                .map(|(id, _)| *id);
+        } else if !pointer.down {
+            self.grabbed = None;
+        }
+        self.was_down = pointer.down;
+        for (id, (rect, open)) in &self.places {
+            let over = match self.grabbed {
+                Some(g) => g == *id,
+                None => !pointer.down && inside(rect),
+            };
             let target = match open {
                 Open::Always => 1.0,
                 Open::Hover if over => 1.0,
