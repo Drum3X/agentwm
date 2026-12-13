@@ -198,6 +198,15 @@ pub struct LiquidElement {
 
 impl LiquidElement {
     /// Whether it came out black glass, as on a dark page.
+    pub fn tinted(&self) -> bool {
+        self.lens.kind == agentwm_gfx::liquid::Kind::Tinted
+    }
+
+    pub fn over(&self) -> bool {
+        self.lens.over
+    }
+
+    /// Whether it came out black glass, as on a dark page.
     pub fn dark(&self) -> bool {
         self.lens.color[0] < 0.5
     }

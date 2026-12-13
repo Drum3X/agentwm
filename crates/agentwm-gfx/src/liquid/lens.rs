@@ -67,6 +67,10 @@ pub struct Lens {
     /// radius (logical px) and amount.
     pub glow: Option<[f32; 4]>,
     pub light: Option<[f32; 4]>,
+    /// Drawn over the content of the surface it belongs to, bending it (the kit's Badge draws
+    /// its words under its glass), rather than under it.
+    #[serde(default)]
+    pub over: bool,
 }
 
 /// How many numbers the shader takes for one glass a lens melts into.
@@ -273,6 +277,7 @@ impl Lens {
             near: Vec::new(),
             glow: None,
             light: None,
+            over: false,
         }
     }
 

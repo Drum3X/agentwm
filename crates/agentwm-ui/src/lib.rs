@@ -8,8 +8,8 @@ use std::collections::HashMap;
 mod icons;
 
 use agentwm_gfx::liquid::{Button, Lens, Pointer};
-pub use icons::{Icon, Icons};
 pub use agentwm_text::{Fonts, Run, Style};
+pub use icons::{Icon, Icons};
 
 pub type Rgb = [f32; 3];
 
@@ -85,6 +85,30 @@ pub enum Node {
         radius: Option<f32>,
         min: [f32; 2],
         material: Material,
+    },
+    /// An item of a Button Group (the kit's GlassButtonGroupItem): its icon, and its word
+    /// beside it while open (`reveal`): always, under the pointer, or never.
+    Item {
+        id: u32,
+        icon: Icon,
+        word: String,
+        open: Open,
+        size: Size,
+        colour: Colour,
+    },
+    /// The kit's GlassBadge: its word running by under glass of `fill`, in `ink`.
+    Badge {
+        id: u32,
+        word: String,
+        fill: Rgb,
+        ink: Rgb,
+    },
+    /// An icon `size` square; `filled` fills its shapes too.
+    Icon {
+        icon: Icon,
+        size: f32,
+        colour: Colour,
+        filled: bool,
     },
     Space {
         size: [f32; 2],
@@ -172,6 +196,7 @@ pub enum Item {
         x: f32,
         baseline: f32,
         colour: Rgb,
+        alpha: f32,
     },
     Glass {
         id: u32,
@@ -179,18 +204,51 @@ pub enum Item {
         radius: Option<f32>,
         material: Material,
     },
+    Icon {
+        icon: Icon,
+        at: [f32; 2],
+        size: f32,
+        colour: Rgb,
+        filled: bool,
+    },
+    Badge {
+        id: u32,
+        body: [f32; 4],
+        run: Run,
+        fill: Rgb,
+        ink: Rgb,
+        offset: f32,
+    },
+}
+
+/// When an item of a Button Group shows its word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Open {
+    Always,
+    Hover,
+    Never,
 }
 
 /// Lays out trees, and keeps the glass's motion between frames.
 pub struct Ui {
     pub fonts: Fonts,
+    icons: Icons,
     buttons: HashMap<u32, Button>,
+    /// How open each item of a Button Group is (0 to 1), and where it was last laid out.
+    opens: HashMap<u32, f32>,
+    places: HashMap<u32, ([f32; 4], Open)>,
+    /// How far each badge's word has run, and how fast it runs now.
+    badges: HashMap<u32, (f32, f32)>,
 }
 
 impl Ui {
     pub fn new(fonts: Fonts) -> Ui {
         Ui {
             fonts,
+            icons: Icons::default(),
+            opens: HashMap::new(),
+            places: HashMap::new(),
+            badges: HashMap::new(),
             buttons: HashMap::new(),
         }
     }
@@ -224,6 +282,28 @@ impl Ui {
                 [s[0].max(min[0]), s[1].max(min[1])]
             }
             Node::Space { size } => *size,
+            Node::Icon { size, .. } => [*size, *size],
+            Node::Item {
+                id,
+                icon: _,
+                word,
+                open,
+                size,
+                ..
+            } => {
+                let o = self.open_of(*id, *open);
+                let m = size.item();
+                let word = if word.is_empty() {
+                    0.0
+                } else {
+                    m.gap + self.fonts.shape(word, &Style::new(m.font, 600)).width
+                };
+                [
+                    (2.0 * m.room * o + m.icon + word * o).max(m.height),
+                    m.height,
+                ]
+            }
+            Node::Badge { .. } => [BADGE.0, BADGE.1],
         }
     }
 
@@ -279,6 +359,7 @@ impl Ui {
                     x: at[0],
                     baseline,
                     colour: colour.pick(dark),
+                    alpha: 1.0,
                 });
             }
             Node::Glass {
@@ -301,6 +382,71 @@ impl Ui {
                 ];
                 self.place(child, inside, dark, out);
             }
+            Node::Item {
+                id,
+                icon,
+                word,
+                open,
+                size: s,
+                colour,
+            } => {
+                let o = self.open_of(*id, *open);
+                let m = s.item();
+                self.places
+                    .insert(*id, ([at[0], at[1], size[0], size[1]], *open));
+                let c = colour.pick(dark);
+                let run = self.fonts.shape(word, &Style::new(m.font, 600));
+                let gap = if word.is_empty() { 0.0 } else { m.gap };
+                let left = at[0] + (size[0] - (m.icon + (gap + run.width) * o)) / 2.0;
+                out.push(Item::Icon {
+                    icon: *icon,
+                    at: [left, at[1] + (m.height - m.icon) / 2.0],
+                    size: m.icon,
+                    colour: c,
+                    filled: false,
+                });
+                if o > 0.01 {
+                    let baseline = at[1] + (m.height - run.height()) / 2.0 + run.ascent;
+                    out.push(Item::Text {
+                        run,
+                        x: left + m.icon + m.gap,
+                        baseline,
+                        colour: c,
+                        alpha: o,
+                    });
+                }
+            }
+            Node::Badge {
+                id,
+                word,
+                fill,
+                ink,
+            } => {
+                let mut style = Style::new(12.0, 600);
+                style.tracking = -0.01;
+                let run = self.fonts.shape(word, &style);
+                let offset = self.badges.get(id).map_or(0.0, |b| b.0);
+                out.push(Item::Badge {
+                    id: *id,
+                    body: [at[0], at[1], size[0], size[1]],
+                    run,
+                    fill: *fill,
+                    ink: *ink,
+                    offset,
+                });
+            }
+            Node::Icon {
+                icon,
+                size,
+                colour,
+                filled,
+            } => out.push(Item::Icon {
+                icon: *icon,
+                at,
+                size: *size,
+                colour: colour.pick(dark),
+                filled: *filled,
+            }),
             Node::Space { .. } => {}
         }
     }
@@ -325,6 +471,17 @@ impl Ui {
                     .step(*body, r, pointer, dt);
             }
         }
+        for item in items {
+            if let Item::Badge { id, body, .. } = item {
+                let over = pointer.at.is_some_and(|[x, y]| {
+                    x >= body[0] && y >= body[1] && x < body[0] + body[2] && y < body[1] + body[3]
+                });
+                let speed = self.badges.entry(*id).or_insert((0.0, 1.0));
+                let target = if over { BADGE_HOVER } else { 1.0 };
+                speed.1 += (target - speed.1) * (dt * BADGE_ACCEL).min(1.0);
+            }
+        }
+        moving |= self.step_parts(pointer, dt);
         moving
     }
 
@@ -339,6 +496,7 @@ impl Ui {
                     radius,
                     material,
                 } => Some(self.lens(*id, *body, *radius, *material, surface)),
+                Item::Badge { body, .. } => Some(self.badge_lens(*body, surface)),
                 _ => None,
             })
             .collect()
@@ -399,21 +557,274 @@ impl Ui {
         })
     }
 
-    /// Draws the text of `items` into `layer` (premultiplied RGBA, `width` device pixels a
+    /// Draws the text and icons of `items` into `layer` (premultiplied RGBA, `width` device pixels a
     /// row) at `scale`.
     pub fn paint(&mut self, items: &[Item], scale: f32, layer: &mut [[f32; 4]], width: usize) {
         for item in items {
-            if let Item::Text {
-                run,
-                x,
-                baseline,
-                colour,
-            } = item
-            {
-                self.fonts
-                    .paint(run, *x, *baseline, scale, *colour, 1.0, layer, width);
+            match item {
+                Item::Text {
+                    run,
+                    x,
+                    baseline,
+                    colour,
+                    alpha,
+                } => self
+                    .fonts
+                    .paint(run, *x, *baseline, scale, *colour, *alpha, layer, width),
+                Item::Badge {
+                    body,
+                    run,
+                    fill,
+                    ink,
+                    offset,
+                    ..
+                } => paint_badge(
+                    &mut self.fonts,
+                    *body,
+                    run,
+                    *fill,
+                    *ink,
+                    *offset,
+                    scale,
+                    layer,
+                    width,
+                ),
+                Item::Icon {
+                    icon,
+                    at,
+                    size,
+                    colour,
+                    filled,
+                } => self.icons.paint(
+                    *icon, at[0], at[1], *size, *colour, *filled, scale, layer, width,
+                ),
+                Item::Glass { .. } => {}
             }
         }
+    }
+}
+
+/// The kit's badge: 64 by 22.
+const BADGE: (f32, f32) = (64.0, 22.0);
+/// GlassBadge: its glass's design height, its word's speed (words a second) and how it speeds
+/// up under the pointer.
+const BADGE_UNITS: f32 = 80.0;
+const BADGE_SPEED: f32 = 0.4;
+const BADGE_HOVER: f32 = 3.5;
+const BADGE_ACCEL: f32 = 1.6;
+const BADGE_TINT: f32 = 0.82;
+
+/// An item of a Button Group at a size: height, room either side while open, text size, icon
+/// size and the gap before the word.
+pub struct ItemMetrics {
+    pub height: f32,
+    pub room: f32,
+    pub font: f32,
+    pub icon: f32,
+    pub gap: f32,
+}
+
+impl Size {
+    pub fn item(self) -> ItemMetrics {
+        let (height, room, font, icon, gap) = match self {
+            Size::Small => (28.0, 12.0, 13.0, 14.0, 6.0),
+            Size::Medium => (32.0, 14.0, 14.0, 16.0, 8.0),
+            Size::Large | Size::ExtraLarge => (40.0, 18.0, 15.0, 18.0, 8.0),
+        };
+        ItemMetrics {
+            height,
+            room,
+            font,
+            icon,
+            gap,
+        }
+    }
+
+    /// The room a Button Group keeps around its items.
+    pub fn group_pad(self) -> f32 {
+        match self {
+            Size::Small => 2.0,
+            _ => 4.0,
+        }
+    }
+}
+
+/// The kit's GlassButtonGroup: `items` side by side on one body of glass.
+pub fn group(id: u32, material: Material, size: Size, items: Vec<Node>) -> Node {
+    // (Clear glass keeps the kit's pixel of border.)
+    let edge = if matches!(material, Material::Clear { .. }) {
+        1.0
+    } else {
+        0.0
+    };
+    let p = size.group_pad() + edge;
+    Node::Glass {
+        id,
+        child: Box::new(Node::Row {
+            children: items,
+            gap: 0.0,
+            pad: [p; 4],
+            align: Align::Center,
+        }),
+        radius: None,
+        min: [0.0, 0.0],
+        material,
+    }
+}
+
+impl Ui {
+    fn open_of(&mut self, id: u32, open: Open) -> f32 {
+        *self.opens.entry(id).or_insert(match open {
+            Open::Always => 1.0,
+            _ => 0.0,
+        })
+    }
+
+    /// Opens and closes the items of Button Groups under the pointer, and runs the badges'
+    /// words; true while any of it moves.
+    fn step_parts(&mut self, pointer: Pointer, dt: f32) -> bool {
+        let mut moving = false;
+        let ease = 1.0 - (-dt * 14.0).exp();
+        for (id, (rect, open)) in &self.places {
+            let over = pointer.at.is_some_and(|[x, y]| {
+                x >= rect[0] && y >= rect[1] && x < rect[0] + rect[2] && y < rect[1] + rect[3]
+            });
+            let target = match open {
+                Open::Always => 1.0,
+                Open::Hover if over => 1.0,
+                _ => 0.0,
+            };
+            let now = self.opens.entry(*id).or_insert(target);
+            *now += (target - *now) * ease;
+            if (*now - target).abs() < 0.002 {
+                *now = target;
+            } else {
+                moving = true;
+            }
+        }
+        for (offset, rate) in self.badges.values_mut() {
+            *offset += dt * BADGE_SPEED * *rate;
+            moving = true;
+        }
+        moving
+    }
+
+    fn badge_lens(&self, body: [f32; 4], surface: Rgb) -> Lens {
+        let [x, y, w, h] = body;
+        let optics = BADGE_UNITS * 1.35 / 120.0;
+        let mut lens = Lens::button(x, y, w, h, None, surface);
+        lens.unit = h / BADGE_UNITS;
+        lens.bevel = BADGE_UNITS * 0.42;
+        lens.band = None;
+        lens.shadow = 0.1;
+        lens.shadow_softness = 30.0 * optics;
+        lens.shadow_offset = 12.0 * optics;
+        lens.edge_clear = 0.0;
+        lens.reflection = None;
+        lens.over = true;
+        if let Some(r) = lens.refraction.as_mut() {
+            r.refract = 22.0 * optics;
+            r.magnify = 0.1;
+            r.dispersion = 0.12;
+            r.blur_center = 0.0;
+            r.blur_edge = 2.2;
+            r.frost = 0.0;
+        }
+        lens
+    }
+}
+
+/// What a badge draws under its glass: its colour over what is behind, and its word with a
+/// dot between each, running to the left; all of it inside its pill.
+#[allow(clippy::too_many_arguments)]
+fn paint_badge(
+    fonts: &mut Fonts,
+    body: [f32; 4],
+    run: &Run,
+    fill: Rgb,
+    ink: Rgb,
+    offset: f32,
+    scale: f32,
+    layer: &mut [[f32; 4]],
+    width: usize,
+) {
+    let [x, y, w, h] = body;
+    let height = layer.len() / width.max(1);
+    let mut under = vec![[0.0f32; 4]; layer.len()];
+    let tw = run.width + 12.0;
+    let mid = y + h / 2.0 + 0.5;
+    let baseline = mid + (run.ascent + run.descent) / 2.0;
+    let mut at = x - (offset.rem_euclid(1.0)) * tw - tw;
+    while at < x + w + tw {
+        fonts.paint(run, at + 6.0, baseline, scale, ink, 1.0, &mut under, width);
+        let (dx, dy) = (
+            ((at - 2.0) * scale).round() as i64,
+            ((y + h / 2.0 - 1.5) * scale).round() as i64,
+        );
+        let d = (4.0 * scale).round() as i64;
+        for py in dy..dy + d {
+            for px in dx..dx + d {
+                if px >= 0 && py >= 0 && (px as usize) < width && (py as usize) < height {
+                    under[py as usize * width + px as usize] = [ink[0], ink[1], ink[2], 1.0];
+                }
+            }
+        }
+        at += tw;
+    }
+    let r = h / 2.0;
+    let (x0, y0) = (
+        (x * scale).floor().max(0.0) as usize,
+        (y * scale).floor().max(0.0) as usize,
+    );
+    let (x1, y1) = (
+        (((x + w) * scale).ceil() as usize).min(width),
+        (((y + h) * scale).ceil() as usize).min(height),
+    );
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let (lx, ly) = ((px as f32 + 0.5) / scale, (py as f32 + 0.5) / scale);
+            let qx = (lx - (x + w / 2.0)).abs() - (w / 2.0 - r);
+            let qy = (ly - (y + h / 2.0)).abs() - (h / 2.0 - r);
+            let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r) * scale;
+            let cover = (0.5 - d).clamp(0.0, 1.0);
+            if cover <= 0.0 {
+                continue;
+            }
+            let i = py * width + px;
+            let p = &mut layer[i];
+            let a = BADGE_TINT * cover;
+            for c in 0..3 {
+                p[c] = fill[c] * a + p[c] * (1.0 - a);
+            }
+            p[3] = a + p[3] * (1.0 - a);
+            let s = under[i];
+            let k = cover;
+            for c in 0..4 {
+                p[c] = s[c] * k + p[c] * (1.0 - s[3] * k);
+            }
+        }
+    }
+}
+
+/// An item of a Button Group.
+pub fn item(id: u32, icon: Icon, word: &str, open: Open, size: Size, colour: Colour) -> Node {
+    Node::Item {
+        id,
+        icon,
+        word: word.into(),
+        open,
+        size,
+        colour,
+    }
+}
+
+/// The kit's GlassBadge.
+pub fn badge(id: u32, word: &str, fill: Rgb, ink: Rgb) -> Node {
+    Node::Badge {
+        id,
+        word: word.into(),
+        fill,
+        ink,
     }
 }
 
@@ -539,6 +950,100 @@ mod tests {
             )),
             [80.0, 48.0]
         );
+    }
+
+    #[test]
+    fn a_button_group_is_as_wide_as_the_kit_lays_it_out() {
+        let mut ui = ui();
+        let md = Size::Medium;
+        let ink = Colour::Fixed([0.0; 3]);
+        let white = Material::Tinted {
+            fill: [1.0; 3],
+            border: None,
+        };
+        // The site's Button Group demo, from the browser: each group's width.
+        let groups = [
+            (
+                group(
+                    1,
+                    white,
+                    md,
+                    vec![item(2, Icon::ArrowLeft, "Back", Open::Hover, md, ink)],
+                ),
+                40.0,
+            ),
+            (
+                group(
+                    3,
+                    white,
+                    md,
+                    vec![
+                        item(4, Icon::Archive, "Archive", Open::Always, md, ink),
+                        item(5, Icon::Flag, "Report", Open::Always, md, ink),
+                    ],
+                ),
+                208.41,
+            ),
+            (
+                group(
+                    6,
+                    Material::CLEAR,
+                    md,
+                    vec![item(7, Icon::Clock, "Snooze", Open::Hover, md, ink)],
+                ),
+                42.0,
+            ),
+            (
+                group(
+                    8,
+                    white,
+                    md,
+                    vec![item(9, Icon::Ellipsis, "", Open::Always, md, ink)],
+                ),
+                52.0,
+            ),
+        ];
+        for (node, want) in groups {
+            let got = ui.measure(&node)[0];
+            assert!((got - want).abs() < 0.05, "{got} not {want}");
+        }
+        assert_eq!(
+            ui.measure(&badge(10, "New", [1.0; 3], [1.0; 3])),
+            [64.0, 22.0]
+        );
+    }
+
+    #[test]
+    fn an_item_opens_under_the_pointer_and_closes_after_it() {
+        let mut ui = ui();
+        let md = Size::Medium;
+        let node = group(
+            1,
+            Material::CLEAR,
+            md,
+            vec![item(
+                2,
+                Icon::Clock,
+                "Snooze",
+                Open::Hover,
+                md,
+                Colour::TEXT,
+            )],
+        );
+        let closed = ui.measure(&node)[0];
+        let items = ui.layout(&node, [0.0, 0.0], false);
+        let over = Pointer {
+            at: Some([20.0, 20.0]),
+            down: false,
+        };
+        for _ in 0..60 {
+            ui.step(&items, over, 1.0 / 60.0);
+        }
+        assert!(ui.measure(&node)[0] > closed + 50.0, "its word came in");
+        for _ in 0..60 {
+            ui.step(&items, Pointer::default(), 1.0 / 60.0);
+        }
+        assert_eq!(ui.measure(&node)[0], closed);
     }
 
     #[test]

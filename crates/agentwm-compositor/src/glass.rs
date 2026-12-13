@@ -1187,7 +1187,8 @@ fn aim_at(pointer: Option<[f32; 2]>, lens: &agentwm_gfx::liquid::Lens) -> [f32; 
 }
 
 /// The glass a program put under `surface` (agentwm-glass-v1), with the surface's corner at
-/// `at` (logical, from the screen's corner).
+/// `at` (logical, from the screen's corner). First the glass that lies over its content,
+/// then the glass under it.
 pub fn surface_elements<R: AsGles>(
     renderer: &mut R,
     surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -1196,9 +1197,9 @@ pub fn surface_elements<R: AsGles>(
     scale: f64,
     screen: Size<i32, Physical>,
     turned: bool,
-) -> Vec<LiquidElement> {
+) -> (Vec<LiquidElement>, Vec<LiquidElement>) {
     let Some((lenses, first)) = surface::lenses_of(surface) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let logical = screen.to_f64().to_logical(scale);
     let frames: Vec<_> = lenses
@@ -1215,10 +1216,11 @@ pub fn surface_elements<R: AsGles>(
         })
         .collect();
     let out = LiquidElement::of(renderer, &frames, scale, screen, first, turned);
-    if let Some(first) = out.first() {
+    // (Tinted glass keeps its own colour: the tone is that of the first glass that takes one.)
+    if let Some(first) = out.iter().find(|e| !e.tinted()) {
         surface::tell_tone(surface, first.dark());
     }
-    out
+    out.into_iter().partition(LiquidElement::over)
 }
 
 #[cfg(test)]

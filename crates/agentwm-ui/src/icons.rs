@@ -49,10 +49,13 @@ struct Key {
     filled: bool,
 }
 
+/// An icon drawn: its side in device pixels and its premultiplied pixels.
+type Drawn = (u32, Vec<[f32; 4]>);
+
 /// Icons drawn so far, as premultiplied RGBA coverage of their own size.
 #[derive(Default)]
 pub struct Icons {
-    drawn: HashMap<Key, Option<(u32, Vec<[f32; 4]>)>>,
+    drawn: HashMap<Key, Option<Drawn>>,
 }
 
 impl Icons {
@@ -104,7 +107,7 @@ impl Icons {
     }
 }
 
-fn draw(key: Key) -> Option<(u32, Vec<[f32; 4]>)> {
+fn draw(key: Key) -> Option<Drawn> {
     let [r, g, b] = key.colour;
     let hex = format!("#{r:02x}{g:02x}{b:02x}");
     let mut svg = key.icon.svg().replace("currentColor", &hex);
@@ -153,8 +156,21 @@ mod tests {
         let mut icons = Icons::default();
         let ink = |icon, filled| {
             let mut layer = vec![[0.0f32; 4]; 48 * 48];
-            Icons::default().paint(icon, 4.0, 4.0, 16.0, [1.0, 0.0, 0.0], filled, 2.0, &mut layer, 48);
-            assert!(layer.iter().all(|p| p[1] == 0.0 && p[2] == 0.0), "{icon:?} in red");
+            Icons::default().paint(
+                icon,
+                4.0,
+                4.0,
+                16.0,
+                [1.0, 0.0, 0.0],
+                filled,
+                2.0,
+                &mut layer,
+                48,
+            );
+            assert!(
+                layer.iter().all(|p| p[1] == 0.0 && p[2] == 0.0),
+                "{icon:?} in red"
+            );
             layer.iter().map(|p| p[3]).sum::<f32>()
         };
         for icon in all {
@@ -162,7 +178,20 @@ mod tests {
         }
         assert!(ink(Icon::Cloud, true) > ink(Icon::Cloud, false) * 2.0);
         let mut layer = vec![[0.0f32; 4]; 10 * 10];
-        icons.paint(Icon::Plus, -100.0, 0.0, 16.0, [1.0; 3], false, 1.0, &mut layer, 10);
-        assert!(layer.iter().all(|p| p[3] == 0.0), "off the layer draws nothing");
+        icons.paint(
+            Icon::Plus,
+            -100.0,
+            0.0,
+            16.0,
+            [1.0; 3],
+            false,
+            1.0,
+            &mut layer,
+            10,
+        );
+        assert!(
+            layer.iter().all(|p| p[3] == 0.0),
+            "off the layer draws nothing"
+        );
     }
 }

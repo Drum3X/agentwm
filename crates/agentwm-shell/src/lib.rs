@@ -521,6 +521,56 @@ fn gallery(name: &str) -> Node {
             pad: [0.0; 4],
             align: Align::Start,
         },
+        "group" => {
+            use agentwm_ui::{Icon, Open, group, item};
+            let md = Size::Medium;
+            let tinted_white = Material::Tinted {
+                fill: [1.0; 3],
+                border: None,
+            };
+            Node::Row {
+                children: vec![
+                    group(
+                        30,
+                        tinted(23, 23, 23),
+                        md,
+                        vec![item(31, Icon::ArrowLeft, "Back", Open::Hover, md, white)],
+                    ),
+                    group(
+                        32,
+                        tinted_white,
+                        md,
+                        vec![
+                            item(33, Icon::Archive, "Archive", Open::Always, md, ink),
+                            item(34, Icon::Flag, "Report", Open::Always, md, ink),
+                        ],
+                    ),
+                    group(
+                        35,
+                        Material::CLEAR,
+                        md,
+                        vec![item(
+                            36,
+                            Icon::Clock,
+                            "Snooze",
+                            Open::Hover,
+                            md,
+                            Colour::TEXT,
+                        )],
+                    ),
+                    group(
+                        37,
+                        tinted_white,
+                        md,
+                        vec![item(38, Icon::Ellipsis, "", Open::Always, md, ink)],
+                    ),
+                ],
+                gap: 8.0,
+                pad: [0.0; 4],
+                align: Align::Center,
+            }
+        }
+        "badge" => agentwm_ui::badge(40, "New", rgb(245, 73, 0), [1.0; 3]),
         _ => Node::Space { size: [0.0, 0.0] },
     }
 }

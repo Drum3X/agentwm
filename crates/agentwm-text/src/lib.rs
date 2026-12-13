@@ -16,6 +16,8 @@ pub struct Style {
     pub size: f32,
     pub weight: u16,
     pub families: Vec<String>,
+    /// Room added after each letter, in ems (CSS's letter-spacing).
+    pub tracking: f32,
 }
 
 impl Style {
@@ -24,6 +26,7 @@ impl Style {
             size,
             weight,
             families: vec![FAMILY.into()],
+            tracking: 0.0,
         }
     }
 }
@@ -238,7 +241,7 @@ impl Fonts {
                     x: pen + pos.x_offset as f32 * per_unit,
                     y: -(pos.y_offset as f32) * per_unit,
                 });
-                pen += pos.x_advance as f32 * per_unit;
+                pen += pos.x_advance as f32 * per_unit + style.tracking * style.size;
             }
         }
         let (ascent, descent) = self

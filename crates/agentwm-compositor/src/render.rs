@@ -1131,6 +1131,24 @@ where
             };
             let at = geo.loc.to_physical_precise_round(scale) + offset;
             let wl = surface.wl_surface();
+            // Glass the program asked for (agentwm-glass-v1): what lies over its content comes
+            // first, what lies under it after.
+            let (over, under) = match glass {
+                Some((pointer, screen, turned)) => {
+                    let corner = geo.loc.to_f64() + offset.to_f64().to_logical(output_scale);
+                    crate::glass::surface_elements(
+                        renderer,
+                        wl,
+                        [corner.x as f32, corner.y as f32],
+                        pointer,
+                        output_scale,
+                        screen,
+                        turned,
+                    )
+                }
+                None => (Vec::new(), Vec::new()),
+            };
+            out.extend(over.into_iter().map(OutputElement::Liquid));
             for (popup, offset) in PopupManager::popups_for_surface(wl) {
                 let offset = (offset - popup.geometry().loc).to_physical_precise_round(scale);
                 out.extend(
@@ -1158,23 +1176,7 @@ where
                 .into_iter()
                 .map(OutputElement::Surface),
             );
-            // Glass the program asked for (agentwm-glass-v1), under its surface.
-            if let Some((pointer, screen, turned)) = glass {
-                let corner = geo.loc.to_f64() + offset.to_f64().to_logical(output_scale);
-                out.extend(
-                    crate::glass::surface_elements(
-                        renderer,
-                        wl,
-                        [corner.x as f32, corner.y as f32],
-                        pointer,
-                        output_scale,
-                        screen,
-                        turned,
-                    )
-                    .into_iter()
-                    .map(OutputElement::Liquid),
-                );
-            }
+            out.extend(under.into_iter().map(OutputElement::Liquid));
             let blurred = backdrop
                 .filter(|b| b.layers.iter().any(|n| *n == surface.namespace()))
                 .and_then(|b| {

@@ -169,6 +169,7 @@ version = "0.0.1"
 dependencies = [
  "agentwm-gfx",
  "agentwm-text",
+ "resvg",
 ]
 
 [[package]]

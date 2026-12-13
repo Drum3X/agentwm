@@ -210,6 +210,6 @@ pub fn surface_elements<R>(
     _scale: f64,
     _screen: smithay::utils::Size<i32, smithay::utils::Physical>,
     _turned: bool,
-) -> Vec<LiquidElement> {
-    Vec::new()
+) -> (Vec<LiquidElement>, Vec<LiquidElement>) {
+    (Vec::new(), Vec::new())
 }
