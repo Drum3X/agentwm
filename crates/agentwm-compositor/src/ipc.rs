@@ -359,6 +359,21 @@ impl State {
             Request::AgentNotify { agent, text } => self
                 .agent_notify(&agent, &text)
                 .map_or_else(|message| Reply::Error { message }, |()| Reply::Ok),
+            Request::DebugControls { output, dark, off } => {
+                let output = output.unwrap_or_else(|| self.workspaces.focused_screen().to_string());
+                if !cfg!(feature = "glass") || !self.config.glass.enabled {
+                    Reply::Error {
+                        message: "glass is off".into(),
+                    }
+                } else if self.space.outputs().any(|o| o.name() == output) {
+                    self.show_controls((!off).then_some(output), dark);
+                    Reply::Ok
+                } else {
+                    Reply::Error {
+                        message: format!("no screen {output}"),
+                    }
+                }
+            }
             Request::DebugGlass {
                 output,
                 groups,
@@ -495,6 +510,7 @@ fn agent_may(name: &str, own: Option<&str>, request: &Request) -> Result<(), Str
         | Request::Revoke { .. }
         | Request::AgentReplay { .. }
         | Request::DebugGlass { .. }
+        | Request::DebugControls { .. }
         | Request::Casts => refused(),
     }
 }

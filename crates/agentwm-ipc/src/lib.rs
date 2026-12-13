@@ -117,6 +117,17 @@ pub enum Request {
         #[serde(default)]
         slow: Option<f64>,
     },
+    /// Shows Liquid Glass UI's controls (a switch, two checkboxes and a slider) on a screen
+    /// (the focused one by default), for trying them until the shell draws its own; `off`
+    /// takes them away.
+    DebugControls {
+        #[serde(default)]
+        output: Option<String>,
+        #[serde(default)]
+        dark: bool,
+        #[serde(default)]
+        off: bool,
+    },
     /// Sends the user a desktop notification from an agent, through their notification server.
     AgentNotification {
         agent: String,

@@ -39,7 +39,7 @@ const SAMPLERS: [(&str, u32); 4] = [
     ("uFrostPic", 3),
 ];
 
-unsafe fn compile(gl: &ffi::Gles2, kind: u32, source: &str) -> Result<u32, String> {
+pub(super) unsafe fn compile(gl: &ffi::Gles2, kind: u32, source: &str) -> Result<u32, String> {
     unsafe {
         let shader = gl.CreateShader(kind);
         let text = std::ffi::CString::new(source).map_err(|e| e.to_string())?;

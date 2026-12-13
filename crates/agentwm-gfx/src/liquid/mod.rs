@@ -8,6 +8,7 @@
 //! and the picture of what surrounds the glass (the same copy).
 
 pub mod button;
+pub mod controls;
 pub mod lens;
 pub mod tokens;
 

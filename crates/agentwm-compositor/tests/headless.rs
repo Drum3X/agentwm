@@ -5747,12 +5747,19 @@ fn glass_shot() {
     // The wallpaper loads on a thread of its own.
     std::thread::sleep(Duration::from_millis(4000));
     agentwm.send(Request::PointerMotion { x: 0.0, y: 0.0 });
-    let groups = serde_json::from_str(&var("AGENTWM_SHOT_GLASS")).unwrap();
-    agentwm.send(Request::DebugGlass {
-        output: None,
-        groups,
-        slow: None,
-    });
+    // AGENTWM_SHOT_CONTROLS="light" or "dark" shows the controls instead of glass islands.
+    match std::env::var("AGENTWM_SHOT_CONTROLS") {
+        Ok(theme) => agentwm.send(Request::DebugControls {
+            output: None,
+            dark: theme == "dark",
+            off: false,
+        }),
+        Err(_) => agentwm.send(Request::DebugGlass {
+            output: None,
+            groups: serde_json::from_str(&var("AGENTWM_SHOT_GLASS")).unwrap(),
+            slow: None,
+        }),
+    };
     // The glass comes in and takes the colour under it over a few frames.
     for _ in 0..4 {
         std::thread::sleep(Duration::from_millis(400));
@@ -5774,6 +5781,14 @@ fn glass_shot() {
         }
         let wait = std::env::var("AGENTWM_SHOT_AFTER").map_or(1500, |v| v.parse().unwrap());
         std::thread::sleep(Duration::from_millis(wait));
+        // AGENTWM_SHOT_UP (ms): lets go of the button, and waits that long.
+        if let Ok(up) = std::env::var("AGENTWM_SHOT_UP") {
+            agentwm.send(Request::PointerButton {
+                button: 272,
+                pressed: false,
+            });
+            std::thread::sleep(Duration::from_millis(up.parse().unwrap()));
+        }
     }
     agentwm.send(Request::Screenshot {
         path: var("AGENTWM_SHOT_OUT").into(),

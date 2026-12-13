@@ -75,6 +75,8 @@ pub struct Overlay {
     pub glass_ui: bool,
     /// Liquid glass, logical from the screen's corner.
     pub liquid: crate::glass::Lenses,
+    /// Liquid Glass UI's controls, logical from the screen's corner.
+    pub controls: Vec<crate::glass::ControlView>,
 }
 
 /// Ids for the four sides of each frame.
@@ -102,6 +104,7 @@ render_elements! {
     Shader=ShaderElement,
     Glass=crate::glass::GlassElement,
     Liquid=crate::glass::LiquidElement,
+    Control=crate::glass::ControlElement,
     PreviewRounded=CropRenderElement<RescaleRenderElement<Rounded<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>>,
     PreviewShader=CropRenderElement<RescaleRenderElement<ShaderElement>>,
     Blur=Rounded<MemoryRenderBufferRenderElement<R>>,
@@ -226,6 +229,13 @@ where
             crate::glass::liquid_elements(renderer, &overlay.liquid, output_scale, screen, turned)
                 .into_iter()
                 .map(OutputElement::Liquid),
+        );
+    }
+    if !overlay.controls.is_empty() && output.is_some() {
+        out.extend(
+            crate::glass::ControlElement::of(renderer, &overlay.controls, output_scale, screen)
+                .into_iter()
+                .map(OutputElement::Control),
         );
     }
     if !overlay.glass.is_empty() && output.is_some() {
@@ -725,6 +735,7 @@ impl State {
                 glass: Vec::new(),
                 glass_ui: false,
                 liquid: Vec::new(),
+                controls: Vec::new(),
             };
         }
         let glass_ui = cfg!(feature = "glass") && self.config.glass.enabled;
@@ -744,6 +755,12 @@ impl State {
         let switcher = self.switcher_view(output, scale);
         self.step_glass();
         let liquid = self.glass_lenses(&output.name());
+        let now = self.anim_now();
+        let controls = self.controls_views(
+            &output.name(),
+            now,
+            output.current_scale().fractional_scale() as f32,
+        );
         let glass = Vec::new();
         self.touched
             .retain(|_, t| t.at.elapsed() < crate::touch::FRAME_FOR);
@@ -762,6 +779,7 @@ impl State {
                 glass,
                 glass_ui,
                 liquid,
+                controls,
             };
         };
         let mut frames = Vec::new();
@@ -792,6 +810,7 @@ impl State {
             glass,
             glass_ui,
             liquid,
+            controls,
         }
     }
 

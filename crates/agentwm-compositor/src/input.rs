@@ -405,6 +405,10 @@ impl State {
             return;
         }
         self.glass_button(button, state == ButtonState::Pressed);
+        if self.controls_take_button(state == ButtonState::Pressed) {
+            self.redraw_requested = true;
+            return;
+        }
         let serial = SERIAL_COUNTER.next_serial();
         if self.switcher_shown() {
             if state == ButtonState::Pressed {

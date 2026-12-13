@@ -31,7 +31,9 @@ use agentwm_ipc::GlassSpec as Spec;
 
 use crate::{effects::AsGles, state::State};
 
+mod controls;
 mod liquid;
+pub use controls::{ControlElement, View as ControlView};
 mod probe;
 
 pub use liquid::LiquidElement;
@@ -159,6 +161,8 @@ pub struct Islands {
     last: Option<Duration>,
     /// The pointer buttons held down now.
     held: std::collections::HashSet<u32>,
+    /// Liquid Glass UI's controls, while `debug-controls` shows them.
+    controls: Option<controls::Shown>,
 }
 
 /// A body of glass as it is drawn now: logical, from the screen's corner.
@@ -524,6 +528,9 @@ impl State {
 
     pub fn glass_animating(&self, _now: Duration) -> bool {
         if probe::SETTLING.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        if self.controls_animating() {
             return true;
         }
         self.glass.screens.values().flatten().any(|i| {

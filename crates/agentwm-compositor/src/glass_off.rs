@@ -38,6 +38,19 @@ pub const PANELS: usize = 0;
 
 pub type Lenses = Vec<()>;
 pub enum LiquidElement {}
+pub enum ControlElement {}
+pub type ControlView = ();
+
+impl ControlElement {
+    pub fn of<R>(
+        _renderer: &mut R,
+        _views: &[ControlView],
+        _scale: f64,
+        _screen: smithay::utils::Size<i32, smithay::utils::Physical>,
+    ) -> Vec<ControlElement> {
+        Vec::new()
+    }
+}
 
 pub fn liquid_elements<R: AsGles>(
     _renderer: &mut R,
@@ -69,6 +82,21 @@ impl State {
     pub fn glass_off(&mut self) {}
 
     pub fn glass_button(&mut self, _button: u32, _pressed: bool) {}
+
+    pub fn show_controls(&mut self, _output: Option<String>, _dark: bool) {}
+
+    pub fn controls_take_button(&mut self, _pressed: bool) -> bool {
+        false
+    }
+
+    pub fn controls_views(
+        &mut self,
+        _output: &str,
+        _now: std::time::Duration,
+        _scale: f32,
+    ) -> Vec<ControlView> {
+        Vec::new()
+    }
 }
 
 impl Element for GlassElement {
@@ -119,6 +147,38 @@ impl Element for LiquidElement {
 }
 
 impl<R: AsGles> RenderElement<R> for LiquidElement {
+    fn draw(
+        &self,
+        _frame: &mut R::Frame<'_, '_>,
+        _src: Rectangle<f64, Buffer>,
+        _dst: Rectangle<i32, Physical>,
+        _damage: &[Rectangle<i32, Physical>],
+        _opaque_regions: &[Rectangle<i32, Physical>],
+        _cache: Option<&smithay::utils::user_data::UserDataMap>,
+    ) -> Result<(), R::Error> {
+        match *self {}
+    }
+
+    fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
+        match *self {}
+    }
+}
+impl Element for ControlElement {
+    fn id(&self) -> &Id {
+        match *self {}
+    }
+    fn current_commit(&self) -> CommitCounter {
+        match *self {}
+    }
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        match *self {}
+    }
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        match *self {}
+    }
+}
+
+impl<R: AsGles> RenderElement<R> for ControlElement {
     fn draw(
         &self,
         _frame: &mut R::Frame<'_, '_>,

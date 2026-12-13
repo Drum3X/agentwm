@@ -148,6 +148,16 @@ enum MsgCmd {
         #[arg(long)]
         slow: Option<f64>,
     },
+    /// Shows Liquid Glass UI's controls (a switch, two checkboxes and a slider) in the middle
+    /// of a screen, for trying them; `--off` takes them away.
+    DebugControls {
+        #[arg(long)]
+        output: Option<String>,
+        #[arg(long)]
+        dark: bool,
+        #[arg(long)]
+        off: bool,
+    },
     Windows,
     Outputs,
     Workspaces,
@@ -249,6 +259,7 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
         },
         MsgCmd::Replay { agent } => Request::AgentReplay { agent },
         MsgCmd::Casts => Request::Casts,
+        MsgCmd::DebugControls { output, dark, off } => Request::DebugControls { output, dark, off },
         MsgCmd::DebugGlass {
             islands,
             output,
