@@ -75,6 +75,12 @@ pub struct Lens {
     /// The flash of a press (GLOW) and the light of a press (LIGHT): centre from the lens centre,
     /// radius (logical px) and amount.
     pub glow: Option<[f32; 4]>,
+    /// How much of the glow spills past the blob's edge (`halo` around the blob, 0 to 1).
+    #[serde(default)]
+    pub glow_halo: Option<f32>,
+    /// How much of the glow the blob takes (1: all of it; 0: the light is kept to the body).
+    #[serde(default)]
+    pub glow_blob: Option<f32>,
     pub light: Option<[f32; 4]>,
     /// Drawn over the content of the surface it belongs to, bending it (the kit's Badge draws
     /// its words under its glass), rather than under it.
@@ -254,6 +260,8 @@ impl Lens {
             blob_neck: None,
             blob_fade: None,
             blob_material: None,
+            glow_halo: None,
+            glow_blob: None,
             bevel: match corner {
                 None => bevel,
                 Some(_) => bevel.min(radius / unit * 1.2),
@@ -343,7 +351,16 @@ impl Lens {
         let t = light.clamp(0.0, 1.0);
         let mix = |a: f32, b: f32| a + (b - a) * t;
         match self.kind {
-            Kind::Button => self.color = [t; 3],
+            Kind::Button => {
+                self.color = [t; 3];
+                // A popup's surface turns with its control: white glass with a black hairline on
+                // a light page, black with a white one on a dark page.
+                if let Some(m) = self.blob_material.as_mut() {
+                    m.color = [t; 3];
+                    m.border_alpha = mix(0.79, 0.08);
+                    m.border_shade = 1.0 - t;
+                }
+            }
             Kind::Tinted => {}
             Kind::Card => {
                 self.color = [mix(40.0 / 255.0, 1.0); 3];
@@ -655,8 +672,17 @@ impl Lens {
                 glow[3].max(0.0),
             ]),
         ));
-        u.push(("uGlowHalo", F2([0.0, 0.0])));
-        u.push(("uGlowBlob", F1(1.0)));
+        u.push((
+            "uGlowHalo",
+            F2(match self.glow_halo {
+                Some(amount) if self.blob.is_some() => [2.0, amount.clamp(0.0, 1.0)],
+                _ => [0.0, 0.0],
+            }),
+        ));
+        u.push((
+            "uGlowBlob",
+            F1(self.glow_blob.unwrap_or(1.0).clamp(0.0, 1.0)),
+        ));
         match self.light {
             Some([x, y, radius, amount]) => {
                 u.push(("uLight", F4([x / unit, y / unit, radius / unit, amount])));

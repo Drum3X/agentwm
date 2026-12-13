@@ -128,7 +128,14 @@ pub struct Button {
     /// Whether the pointer's button was down at the last step: a press begins only as it goes
     /// down, so glass a held press is dragged over is not pressed too.
     was_down: bool,
+    /// GlassPopup: how far open the surface this press opened is; while it is, the flash holds
+    /// until the surface is COVER_UNTIL open and then fades fast (`coverUntil`, `coverFadeSpeed`).
+    cover: Option<f32>,
 }
+
+/// GLOW.coverUntil and GLOW.coverFadeSpeed.
+const COVER_UNTIL: f32 = 0.1;
+const COVER_FADE_SPEED: f32 = 10.0;
 
 impl Button {
     pub fn new() -> Button {
@@ -237,6 +244,72 @@ impl Button {
         }
     }
 
+    /// Its glass now: centre and half size, for a body `[x, y, w, h]` at rest (swollen, pressed
+    /// and pulled, as [`Button::lens`] draws it).
+    pub fn shape(&self, body: [f32; 4]) -> [f32; 4] {
+        let [x, y, w, h] = body;
+        let p = self.press.x.clamp(-0.12, 1.15);
+        let max_scale = 1.0 + (2.0 * MAX_GROW_PX) / w.max(1.0);
+        let k = lerp(1.0, PRESS_SCALE.min(max_scale), p);
+        let grow = h * HOVER_GROW;
+        let ([ox, oy], [sx, sy]) = self.pulled(w, h);
+        [
+            x + w / 2.0 + ox,
+            y + h / 2.0 + oy,
+            ((w / 2.0) * k + grow * self.grow_x.x) * sx,
+            ((h / 2.0) * k + grow * self.grow_y.x) * sy,
+        ]
+    }
+
+    /// How much its host (and the content on it) is scaled: the swell and the press.
+    pub fn grown(&self) -> f32 {
+        self.scale.x.max(0.5)
+    }
+
+    /// Lights it as a press would at `at` (from its centre), without pressing it: GlassPopup's
+    /// `light`, for a press on a control whose surface is out. `gain` of a press's worth adds to
+    /// what is still lit; `anywhere` leaves the point where it is (a choice in the list), where a
+    /// press on the control is held to its box.
+    pub fn light_up(&mut self, at: [f32; 2], w: f32, h: f32, gain: f32, anywhere: bool) {
+        let at = if anywhere {
+            at
+        } else {
+            [
+                at[0].clamp(-w / 2.0, w / 2.0),
+                at[1].clamp(-h / 2.0, h / 2.0),
+            ]
+        };
+        self.start_flash(at, w, h);
+        let tune = Button::tune(w, h);
+        self.level = (self.flash.x.max(0.0) + gain).min(tune.stack);
+        self.lit = false;
+    }
+
+    /// The flash now: where it is from the centre, how far it reaches, how bright, and how far
+    /// it has spread (0 to 1).
+    pub fn flash(&self, body: [f32; 4]) -> Option<[f32; 5]> {
+        let [_, _, w, h] = body;
+        if self.flash.x <= 0.004 {
+            return None;
+        }
+        let tune = Button::tune(w, h);
+        let spread = self.spread.x.clamp(0.0, 1.0);
+        let reach = tune.reach + tune.spread * spread;
+        Some([
+            self.flash_at[0],
+            self.flash_at[1],
+            h * reach * self.grown(),
+            self.flash.x.max(0.0) * tune.amount,
+            spread,
+        ])
+    }
+
+    /// GlassPopup: the press that lit it is opening a surface, now `open` (0 to 1) of the way;
+    /// None once it is not.
+    pub fn set_cover(&mut self, open: Option<f32>) {
+        self.cover = open;
+    }
+
     fn start_flash(&mut self, at: [f32; 2], w: f32, h: f32) {
         let tune = Button::tune(w, h);
         if self.flash.x < 0.08 {
@@ -250,14 +323,17 @@ impl Button {
 
     fn step_flash(&mut self, w: f32, h: f32, dt: f32) -> bool {
         let tune = Button::tune(w, h);
-        let lit = self.lit || self.hold > 0.0;
-        let holding = self.hold > 0.0;
+        let covering = self.cover.map(|open| open < COVER_UNTIL);
+        let lit = covering.unwrap_or(self.lit || self.hold > 0.0);
+        let holding = covering.is_none() && self.hold > 0.0;
         self.hold = (self.hold - dt).max(0.0);
         let a = self.flash.step(
             if lit { self.level } else { 0.0 },
             Motion {
                 omega: if lit {
                     tune.rise_speed
+                } else if covering.is_some() {
+                    COVER_FADE_SPEED
                 } else {
                     tune.fade_speed
                 },

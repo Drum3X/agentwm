@@ -78,6 +78,50 @@ struct Shell {
     last: Option<u32>,
     shown: String,
     log: Option<std::fs::File>,
+    script: Option<Script>,
+}
+
+/// For comparing motion frame by frame with the kit's (AGENTWM_SHELL_SCRIPT): from the first
+/// time the pointer comes in, each frame steps exactly 1/60 s, the button goes down and up
+/// and the pointer moves on the frames given; after the last event it runs as it would, and at
+/// `stop` all stands still.
+/// "down@1 up@4 move:200,90@10 stop@30".
+#[derive(Debug, Default)]
+struct Script {
+    events: Vec<(u32, ScriptEvent)>,
+    stop: u32,
+    frame: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ScriptEvent {
+    Down,
+    Up,
+    Move([f32; 2]),
+}
+
+impl Script {
+    fn parse(text: &str) -> Option<Script> {
+        let mut script = Script::default();
+        for word in text.split_whitespace() {
+            let (what, at) = word.split_once('@')?;
+            let at: u32 = at.parse().ok()?;
+            let event = match what {
+                "down" => ScriptEvent::Down,
+                "up" => ScriptEvent::Up,
+                "stop" => {
+                    script.stop = at;
+                    continue;
+                }
+                _ => {
+                    let (x, y) = what.strip_prefix("move:")?.split_once(',')?;
+                    ScriptEvent::Move([x.parse().ok()?, y.parse().ok()?])
+                }
+            };
+            script.events.push((at, event));
+        }
+        Some(script)
+    }
 }
 
 /// Runs the shell until agentwm goes away.
@@ -155,6 +199,9 @@ pub fn run(options: Options) {
         last: None,
         shown: String::new(),
         log: options.log.map(|p| std::fs::File::create(p).expect("log")),
+        script: std::env::var("AGENTWM_SHELL_SCRIPT")
+            .ok()
+            .and_then(|s| Script::parse(&s)),
     };
     // Wakes at each new minute for the clock, and whenever agentwm says something.
     loop {
@@ -266,10 +313,38 @@ impl Shell {
             return;
         }
         self.dirty = false;
-        let dt = match (self.last, time) {
+        // (As the kit's engine does, the first frame of a motion steps a 60th of a second.)
+        let mut dt = match (self.last, time) {
             (Some(a), Some(b)) => (b.wrapping_sub(a) as f32 / 1000.0).clamp(0.0, 1.0 / 30.0),
+            (None, Some(_)) => 1.0 / 60.0,
             _ => 0.0,
         };
+        let mut scripted = None;
+        if let Some(script) = self.script.as_mut() {
+            if script.frame.is_none() && self.pointer.at.is_some() {
+                script.frame = Some(0);
+            }
+            dt = 0.0;
+            if let Some(f) = script.frame {
+                if time.is_some() && f < script.stop {
+                    script.frame = Some(f + 1);
+                    dt = 1.0 / 60.0;
+                }
+                let f = script.frame.unwrap_or(0);
+                for &(at, event) in &script.events {
+                    if at <= f {
+                        match event {
+                            ScriptEvent::Down => self.pointer.down = true,
+                            ScriptEvent::Up => self.pointer.down = false,
+                            ScriptEvent::Move(p) => self.pointer.at = Some(p),
+                        }
+                    }
+                }
+                // Frames go on until the last event; after it, only while something moves.
+                let last = script.events.iter().map(|e| e.0).max().unwrap_or(0);
+                scripted = Some((f < last, f < script.stop));
+            }
+        }
         self.last = time.or(self.last);
         self.shown = clock();
         let (node, at) = match &self.gallery {
@@ -303,9 +378,17 @@ impl Shell {
                 .filter(|_| !self.plain);
             self.ui.set_dark(*id, light.map(|l| 1.0 - l));
         }
-        let items = self.ui.layout(&node, at, mix);
+        let (items, moving) = if self.plain {
+            (self.ui.layout(&node, at, mix), false)
+        } else {
+            self.ui.frame(&node, at, mix, self.pointer, dt)
+        };
         self.lens_ids = Ui::lens_ids(&items);
-        let moving = (!self.plain && self.ui.step(&items, self.pointer, dt)) || mix != target;
+        let moving = moving || mix != target;
+        let moving = match scripted {
+            Some((waiting, going)) => waiting || (moving && going),
+            None => moving,
+        };
         let scale = self.scale.max(1);
         let (w, h) = (self.size.0 as i32 * scale, self.size.1 as i32 * scale);
         let mut canvas = Canvas::new(w as usize, h as usize, scale as f32);
@@ -533,8 +616,16 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for Quiet {
                 surface_x,
                 surface_y,
                 ..
-            } => shell.pointer.at = Some([surface_x as f32, surface_y as f32]),
+            } => {
+                // (A script moves the pointer itself once it has begun.)
+                if shell.script.as_ref().is_some_and(|s| s.frame.is_some()) {
+                    return;
+                }
+                shell.pointer.at = Some([surface_x as f32, surface_y as f32])
+            }
+            wl_pointer::Event::Leave { .. } if shell.script.is_some() => return,
             wl_pointer::Event::Leave { .. } => shell.pointer.at = None,
+            wl_pointer::Event::Button { .. } if shell.script.is_some() => return,
             wl_pointer::Event::Button { state, .. } => {
                 shell.pointer.down = state == WEnum::Value(wl_pointer::ButtonState::Pressed);
             }

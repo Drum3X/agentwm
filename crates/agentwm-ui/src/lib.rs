@@ -256,6 +256,13 @@ pub fn button(
 /// What a laid out tree draws.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
+    /// Text, icons and fills drawn `k` times their size about `centre`, as content on glass that
+    /// swells with it (CSS `scale` on its host).
+    Scaled {
+        items: Vec<Item>,
+        centre: [f32; 2],
+        k: f32,
+    },
     /// A popup surface's drop shadow around `rect`, `amount` of it.
     Shadow {
         rect: [f32; 4],
@@ -769,6 +776,23 @@ impl Ui {
         }
     }
 
+    /// One frame: lays `node` out at `at`, moves its glass on by `dt` under the pointer, and lays
+    /// it out again, so what is drawn is where the glass is after the step. (Drawn from the first
+    /// layout, the frame on which the motion comes to rest would show the frame before it, and
+    /// stay on screen: a popup's surface just short of being back in.) True while any moves.
+    pub fn frame(
+        &mut self,
+        node: &Node,
+        at: [f32; 2],
+        dark: f32,
+        pointer: Pointer,
+        dt: f32,
+    ) -> (Vec<Item>, bool) {
+        let items = self.layout(node, at, dark);
+        let moving = self.step(&items, pointer, dt);
+        (self.layout(node, at, dark), moving)
+    }
+
     /// Moves the glass of `items` on by `dt` seconds under the pointer; true while any moves.
     pub fn step(&mut self, items: &[Item], pointer: Pointer, dt: f32) -> bool {
         let mut moving = false;
@@ -909,6 +933,34 @@ impl Ui {
     pub fn paint(&mut self, items: &[Item], scale: f32, layer: &mut [[f32; 4]], width: usize) {
         for item in items {
             match item {
+                Item::Scaled { items, centre, k } => {
+                    // Drawn at `scale * k`, a point p lands where c + k (p - c) does at `scale`.
+                    let k = k.max(0.1);
+                    let [dx, dy] = [centre[0] / k - centre[0], centre[1] / k - centre[1]];
+                    let moved: Vec<Item> = items
+                        .iter()
+                        .map(|item| {
+                            let mut item = item.clone();
+                            match &mut item {
+                                Item::Text { x, baseline, .. } => {
+                                    *x += dx;
+                                    *baseline += dy;
+                                }
+                                Item::Icon { at, .. } => {
+                                    at[0] += dx;
+                                    at[1] += dy;
+                                }
+                                Item::Fill { rect, .. } => {
+                                    rect[0] += dx;
+                                    rect[1] += dy;
+                                }
+                                _ => {}
+                            }
+                            item
+                        })
+                        .collect();
+                    self.paint(&moved, scale * k, layer, width);
+                }
                 Item::Text {
                     run,
                     x,
@@ -1788,7 +1840,28 @@ struct Popup {
     hover: Option<usize>,
     down_on: Option<Target>,
     was_down: bool,
+    /// Shut, the control is a button (GlassPopup's `stepSwell`): it swells under the pointer,
+    /// grows and lights up when pressed, and is pulled after a held pointer.
+    button: Button,
+    /// The light of the press that opens the surface grows with it until it covers it.
+    glow_wide: bool,
+    /// The light is a choice made in the list: wide and soft around it, gone as the surface
+    /// starts back in.
+    glow_list: bool,
+    /// Seconds left of the swell that greets the surface back in (SETTLE).
+    settle: f32,
+    was_shut: bool,
 }
+
+/// GlassPopup: SETTLE, and GLOW's `cover` and `halo`.
+const SETTLE: f32 = 0.16;
+const GLOW_COVER: f32 = 0.9;
+const GLOW_HALO: f32 = 0.35;
+/// GLOW's `select`, `selectReach`, `selectSpread` and `selectLeave`.
+const GLOW_SELECT: f32 = 0.45;
+const GLOW_SELECT_REACH: f32 = 1.6;
+const GLOW_SELECT_SPREAD: f32 = 1.2;
+const GLOW_SELECT_LEAVE: f32 = 0.5;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Target {
@@ -1806,6 +1879,11 @@ struct Shape {
     neck: f32,
     out: f32,
     joined: bool,
+    /// How small the control is (1: an icon or a short word).
+    small: f32,
+    /// How much the control's content is squashed along each axis by the hold and the jolt
+    /// (GlassPopup's `sway`); text is drawn at the mean of the two.
+    sway: [f32; 2],
 }
 
 fn smoothstep(a: f32, b: f32, v: f32) -> f32 {
@@ -1814,23 +1892,35 @@ fn smoothstep(a: f32, b: f32, v: f32) -> f32 {
 }
 
 impl Popup {
+    /// A popup at rest, shut, its control a button at rest.
+    fn shut() -> Popup {
+        Popup {
+            button: Button::new(),
+            was_shut: true,
+            ..Popup::default()
+        }
+    }
+
     /// GlassPopup's `measure` for a surface that stretches out below its control.
     fn shape(&self) -> Shape {
         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        let [ax, ay, aw, ah] = self.control;
+        let [_, _, aw, ah] = self.control;
         let [cx, cy, cw, ch] = self.panel;
         let b = self.bridge.x.clamp(0.0, 1.1);
         let rc = (self.recoil.x * 128.0).round() / 128.0;
         let hold = b * smoothstep(0.0, 0.6, self.open.x.clamp(0.0, 1.0));
+        // The control as the pointer has it (swollen, pressed, pulled), sagging while the surface
+        // holds on to it and taking the jolt.
+        let [bx, by, bhx, bhy] = self.button.shape(self.control);
         let body = [
-            ax + aw / 2.0,
-            ay + ah / 2.0 + gooey::TRIGGER_SAG * hold,
-            aw / 2.0 - 1.5 * hold + 3.2 * rc,
-            ah / 2.0 + hold - 2.0 * rc,
+            bx,
+            by + gooey::TRIGGER_SAG * hold,
+            bhx - 1.5 * hold + 3.2 * rc,
+            bhy + hold - 2.0 * rc,
         ];
         let y = self.open.x.clamp(-0.04, 1.08);
         let t = y.clamp(0.0, 1.0);
-        let edge = ay + ah;
+        let edge = by + ah / 2.0;
         let near = lerp(
             edge - 6.0,
             cy - gooey::NECK_PULL * b,
@@ -1848,7 +1938,7 @@ impl Popup {
         Shape {
             body,
             blob: [
-                lerp(ax + aw / 2.0, cx + cw / 2.0, t) - body[0],
+                lerp(body[0], cx + cw / 2.0, t) - body[0],
                 (near + far) / 2.0 - body[1],
                 hx,
                 hy,
@@ -1859,6 +1949,11 @@ impl Popup {
                 .max(small * ah * lerp(0.6, 1.2, b.clamp(0.0, 1.0))),
             out: smoothstep(0.0, 48.0, far - edge),
             joined,
+            small,
+            sway: [
+                1.0 + (3.2 * rc - 1.5 * hold) / (aw / 2.0),
+                1.0 + (hold - 2.0 * rc) / (ah / 2.0),
+            ],
         }
     }
 
@@ -1932,11 +2027,9 @@ impl Popup {
             },
             dt,
         );
-        let attached = if goal {
-            self.open.x < gooey::DETACH_AT
-        } else {
-            true
-        };
+        // The surface is on the page only while it shows: shut, there is nothing to hold on to.
+        let live = self.showing();
+        let attached = live && (!goal || self.open.x < gooey::DETACH_AT);
         let omega = if attached || !goal {
             gooey::ATTACH
         } else if self.snapped {
@@ -2012,33 +2105,50 @@ impl Popup {
         self.goal || self.open.x > 0.004 || self.rewind.is_some()
     }
 
-    /// The control's glass (GlassButton's) with the surface melted into it (Card's glass).
+    /// The control's glass (GlassButton's, as the pointer has it) with the surface melted into it
+    /// (Card's glass), lit by a press: GlassPopup's `lensFor` for a stretching surface.
     fn lens(&self, surface: Rgb) -> Lens {
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
         let s = self.shape();
         let [cx, cy, hx, hy] = s.body;
-        let mut lens = Lens::button(cx - hx, cy - hy, 2.0 * hx, 2.0 * hy, None, surface);
+        let t = self.open.x.clamp(0.0, 1.0);
+        let mut lens = self.button.lens(self.control, None, surface);
+        // The popup's control keeps its bevel and bend when pressed; its shadow comes with the
+        // surface.
+        lens.bevel = 120.0 * 0.42;
         if let Some(r) = lens.refraction.as_mut() {
+            r.refract = 44.0;
             r.frost = 0.6;
         }
+        lens.shadow = 0.12 * lerp(0.55, 1.0, t);
+        lens.shadow_softness = 34.0 * lerp(0.6, 1.0, t);
+        lens.shadow_offset = 22.0 * lerp(0.5, 1.0, t);
         lens.border = Some([0.0; 3]);
         lens.border_alpha = 0.1;
         lens.border_width = 1.0;
-        if self.showing() {
-            // The canvas reaches over the list too, with the kit's room around it.
+        lens.radius = 999.0;
+        // The canvas: the control with room for its swell, and the list too while it shows.
+        let showing = self.showing();
+        let (mut left, top) = (cx - hx - 28.0, cy - hy - 28.0);
+        let (mut right, mut bottom) = (cx + hx + 28.0, cy + hy + 56.0);
+        if showing {
             let [px, py, pw, ph] = self.panel;
-            let left = (cx - hx).min(px) - 28.0;
-            let top = cy - hy - 28.0;
-            let right = (cx + hx).max(px + pw) + 28.0;
-            let bottom = (py + ph).max(cy + hy) + 56.0;
-            lens.left = left;
-            lens.top = top;
-            lens.width = right - left;
-            lens.height = bottom - top;
-            lens.cx = cx - left;
-            lens.cy = cy - top;
+            left = left.min(px - 28.0);
+            right = right.max(px + pw + 28.0);
+            bottom = bottom.max(py + ph + 56.0);
+        }
+        lens.left = left;
+        lens.top = top;
+        lens.width = right - left;
+        lens.height = bottom - top;
+        lens.cx = cx - left;
+        lens.cy = cy - top;
+        lens.hx = hx;
+        lens.hy = hy;
+        if showing {
             lens.blob = Some(s.blob);
             lens.blob_neck = Some([0.0, s.neck]);
-            lens.blob_fade = Some([0.0, 0.5]);
+            lens.blob_fade = Some([s.small, 0.5]);
             lens.blob_material = Some(agentwm_gfx::liquid::BlobMaterial {
                 frost: 0.6,
                 blur: 10.25,
@@ -2050,6 +2160,46 @@ impl Popup {
                 color: [1.0; 3],
                 saturation: 1.5,
             });
+        }
+        // The light: around where the press landed, a little wider as it fades. The press that
+        // opens the surface moves its light to the surface's middle and widens it with the
+        // surface until it covers it whole, spilling a little past its edge while they are one.
+        if let Some([gx, gy, reach, amount, spread]) = self.button.flash(self.control) {
+            let sway = cy - (self.control[1] + self.control[3] / 2.0);
+            let (reach, amount) = if self.glow_list {
+                (
+                    self.control[3]
+                        * self.button.grown()
+                        * (GLOW_SELECT_REACH + GLOW_SELECT_SPREAD * spread),
+                    amount * smoothstep(GLOW_SELECT_LEAVE, 1.0, t),
+                )
+            } else {
+                (reach, amount)
+            };
+            let b = s.blob;
+            let wide = if self.glow_wide && showing {
+                smoothstep(0.0, 1.0, t)
+            } else {
+                0.0
+            };
+            lens.glow = Some([
+                lerp(gx, b[0], wide),
+                lerp(gy - sway, b[1], wide),
+                lerp(reach, reach.max(2.0 * GLOW_COVER * b[2].hypot(b[3])), wide),
+                amount,
+            ]);
+            lens.glow_blob = Some(if self.glow_wide || self.glow_list {
+                1.0
+            } else {
+                0.0
+            });
+            // (Once the neck has let go and the surface is turning into the card, the two are apart.)
+            let card = (1.0 - smoothstep(0.0, 0.35, self.bridge.x.clamp(0.0, 1.0)))
+                * smoothstep(0.35, 0.8, t);
+            let parted = card > 0.0 && !s.joined;
+            if showing && self.glow_wide && !parted {
+                lens.glow_halo = Some(s.out * GLOW_HALO);
+            }
         }
         lens
     }
@@ -2106,7 +2256,7 @@ impl Ui {
             width,
             panel_h,
         ];
-        let state = self.selects.entry(id).or_default();
+        let state = self.selects.entry(id).or_insert_with(Popup::shut);
         state.control = control;
         state.panel = panel;
         state.options = options.len();
@@ -2130,32 +2280,43 @@ impl Ui {
         );
         let shape_now = state.shape();
         let lens = state.lens([1.0; 3]);
-        // The control: the choice, or the placeholder, and the chevron.
+        let grown = state.button.grown();
+        // What lies on the glass takes its colour from how dark that glass turned out.
+        let dark = self.darks.get(&id).copied().unwrap_or(dark);
+        let mix = |a: Rgb, b: Rgb| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * dark);
+        let ink = mix([23.0 / 255.0; 3], [1.0; 3]);
+        // The control: the choice, or the placeholder, and the chevron, carried with the glass.
         let value = chosen.and_then(|i| options.get(i)).map(|o| o.0.as_str());
-        let (text, colour) = match value {
-            Some(v) => (v, ink),
-            None => (placeholder, ink),
-        };
+        let text = value.unwrap_or(placeholder);
         let mid = control[1] + SELECT_HEIGHT / 2.0;
         let [cx, cy, _, _] = shape_now.body;
-        let sag = cy - mid;
-        out.push(line(
-            shape(&mut self.fonts, text, 15.0, 500),
-            control[0] + SELECT_LEFT,
-            control[1] + sag,
-            SELECT_HEIGHT,
-            colour,
-            1.0,
-        ));
-        let _ = cx;
-        out.push(Item::Icon {
-            icon: Icon::ChevronDown,
-            at: [control[0] + width - SELECT_RIGHT - 16.0, mid - 8.0 + sag],
-            size: 16.0,
-            // (The chevron at 60 % over the glass.)
-            colour: mix([116.0 / 255.0; 3], [163.0 / 255.0; 3]),
-            alpha: 1.0,
-            filled: false,
+        let (dx, dy) = (cx - (control[0] + width / 2.0), cy - mid);
+        let on_glass = vec![
+            line(
+                shape(&mut self.fonts, text, 15.0, 500),
+                control[0] + SELECT_LEFT + dx,
+                control[1] + dy,
+                SELECT_HEIGHT,
+                ink,
+                1.0,
+            ),
+            Item::Icon {
+                icon: Icon::ChevronDown,
+                at: [
+                    control[0] + width - SELECT_RIGHT - 16.0 + dx,
+                    mid - 8.0 + dy,
+                ],
+                size: 16.0,
+                // (The chevron at 60 % over the glass.)
+                colour: mix([116.0 / 255.0; 3], [163.0 / 255.0; 3]),
+                alpha: 1.0,
+                filled: false,
+            },
+        ];
+        out.push(Item::Scaled {
+            items: on_glass,
+            centre: [cx, cy],
+            k: grown * (shape_now.sway[0] * shape_now.sway[1]).sqrt(),
         });
         if showing {
             let [bx, by] = [shape_now.body[0], shape_now.body[1]];
@@ -2222,13 +2383,6 @@ impl Ui {
         dark: f32,
         out: &mut Vec<Item>,
     ) {
-        let mix = |a: Rgb, b: Rgb| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * dark);
-        let ink = mix([23.0 / 255.0; 3], [1.0; 3]);
-        // Tailwind's red-600, and red-400 on dark glass.
-        let red = mix(
-            [231.0 / 255.0, 0.0, 11.0 / 255.0],
-            [1.0, 100.0 / 255.0, 103.0 / 255.0],
-        );
         let width = self.menu_trigger(label);
         let control = [at[0], at[1], width, SELECT_HEIGHT];
         let runs: Vec<Option<Run>> = items
@@ -2267,7 +2421,7 @@ impl Ui {
                 row
             })
             .collect();
-        let state = self.selects.entry(id).or_default();
+        let state = self.selects.entry(id).or_insert_with(Popup::shut);
         state.menu = true;
         state.control = control;
         state.panel = panel;
@@ -2281,26 +2435,47 @@ impl Ui {
             (state.showing(), state.reveal, state.out, state.hover);
         let shape_now = state.shape();
         let lens = state.lens([1.0; 3]);
-        // The label and chevron are one element on the glass: they sag with it.
-        let sag = shape_now.body[1] - (control[1] + SELECT_HEIGHT / 2.0);
+        let grown = state.button.grown();
+        // What lies on the glass takes its colour from how dark that glass turned out.
+        let dark = self.darks.get(&id).copied().unwrap_or(dark);
+        let mix = |a: Rgb, b: Rgb| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * dark);
+        let ink = mix([23.0 / 255.0; 3], [1.0; 3]);
+        // Tailwind's red-600, and red-400 on dark glass.
+        let red = mix(
+            [231.0 / 255.0, 0.0, 11.0 / 255.0],
+            [1.0, 100.0 / 255.0, 103.0 / 255.0],
+        );
+        // The label and chevron are one element on the glass: they go with it.
+        let [cx, cy, _, _] = shape_now.body;
+        let (dx, dy) = (
+            cx - (control[0] + width / 2.0),
+            cy - (control[1] + SELECT_HEIGHT / 2.0),
+        );
         let run = self.fonts.shape(label, &Style::new(15.0, 600));
-        let x = control[0] + 25.0;
-        let baseline = control[1] + sag + (SELECT_HEIGHT - run.height()) / 2.0 + run.ascent;
+        let x = control[0] + 25.0 + dx;
+        let baseline = control[1] + dy + (SELECT_HEIGHT - run.height()) / 2.0 + run.ascent;
         let chevron = x + run.width + MENU_GAP;
-        out.push(Item::Text {
-            run,
-            x,
-            baseline,
-            colour: ink,
-            alpha: 1.0,
-        });
-        out.push(Item::Icon {
-            icon: Icon::ArrowDown,
-            at: [chevron, control[1] + sag + SELECT_HEIGHT / 2.0 - 8.0],
-            size: 16.0,
-            colour: ink,
-            alpha: 0.6,
-            filled: false,
+        let on_glass = vec![
+            Item::Text {
+                run,
+                x,
+                baseline,
+                colour: ink,
+                alpha: 1.0,
+            },
+            Item::Icon {
+                icon: Icon::ArrowDown,
+                at: [chevron, control[1] + dy + SELECT_HEIGHT / 2.0 - 8.0],
+                size: 16.0,
+                colour: ink,
+                alpha: 0.6,
+                filled: false,
+            },
+        ];
+        out.push(Item::Scaled {
+            items: on_glass,
+            centre: [cx, cy],
+            k: grown * (shape_now.sway[0] * shape_now.sway[1]).sqrt(),
         });
         if showing {
             let [bx, by] = [shape_now.body[0], shape_now.body[1]];
@@ -2411,6 +2586,64 @@ impl Ui {
                 _ if state.menu => state.hover = None,
                 _ => {}
             }
+            let shut = !state.goal && state.open.x < 0.004 && state.rewind.is_none();
+            let [ax, ay, aw, ah] = state.control;
+            if pointer.down && !state.was_down && target == Target::Control {
+                if shut {
+                    // This press opens the surface: its light grows with it.
+                    state.glow_wide = true;
+                    state.glow_list = false;
+                } else if let Some([x, y]) = pointer.at {
+                    // The press that shuts it lights the control alone.
+                    state.glow_wide = false;
+                    state.glow_list = false;
+                    state.button.light_up(
+                        [x - ax - aw / 2.0, y - ay - ah / 2.0],
+                        aw,
+                        ah,
+                        1.0,
+                        false,
+                    );
+                }
+            }
+            // A press on a choice lights the surface around it.
+            if pointer.down
+                && !state.was_down
+                && let (Target::Option(i), Some([x, y])) = (target, pointer.at)
+                && !state.disabled.get(i).copied().unwrap_or(true)
+            {
+                state.glow_wide = false;
+                state.glow_list = true;
+                state.button.light_up(
+                    [x - ax - aw / 2.0, y - ay - ah / 2.0],
+                    aw,
+                    ah,
+                    GLOW_SELECT,
+                    true,
+                );
+            }
+            // Back in, the control swells as if hovered for a moment (SETTLE).
+            if shut && !state.was_shut {
+                state.settle = SETTLE;
+            }
+            state.was_shut = shut;
+            let greeting = state.settle > 0.0;
+            state.settle = (state.settle - dt).max(0.0);
+            // Shut, the control is a button; with its surface out it is held still.
+            let felt = if shut {
+                Pointer {
+                    at: pointer
+                        .at
+                        .or(greeting.then_some([ax + aw / 2.0, ay + ah / 2.0])),
+                    ..pointer
+                }
+            } else {
+                Pointer {
+                    at: None,
+                    ..pointer
+                }
+            };
+            moving |= state.button.step(state.control, ah / 2.0, felt, dt) || greeting;
             if pointer.down && !state.was_down {
                 state.down_on = Some(target);
             } else if !pointer.down && state.was_down {
@@ -2434,6 +2667,9 @@ impl Ui {
                 }
             }
             state.was_down = pointer.down;
+            state
+                .button
+                .set_cover((state.glow_wide && state.goal).then_some(state.open.x));
             moving |= state.step(dt);
         }
         moving
@@ -2847,6 +3083,41 @@ mod tests {
             !shut.iter().any(|i| matches!(i, Item::Shadow { .. })),
             "it went back in"
         );
+    }
+
+    #[test]
+    fn the_frame_on_which_a_popup_comes_to_rest_shows_it_back_in() {
+        let node = Node::Select {
+            id: 1,
+            label: "Delivery".into(),
+            placeholder: "Choose a speed".into(),
+            options: vec![("Standard".into(), false), ("Express".into(), false)],
+            width: 256.0,
+        };
+        let (control, away) = ([100.0, 52.0], [400.0, 400.0]);
+        // Opened with a click, then shut with a click away from it a moment later, the pointer
+        // staying away: nothing else moves once the surface is back in.
+        let script = |f: usize| match f {
+            0 => (control, true),
+            1..=2 => (control, false),
+            12 => (away, true),
+            _ => (away, false),
+        };
+        let mut ui = ui();
+        let mut drawn = Vec::new();
+        for f in 0..400 {
+            let (at, down) = script(f);
+            let pointer = Pointer { at: Some(at), down };
+            let (items, moving) = ui.frame(&node, [0.0, 0.0], 0.0, pointer, 1.0 / 60.0);
+            drawn = ui.lenses(&items, [1.0; 3]);
+            if !moving && f > 12 {
+                break;
+            }
+        }
+        // The last frame drawn is the glass at rest: what a layout now gives, the surface back in.
+        let now = ui.layout(&node, [0.0, 0.0], 0.0);
+        assert_eq!(drawn, ui.lenses(&now, [1.0; 3]));
+        assert!(drawn[0].blob.is_none());
     }
 
     #[test]
