@@ -11,14 +11,14 @@ use agentwm_protocols::client::{
 };
 use agentwm_ui::{Align, Colour, Fonts, Icon, Item, MenuItem, Node, Style, Ui};
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_registry,
     dispatch2::Dispatch2,
     output::{OutputHandler, OutputState},
     reexports::client::{
         Connection, QueueHandle, WEnum,
         globals::registry_queue_init,
-        protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+        protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_subsurface, wl_surface},
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -30,6 +30,7 @@ use smithay_client_toolkit::{
         },
     },
     shm::{Shm, ShmHandler, slot::SlotPool},
+    subcompositor::SubcompositorState,
 };
 
 /// The surface the clock island lies in: room around the glass for its swell and its pull.
@@ -79,6 +80,10 @@ struct Shell {
     shown: String,
     log: Option<std::fs::File>,
     script: Option<Script>,
+    /// A layer above the glass agentwm lays over the shell's content, for what a lens carries in
+    /// front of it (Tabs' selected label on its frost), and whether it shows something now.
+    front: Option<(wl_subsurface::WlSubsurface, wl_surface::WlSurface)>,
+    front_shown: bool,
 }
 
 /// For comparing motion frame by frame with the kit's (AGENTWM_SHELL_SCRIPT): from the first
@@ -146,6 +151,17 @@ pub fn run(options: Options) {
         .ok()
         .map(|manager| manager.get_glass(&surface, &qh, Quiet));
     let layer = layers.create_layer_surface(&qh, surface, Layer::Top, Some("agentwm-shell"), None);
+    let front = SubcompositorState::bind(compositor.wl_compositor().clone(), &globals, &qh)
+        .ok()
+        .map(|sub| {
+            let (subsurface, surface) = sub.create_subsurface(layer.wl_surface().clone(), &qh);
+            subsurface.set_position(0, 0);
+            // (It takes no input: the pointer goes to the shell's own surface beneath.)
+            if let Ok(region) = Region::new(&compositor) {
+                surface.set_input_region(Some(region.wl_region()));
+            }
+            (subsurface, surface)
+        });
     let mut ui = Ui::new(Fonts::system());
     let mut size = SURFACE;
     // A gallery gets a surface just around it (with room for items that open and for the glass's
@@ -202,6 +218,8 @@ pub fn run(options: Options) {
         script: std::env::var("AGENTWM_SHELL_SCRIPT")
             .ok()
             .and_then(|s| Script::parse(&s)),
+        front,
+        front_shown: false,
     };
     // Wakes at each new minute for the clock, and whenever agentwm says something.
     loop {
@@ -431,6 +449,35 @@ impl Shell {
             surface.frame(qh, FrameCallbackData(surface.clone()));
         } else {
             self.last = None;
+        }
+        // What lies in front of the glass, committed with the shell's surface (the layer is synced).
+        if let Some((_, front)) = self.front.clone() {
+            let mut layer = Canvas::new(w as usize, h as usize, scale as f32);
+            let any = !self.plain
+                && self
+                    .ui
+                    .paint_front(&items, scale as f32, &mut layer.pixels, w as usize);
+            if any {
+                if let Ok((buffer, bytes)) =
+                    self.pool
+                        .create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
+                {
+                    for (out, p) in bytes.chunks_exact_mut(4).zip(&layer.pixels) {
+                        let [r, g, b, a] = p.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+                        out.copy_from_slice(&[b, g, r, a]);
+                    }
+                    if buffer.attach_to(&front).is_ok() {
+                        front.set_buffer_scale(scale);
+                        front.damage_buffer(0, 0, w, h);
+                        front.commit();
+                        self.front_shown = true;
+                    }
+                }
+            } else if self.front_shown {
+                front.attach(None, 0, 0);
+                front.commit();
+                self.front_shown = false;
+            }
         }
         self.layer.commit();
         let shown = self.shown.clone();

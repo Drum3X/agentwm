@@ -256,6 +256,9 @@ pub fn button(
 /// What a laid out tree draws.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
+    /// What lies in front of the glass over the content (a lens's front layer: the selected
+    /// label on Tabs' frosted lens), drawn by [`Ui::paint_front`] into a layer above the glass.
+    Front(Vec<Item>),
     /// Text, icons and fills drawn `k` times their size about `centre`, as content on glass that
     /// swells with it (CSS `scale` on its host).
     Scaled {
@@ -277,6 +280,7 @@ pub enum Item {
         colour: Rgb,
         clip: [f32; 4],
         radius: f32,
+        alpha: f32,
     },
     /// Glass whose lens a component builds itself (the sliding lens of Tabs).
     Lens { id: u32, lens: Box<Lens> },
@@ -928,6 +932,25 @@ impl Ui {
         })
     }
 
+    /// Draws what `items` lay in front of the glass into `layer`, as [`Ui::paint`] does the rest;
+    /// false if there is nothing.
+    pub fn paint_front(
+        &mut self,
+        items: &[Item],
+        scale: f32,
+        layer: &mut [[f32; 4]],
+        width: usize,
+    ) -> bool {
+        let mut any = false;
+        for item in items {
+            if let Item::Front(front) = item {
+                self.paint(front, scale, layer, width);
+                any = true;
+            }
+        }
+        any
+    }
+
     /// Draws the text and icons of `items` into `layer` (premultiplied RGBA, `width` device pixels a
     /// row) at `scale`.
     pub fn paint(&mut self, items: &[Item], scale: f32, layer: &mut [[f32; 4]], width: usize) {
@@ -1011,6 +1034,7 @@ impl Ui {
                     colour,
                     clip,
                     radius,
+                    alpha,
                 } => clipped(
                     &mut self.fonts,
                     run,
@@ -1019,11 +1043,12 @@ impl Ui {
                     *colour,
                     *clip,
                     *radius,
+                    *alpha,
                     scale,
                     layer,
                     width,
                 ),
-                Item::Lens { .. } => {}
+                Item::Lens { .. } | Item::Front(_) => {}
                 Item::Shadow {
                     rect,
                     radius,
@@ -1418,6 +1443,7 @@ fn clipped(
     colour: Rgb,
     clip: [f32; 4],
     radius: f32,
+    alpha: f32,
     scale: f32,
     layer: &mut [[f32; 4]],
     width: usize,
@@ -1440,7 +1466,7 @@ fn clipped(
         baseline - oy,
         scale,
         colour,
-        1.0,
+        alpha,
         &mut aside,
         w,
     );
@@ -1489,8 +1515,60 @@ fn tab_metrics(size: Size) -> (f32, f32, f32) {
     }
 }
 
-/// A Tabs's choice and its lens: the options' places, the lens's centre and size on springs,
-/// how open (clear) it is, and a press on an option.
+/// GlassLens: a press on another option is held this long (s) before glass appears under it (a
+/// quicker click sends the lens travelling); let go there, the click that chooses comes within
+/// GRACE (s) or the glass goes out again. A drag begins past DRAG_FROM px.
+const TAB_HOLD: f32 = 0.1;
+const TAB_GRACE: f32 = 0.08;
+const TAB_DRAG_FROM: f32 = 4.0;
+/// An option's label darkens under the pointer over this long (Tailwind's `transition-colors
+/// duration-200`, CSS `ease`).
+const TAB_HOVER: f32 = 0.2;
+/// How long the selected highlight takes to fade when glass appears apart from it (s).
+const TAB_FADE: f32 = 0.14;
+
+/// GLOW, timed by GLOW_BRIEF: the light of the lens as it lands by itself.
+mod brief {
+    pub const AMOUNT: f32 = 3.55;
+    pub const REACH: f32 = 1.65;
+    pub const SPREAD: f32 = 3.0;
+    pub const HOLD: f32 = 0.05;
+    pub const RISE_SPEED: f32 = 90.0;
+    pub const FADE_SPEED: f32 = 11.0;
+    pub const SPREAD_SPEED: f32 = 10.0;
+}
+
+/// CSS `ease-out`: cubic-bezier(0, 0, 0.58, 1).
+fn css_ease_out(t: f32) -> f32 {
+    bezier_ease(0.0, 0.0, 0.58, 1.0, t)
+}
+
+/// CSS `ease`: cubic-bezier(0.25, 0.1, 0.25, 1).
+fn css_ease(t: f32) -> f32 {
+    bezier_ease(0.25, 0.1, 0.25, 1.0, t)
+}
+
+/// A CSS cubic-bezier timing function at `t`.
+fn bezier_ease(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let bezier = |a: f32, b: f32, s: f32| {
+        3.0 * a * s * (1.0 - s).powi(2) + 3.0 * b * s * s * (1.0 - s) + s.powi(3)
+    };
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.0;
+        if bezier(x1, x2, mid) < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    bezier(y1, y2, (lo + hi) / 2.0)
+}
+
+/// A Tabs's choice and its lens (GlassLens): the options' places, the lens's centre and size on
+/// springs, how open (clear) it is, how much of it has grown out of a press, and the press.
+#[derive(Default)]
 struct Tabs {
     selected: usize,
     rects: Vec<[f32; 4]>,
@@ -1499,56 +1577,204 @@ struct Tabs {
     w: Spring,
     h: Spring,
     press: Spring,
+    /// Glass that appears apart from the selection grows out of the press (0 to 1).
+    bud: Spring,
     active: bool,
+    /// The press, where it began and on which option, whether it has moved, and where a drag
+    /// has the lens.
+    pressed: bool,
     down_on: Option<usize>,
+    down_at: [f32; 2],
+    moved: bool,
+    drag: Option<f32>,
+    /// Seconds a press on another option has been held, until glass appears under it.
+    hold: Option<f32>,
+    /// Glass that appeared under a press, apart from the selection; on its way out.
+    apart: bool,
+    leaving: bool,
+    /// Seconds since a press let go of glass apart from the selection, waiting for its click.
+    grace: Option<f32>,
     was_down: bool,
+    was_traveling: bool,
+    /// How far each label is into its hover colour (0 to 1, linear in time).
+    hover: Vec<f32>,
+    /// The landing light: how bright, how far spread, and how long it still holds.
+    glow: Spring,
+    spread: Spring,
+    glow_hold: f32,
+    glow_level: f32,
+    /// Seconds into the selected highlight's fade as glass appears apart from it (back again as
+    /// that glass leaves).
+    fade: f32,
 }
 
 impl Tabs {
+    /// The option's centre and size.
+    fn target(&self) -> Option<[f32; 4]> {
+        self.rects
+            .get(self.selected)
+            .map(|&[x, y, w, h]| [x + w / 2.0, y + h / 2.0, w, h])
+    }
+
+    fn place(&mut self, [x, y, w, h]: [f32; 4]) {
+        self.x = Spring::at(x);
+        self.y = Spring::at(y);
+        self.w = Spring::at(w);
+        self.h = Spring::at(h);
+    }
+
     fn rest(&mut self) {
-        if let Some(&[x, y, w, h]) = self.rects.get(self.selected) {
-            self.x = Spring::at(x + w / 2.0);
-            self.y = Spring::at(y + h / 2.0);
-            self.w = Spring::at(w);
-            self.h = Spring::at(h);
-            self.press = Spring::at(0.0);
+        if let Some(t) = self.target() {
+            self.place(t);
         }
     }
 
-    /// Whether the lens is still far from its option: it stays clear until it is within 6 % of
-    /// an option's width of it.
-    fn traveling(&self) -> bool {
-        let Some(&[x, y, w, h]) = self.rects.get(self.selected) else {
-            return false;
-        };
-        self.active && (self.x.x - (x + w / 2.0)).hypot(self.y.x - (y + h / 2.0)) > w * 0.06
+    /// The lens shows, placed on the selection.
+    fn start(&mut self) {
+        if !self.active {
+            self.rest();
+            self.active = true;
+        }
     }
 
-    /// The lens's body now: centre, half size.
+    /// The flat highlight is back.
+    fn stop(&mut self) {
+        self.active = false;
+        self.press = Spring::default();
+        self.apart = false;
+        self.leaving = false;
+        self.bud = Spring::at(1.0);
+        self.rest();
+    }
+
+    /// The option nearest `x` along the options, and a goal at `x` held between the first and
+    /// last options' centres, as large as that option.
+    fn near(&self, x: f32) -> Option<(usize, [f32; 4])> {
+        let centres: Vec<f32> = self.rects.iter().map(|r| r[0] + r[2] / 2.0).collect();
+        let (i, _) = centres
+            .iter()
+            .enumerate()
+            .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))?;
+        let r = self.rects[i];
+        let lo = centres.iter().copied().fold(f32::INFINITY, f32::min);
+        let hi = centres.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        Some((i, [x.clamp(lo, hi), r[1] + r[3] / 2.0, r[2], r[3]]))
+    }
+
+    /// Whether the lens is still far from its goal: it stays clear until it is within 6 % of
+    /// an option's width of it.
+    fn traveling(&self) -> bool {
+        let Some([x, y, w, _]) = self.target() else {
+            return false;
+        };
+        self.active && self.drag.is_none() && (self.x.x - x).hypot(self.y.x - y) > w * 0.06
+    }
+
+    /// The lens is clear: pressed, travelling, or apart from the selection.
+    fn open(&self) -> bool {
+        self.pressed || self.traveling() || self.apart
+    }
+
+    /// The selected label is painted as the others are while the lens is out and clear.
+    fn painted_unselected(&self) -> bool {
+        self.active && self.open() && !self.leaving
+    }
+
+    /// The lens's body now: centre, half size (grown out of the press, swollen while clear).
     fn body(&self) -> [f32; 4] {
         let p = self.press.x.clamp(-0.12, 1.15);
+        let s = self.bud.x.clamp(0.0, 1.15);
         [
             self.x.x,
             self.y.x,
-            self.w.x / 2.0 * (1.0 + TAB_TRAVEL_W * p),
-            self.h.x / 2.0 * (1.0 + TAB_TRAVEL_H * p),
+            self.w.x / 2.0 * (1.0 + TAB_TRAVEL_W * p) * s,
+            self.h.x / 2.0 * (1.0 + TAB_TRAVEL_H * p) * s,
         ]
     }
 
-    /// The lens as GlassLens builds it while it travels: clear and bending as it opens, the flat
-    /// highlight's colour as it lands.
-    fn lens(&self, highlight: Rgb) -> Lens {
+    /// Chooses option `i`: glass apart from the selection becomes its lens, and the lens
+    /// slides there from where it is.
+    fn choose(&mut self, i: usize) {
+        if i == self.selected {
+            self.apart = false;
+            return;
+        }
+        if self.apart {
+            self.apart = false;
+            self.leaving = false;
+            self.grace = None;
+        }
+        self.start();
+        self.selected = i;
+    }
+
+    /// Glass grows out of a press held on another option, already clear.
+    fn appear(&mut self) {
+        self.hold = None;
+        if !self.pressed || self.active {
+            return;
+        }
+        let x = self.drag.unwrap_or(self.down_at[0]);
+        let Some((_, goal)) = self.near(x) else {
+            return;
+        };
+        self.place(goal);
+        self.bud = Spring::at(0.0);
+        self.press = Spring::at(1.0);
+        self.apart = true;
+        self.active = true;
+        self.drag = Some(x);
+        self.fade = 0.0;
+    }
+
+    /// The light of the lens as it lands (GLOW_BRIEF): it peaks at once and fades fast.
+    fn land(&mut self) {
+        if self.glow.x < 0.08 {
+            self.spread = Spring::default();
+        }
+        self.glow_level = (self.glow.x.max(0.0) + 1.0).min(3.0);
+        self.glow_hold = brief::HOLD;
+    }
+
+    fn step_glow(&mut self, dt: f32) -> bool {
+        use agentwm_gfx::liquid::Motion;
+        let lit = self.glow_hold > 0.0;
+        self.glow_hold = (self.glow_hold - dt).max(0.0);
+        let a = self.glow.step(
+            if lit { self.glow_level } else { 0.0 },
+            Motion {
+                omega: if lit {
+                    brief::RISE_SPEED
+                } else {
+                    brief::FADE_SPEED
+                },
+                zeta: 1.0,
+            },
+            dt,
+        );
+        let b = self.spread.step(
+            if lit || self.glow.x > 0.004 { 1.0 } else { 0.0 },
+            Motion {
+                omega: brief::SPREAD_SPEED,
+                zeta: 1.0,
+            },
+            dt,
+        );
+        lit || a || (b && self.glow.x > 0.004)
+    }
+
+    /// The lens as GlassLens builds it: the flat highlight's colour and frost at rest, clear,
+    /// swollen and bending the options it passes as it opens. `height`: the track's, which the
+    /// landing light is measured on.
+    fn lens(&self, highlight: Rgb, height: f32) -> Lens {
         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        let p = self.press.x.clamp(-0.12, 1.15);
         let pc = self.press.x.clamp(0.0, 1.0);
         let frost = 1.0 - pc;
+        let s = self.bud.x.clamp(0.0, 1.15);
         let [cx, cy, hx, hy] = self.body();
-        let tall = self
-            .h
-            .x
-            .max(self.rects.get(self.selected).map_or(0.0, |r| r[3]));
+        let tall = self.h.x.max(self.target().map_or(0.0, |t| t[3]));
         let mut lens = Lens::button(cx - hx, cy - hy, 2.0 * hx, 2.0 * hy, None, [1.0; 3]);
-        lens.unit = self.h.x / TAB_UNITS;
+        lens.unit = self.h.x / TAB_UNITS * s;
         lens.hx = hx;
         lens.hy = hy;
         lens.radius = 999.0;
@@ -1559,9 +1785,6 @@ impl Tabs {
         lens.shadow_offset = 22.0 * TAB_OPTICS * lerp(0.5, 1.0, pc);
         lens.strength = pc;
         lens.color = highlight;
-        // (The kit shows the selected label on top of the frosted lens, in a layer of its own; here
-        // the highlight and that label are drawn beneath the lens, fading as it clears, and the
-        // lens itself stays clear, bending them only as much as it is open.)
         lens.kind = agentwm_gfx::liquid::Kind::Tinted;
         lens.edge_clear = 0.0;
         lens.over = true;
@@ -1571,11 +1794,19 @@ impl Tabs {
             r.refract = lerp(6.0, 37.0, pc) * TAB_OPTICS * lerp(0.06, 1.0, pc);
             r.magnify = 0.12 * pc;
             r.dispersion = 0.12 * pc;
-            r.blur_center = lerp(0.35, 4.0, frost) * pc;
-            r.blur_edge = lerp(2.2, 4.0, frost) * pc;
-            r.frost = 0.0;
+            r.blur_center = lerp(0.35, 4.0, frost);
+            r.blur_edge = lerp(2.2, 4.0, frost);
+            r.frost = frost;
         }
-        let _ = p;
+        if self.glow.x > 0.004 {
+            let spread = self.spread.x.clamp(0.0, 1.0);
+            lens.glow = Some([
+                0.0,
+                0.0,
+                height * (brief::REACH + brief::SPREAD * spread),
+                self.glow.x.max(0.0) * brief::AMOUNT,
+            ]);
+        }
         lens
     }
 }
@@ -1615,17 +1846,11 @@ impl Ui {
             .collect();
         let state = self.tabs.entry(id).or_insert_with(|| Tabs {
             selected: selected.min(options.len().saturating_sub(1)),
-            rects: Vec::new(),
-            x: Spring::default(),
-            y: Spring::default(),
-            w: Spring::default(),
-            h: Spring::default(),
-            press: Spring::default(),
-            active: false,
-            down_on: None,
-            was_down: false,
+            bud: Spring::at(1.0),
+            ..Tabs::default()
         });
         state.rects = rects.clone();
+        state.hover.resize(options.len(), 0.0);
         if !state.active {
             state.rest();
         }
@@ -1642,71 +1867,87 @@ impl Ui {
             alpha: 0.05 + 0.03 * dark,
         });
         let sel = state.selected;
-        if state.active {
-            // The highlight goes with the lens, fading as the lens opens into clear glass.
-            let [cx, cy, hx, hy] = state.body();
-            out.push(Item::Fill {
-                rect: [cx - hx, cy - hy, 2.0 * hx, 2.0 * hy],
-                radius: hy,
-                colour: highlight,
-                alpha: 1.0 - state.press.x.clamp(0.0, 1.0),
-            });
-        } else {
+        // The flat highlight hides while the lens is out: the lens at rest looks just like it.
+        if !state.active {
             out.push(Item::Fill {
                 rect: rects[sel],
                 radius: h / 2.0,
                 colour: highlight,
                 alpha: 1.0,
             });
+        } else if (state.apart || state.leaving) && state.fade < TAB_FADE {
+            // Glass grew out of a press apart from it: the highlight fades out (CSS `ease-out`), and
+            // back in as that glass leaves.
+            out.push(Item::Fill {
+                rect: rects[sel],
+                radius: h / 2.0,
+                colour: highlight,
+                alpha: 1.0 - css_ease_out(state.fade / TAB_FADE),
+            });
         }
-        // While the lens travels, the chosen label reads as the others do, and every label
-        // takes the chosen colour where the lens covers it.
-        let traveling = state.traveling();
-        let lens = state.active.then(|| (state.body(), state.lens(highlight)));
+        let unselected = state.painted_unselected();
+        let lens = state.active.then(|| {
+            (
+                state.body(),
+                state.press.x.clamp(0.0, 1.0),
+                state.lens(highlight, whole[1]),
+            )
+        });
+        let hover = state.hover.clone();
+        let mut front = Vec::new();
         for (i, (run, rect)) in runs.into_iter().zip(&rects).enumerate() {
             let baseline = rect[1] + (h - run.height()) / 2.0 + run.ascent;
             let x = rect[0] + room;
-            let colour = if i == sel && !traveling {
+            let colour = if i == sel && !unselected {
                 chosen
             } else {
-                other
+                let k = css_ease(hover.get(i).copied().unwrap_or(0.0));
+                [0, 1, 2].map(|c| other[c] + (chosen[c] - other[c]) * k)
             };
-            if let Some(([cx, cy, hx, hy], _)) = &lens {
-                out.push(Item::Text {
+            out.push(Item::Text {
+                run: run.clone(),
+                x,
+                baseline,
+                colour,
+                alpha: 1.0,
+            });
+            // Beneath the lens every label reads in the selected colour, bent by it; on the
+            // lens's frost the selected colour lies on top, as much as it is frosted.
+            if let Some(([cx, cy, hx, hy], pc, _)) = &lens {
+                let clip = [cx - hx, cy - hy, 2.0 * hx, 2.0 * hy];
+                out.push(Item::Clipped {
                     run: run.clone(),
                     x,
                     baseline,
-                    colour,
+                    colour: chosen,
+                    clip,
+                    radius: *hy,
                     alpha: 1.0,
                 });
-                out.push(Item::Clipped {
+                front.push(Item::Clipped {
                     run,
                     x,
                     baseline,
                     colour: chosen,
-                    clip: [cx - hx, cy - hy, 2.0 * hx, 2.0 * hy],
+                    clip,
                     radius: *hy,
-                });
-            } else {
-                out.push(Item::Text {
-                    run,
-                    x,
-                    baseline,
-                    colour,
-                    alpha: 1.0,
+                    alpha: 1.0 - pc,
                 });
             }
         }
-        if let Some((_, lens)) = lens {
+        if let Some((_, _, lens)) = lens {
             out.push(Item::Lens {
                 id,
                 lens: Box::new(lens),
             });
+            out.push(Item::Front(front));
         }
     }
 
-    /// Chooses an option a press began and ended on, and slides each Tabs's lens to its choice;
-    /// true while any moves.
+    /// GlassLens under the pointer: hovered labels darken; a click on another option slides
+    /// the lens there; a press opens the lens where it lands (in place on the selection, as
+    /// glass growing out of the press when held on another option); a drag carries it and
+    /// chooses where it is let go. True while any moves.
     fn step_tabs(&mut self, pointer: Pointer, dt: f32) -> bool {
         use agentwm_gfx::liquid::tokens::springs;
         let mut moving = false;
@@ -1716,38 +1957,139 @@ impl Ui {
                     x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]
                 })
             };
+            let under = state.rects.iter().position(on);
+            for (i, k) in state.hover.iter_mut().enumerate() {
+                let goal = if under == Some(i) && i != state.selected {
+                    1.0
+                } else {
+                    0.0
+                };
+                let before = *k;
+                *k = if goal > *k {
+                    (*k + dt / TAB_HOVER).min(1.0)
+                } else {
+                    (*k - dt / TAB_HOVER).max(0.0)
+                };
+                moving |= *k != before;
+            }
             if pointer.down && !state.was_down {
-                state.down_on = state.rects.iter().position(on);
-            } else if !pointer.down
-                && state.was_down
-                && let Some(i) = state.down_on.take()
-                && state.rects.get(i).is_some_and(on)
-                && i != state.selected
-            {
-                state.selected = i;
-                state.active = true;
+                if let Some(i) = under {
+                    state.grace = None;
+                    // A new press ends glass on its way out.
+                    if state.leaving {
+                        state.stop();
+                    }
+                    state.pressed = true;
+                    state.down_on = Some(i);
+                    state.down_at = pointer.at.unwrap_or_default();
+                    state.moved = false;
+                    if !state.active && i != state.selected {
+                        state.hold = Some(0.0);
+                    } else {
+                        state.start();
+                    }
+                }
+            } else if pointer.down && state.pressed {
+                if let Some(t) = state.hold.as_mut() {
+                    *t += dt;
+                    if *t >= TAB_HOLD {
+                        state.appear();
+                    }
+                }
+                if let Some([x, _]) = pointer.at {
+                    if !state.moved && (x - state.down_at[0]).abs() >= TAB_DRAG_FROM {
+                        state.moved = true;
+                        state.drag = Some(x);
+                        if state.hold.is_some() {
+                            state.appear();
+                        }
+                    }
+                    if state.moved {
+                        state.drag = Some(x);
+                    }
+                }
+            } else if !pointer.down && state.pressed {
+                state.pressed = false;
+                state.hold = None;
+                let dragged = state.moved && state.drag.is_some();
+                if dragged {
+                    if let Some((near, _)) = state.drag.and_then(|x| state.near(x)) {
+                        state.choose(near);
+                    }
+                } else if let Some(i) = state.down_on.filter(|i| under == Some(*i)) {
+                    // The click: the option it began and ended on.
+                    state.choose(i);
+                }
+                if state.apart {
+                    state.grace = Some(0.0);
+                }
+                state.drag = None;
+                state.down_on = None;
             }
             state.was_down = pointer.down;
+            if let Some(t) = state.grace.as_mut() {
+                *t += dt;
+                if *t >= TAB_GRACE {
+                    state.grace = None;
+                    if state.apart && !state.pressed {
+                        state.leaving = true;
+                    }
+                }
+            }
             if !state.active {
                 continue;
             }
-            let Some(&[x, y, w, h]) = state.rects.get(state.selected) else {
+            let Some(target) = state.target() else {
                 continue;
             };
-            let a = state.x.step(x + w / 2.0, springs::SLIDE, dt);
-            let b = state.y.step(y + h / 2.0, springs::SLIDE, dt);
-            let c = state.w.step(w, springs::SLIDE, dt);
-            let d = state.h.step(h, springs::SLIDE, dt);
-            let open = state.traveling();
+            let dragging = state.drag.is_some();
+            let goal = if let Some((_, g)) = state.drag.and_then(|x| state.near(x)) {
+                g
+            } else if state.apart {
+                [state.x.x, state.y.x, state.w.x, state.h.x]
+            } else {
+                target
+            };
+            let spring = if dragging {
+                springs::DRAG
+            } else {
+                springs::SLIDE
+            };
+            let a = state.x.step(goal[0], spring, dt);
+            let b = state.y.step(goal[1], spring, dt);
+            let c = state.w.step(goal[2], spring, dt);
+            let d = state.h.step(goal[3], spring, dt);
+            let traveling = state.traveling();
+            if state.was_traveling && !traveling && !state.pressed && !state.apart && !state.leaving
+            {
+                state.land();
+            }
+            state.was_traveling = traveling;
+            let open = state.open();
             let e = state
                 .press
                 .step(if open { 1.0 } else { 0.0 }, springs::PRESS, dt);
-            if a || b || c || d || e || open {
-                moving = true;
-            } else {
-                state.active = false;
-                state.rest();
+            let g = state
+                .bud
+                .step(if state.leaving { 0.0 } else { 1.0 }, springs::PRESS, dt);
+            let lit = state.step_glow(dt);
+            if state.apart || state.leaving {
+                state.fade = if state.leaving {
+                    (state.fade - dt).max(0.0)
+                } else {
+                    (state.fade + dt).min(TAB_FADE)
+                };
             }
+            if state.leaving && state.bud.x < 0.02 {
+                state.stop();
+                moving = true;
+                continue;
+            }
+            let still = !(a || b || c || d || e || g);
+            if still && !state.pressed && !state.apart && !lit {
+                state.stop();
+            }
+            moving |= !still || lit || state.pressed || state.apart;
         }
         moving
     }
@@ -3118,6 +3460,110 @@ mod tests {
         let now = ui.layout(&node, [0.0, 0.0], 0.0);
         assert_eq!(drawn, ui.lenses(&now, [1.0; 3]));
         assert!(drawn[0].blob.is_none());
+    }
+
+    #[test]
+    fn tabs_open_glass_under_a_held_press_carry_it_on_a_drag_and_choose_where_it_is_let_go() {
+        let mut ui = ui();
+        let node = Node::Tabs {
+            id: 1,
+            options: ["Day", "Week", "Month", "Year"].map(String::from).to_vec(),
+            size: Size::Large,
+            selected: 1,
+        };
+        let run = |ui: &mut Ui, at: [f32; 2], down: bool, n: usize| {
+            let mut items = Vec::new();
+            for _ in 0..n {
+                items = ui
+                    .frame(
+                        &node,
+                        [0.0, 0.0],
+                        0.0,
+                        Pointer { at: Some(at), down },
+                        1.0 / 60.0,
+                    )
+                    .0;
+            }
+            items
+        };
+        let (day, month) = ([33.0, 24.0], [177.0, 24.0]);
+        // Under the pointer, Month darkens over a fifth of a second.
+        let label = |items: &[Item], x: f32| {
+            items.iter().find_map(|i| match i {
+                Item::Text { x: tx, colour, .. } if (*tx - x).abs() < 30.0 => Some(colour[0]),
+                _ => None,
+            })
+        };
+        let before = label(&run(&mut ui, month, false, 1), 160.0).unwrap();
+        let after = label(&run(&mut ui, month, false, 15), 160.0).unwrap();
+        assert!(after < before - 0.2, "{before} -> {after}");
+        // Held on Month, glass appears under the press after a tenth of a second; nothing is chosen.
+        let held = run(&mut ui, month, true, 3);
+        assert!(
+            !held.iter().any(|i| matches!(i, Item::Lens { .. })),
+            "not yet"
+        );
+        let held = run(&mut ui, month, true, 8);
+        assert!(
+            held.iter().any(|i| matches!(i, Item::Lens { .. })),
+            "glass under the press"
+        );
+        assert_eq!(ui.selected(1), Some(1));
+        // Dragged to Day and let go there, Day is chosen; the glass lands and the highlight returns.
+        for k in 1..=10 {
+            let x = month[0] + (day[0] - month[0]) * k as f32 / 10.0;
+            run(&mut ui, [x, 24.0], true, 1);
+        }
+        run(&mut ui, day, true, 20);
+        run(&mut ui, day, false, 1);
+        assert_eq!(ui.selected(1), Some(0));
+        let rest = run(&mut ui, day, false, 120);
+        assert!(
+            !rest.iter().any(|i| matches!(i, Item::Lens { .. })),
+            "landed"
+        );
+    }
+
+    #[test]
+    fn the_selected_label_lies_on_the_lens_frost_as_much_as_it_is_frosted() {
+        let mut ui = ui();
+        let node = Node::Tabs {
+            id: 1,
+            options: ["Day", "Week"].map(String::from).to_vec(),
+            size: Size::Large,
+            selected: 1,
+        };
+        let at = |down| Pointer {
+            at: Some([90.0, 24.0]),
+            down,
+        };
+        // Pressed on the selection, the lens opens in place: its front fades as its frost clears.
+        ui.frame(&node, [0.0, 0.0], 0.0, at(true), 1.0 / 60.0);
+        let mut fronts = Vec::new();
+        for _ in 0..30 {
+            let (items, _) = ui.frame(&node, [0.0, 0.0], 0.0, at(true), 1.0 / 60.0);
+            let lens = items.iter().find_map(|i| match i {
+                Item::Lens { lens, .. } => Some(lens.refraction.as_ref().unwrap().frost),
+                _ => None,
+            });
+            let front = items.iter().find_map(|i| match i {
+                Item::Front(f) => f.iter().find_map(|i| match i {
+                    Item::Clipped { alpha, .. } => Some(*alpha),
+                    _ => None,
+                }),
+                _ => None,
+            });
+            fronts.push((lens.unwrap(), front.unwrap()));
+        }
+        assert!(
+            fronts
+                .iter()
+                .all(|(frost, front)| (frost - front).abs() < 1e-5)
+        );
+        assert!(
+            fronts.last().unwrap().0 < 0.05,
+            "clear while held: {fronts:?}"
+        );
     }
 
     #[test]
