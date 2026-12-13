@@ -815,3 +815,14 @@ Ajan testleri gösterdi: her uygulamanın bir kez görünmesi, simgelerin ekrana
 Elle denemen gereken (gerçek ekranda, gözle):
 1. Alt+Tab'ı basılı tut: şerit ve simgeler Apple'ınkine benziyor mu, simgelerin hepsi doğru mu?
 2. Bir dakika bekle: duvar kağıdı yumuşakça değişiyor mu?
+
+### Liquid Glass UI L1–L3 (liquidglass dalı, Config'e geçmedi)
+
+- L1: Adalar (`agentwm msg debug-glass ...`) artık Liquid Glass UI'ın cam motoruyla çiziliyor: arkası açıksa beyaz, koyuysa siyah cam; kenarı çevresini yansıtıyor; yan yana duran camlar 6 piksel yakına gelince birleşiyor.
+- L2: Cam imleç üstüne gelince şişiyor, basınca büyüyüp parlıyor, basılı tutup çekince birkaç piksel peşinden geliyor. Tıklama alttaki pencereye gidiyor.
+- L3: `agentwm msg debug-controls` ekranın ortasına bir panel üstünde kitin Switch, Checkbox (köşeli ve yuvarlak) ve Slider kontrollerini koyuyor (`--dark` koyu tema, `--off` kaldırır). Fareyle çalışıyorlar; üstlerine yapılan tıklama alttaki pencereye gitmiyor.
+
+Ajan testleri ve karşılaştırmalar gösterdi: Button, Card, Switch, Checkbox ve Slider'ın durağan ve basılı hâlleri sitedekiyle aynı arka planda yan yana neredeyse aynı; şişme, parlama, çekme, Switch'in tıklayınca ve sürükleyince geçmesi, Checkbox'ın işaretlenmesi, Slider'ın sürüklenmesi.
+
+Elle denemen gereken (dal Config'e bağlanınca, gerçek ekranda):
+1. `agentwm msg debug-controls` ile kontrolleri açıp fareyle oyna: his ve hız sitedekine benziyor mu?

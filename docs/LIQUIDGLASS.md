@@ -63,6 +63,8 @@ Durum (2026-12-13): yapıldı. GlassLayer'ın üstüne gelince şişme ve basın
 
 ### L3. Kendi çizicisi olan kontroller
 
+Durum (2026-12-13): yapıldı. Kontrollerin kendi shader'ı olduğu gibi alındı; Switch, Checkbox ve RangeSlider kitin renkleri, cam ayarları, yayları, sürükleme ve fiskesiyle taşındı (`agentwm-gfx` liquid/controls.rs). Compositor onları kendi GL programıyla çiziyor; şimdilik `agentwm msg debug-controls` ile denenebiliyor, shell'e L4'te bağlanacak. Sitedekiyle durağan, basılı ve geçiş hâlleri yan yana karşılaştırıldı.
+
 - Slider, Switch, Checkbox: kırılma haritası, fizik, tema renkleri (`glassTokens`, açık ve koyu).
 - **Kanıt:** üçünün durağan ve hareketli hâli sitedekiyle yan yana.
 

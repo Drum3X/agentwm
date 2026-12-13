@@ -5972,3 +5972,87 @@ fn glass_swells_under_the_pointer_flashes_when_pressed_and_is_pulled_after_it() 
     let back = settled();
     assert_eq!(edge(&back), edge(&rest), "and all of it settles back");
 }
+
+#[test]
+fn the_pointer_works_liquid_glass_controls() {
+    let wall = wallpaper("glass-controls", |_, _| [236, 236, 238]);
+    let agentwm = Agentwm::start(
+        "glass-controls",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            wall.display()
+        ),
+    );
+    agentwm.wait_for(|s| s.rgb(5, 5) == [236, 236, 238], "the wallpaper");
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 5.0 });
+    agentwm.send(Request::DebugControls {
+        output: None,
+        dark: false,
+        off: false,
+    });
+    let blue = |c: [u8; 3]| c[2] > 200 && c[0] < 120;
+    let grey = |c: [u8; 3]| c[0] > 170 && c[0].abs_diff(c[2]) < 12;
+    // The set lies in the middle of the 1280x720 screen: the switch on, the square box
+    // checked, the round one not, the slider at 40 %.
+    agentwm.wait_for(|s| blue(s.rgb(508, 294)), "the switch on");
+    let shot = agentwm.screenshot();
+    assert!(
+        blue(shot.rgb(504, 342)),
+        "the box checked: {:?}",
+        shot.rgb(504, 342)
+    );
+    assert!(
+        !blue(shot.rgb(561, 342)),
+        "the round box not: {:?}",
+        shot.rgb(561, 342)
+    );
+    assert!(
+        grey(shot.rgb(720, 407)),
+        "the slider's track: {:?}",
+        shot.rgb(720, 407)
+    );
+
+    let click = |x: f64, y: f64| {
+        agentwm.send(Request::PointerMotion { x, y });
+        agentwm.send(Request::PointerButton {
+            button: 272,
+            pressed: true,
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        agentwm.send(Request::PointerButton {
+            button: 272,
+            pressed: false,
+        });
+    };
+    click(532.0, 294.0);
+    agentwm.wait_for(|s| grey(s.rgb(508, 294)), "the switch off");
+    click(561.0, 349.0);
+    agentwm.wait_for(|s| blue(s.rgb(561, 342)), "the round box checked");
+
+    // The slider's thumb is dragged to 90 %.
+    agentwm.send(Request::PointerMotion { x: 612.0, y: 407.0 });
+    agentwm.send(Request::PointerButton {
+        button: 272,
+        pressed: true,
+    });
+    for x in (612..=752).step_by(20) {
+        agentwm.send(Request::PointerMotion {
+            x: x as f64,
+            y: 407.0,
+        });
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    agentwm.send(Request::PointerButton {
+        button: 272,
+        pressed: false,
+    });
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 5.0 });
+    agentwm.wait_for(|s| blue(s.rgb(720, 407)), "the slider filled further");
+
+    agentwm.send(Request::DebugControls {
+        output: None,
+        dark: false,
+        off: true,
+    });
+    agentwm.wait_for(|s| s.rgb(508, 294) == [236, 236, 238], "the controls gone");
+}
