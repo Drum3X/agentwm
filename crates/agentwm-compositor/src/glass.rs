@@ -1214,7 +1214,11 @@ pub fn surface_elements<R: AsGles>(
             (lens, frame)
         })
         .collect();
-    LiquidElement::of(renderer, &frames, scale, screen, first, turned)
+    let out = LiquidElement::of(renderer, &frames, scale, screen, first, turned);
+    if let Some(first) = out.first() {
+        surface::tell_tone(surface, first.dark());
+    }
+    out
 }
 
 #[cfg(test)]

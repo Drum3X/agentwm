@@ -1,0 +1,20 @@
+[package]
+name = "agentwm-shell"
+description = "agentwm's shell: islands of Liquid Glass UI along the screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentwm-gfx.workspace = true
+agentwm-text.workspace = true
+agentwm-ui.workspace = true
+agentwm-protocols = { workspace = true, features = ["client"] }
+smithay-client-toolkit = { version = "0.21", default-features = false }
+wayland-client = "0.31"
+serde_json = "1"
+libc = "0.2"
+
+[lints]
+workspace = true

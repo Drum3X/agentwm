@@ -1,0 +1,434 @@
+//! agentwm's shell: islands of Liquid Glass UI along the screen, drawn by the shell and laid on
+//! glass agentwm draws under them (agentwm-glass-v1). So far one island, the clock, at the top
+//! of each screen's middle.
+
+use std::{io::Write, os::fd::AsRawFd, time::Duration};
+
+use agentwm_gfx::liquid::{Pointer, controls::Layer as Canvas};
+use agentwm_protocols::client::{
+    agentwm_glass_manager_v1::AgentwmGlassManagerV1,
+    agentwm_glass_v1::{self, AgentwmGlassV1},
+};
+use agentwm_ui::{Align, Colour, Fonts, Item, Node, Style, Ui};
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
+    delegate_registry,
+    dispatch2::Dispatch2,
+    output::{OutputHandler, OutputState},
+    reexports::client::{
+        Connection, QueueHandle, WEnum,
+        globals::registry_queue_init,
+        protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+    },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    shell::{
+        WaylandSurface,
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+            LayerSurfaceConfigure,
+        },
+    },
+    shm::{Shm, ShmHandler, slot::SlotPool},
+};
+
+/// The surface the clock island lies in: room around the glass for its swell and its pull.
+const SURFACE: (u32, u32) = (200, 64);
+/// Space windows keep clear below the top edge for the islands.
+const ZONE: i32 = 52;
+/// The page colour glass is shaded for before agentwm says what lies behind it.
+const PAGE: [f32; 3] = [0.87, 0.875, 0.886];
+
+/// How the shell runs: where it writes what it did, for tests.
+#[derive(Debug, Default)]
+pub struct Options {
+    pub log: Option<String>,
+}
+
+struct Shell {
+    registry: RegistryState,
+    outputs: OutputState,
+    shm: Shm,
+    pool: SlotPool,
+    layer: LayerSurface,
+    glass: Option<AgentwmGlassV1>,
+    ui: Ui,
+    pointer: Pointer,
+    dark: bool,
+    plain: bool,
+    scale: i32,
+    configured: bool,
+    waiting: bool,
+    last: Option<u32>,
+    shown: String,
+    log: Option<std::fs::File>,
+}
+
+/// Runs the shell until agentwm goes away.
+pub fn run(options: Options) {
+    let conn = Connection::connect_to_env().expect("no Wayland display");
+    let (globals, mut queue) = registry_queue_init(&conn).expect("registry");
+    let qh = queue.handle();
+    let compositor = CompositorState::bind(&globals, &qh).expect("wl_compositor");
+    let layers = LayerShell::bind(&globals, &qh).expect("layer shell");
+    let shm = Shm::bind(&globals, &qh).expect("wl_shm");
+    for global in globals.contents().clone_list() {
+        if global.interface == "wl_seat" {
+            let _: wl_seat::WlSeat =
+                globals
+                    .registry()
+                    .bind(global.name, global.version.min(5), &qh, Quiet);
+        }
+    }
+    let surface = compositor.create_surface(&qh);
+    let glass = globals
+        .bind::<AgentwmGlassManagerV1, _, _>(&qh, 1..=1, Quiet)
+        .ok()
+        .map(|manager| manager.get_glass(&surface, &qh, Quiet));
+    let layer = layers.create_layer_surface(&qh, surface, Layer::Top, Some("agentwm-shell"), None);
+    layer.set_anchor(Anchor::TOP);
+    layer.set_size(SURFACE.0, SURFACE.1);
+    layer.set_exclusive_zone(ZONE);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+    layer.commit();
+    let pool = SlotPool::new((SURFACE.0 * SURFACE.1 * 4) as usize, &shm).expect("shm pool");
+    let mut shell = Shell {
+        registry: RegistryState::new(&globals),
+        outputs: OutputState::new(&globals, &qh),
+        shm,
+        pool,
+        plain: glass.is_none(),
+        layer,
+        glass,
+        ui: Ui::new(Fonts::system()),
+        pointer: Pointer::default(),
+        dark: false,
+        scale: 1,
+        configured: false,
+        waiting: false,
+        last: None,
+        shown: String::new(),
+        log: options.log.map(|p| std::fs::File::create(p).expect("log")),
+    };
+    // Wakes at each new minute for the clock, and whenever agentwm says something.
+    loop {
+        if queue.dispatch_pending(&mut shell).is_err() || conn.flush().is_err() {
+            return;
+        }
+        let Some(guard) = queue.prepare_read() else {
+            continue;
+        };
+        let mut fd = libc::pollfd {
+            fd: guard.connection_fd().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let wait = until_next_minute().as_millis().min(60_000) as i32 + 5;
+        // SAFETY: one valid pollfd for the duration of the call.
+        let ready = unsafe { libc::poll(&mut fd, 1, wait) };
+        if ready > 0 {
+            if guard.read().is_err() {
+                return;
+            }
+        } else {
+            drop(guard);
+        }
+        if clock() != shell.shown {
+            shell.draw(&qh, None);
+        }
+    }
+}
+
+/// The local time as the clock shows it, "HH:MM".
+fn clock() -> String {
+    // SAFETY: time and localtime_r only write into the struct given.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+    }
+}
+
+fn until_next_minute() -> Duration {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    Duration::from_secs(60) - Duration::from_millis((now.as_millis() % 60_000) as u64)
+}
+
+/// The clock island: the time on a glass pill.
+fn island(time: &str) -> Node {
+    Node::Glass {
+        id: 1,
+        child: Box::new(Node::Row {
+            children: vec![Node::Text {
+                text: time.into(),
+                style: Style::new(15.0, 600),
+                colour: Colour::TEXT,
+            }],
+            gap: 0.0,
+            pad: [0.0, 18.0, 0.0, 18.0],
+            align: Align::Center,
+        }),
+        radius: None,
+        min: [96.0, 38.0],
+    }
+}
+
+impl Shell {
+    fn write(&mut self, line: std::fmt::Arguments) {
+        if let Some(file) = &mut self.log {
+            let _ = writeln!(file, "{line}");
+            let _ = file.flush();
+        }
+    }
+
+    /// Lays the island out, moves its glass on to `time` (ms), draws its content and sends
+    /// this frame's lenses with it.
+    fn draw(&mut self, qh: &QueueHandle<Self>, time: Option<u32>) {
+        if !self.configured {
+            return;
+        }
+        let dt = match (self.last, time) {
+            (Some(a), Some(b)) => (b.wrapping_sub(a) as f32 / 1000.0).clamp(0.0, 1.0 / 30.0),
+            _ => 0.0,
+        };
+        self.last = time.or(self.last);
+        self.shown = clock();
+        let node = island(&self.shown);
+        let size = self.ui.measure(&node);
+        let at = [
+            ((SURFACE.0 as f32 - size[0]) / 2.0).round(),
+            ((SURFACE.1 as f32 - size[1]) / 2.0).round() - 6.0,
+        ];
+        let dark = self.dark && !self.plain;
+        let items = self.ui.layout(&node, at, dark);
+        let moving = !self.plain && self.ui.step(&items, self.pointer, dt);
+        let scale = self.scale.max(1);
+        let (w, h) = (SURFACE.0 as i32 * scale, SURFACE.1 as i32 * scale);
+        let mut canvas = Canvas::new(w as usize, h as usize, scale as f32);
+        if self.plain {
+            // Without glass: a plain white pill, as the kit falls back to.
+            for item in &items {
+                if let Item::Glass { body, .. } = item {
+                    canvas.round_rect(*body, body[3] / 2.0, [1.0; 3], 0.92);
+                }
+            }
+        }
+        self.ui
+            .paint(&items, scale as f32, &mut canvas.pixels, w as usize);
+        if let Some(glass) = &self.glass {
+            glass.reset();
+            if !self.plain {
+                for lens in self.ui.lenses(&items, PAGE) {
+                    glass.add_lens(serde_json::to_vec(&lens).expect("a lens is JSON"));
+                }
+            }
+        }
+        let Ok((buffer, bytes)) = self
+            .pool
+            .create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
+        else {
+            return;
+        };
+        for (out, p) in bytes.chunks_exact_mut(4).zip(&canvas.pixels) {
+            let [r, g, b, a] = p.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+            out.copy_from_slice(&[b, g, r, a]);
+        }
+        let surface = self.layer.wl_surface().clone();
+        if buffer.attach_to(&surface).is_err() {
+            return;
+        }
+        surface.set_buffer_scale(scale);
+        surface.damage_buffer(0, 0, w, h);
+        self.waiting = moving;
+        if moving {
+            surface.frame(qh, FrameCallbackData(surface.clone()));
+        } else {
+            self.last = None;
+        }
+        self.layer.commit();
+        let shown = self.shown.clone();
+        let plain = self.plain;
+        self.write(format_args!("drawn {shown} dark={dark} plain={plain}"));
+    }
+}
+
+impl LayerShellHandler for Shell {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+        std::process::exit(0);
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &LayerSurface,
+        _: LayerSurfaceConfigure,
+        _: u32,
+    ) {
+        self.configured = true;
+        self.draw(qh, None);
+    }
+}
+
+impl CompositorHandler for Shell {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        scale: i32,
+    ) {
+        if scale != self.scale {
+            self.scale = scale;
+            self.draw(qh, None);
+        }
+    }
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+    fn frame(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        time: u32,
+    ) {
+        self.draw(qh, Some(time));
+    }
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl ShmHandler for Shell {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+impl OutputHandler for Shell {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.outputs
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+
+impl ProvidesRegistryState for Shell {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+    registry_handlers![OutputState];
+}
+
+delegate_registry!(Shell);
+smithay_client_toolkit::delegate_dispatch2!(Shell);
+
+struct Quiet;
+
+impl Dispatch2<AgentwmGlassManagerV1, Shell> for Quiet {
+    fn event(
+        &self,
+        _: &mut Shell,
+        _: &AgentwmGlassManagerV1,
+        _: <AgentwmGlassManagerV1 as wayland_client::Proxy>::Event,
+        _: &Connection,
+        _: &QueueHandle<Shell>,
+    ) {
+    }
+}
+
+impl Dispatch2<AgentwmGlassV1, Shell> for Quiet {
+    fn event(
+        &self,
+        shell: &mut Shell,
+        _: &AgentwmGlassV1,
+        event: agentwm_glass_v1::Event,
+        _: &Connection,
+        qh: &QueueHandle<Shell>,
+    ) {
+        match event {
+            agentwm_glass_v1::Event::State { state } => {
+                shell.plain = state != WEnum::Value(agentwm_glass_v1::State::Glass);
+            }
+            agentwm_glass_v1::Event::Tone { tone } => {
+                shell.dark = tone == WEnum::Value(agentwm_glass_v1::Tone::Dark);
+            }
+            _ => return,
+        }
+        shell.draw(qh, None);
+    }
+}
+
+impl Dispatch2<wl_seat::WlSeat, Shell> for Quiet {
+    fn event(
+        &self,
+        _: &mut Shell,
+        seat: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        _: &Connection,
+        qh: &QueueHandle<Shell>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(c),
+        } = event
+            && c.contains(wl_seat::Capability::Pointer)
+        {
+            seat.get_pointer(qh, Quiet);
+        }
+    }
+}
+
+impl Dispatch2<wl_pointer::WlPointer, Shell> for Quiet {
+    fn event(
+        &self,
+        shell: &mut Shell,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &Connection,
+        qh: &QueueHandle<Shell>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter {
+                surface_x,
+                surface_y,
+                ..
+            }
+            | wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => shell.pointer.at = Some([surface_x as f32, surface_y as f32]),
+            wl_pointer::Event::Leave { .. } => shell.pointer.at = None,
+            wl_pointer::Event::Button { state, .. } => {
+                shell.pointer.down = state == WEnum::Value(wl_pointer::ButtonState::Pressed);
+            }
+            _ => return,
+        }
+        if !shell.waiting {
+            shell.draw(qh, None);
+        }
+    }
+}

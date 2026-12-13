@@ -197,6 +197,11 @@ pub struct LiquidElement {
 }
 
 impl LiquidElement {
+    /// Whether it came out black glass, as on a dark page.
+    pub fn dark(&self) -> bool {
+        self.lens.color[0] < 0.5
+    }
+
     /// The glass of `lenses` on a screen of `screen` physical size (as drawn) and `scale`; the
     /// copies of what is behind are numbered from `first`.
     pub fn of<R: AsGles>(

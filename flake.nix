@@ -70,7 +70,7 @@
             inherit cargoArtifacts;
             # Tests run with `cargo test` and in CI; the package only builds.
             doCheck = false;
-            cargoExtraArgs = "--locked --bin agentwm";
+            cargoExtraArgs = "--locked --bin agentwm --bin agentwm-shell";
             # X11 programs: agentwm starts this xwayland-satellite when the first one opens.
             AGENTWM_XWAYLAND_SATELLITE = "${pkgs.xwayland-satellite}/bin/xwayland-satellite";
             # Agents read programs' accessibility trees through a bus this launcher starts.

@@ -51,8 +51,15 @@ impl Cacheable for Lenses {
     }
 }
 
-/// Whether a surface has its glass object, and the first of the slots its lenses copy into.
-struct Taken(Mutex<Option<usize>>);
+/// A surface's glass object while it has one: the first of the slots its lenses copy into,
+/// the object, and the tone it was last told.
+struct Taken(Mutex<Option<Held>>);
+
+struct Held {
+    slot: usize,
+    glass: Option<Weak<AgentwmGlassV1>>,
+    tone: Option<bool>,
+}
 
 static NEXT_SLOT: AtomicUsize = AtomicUsize::new(1 << 16);
 
@@ -64,10 +71,44 @@ pub fn create_global(dh: &DisplayHandle) {
 /// copies; None when it has none.
 pub fn lenses_of(surface: &WlSurface) -> Option<(Vec<Lens>, usize)> {
     with_states(surface, |states| {
-        let slot = (*states.data_map.get::<Taken>()?.0.lock().ok()?)?;
+        let slot = states
+            .data_map
+            .get::<Taken>()?
+            .0
+            .lock()
+            .ok()?
+            .as_ref()?
+            .slot;
         let lenses = states.cached_state.get::<Lenses>().current().0.clone()?;
         (!lenses.is_empty()).then_some((lenses, slot))
     })
+}
+
+/// Tells the program of `surface` its first lens came out dark (black glass) or light, when
+/// that changed.
+pub fn tell_tone(surface: &WlSurface, dark: bool) {
+    with_states(surface, |states| {
+        let Some(taken) = states.data_map.get::<Taken>() else {
+            return;
+        };
+        let Ok(mut taken) = taken.0.lock() else {
+            return;
+        };
+        let Some(held) = taken.as_mut() else {
+            return;
+        };
+        if held.tone == Some(dark) {
+            return;
+        }
+        if let Some(glass) = held.glass.as_ref().and_then(|g| g.upgrade().ok()) {
+            held.tone = Some(dark);
+            glass.tone(if dark {
+                agentwm_glass_v1::Tone::Dark
+            } else {
+                agentwm_glass_v1::Tone::Light
+            });
+        }
+    });
 }
 
 impl State {
@@ -134,7 +175,11 @@ impl Dispatch2<AgentwmGlassManagerV1, State> for ManagerData {
                     if taken.is_some() {
                         return true;
                     }
-                    *taken = Some(NEXT_SLOT.fetch_add(MOST, Ordering::Relaxed));
+                    *taken = Some(Held {
+                        slot: NEXT_SLOT.fetch_add(MOST, Ordering::Relaxed),
+                        glass: None,
+                        tone: None,
+                    });
                     false
                 });
                 if taken {
@@ -151,6 +196,17 @@ impl Dispatch2<AgentwmGlassManagerV1, State> for ManagerData {
                     },
                 );
                 glass.state(state_of(state.config.glass.enabled));
+                with_states(&surface, |states| {
+                    if let Some(held) = states
+                        .data_map
+                        .get::<Taken>()
+                        .and_then(|t| t.0.lock().ok())
+                        .as_deref_mut()
+                        .and_then(Option::as_mut)
+                    {
+                        held.glass = Some(glass.downgrade());
+                    }
+                });
                 state.glass.objects.push(glass.downgrade());
             }
             agentwm_glass_manager_v1::Request::Destroy => {}

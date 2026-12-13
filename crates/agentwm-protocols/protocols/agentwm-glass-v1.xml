@@ -77,6 +77,20 @@
       <entry name="glass" value="1" summary="glass is drawn under the surface"/>
     </enum>
 
+    <enum name="tone">
+      <entry name="light" value="0" summary="white glass: content on it should be dark"/>
+      <entry name="dark" value="1" summary="black glass: content on it should be light"/>
+    </enum>
+
+    <event name="tone">
+      <description summary="whether the glass came out light or dark">
+        Glass takes the tone of what is behind it, as the kit picks white glass on a light page
+        and black glass on a dark one. Sent for the first lens when it is first drawn and
+        whenever its tone changes, so the program can colour what it draws on the glass.
+      </description>
+      <arg name="tone" type="uint" enum="tone"/>
+    </event>
+
     <event name="state">
       <description summary="whether glass is drawn">
         Sent when the object is made and whenever it changes. While it is plain (glass is

@@ -14,6 +14,7 @@ use agentwm_ipc::{Reply, Request, SeatEvent, WindowInfo};
 const AGENTWM: &str = env!("CARGO_BIN_EXE_agentwm");
 const CLIENT: &str = env!("CARGO_BIN_EXE_agentwm-test-client");
 const GLASS_CLIENT: &str = env!("CARGO_BIN_EXE_agentwm-glass-client");
+const SHELL: &str = env!("CARGO_BIN_EXE_agentwm-shell");
 const CLEAR: [u8; 3] = [31, 31, 36];
 
 struct Agentwm {
@@ -5748,19 +5749,24 @@ fn glass_shot() {
     // The wallpaper loads on a thread of its own.
     std::thread::sleep(Duration::from_millis(4000));
     agentwm.send(Request::PointerMotion { x: 0.0, y: 0.0 });
-    // AGENTWM_SHOT_CONTROLS="light" or "dark" shows the controls instead of glass islands.
-    match std::env::var("AGENTWM_SHOT_CONTROLS") {
-        Ok(theme) => agentwm.send(Request::DebugControls {
-            output: None,
-            dark: theme == "dark",
-            off: false,
-        }),
-        Err(_) => agentwm.send(Request::DebugGlass {
-            output: None,
-            groups: serde_json::from_str(&var("AGENTWM_SHOT_GLASS")).unwrap(),
-            slow: None,
-        }),
-    };
+    // AGENTWM_SHOT_SHELL=1 runs the shell instead of glass islands.
+    if std::env::var("AGENTWM_SHOT_SHELL").is_ok() {
+        agentwm.action(&format!("spawn {SHELL}"));
+    } else {
+        // AGENTWM_SHOT_CONTROLS="light" or "dark" shows the controls instead of glass islands.
+        match std::env::var("AGENTWM_SHOT_CONTROLS") {
+            Ok(theme) => agentwm.send(Request::DebugControls {
+                output: None,
+                dark: theme == "dark",
+                off: false,
+            }),
+            Err(_) => agentwm.send(Request::DebugGlass {
+                output: None,
+                groups: serde_json::from_str(&var("AGENTWM_SHOT_GLASS")).unwrap(),
+                slow: None,
+            }),
+        };
+    }
     // The glass comes in and takes the colour under it over a few frames.
     for _ in 0..4 {
         std::thread::sleep(Duration::from_millis(400));
@@ -6142,4 +6148,47 @@ fn keep_shot(agentwm: &Agentwm, name: &str) {
         )
         .unwrap();
     }
+}
+
+#[test]
+fn the_shell_shows_the_time_on_a_glass_island_at_the_top() {
+    const WALL: [u8; 3] = [40, 42, 50];
+    let wall = wallpaper("shell-clock", |_, _| WALL);
+    let agentwm = Agentwm::start(
+        "shell-clock",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            wall.display()
+        ),
+    );
+    agentwm.wait_for(|s| s.rgb(5, 5) == WALL, "the wallpaper");
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 400.0 });
+    let log = agentwm.dir.join("shell.log");
+    agentwm.action(&format!("spawn {SHELL} --log {}", log.display()));
+    // Over a dark wallpaper the glass comes out dark, agentwm says so, and the shell draws the
+    // time in white on it.
+    wait_for(Duration::from_secs(10), || {
+        std::fs::read_to_string(&log)
+            .ok()?
+            .lines()
+            .any(|l| l.contains("dark=true plain=false"))
+            .then_some(())
+    })
+    .unwrap_or_else(|| {
+        panic!(
+            "the shell never drew on dark glass: {:?}",
+            std::fs::read_to_string(&log)
+        )
+    });
+    let white = |s: &Image| {
+        (600..680)
+            .flat_map(|x| (12..40).map(move |y| (x, y)))
+            .filter(|&(x, y)| s.rgb(x, y).iter().all(|c| *c > 200))
+            .count()
+    };
+    agentwm.wait_for(|s| white(s) > 20, "the time in white on the island");
+    keep_shot(&agentwm, "shell-clock");
+    let shot = agentwm.screenshot();
+    assert_ne!(shot.rgb(612, 26), WALL, "glass under the time");
+    assert_eq!(shot.rgb(500, 26), WALL, "nothing far beside the island");
 }

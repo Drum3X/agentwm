@@ -51,6 +51,7 @@ dependencies = [
  "agentwm-layout",
  "agentwm-mcp",
  "agentwm-protocols",
+ "agentwm-shell",
  "anyhow",
  "async-channel",
  "base64 0.22.1",
@@ -139,6 +140,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentwm-shell"
+version = "0.0.1"
+dependencies = [
+ "agentwm-gfx",
+ "agentwm-protocols",
+ "agentwm-text",
+ "agentwm-ui",
+ "libc",
+ "serde_json",
+ "smithay-client-toolkit",
+ "wayland-client",
+]
+
+[[package]]
 name = "agentwm-text"
 version = "0.0.1"
 dependencies = [
@@ -146,6 +161,14 @@ dependencies = [
  "fontdb",
  "png 0.18.1",
  "rustybuzz",
+]
+
+[[package]]
+name = "agentwm-ui"
+version = "0.0.1"
+dependencies = [
+ "agentwm-gfx",
+ "agentwm-text",
 ]
 
 [[package]]

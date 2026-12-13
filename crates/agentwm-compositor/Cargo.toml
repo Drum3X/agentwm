@@ -14,6 +14,7 @@ path = "src/main.rs"
 agentwm-layout.workspace = true
 agentwm-anim.workspace = true
 agentwm-gfx = { workspace = true, optional = true }
+agentwm-shell.workspace = true
 agentwm-protocols = { workspace = true, optional = true, features = ["server", "client"] }
 agentwm-config.workspace = true
 agentwm-agent.workspace = true
@@ -70,6 +71,11 @@ workspace = true
 [[bin]]
 name = "agentwm-test-client"
 path = "src/bin/agentwm-test-client.rs"
+test = false
+
+[[bin]]
+name = "agentwm-shell"
+path = "src/bin/agentwm-shell.rs"
 test = false
 
 [[bin]]
