@@ -123,7 +123,7 @@ impl Glass {
     /// shares of the shorter side: 0.42 at the edge, gone by 0.085, then outward by 0.04 over 0.2.
     pub fn lens() -> Glass {
         Glass {
-            thickness: 0.42 * 40.0,
+            thickness: 0.55 * 40.0,
             // 0.085 of the shorter side at 330, widening faster than the lens grows: the tab's
             // (268) measured 0.065, the slider knob's (280) 0.06 to 0.07, the switch's (425) 0.1.
             bezel: 0.085 * 40.0 * LENS_RIM_AT_40,
@@ -136,7 +136,7 @@ impl Glass {
             tint: [0.1; 4],
             highlight: 0.8,
             sheen: -0.03,
-            rim: 0.035 * 40.0,
+            rim: 0.05 * 40.0,
             ..Glass::default()
         }
     }
@@ -144,20 +144,27 @@ impl Glass {
     /// How far inward light comes from at `distance` from the edge (negative inside): all of
     /// `thickness` at the edge, none from `bezel` inward; a lens then looks a little outward.
     pub fn shift(&self, distance: f32) -> f32 {
+        self.shift_facing(distance, -1.0)
+    }
+
+    /// [`Glass::shift`] at an edge whose outward normal points `ny` down (-1 up, 1 down): seen
+    /// from a little above, the glass bends less along its lower edge, and a lens bends back
+    /// only along its upper and lower sides.
+    pub fn shift_facing(&self, distance: f32, ny: f32) -> f32 {
         let depth = -distance;
         if depth < 0.0 {
             return 0.0;
         }
         let x = depth / self.bezel.max(1e-3);
         let mut s = if x < 1.0 {
-            self.thickness * (1.0 - x).powf(self.curve)
+            (1.0 - 0.6 * ny.max(0.0)) * self.thickness * (1.0 - x).powf(self.curve)
         } else {
             0.0
         };
         if self.lobe > 0.0 && self.lobe_width > 0.0 {
             let u = (depth - 0.6 * self.bezel) / self.lobe_width;
             if u > 0.0 && u < 1.0 {
-                s -= self.lobe * (std::f32::consts::PI * u).sin();
+                s -= self.lobe * ny * ny * (std::f32::consts::PI * u).sin();
             }
         }
         s
@@ -167,7 +174,7 @@ impl Glass {
     pub fn source(&self, group: &Group, x: f32, y: f32) -> (f32, f32) {
         let d = group.distance(x, y);
         let (nx, ny) = group.normal(x, y);
-        let s = self.shift(d);
+        let s = self.shift_facing(d, ny);
         (x - nx * s, y - ny * s)
     }
 
@@ -257,6 +264,15 @@ mod tests {
             let share = Glass::lens().sized(side).bezel / side;
             assert!((share - measured).abs() < 0.012, "{side}: {share}");
         }
+    }
+
+    #[test]
+    fn a_lens_bends_less_along_its_lower_edge_and_back_only_on_its_long_sides() {
+        let lens = Glass::lens().sized(280.0);
+        assert!(lens.shift_facing(0.0, 1.0) < 0.5 * lens.shift_facing(0.0, -1.0));
+        let back = |ny: f32| lens.shift_facing(-30.0, ny);
+        assert!(back(-1.0) < -4.0, "{}", back(-1.0));
+        assert!(back(0.0) > -0.5, "the ends bend back: {}", back(0.0));
     }
 
     #[test]

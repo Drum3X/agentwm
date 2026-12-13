@@ -51,18 +51,19 @@ vec2 group_normal(vec2 p) {
     return len < 1e-6 ? vec2(0.0) : g / len;
 }
 
-// How far inward light comes from (see Glass::shift); `k` scales it, for the colours.
-float shift(float d, float k) {
+// How far inward light comes from (see Glass::shift); `k` scales it, for the colours. `upright`
+// is how much the edge faces up or down: a lens bends back only along its long sides.
+float shift(float d, float k, float upright, float bend) {
     float depth = -d;
     if (depth < 0.0) {
         return 0.0;
     }
     float x = depth / max(bezel, 0.001);
-    float s = x < 1.0 ? thickness * pow(1.0 - x, curve) : 0.0;
+    float s = x < 1.0 ? bend * thickness * pow(1.0 - x, curve) : 0.0;
     if (lobe > 0.0 && lobe_width > 0.0) {
         float u = (depth - 0.6 * bezel) / lobe_width;
         if (u > 0.0 && u < 1.0) {
-            s -= lobe * sin(3.14159265 * u);
+            s -= lobe * upright * sin(3.14159265 * u);
         }
     }
     return s * k;
@@ -122,10 +123,13 @@ void main() {
     }
 
     vec2 n = group_normal(p);
-    vec4 color = frosted(p - n * shift(d, 1.0));
+    float upright = n.y * n.y;
+    // Seen from a little above, the glass bends more along its upper edge than its lower one.
+    float bend = 1.0 - 0.6 * max(n.y, 0.0);
+    vec4 color = frosted(p - n * shift(d, 1.0, upright, bend));
     if (dispersion > 0.0) {
-        color.r = frosted(p - n * shift(d, 1.0 - dispersion)).r;
-        color.b = frosted(p - n * shift(d, 1.0 + dispersion)).b;
+        color.r = frosted(p - n * shift(d, 1.0 - dispersion, upright, bend)).r;
+        color.b = frosted(p - n * shift(d, 1.0 + dispersion, upright, bend)).b;
     }
 
     float luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
@@ -156,7 +160,7 @@ void main() {
         tint_colour = mix(dark, tint_colour, light_behind);
     }
     // The rim shows more of what it bends and less of the tint, which gives the glass its depth.
-    float bent = thickness > 0.0 ? clamp(shift(d, 1.0) / thickness, 0.0, 1.0) : 0.0;
+    float bent = thickness > 0.0 ? clamp(shift(d, 1.0, 1.0, 1.0) / thickness, 0.0, 1.0) : 0.0;
     float tint_amount = glass_tint.a * (1.0 - 0.6 * bent);
     if (fixed_tint < 0.5) {
         tint_amount = min(tint_amount * mix(1.6, 1.0, light_behind), 1.0);
@@ -178,19 +182,29 @@ void main() {
     float facing = dot(n, light);
     float lit = pow(max(facing, 0.0), 2.0) + 0.5 * pow(max(-facing, 0.0), 2.0);
     float line = 1.0 - smoothstep(0.4 * pixel, 1.6 * pixel, depth);
-    float shine = highlight * line * (0.05 + lit);
+    // The edge itself stands out against what is behind: a dark line over light things, a light
+    // one over dark things.
+    float shine = highlight * line * (0.05 + lit) * (1.0 - light_behind);
     color.rgb += vec3(shine) * color.a;
+    color.rgb *= 1.0 - highlight * line * 0.22 * light_behind * (1.0 - max(n.y, 0.0));
+    // Where light leaves the glass, along its lower edge, the edge itself is bright.
+    color.rgb = mix(color.rgb, vec3(color.a), clamp(highlight * line * 0.9 * pow(max(n.y, 0.0), 1.5) * step(0.001, rim), 0.0, 1.0));
 
     if (rim > 0.0 && depth < rim) {
-        float band = (1.0 - depth / rim) * (1.0 - depth / rim);
-        color.rgb += vec3(highlight * 0.45 * band * max(n.y, 0.0)) * color.a;
-        color.rgb *= 1.0 - 0.12 * band * max(-n.y, 0.0);
+        // Light comes out along the lower side in a broad band; the upper side has a narrow dark
+        // one, as on Apple's switch.
+        float band = 1.0 - depth / rim;
+        // It mixes toward white, so it shows on colour and hardly on white.
+        float up = highlight * 1.05 * band * pow(max(n.y, 0.0), 1.5);
+        color.rgb = mix(color.rgb, vec3(color.a), clamp(up, 0.0, 1.0));
+        float top = max(1.0 - depth / (rim * 0.35), 0.0);
+        color.rgb *= 1.0 - 0.4 * top * pow(max(-n.y, 0.0), 1.5);
     }
     // A soft gleam inside the edge that faces the light.
     float gleam_width = rim > 0.0 ? rim * 1.2 : 0.0;
     if (gleam_width > 0.0 && depth < gleam_width) {
         float g = 1.0 - depth / gleam_width;
-        color.rgb += vec3(highlight * 0.3 * g * g * pow(max(facing, 0.0), 1.5)) * color.a;
+        color.rgb = mix(color.rgb, vec3(color.a), clamp(highlight * 0.3 * g * g * pow(max(facing, 0.0), 1.5), 0.0, 1.0));
     }
 
     gl_FragColor = (color * cover + under) * alpha;
