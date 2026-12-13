@@ -215,6 +215,8 @@
             # gtk4-demo-application, a GTK program for the accessibility tests.
             gtk4.dev
           ];
+          # The fonts the text tests read: the kit's own (Geist) and one to fall back on.
+          AGENTWM_FONT_DIRS = "${pkgs.geist-font}/share/fonts:${pkgs.dejavu_fonts}/share/fonts";
           # Mesa's EGL, for machines without system drivers such as CI: there the tests run with
           # __EGL_VENDOR_LIBRARY_DIRS set to this and software rendering.
           AGENTWM_MESA_EGL_VENDORS = "${pkgs.mesa}/share/glvnd/egl_vendor.d";

@@ -1,0 +1,18 @@
+[package]
+name = "agentwm-text"
+description = "Text for agentwm's shell and its own interface: fonts, shaping, line breaking, drawing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+fontdb = "0.24"
+rustybuzz = "0.20"
+ab_glyph = "0.2"
+
+[dev-dependencies]
+png = "0.18"
+
+[lints]
+workspace = true
