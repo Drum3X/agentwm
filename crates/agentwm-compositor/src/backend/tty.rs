@@ -1122,6 +1122,8 @@ impl State {
         let pointer_pos = pointer.current_location();
         let cursor_status = self.shown_cursor();
         let pointer_hidden = self.pointer_hidden;
+        let frame_start = std::time::Instant::now();
+        let recording = self.frames.recording;
         let time = self.start_time.elapsed();
         let Some(tty) = tty_of(&mut self.backend) else {
             return false;
@@ -1185,7 +1187,15 @@ impl State {
                 }
                 (frame.is_empty, frame.states)
             });
+        if recording {
+            let _ = crate::effects::AsGles::gles(&mut renderer)
+                .with_context(|gl| unsafe { gl.Finish() });
+        }
         drop(renderer);
+        if recording && result.as_ref().is_ok_and(|r| !r.0) {
+            self.frames
+                .record(&output.name(), frame_start, frame_start.elapsed());
+        }
         let states = match result {
             Ok((is_empty, states)) => {
                 self.update_primary_scanout(output, &states);

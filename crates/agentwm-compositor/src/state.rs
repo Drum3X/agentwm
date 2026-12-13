@@ -57,6 +57,7 @@ pub struct ResolvedBind {
 }
 
 pub struct State {
+    pub frames: crate::frames::Frames,
     pub start_time: Instant,
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
@@ -391,6 +392,7 @@ impl State {
             fonts: crate::notice::Fonts::default(),
             config_stamp: Vec::new(),
             anim_epoch: (Instant::now(), std::time::Duration::ZERO),
+            frames: Default::default(),
             windows: HashMap::new(),
             placements: Vec::new(),
             fullscreen: HashSet::new(),

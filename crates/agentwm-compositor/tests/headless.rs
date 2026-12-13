@@ -6217,6 +6217,53 @@ fn glass_drawn_only_where_the_screen_changed_stays_as_drawn_whole() {
     assert!(n < 50, "{n} pixels are not as they were, in x, y {at:?}");
 }
 
+/// Measures how long frames take with the pointer moving away from the controls and over
+/// them: `cargo test --test headless frame_cost -- --ignored --nocapture`.
+#[test]
+#[ignore]
+#[cfg(feature = "glass")]
+fn frame_cost() {
+    let wall = wallpaper("frame-cost", |x, y| {
+        [(x / 3 % 256) as u8, (y / 3 % 256) as u8, 200]
+    });
+    let agentwm = Agentwm::start_with_env(
+        "frame-cost",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n",
+            wall.display()
+        ),
+        &[("AGENTWM_HEADLESS_DAMAGE", "1")],
+    );
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 5.0 });
+    let with = std::env::var_os("FRAME_COST_BARE").is_none();
+    if with {
+        agentwm.send(Request::DebugControls {
+            output: None,
+            dark: false,
+            off: false,
+        });
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    let run = |what: &str, x0: f64, y0: f64| {
+        agentwm.send(Request::FrameStats { start: true });
+        for i in 0..240 {
+            let t = i as f64 / 240.0 * std::f64::consts::TAU * 3.0;
+            agentwm.send(Request::PointerMotion {
+                x: x0 + 120.0 * t.cos(),
+                y: y0 + 60.0 * t.sin(),
+            });
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        let Reply::FrameStats { screens } = agentwm.send(Request::FrameStats { start: false })
+        else {
+            panic!("no stats");
+        };
+        println!("{what}: {screens:?}");
+    };
+    run("away from the controls", 200.0, 150.0);
+    run("over the controls", 620.0, 350.0);
+}
+
 fn keep_shot(agentwm: &Agentwm, name: &str) {
     if let Ok(dir) = std::env::var("AGENTWM_SHOT_DIR") {
         std::fs::copy(

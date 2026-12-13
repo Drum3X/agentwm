@@ -157,6 +157,7 @@ impl State {
                 },
             );
         }
+        let frame_start = std::time::Instant::now();
         let screen = data.screens.get_mut(&name)?;
         screen.cycle = screen.cycle.wrapping_add(1);
         // AGENTWM_HEADLESS_DAMAGE draws only what changed into the buffer as it was, as a real
@@ -186,6 +187,11 @@ impl State {
             )
             .ok()?;
         screen.age = usize::from(damaged);
+        if self.frames.recording {
+            let _ = data.renderer.with_context(|gl| unsafe { gl.Finish() });
+            self.frames
+                .record(&name, frame_start, frame_start.elapsed());
+        }
         Some((result.states, screen.cycle))
     }
 }

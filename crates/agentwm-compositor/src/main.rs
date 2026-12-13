@@ -12,6 +12,7 @@ mod cursor_hide;
 mod desktop;
 mod effects;
 mod events;
+mod frames;
 mod fullscreen;
 mod gamma;
 mod gestures;
@@ -148,6 +149,12 @@ enum MsgCmd {
         #[arg(long)]
         slow: Option<f64>,
     },
+    /// Records how long frames take: `--start` begins, without it the numbers since then are
+    /// printed (per screen, in ms) and recording stops.
+    FrameStats {
+        #[arg(long)]
+        start: bool,
+    },
     /// Shows Liquid Glass UI's controls (a switch, two checkboxes and a slider) in the middle
     /// of a screen, for trying them; `--off` takes them away.
     DebugControls {
@@ -260,6 +267,7 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
         MsgCmd::Replay { agent } => Request::AgentReplay { agent },
         MsgCmd::Casts => Request::Casts,
         MsgCmd::DebugControls { output, dark, off } => Request::DebugControls { output, dark, off },
+        MsgCmd::FrameStats { start } => Request::FrameStats { start },
         MsgCmd::DebugGlass {
             islands,
             output,
@@ -295,6 +303,21 @@ fn msg(json: bool, cmd: MsgCmd) -> anyhow::Result<()> {
         Reply::UserA11y { .. } => println!("{}", serde_json::to_string_pretty(&reply)?),
         Reply::Desktop { .. } => println!("{}", serde_json::to_string_pretty(&reply)?),
         Reply::Version { version } => println!("{version}"),
+        Reply::FrameStats { screens } => {
+            for s in screens {
+                println!(
+                    "{}: {} frames; drawn in {:.2} ms on average, {:.2} at p95, {:.2} at most; every {:.2} ms on average, {:.2} at p95, {:.2} at most",
+                    s.output,
+                    s.frames,
+                    s.draw_ms_mean,
+                    s.draw_ms_p95,
+                    s.draw_ms_max,
+                    s.interval_ms_mean,
+                    s.interval_ms_p95,
+                    s.interval_ms_max
+                );
+            }
+        }
         Reply::Windows { windows } => {
             for w in windows {
                 println!(

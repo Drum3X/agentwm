@@ -128,6 +128,11 @@ pub enum Request {
         #[serde(default)]
         off: bool,
     },
+    /// Starts recording how long each screen's frames take (`start`), or stops and tells.
+    FrameStats {
+        #[serde(default)]
+        start: bool,
+    },
     /// Sends the user a desktop notification from an agent, through their notification server.
     AgentNotification {
         agent: String,
@@ -450,9 +455,26 @@ pub enum Reply {
     Revoked {
         count: usize,
     },
+    FrameStats {
+        screens: Vec<FrameStatsInfo>,
+    },
     Error {
         message: String,
     },
+}
+
+/// A screen's frames while recording: how many, how long each took to draw until the GPU
+/// finished it, and the time from one to the next while drawing went on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FrameStatsInfo {
+    pub output: String,
+    pub frames: usize,
+    pub draw_ms_mean: f64,
+    pub draw_ms_p95: f64,
+    pub draw_ms_max: f64,
+    pub interval_ms_mean: f64,
+    pub interval_ms_p95: f64,
+    pub interval_ms_max: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

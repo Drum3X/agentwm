@@ -359,6 +359,13 @@ impl State {
             Request::AgentNotify { agent, text } => self
                 .agent_notify(&agent, &text)
                 .map_or_else(|message| Reply::Error { message }, |()| Reply::Ok),
+            Request::FrameStats { start: true } => {
+                self.frames.start();
+                Reply::Ok
+            }
+            Request::FrameStats { start: false } => Reply::FrameStats {
+                screens: self.frames.stop(),
+            },
             Request::DebugControls { output, dark, off } => {
                 let output = output.unwrap_or_else(|| self.workspaces.focused_screen().to_string());
                 if !cfg!(feature = "glass") || !self.config.glass.enabled {
@@ -511,6 +518,7 @@ fn agent_may(name: &str, own: Option<&str>, request: &Request) -> Result<(), Str
         | Request::AgentReplay { .. }
         | Request::DebugGlass { .. }
         | Request::DebugControls { .. }
+        | Request::FrameStats { .. }
         | Request::Casts => refused(),
     }
 }
