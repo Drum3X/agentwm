@@ -788,3 +788,17 @@ WWDC26 Keynote'undaki cam sahneleri (kaydırıcı, toggle, sekme çubuğu) ve Ap
 Elle denemen gereken (gerçek ekranda, gözle):
 1. `agentwm msg debug-glass demo-select`, `demo-split`, yine `demo-select`: düğmeler ince kenarlı, gölgesi hafif olmalı.
 2. Bir mercek: `agentwm msg debug-glass '[{"shapes": [[800,400,240,150,75]], "lens": true}]'` (bir pencerenin üstünde), sonra `'[]'`.
+
+### 7.1f Alt-Tab ve bildirimler camda, döndürülmüş ekranlar, imleci izleyen ışık
+
+- Alt-Tab: önizlemeler cam bir tepside, seçili pencere mercek camın içinde, üstteki kapsam satırı cam bir hapta. Ekranı karartan perde artık çok daha hafif (0.8 yerine 0.35); çerçeveli gri kutu kalktı.
+- Bildirimler (ayar hatası, "ayarlar yüklendi", ajanın izin sorusu): renkleri yarı saydam, köşeleri yuvarlak, arkalarında cam var. Renkleri anlamlarını korusun diye yeterince güçlü.
+- Cam kapalıyken (`[glass] enabled = false`) Alt-Tab ve bildirimler eski düz hâline döner.
+- Döndürülmüş ekranlarda (`transform = "90"` gibi) cam artık çiziliyor; daha önce hiç çizilmiyordu. Aynı düzeltmeyle döndürülmüş ekranda duvar kağıdı, bildirimlerin ortalanması ve ekran görüntüsünün yönü de doğru.
+- Adaların parlak alt kenarı imleç yaklaştıkça imlece doğru dönüyor (400 piksel içinde), uzaklaşınca yerine dönüyor. Etki ince, Apple'ın eğince kayan parlaklığına benzer.
+
+Ajan testleri gösterdi: döndürülmüş ekranda camın altındaki renkler doğru yerde, ışığın imlece dönüp geri gelmesi, izin sorusu ve hata bildirimlerinin renkleri, cam açıkken Alt-Tab'ın çalışması.
+
+Elle denemen gereken (gerçek ekranda, gözle):
+1. Alt+Tab'ı basılı tutup Tab'la gez: cam tepsi ve mercek hoşuna gidiyor mu, yazılar okunuyor mu.
+2. Bir ada açıp (`agentwm msg debug-glass demo-select`) imleci yanında gezdir: parlak kenar imlece dönüyor mu, rahatsız ediyor mu.

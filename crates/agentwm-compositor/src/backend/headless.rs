@@ -40,6 +40,7 @@ struct Screen {
     damage: OutputDamageTracker,
     /// The mode size and scale the buffer was made for.
     size: (smithay::utils::Size<i32, smithay::utils::Physical>, f64),
+    turn: smithay::utils::Transform,
     cycle: u32,
 }
 
@@ -135,20 +136,20 @@ impl State {
         if data
             .screens
             .get(&name)
-            .is_none_or(|s| s.size != (mode.size, scale))
+            .is_none_or(|s| s.size != (mode.size, scale) || s.turn != output.current_transform())
         {
             let buffer = data
                 .renderer
                 .create_buffer(Fourcc::Abgr8888, (mode.size.w, mode.size.h).into())
                 .ok()?;
-            let damage =
-                OutputDamageTracker::new(mode.size, scale, smithay::utils::Transform::Normal);
+            let damage = OutputDamageTracker::new(mode.size, scale, output.current_transform());
             data.screens.insert(
                 name.clone(),
                 Screen {
                     buffer,
                     damage,
                     size: (mode.size, scale),
+                    turn: output.current_transform(),
                     cycle: 0,
                 },
             );

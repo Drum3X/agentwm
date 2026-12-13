@@ -4567,7 +4567,7 @@ fn alt_tab_goes_through_windows_in_the_order_they_were_used() {
     let shot = agentwm.screenshot();
     let dim = shot.rgb(1270, 700);
     assert!(
-        dim.iter().all(|c| *c < 70),
+        dim.iter().all(|c| *c < 180),
         "the backdrop dims the screen: {dim:?}"
     );
     let colors: Vec<[u8; 3]> = (0..1280).step_by(4).map(|x| shot.rgb(x, 360)).collect();
@@ -4646,7 +4646,14 @@ fn alt_tab_works_with_a_turkish_keyboard_that_switches_layouts_on_alt_shift() {
         agentwm.wait_for_window(app);
         wait_focus(&agentwm, app);
     }
-    let dimmed = |agentwm: &Agentwm| agentwm.screenshot().rgb(1270, 700).iter().all(|c| *c < 70);
+    // The test windows are of pure colours; under the switcher's veil they are not.
+    let dimmed = |agentwm: &Agentwm| {
+        !agentwm
+            .screenshot()
+            .rgb(1270, 700)
+            .iter()
+            .all(|c| matches!(c, 0 | 170 | 255))
+    };
 
     // Tab twice to the oldest, then Shift+Tab back one: Alt+Shift switching the layout must
     // not end the switcher, which stays until Alt is let go.
@@ -5238,6 +5245,169 @@ fn glass_turned_off_takes_islands_away_and_refuses_new_ones() {
 }
 
 #[test]
+fn glass_on_a_screen_turned_on_its_side_shows_what_is_behind_it_upright() {
+    // Dark along the top of the turned screen, light along the bottom, and coloured
+    // squares in between so a turned copy would show the wrong colours.
+    let wall = wallpaper("glass-turned", |x, y| match (y < 360, x < 640) {
+        _ if y < 180 => [24, 24, 28],
+        _ if y >= 540 => [235, 235, 238],
+        (true, true) => [200, 40, 40],
+        (true, false) => [40, 200, 40],
+        (false, true) => [40, 40, 200],
+        (false, false) => [200, 200, 40],
+    });
+    let agentwm = Agentwm::start(
+        "glass-turned",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n[outputs.\"HEADLESS-1\"]\ntransform = \"90\"\n",
+            wall.display()
+        ),
+    );
+    std::thread::sleep(Duration::from_millis(3000));
+    let before = agentwm.screenshot();
+    if let Ok(dir) = std::env::var("AGENTWM_SHOT_DIR") {
+        std::fs::copy(
+            agentwm.dir.join("shot.png"),
+            std::path::Path::new(&dir).join("turned-before.png"),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        (before.width, before.rgb(5, 5)),
+        (720, [24, 24, 28]),
+        "the turned wallpaper"
+    );
+    // Over the dark top, the red, green, blue and yellow squares, and the light bottom.
+    let spots = [
+        (360, 160),
+        (180, 450),
+        (540, 450),
+        (180, 830),
+        (540, 830),
+        (360, 1120),
+    ];
+    let groups = serde_json::from_value(serde_json::json!(
+        [{ "shapes": spots.iter().map(|(x, y)| [x - 70, y - 50, 140, 100, 50]).collect::<Vec<_>>()[..4].to_vec(), "blend": 0, "clear": true },
+         { "shapes": spots.iter().map(|(x, y)| [x - 70, y - 50, 140, 100, 50]).collect::<Vec<_>>()[4..].to_vec(), "blend": 0, "clear": true }]
+    ))
+    .unwrap();
+    agentwm.send(Request::DebugGlass {
+        slow: None,
+        output: None,
+        groups,
+    });
+    for _ in 0..3 {
+        agentwm.screenshot();
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    let shot = agentwm.screenshot();
+    if let Ok(dir) = std::env::var("AGENTWM_SHOT_DIR") {
+        std::fs::copy(
+            agentwm.dir.join("shot.png"),
+            std::path::Path::new(&dir).join("glass-turned.png"),
+        )
+        .unwrap();
+    }
+    for (x, y) in spots {
+        let (was, now) = (before.rgb(x, y), shot.rgb(x, y));
+        let off = was
+            .iter()
+            .zip(now)
+            .map(|(a, b)| (*a as i32 - b as i32).abs())
+            .max()
+            .unwrap();
+        assert!(off < 40, "glass at ({x}, {y}) shows {now:?} over {was:?}");
+    }
+    // Glass across where squares meet shows each on its own side.
+    let groups = serde_json::from_value(serde_json::json!(
+        [{ "shapes": [[290, 400, 140, 100, 50], [130, 570, 100, 140, 50]], "blend": 0, "clear": true }]
+    ))
+    .unwrap();
+    agentwm.send(Request::DebugGlass {
+        slow: None,
+        output: None,
+        groups,
+    });
+    std::thread::sleep(Duration::from_millis(1200));
+    let shot = agentwm.screenshot();
+    for (x, y) in [(330, 450), (390, 450), (180, 610), (180, 670)] {
+        let (was, now) = (before.rgb(x, y), shot.rgb(x, y));
+        let off = was
+            .iter()
+            .zip(now)
+            .map(|(a, b)| (*a as i32 - b as i32).abs())
+            .max()
+            .unwrap();
+        assert!(off < 60, "glass at ({x}, {y}) shows {now:?} over {was:?}");
+    }
+    assert_eq!(
+        before.rgb(0, 0),
+        [24, 24, 28],
+        "the turned screenshot reaches its corner"
+    );
+}
+
+#[test]
+fn the_light_on_glass_turns_toward_the_pointer_coming_near() {
+    let wall = wallpaper("glass-lamp", |_, _| [30, 32, 40]);
+    let agentwm = Agentwm::start(
+        "glass-lamp",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            wall.display()
+        ),
+    );
+    agentwm.wait_for(|s| s.rgb(5, 5) == [30, 32, 40], "the wallpaper");
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 5.0 });
+    let groups = serde_json::from_value(serde_json::json!(
+        [{ "shapes": [[490, 290, 300, 140, 70]], "blend": 0, "lens": true }]
+    ))
+    .unwrap();
+    agentwm.send(Request::DebugGlass {
+        slow: None,
+        output: None,
+        groups,
+    });
+    // How bright the glass is along its lower left and its upper right.
+    let sides = |agentwm: &Agentwm| {
+        std::thread::sleep(Duration::from_millis(800));
+        let shot = agentwm.screenshot();
+        if let Ok(dir) = std::env::var("AGENTWM_SHOT_DIR") {
+            let n = std::fs::read_dir(&dir).map_or(0, |d| d.count());
+            std::fs::copy(
+                agentwm.dir.join("shot.png"),
+                std::path::Path::new(&dir).join(format!("lamp-{n}.png")),
+            )
+            .unwrap();
+        }
+        let sum = |x0: u32, y0: u32| -> u32 {
+            let mut s = 0;
+            for y in y0..y0 + 40 {
+                for x in x0..x0 + 60 {
+                    s += shot.rgb(x, y).iter().map(|c| *c as u32).sum::<u32>();
+                }
+            }
+            s
+        };
+        (sum(500, 385), sum(720, 295))
+    };
+    let (low_left, up_right) = sides(&agentwm);
+    agentwm.send(Request::PointerMotion { x: 380.0, y: 560.0 });
+    let (low_left_lit, up_right_lit) = sides(&agentwm);
+    assert!(
+        low_left_lit > low_left && up_right_lit < up_right,
+        "the light turned toward the pointer: lower left {low_left} -> {low_left_lit}, upper right {up_right} -> {up_right_lit}"
+    );
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 5.0 });
+    let (back_low, back_up) = sides(&agentwm);
+    let near = |a: u32, b: u32| a.abs_diff(b) * 500 < b;
+    assert!(
+        near(back_low, low_left) && near(back_up, up_right),
+        "and back once it went away: {back_low} {back_up}"
+    );
+}
+
+#[test]
 fn each_shape_of_an_island_tints_for_what_is_behind_itself() {
     // Dark on the left half of the screen, light on the right.
     let wall = wallpaper("glass-halves", |x, _| {
@@ -5541,6 +5711,41 @@ fn glass_shot() {
         path: var("AGENTWM_SHOT_OUT").into(),
         output: None,
     });
+}
+
+/// Not a check: the switcher and a notice on glass over three windows, saved to AGENTWM_SHOT_OUT.
+#[test]
+#[ignore]
+fn glass_panels_shot() {
+    const ALT: u32 = 56;
+    const TAB: u32 = 15;
+    let wall = coordinate_wallpaper("glass-panels");
+    let agentwm = Agentwm::start(
+        "glass-panels",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n[input.keyboard]\nlayout = \"us\"\n",
+            wall.display()
+        ),
+    );
+    for (app, color) in [("red", "ff0000"), ("green", "00ff00"), ("blue", "0000ff")] {
+        agentwm.spawn_client(app, color);
+        agentwm.wait_for_window(app);
+    }
+    std::fs::write(
+        agentwm.dir.join("cfg/agentwm/config.toml"),
+        "[layout]\ngap = \"wide\"\n",
+    )
+    .unwrap();
+    agentwm.action("reload-config");
+    agentwm.key(ALT, true);
+    agentwm.key(TAB, true);
+    agentwm.key(TAB, false);
+    std::thread::sleep(Duration::from_millis(600));
+    agentwm.send(Request::Screenshot {
+        path: std::env::var("AGENTWM_SHOT_OUT").unwrap().into(),
+        output: None,
+    });
+    agentwm.key(ALT, false);
 }
 
 /// Not a check: records a glass change for setting it side by side with a reference video.

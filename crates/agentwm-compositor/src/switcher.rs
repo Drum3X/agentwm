@@ -84,8 +84,6 @@ pub struct SwitcherView {
     pub previews: Vec<Preview>,
     /// The line naming the scope, at the top.
     pub panel: Option<crate::render::Banner>,
-    /// The screen's size in physical pixels.
-    pub size: smithay::utils::Size<i32, smithay::utils::Physical>,
 }
 
 /// The switcher's action for a key pressed while it is open, as niri's binds for the open
@@ -438,17 +436,14 @@ impl State {
             }
             ui.panel = Some((scope, app, Notice::new(NoticeKind::Panel, text)));
         }
+        let on_glass = cfg!(feature = "glass") && self.config.glass.enabled;
         let panel = ui.panel.as_mut().map(|(_, _, notice)| {
+            notice.set_glass(on_glass);
             let (buffer, size) =
                 notice.picture(&mut self.fonts, (area.w as i32 * scale) as u32, scale);
             (buffer.clone(), size)
         });
-        let size = output.current_mode()?.size;
-        Some(SwitcherView {
-            previews,
-            panel,
-            size,
-        })
+        Some(SwitcherView { previews, panel })
     }
 }
 

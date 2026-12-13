@@ -27,9 +27,17 @@ impl GlassElement {
         _views: &[View],
         _scale: f64,
         _screen: Size<i32, Physical>,
+        _first: usize,
+        _turned: bool,
     ) -> Vec<GlassElement> {
         Vec::new()
     }
+}
+
+pub const PANELS: usize = 0;
+
+pub fn panel(_shapes: &[([f32; 4], f32)], _lens: bool) -> Option<View> {
+    None
 }
 
 impl State {

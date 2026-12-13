@@ -71,6 +71,8 @@ pub struct Overlay {
     pub sharing: Option<Banner>,
     /// Glass islands, logical from the screen's corner.
     pub glass: Vec<crate::glass::View>,
+    /// The compositor's own panels (notices, the switcher) lie on glass.
+    pub glass_ui: bool,
 }
 
 /// Ids for the four sides of each frame.
@@ -111,6 +113,14 @@ fn preview_ids() -> &'static [Id; 3] {
     IDS.get_or_init(|| [Id::new(), Id::new(), Id::new()])
 }
 
+/// The size of `output` in physical pixels as drawn, and whether it is turned on its side.
+fn oriented(output: Option<&Output>) -> Option<(Size<i32, Physical>, bool)> {
+    let output = output?;
+    let turn = output.current_transform();
+    let turned = turn.transform_size(Size::<i32, Physical>::from((1, 2))).w == 2;
+    Some((turn.transform_size(output.current_mode()?.size), turned))
+}
+
 /// Draws `items` (bottom to top) on an output whose top-left corner is `output_loc`, returning
 /// render elements front to back. Each window is scaled from the size of its buffer to the
 /// rectangle its animation is at. Popups come first so that a menu reaching past its own
@@ -134,8 +144,15 @@ where
         return lock_elements(renderer, lock.as_ref(), output_scale, output);
     }
     Cache::of(renderer.gles()).borrow_mut().next_frame();
+    let (screen, turned) =
+        oriented(output).unwrap_or((Size::from((output_width, output_width)), false));
+    let output_width = if output.is_some() {
+        screen.w
+    } else {
+        output_width
+    };
     let mut out = Vec::new();
-    if let Some((buffer, (w, _))) = &overlay.banner {
+    if let Some((buffer, (w, h))) = &overlay.banner {
         let top = (16.0 * output_scale).round();
         let at = Point::<f64, Physical>::from((((output_width - w) / 2) as f64, top));
         match MemoryRenderBufferRenderElement::from_buffer(
@@ -149,6 +166,31 @@ where
         ) {
             Ok(e) => out.push(OutputElement::Notice(e)),
             Err(e) => tracing::warn!("cannot draw the notice: {e:?}"),
+        }
+        if overlay.glass_ui {
+            let r = crate::notice::glass_radius(*h as f32, output_scale as f32);
+            let s = output_scale as f32;
+            let rect = [
+                at.x as f32 / s,
+                at.y as f32 / s,
+                *w as f32 / s,
+                *h as f32 / s,
+            ];
+            out.extend(
+                crate::glass::panel(&[(rect, r / s)], false)
+                    .into_iter()
+                    .flat_map(|v| {
+                        crate::glass::GlassElement::of(
+                            renderer,
+                            &[v],
+                            output_scale,
+                            screen,
+                            crate::glass::PANELS,
+                            turned,
+                        )
+                    })
+                    .map(OutputElement::Glass),
+            );
         }
     }
     if let Some((buffer, (w, _))) = &overlay.sharing {
@@ -168,17 +210,27 @@ where
         }
     }
     if let Some(view) = &overlay.switcher {
-        out.extend(switcher_elements(renderer, view, output_scale, view.size));
+        out.extend(switcher_elements(
+            renderer,
+            view,
+            output_scale,
+            screen,
+            overlay.glass_ui.then_some((screen, turned)),
+        ));
     }
     out.extend(frame_elements(renderer, overlay, output_loc, output_scale));
-    if let (false, Some(mode)) = (
-        overlay.glass.is_empty(),
-        output.and_then(|o| o.current_mode()),
-    ) {
+    if !overlay.glass.is_empty() && output.is_some() {
         out.extend(
-            crate::glass::GlassElement::of(renderer, &overlay.glass, output_scale, mode.size)
-                .into_iter()
-                .map(OutputElement::Glass),
+            crate::glass::GlassElement::of(
+                renderer,
+                &overlay.glass,
+                output_scale,
+                screen,
+                0,
+                turned,
+            )
+            .into_iter()
+            .map(OutputElement::Glass),
         );
     }
     if let Some(view) = preview {
@@ -203,10 +255,8 @@ where
             layers: &overlay.blur_layers,
         }),
     ));
-    if let (Some(wallpaper), Some(mode)) =
-        (&overlay.wallpaper, output.and_then(|o| o.current_mode()))
-    {
-        let size = mode.size.to_f64().to_logical(output_scale).to_i32_round();
+    if let (Some(wallpaper), true) = (&overlay.wallpaper, output.is_some()) {
+        let size = screen.to_f64().to_logical(output_scale).to_i32_round();
         match MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             (0.0, 0.0),
@@ -652,8 +702,10 @@ impl State {
                 sharing: None,
                 switcher: None,
                 glass: Vec::new(),
+                glass_ui: false,
             };
         }
+        let glass_ui = cfg!(feature = "glass") && self.config.glass.enabled;
         let focused =
             self.user_outputs().len() <= 1 || output.name() == self.workspaces.focused_screen();
         let scale = output.current_scale().integer_scale();
@@ -685,6 +737,7 @@ impl State {
                 sharing,
                 switcher,
                 glass,
+                glass_ui,
             };
         };
         let mut frames = Vec::new();
@@ -713,6 +766,7 @@ impl State {
             sharing,
             switcher,
             glass,
+            glass_ui,
         }
     }
 
@@ -824,11 +878,10 @@ where
         preview,
     );
     let mut framebuffer = renderer.bind(&mut buffer).context("binding the buffer")?;
-    let mut tracker = OutputDamageTracker::new(
-        mode.size,
-        output.current_scale().fractional_scale(),
-        smithay::utils::Transform::Normal,
-    );
+    // Drawn as on the screen itself, turned as it is, then turned back upright below.
+    let turn = output.current_transform();
+    let mut tracker =
+        OutputDamageTracker::new(mode.size, output.current_scale().fractional_scale(), turn);
     tracker
         .render_output(renderer, &mut framebuffer, 0, &elements, banner.background)
         .map_err(|e| anyhow!("rendering: {e:?}"))?;
@@ -840,7 +893,23 @@ where
     let bytes = renderer
         .map_texture(&mapping)
         .context("mapping the buffer")?;
-    Ok((size.w as u32, size.h as u32, bytes.to_vec()))
+    if turn == smithay::utils::Transform::Normal {
+        return Ok((size.w as u32, size.h as u32, bytes.to_vec()));
+    }
+    let upright = turn.transform_size(mode.size);
+    let mut out = vec![0u8; bytes.len()];
+    for y in 0..upright.h {
+        for x in 0..upright.w {
+            let centre = Point::<f64, Physical>::from((x as f64 + 0.5, y as f64 + 0.5));
+            let p = turn.invert().transform_point_in(centre, &upright.to_f64());
+            let from = ((p.y.floor() as i32 * size.w + p.x.floor() as i32) * 4) as usize;
+            let to = ((y * upright.w + x) * 4) as usize;
+            if let Some(px) = bytes.get(from..from + 4) {
+                out[to..to + 4].copy_from_slice(px);
+            }
+        }
+    }
+    Ok((upright.w as u32, upright.h as u32, out))
 }
 
 fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8], fresh: bool) -> anyhow::Result<()> {
@@ -1116,9 +1185,7 @@ where
             .collect()
         })
         .unwrap_or_default();
-    let size = output
-        .and_then(|o| o.current_mode())
-        .map_or((16384, 16384).into(), |m| m.size);
+    let size = oriented(output).map_or((16384, 16384).into(), |(s, _)| s);
     out.push(OutputElement::Fill(SolidColorRenderElement::new(
         BLACK.get_or_init(Id::new).clone(),
         Rectangle::new((0, 0).into(), size),
@@ -1142,6 +1209,7 @@ fn switcher_elements<R>(
     view: &crate::switcher::SwitcherView,
     output_scale: f64,
     output_size: Size<i32, Physical>,
+    glass: Option<(Size<i32, Physical>, bool)>,
 ) -> Vec<OutputElement<R>>
 where
     R: Renderer + ImportAll + ImportMem + AsGles,
@@ -1151,7 +1219,11 @@ where
     use smithay::backend::renderer::element::AsRenderElements;
     let scale = Scale::from(output_scale);
     let px = |v: f64| (v * output_scale).round() as i32;
+    let s = output_scale as f32;
     let mut out = Vec::new();
+    // On glass: the scope line lies on a pill, the previews on a tray, the picked one in a lens.
+    let mut panel_glass: Option<(usize, [f32; 4], f32)> = None;
+    let mut lens: Option<[f32; 4]> = None;
     let mut texture = |out: &mut Vec<OutputElement<R>>, buffer, at: Point<f64, Physical>| {
         match MemoryRenderBufferRenderElement::from_buffer(
             renderer,
@@ -1166,9 +1238,17 @@ where
             Err(e) => tracing::warn!("cannot draw the switcher's text: {e:?}"),
         }
     };
-    if let Some((buffer, (w, _))) = &view.panel {
+    if let Some((buffer, (w, h))) = &view.panel {
         let at = Point::from((((output_size.w - w) / 2) as f64, px(24.) as f64));
         texture(&mut out, buffer, at);
+        let rect = [
+            at.x as f32 / s,
+            at.y as f32 / s,
+            *w as f32 / s,
+            *h as f32 / s,
+        ];
+        let r = crate::notice::glass_radius(*h as f32, s) / s;
+        panel_glass = Some((out.len(), rect, r));
     }
     for p in &view.previews {
         if let Some((buffer, (w, _))) = &p.title {
@@ -1217,6 +1297,15 @@ where
                 corner - Point::from((pad, pad)),
                 Size::from((size.w + 2 * pad, h)),
             );
+            if glass.is_some() {
+                lens = Some([
+                    rect.loc.x as f32 / s,
+                    rect.loc.y as f32 / s,
+                    rect.size.w as f32 / s,
+                    rect.size.h as f32 / s,
+                ]);
+                continue;
+            }
             let b = px(BORDER).max(1);
             let border = [0.6, 0.6, 0.6, 1.0];
             highlights.push(fill(
@@ -1252,10 +1341,64 @@ where
         }
     }
     out.extend(highlights);
+    if let Some((screen, turned)) = glass {
+        let glass_of = |renderer: &mut R, views: Vec<crate::glass::View>, first| {
+            crate::glass::GlassElement::of(renderer, &views, output_scale, screen, first, turned)
+                .into_iter()
+                .map(OutputElement::Glass)
+                .collect::<Vec<_>>()
+        };
+        // The tray holds every preview and its title, a margin around them.
+        let tray = view
+            .previews
+            .iter()
+            .map(|p| {
+                let title = p
+                    .title
+                    .as_ref()
+                    .map_or(0.0, |(_, (_, h))| *h as f64 / output_scale);
+                [
+                    p.rect.x,
+                    p.rect.y,
+                    p.rect.right(),
+                    p.rect.bottom() + crate::switcher::TITLE_GAP + title,
+                ]
+            })
+            .reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            })
+            .map(|[x0, y0, x1, y1]| {
+                let m = 2.0 * PADDING + 8.0;
+                [
+                    (x0 - m) as f32,
+                    (y0 - m) as f32,
+                    (x1 - x0 + 2.0 * m) as f32,
+                    (y1 - y0 + 2.0 * m) as f32,
+                ]
+            });
+        let mut views = Vec::new();
+        views.extend(lens.and_then(|r| crate::glass::panel(&[(r, 18.0)], true)));
+        views.extend(tray.and_then(|r| crate::glass::panel(&[(r, 28.0)], false)));
+        out.extend(glass_of(renderer, views, crate::glass::PANELS + 2));
+        if let Some((at, rect, r)) = panel_glass {
+            let pill = crate::glass::panel(&[(rect, r)], false);
+            let made = glass_of(
+                renderer,
+                pill.into_iter().collect(),
+                crate::glass::PANELS + 1,
+            );
+            out.splice(at..at, made);
+        }
+    }
     out.push(fill(
         backdrop,
         Rectangle::new(Point::default(), output_size),
-        [0.0, 0.0, 0.0, 0.8],
+        [0.0, 0.0, 0.0, if glass.is_some() { 0.35 } else { 0.8 }],
     ));
     out
 }

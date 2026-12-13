@@ -36,6 +36,8 @@ pub struct Notice {
     shown_at: Instant,
     /// Drawn on first use for a given width and output scale.
     picture: Option<(u32, i32, MemoryRenderBuffer, (i32, i32))>,
+    /// Drawn to lie on glass: its colour half see-through, its corners rounded as the glass.
+    on_glass: bool,
 }
 
 impl Notice {
@@ -45,6 +47,7 @@ impl Notice {
             text: text.into(),
             shown_at: Instant::now(),
             picture: None,
+            on_glass: false,
         }
     }
 
@@ -57,6 +60,14 @@ impl Notice {
         self.kind == NoticeKind::Info && self.shown_at.elapsed() > INFO_FOR
     }
 
+    /// Whether it is drawn to lie on glass.
+    pub fn set_glass(&mut self, on: bool) {
+        if self.on_glass != on {
+            self.on_glass = on;
+            self.picture = None;
+        }
+    }
+
     /// The banner for an output `max_width` physical pixels wide, and its size.
     pub fn picture(
         &mut self,
@@ -66,7 +77,14 @@ impl Notice {
     ) -> (&MemoryRenderBuffer, (i32, i32)) {
         let stale = !matches!(&self.picture, Some((w, s, _, _)) if *w == max_width && *s == scale);
         if stale {
-            let (w, h, pixels) = draw(fonts.get(), &self.text, self.kind, max_width, scale);
+            let (w, h, pixels) = draw(
+                fonts.get(),
+                &self.text,
+                self.kind,
+                max_width,
+                scale,
+                self.on_glass,
+            );
             let buffer = MemoryRenderBuffer::from_slice(
                 &pixels,
                 Fourcc::Argb8888,
@@ -163,6 +181,7 @@ fn draw(
     kind: NoticeKind,
     max_width: u32,
     scale: i32,
+    on_glass: bool,
 ) -> (u32, u32, Vec<u8>) {
     let scale = scale.max(1) as f32;
     let pad = (PADDING as f32 * scale) as u32;
@@ -174,6 +193,17 @@ fn draw(
         NoticeKind::Sharing => [0.75, 0.1, 0.12, 0.96],
         NoticeKind::Title => [0.0, 0.0, 0.0, 0.0],
         NoticeKind::Panel => [0.16, 0.16, 0.18, 0.92],
+    };
+    let background = if on_glass {
+        let [r, g, b, a] = background;
+        [
+            r,
+            g,
+            b,
+            a * if kind == NoticeKind::Panel { 0.0 } else { 0.75 },
+        ]
+    } else {
+        background
     };
     let Some(font) = font else {
         let (w, h) = (max_width.min(400), 2 * pad);
@@ -220,7 +250,34 @@ fn draw(
             });
         }
     }
+    if on_glass {
+        round_corners(&mut pixels, w, h, glass_radius(h as f32, scale));
+    }
     (w, h, pixels)
+}
+
+/// The corner radius of the glass a notice `h` physical pixels high lies on.
+pub fn glass_radius(h: f32, scale: f32) -> f32 {
+    (h / 2.0).min(18.0 * scale)
+}
+
+/// Clears what lies outside a rounded rectangle of radius `r`, anti-aliased.
+fn round_corners(pixels: &mut [u8], w: u32, h: u32, r: f32) {
+    let (fw, fh) = (w as f32, h as f32);
+    for y in 0..h {
+        for x in 0..w {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let cx = px.clamp(r, fw - r);
+            let cy = py.clamp(r, fh - r);
+            let out = ((px - cx).hypot(py - cy) - r + 0.5).clamp(0.0, 1.0);
+            if out > 0.0 {
+                let i = ((y * w + x) * 4) as usize;
+                for c in &mut pixels[i..i + 4] {
+                    *c = (*c as f32 * (1.0 - out)).round() as u8;
+                }
+            }
+        }
+    }
 }
 
 fn fill(w: u32, h: u32, [r, g, b, a]: [f32; 4]) -> Vec<u8> {
@@ -241,10 +298,10 @@ mod tests {
         let mut fonts = Fonts::default();
         let font = fonts.get();
         let long = "config.toml: TOML parse error at line 3, column 7\n  |\n3 | gap = \"wide\"\n  |       ^^^^^^\ninvalid type: string \"wide\", expected f64";
-        let (w, h, px) = draw(font, long, NoticeKind::Error, 300, 1);
+        let (w, h, px) = draw(font, long, NoticeKind::Error, 300, 1, false);
         assert!(w <= 300 && h > 0);
         assert_eq!(px.len(), (w * h * 4) as usize);
-        let (w2, h2, _) = draw(None, long, NoticeKind::Info, 800, 2);
+        let (w2, h2, _) = draw(None, long, NoticeKind::Info, 800, 2, false);
         assert_eq!((w2, h2), (400, 48));
     }
 }

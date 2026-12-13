@@ -23,6 +23,8 @@ uniform float highlight;
 uniform float sheen;
 uniform float rim;
 uniform vec2 light;
+// Which way light leaves the glass: down, turned as far as the light has turned from its own angle.
+uniform vec2 down;
 uniform float shadow;
 uniform float shadow_radius;
 uniform float glow;
@@ -32,6 +34,9 @@ uniform vec4 backdrop0;
 uniform vec4 backdrop1;
 uniform vec4 backdrop2;
 uniform vec4 backdrop3;
+// Where a point of the glass, 0 to 1 across it, lies in the copy (turned on a rotated screen).
+uniform vec3 tex_x;
+uniform vec3 tex_y;
 
 float group_sdf(vec2 p) {
     float d = sd_round_rect(p, shape0, radii.x);
@@ -71,7 +76,8 @@ float shift(float d, float k, float upright, float bend) {
 
 vec4 behind(vec2 p) {
     vec2 at = clamp(p, vec2(0.5 / scale), size - vec2(0.5 / scale));
-    return texture2D(tex, at / size);
+    vec3 q = vec3(at / size, 1.0);
+    return texture2D(tex, vec2(dot(tex_x, q), dot(tex_y, q)));
 }
 
 // How light what is behind the first shape is on the whole. The points follow a sequence that
@@ -180,6 +186,7 @@ void main() {
     // weaker, on the opposite side where the light leaves the glass.
     float depth = -d;
     float facing = dot(n, light);
+    float low = dot(n, down);
     float lit = pow(max(facing, 0.0), 2.0) + 0.5 * pow(max(-facing, 0.0), 2.0);
     float line = 1.0 - smoothstep(0.4 * pixel, 1.6 * pixel, depth);
     // The edge itself stands out against what is behind: a dark line over light things, a light
@@ -188,17 +195,17 @@ void main() {
     color.rgb += vec3(shine) * color.a;
     color.rgb *= 1.0 - highlight * line * 0.22 * light_behind * (1.0 - max(n.y, 0.0));
     // Where light leaves the glass, along its lower edge, the edge itself is bright.
-    color.rgb = mix(color.rgb, vec3(color.a), clamp(highlight * line * 0.9 * pow(max(n.y, 0.0), 1.5) * step(0.001, rim), 0.0, 1.0));
+    color.rgb = mix(color.rgb, vec3(color.a), clamp(highlight * line * 0.9 * pow(max(low, 0.0), 1.5) * step(0.001, rim), 0.0, 1.0));
 
     if (rim > 0.0 && depth < rim) {
         // Light comes out along the lower side in a broad band; the upper side has a narrow dark
         // one, as on Apple's switch.
         float band = 1.0 - depth / rim;
         // It mixes toward white, so it shows on colour and hardly on white.
-        float up = highlight * 1.05 * band * pow(max(n.y, 0.0), 1.5);
+        float up = highlight * 1.05 * band * pow(max(low, 0.0), 1.5);
         color.rgb = mix(color.rgb, vec3(color.a), clamp(up, 0.0, 1.0));
         float top = max(1.0 - depth / (rim * 0.35), 0.0);
-        color.rgb *= 1.0 - 0.4 * top * pow(max(-n.y, 0.0), 1.5);
+        color.rgb *= 1.0 - 0.4 * top * pow(max(-low, 0.0), 1.5);
     }
     // A soft gleam inside the edge that faces the light.
     float gleam_width = rim > 0.0 ? rim * 1.2 : 0.0;

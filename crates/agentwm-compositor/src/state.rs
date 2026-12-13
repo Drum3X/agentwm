@@ -574,6 +574,7 @@ impl State {
         smithay::backend::renderer::element::memory::MemoryRenderBuffer,
         (i32, i32),
     )> {
+        let on_glass = cfg!(feature = "glass") && self.config.glass.enabled;
         if self.notice.as_ref().is_some_and(|n| n.expired()) {
             self.notice = None;
         }
@@ -582,6 +583,7 @@ impl State {
         } else {
             self.notice.as_mut()?
         };
+        notice.set_glass(on_glass);
         let max = (width - 32 * scale).max(64) as u32;
         let (buffer, size) = notice.picture(&mut self.fonts, max, scale);
         Some((buffer.clone(), size))

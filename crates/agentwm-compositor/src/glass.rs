@@ -110,6 +110,10 @@ struct Island {
     edge: Option<Edge>,
     /// Whether its thickness and rim follow its size; not when they were given.
     sized: bool,
+    /// Which way its bright lower edge faces now, eased toward `glint_to` as the pointer
+    /// moves near.
+    glint: Option<[f32; 2]>,
+    glint_to: [f32; 2],
 }
 
 /// The islands of every screen, by screen name, and when they last moved on.
@@ -126,6 +130,8 @@ pub struct View {
     pub glass: Glass,
     /// Light from within, 0 to 1.
     pub glow: f32,
+    /// Which way its bright lower edge faces; straight down when None.
+    pub glint: Option<[f32; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -241,6 +247,8 @@ impl State {
                     travel: Feel::default().travel,
                     edge: None,
                     sized: true,
+                    glint: None,
+                    glint_to: [0.0, 1.0],
                 });
             }
             let island = &mut islands[i];
@@ -331,9 +339,20 @@ impl State {
             .map_or(0.0, |last| now.saturating_sub(last).as_secs_f32());
         self.glass.last = Some(now);
         let feel = Feel::default();
-        for islands in self.glass.screens.values_mut() {
+        let pointer = self.seat.get_pointer().map(|p| p.current_location());
+        let corners: HashMap<String, (f64, f64)> = self
+            .space
+            .outputs()
+            .filter_map(|o| Some((o.name(), self.space.output_geometry(o)?.loc)))
+            .map(|(n, l)| (n, (l.x as f64, l.y as f64)))
+            .collect();
+        for (name, islands) in self.glass.screens.iter_mut() {
+            let near = pointer
+                .zip(corners.get(name))
+                .map(|(p, (x, y))| [(p.x - x) as f32, (p.y - y) as f32]);
             for island in islands.iter_mut() {
                 let dt = dt / island.slow;
+                island.follow_pointer(near, dt);
                 island.lit += dt;
                 island.glow.target = if island.lit < LIT_FOR { 1.0 } else { 0.0 };
                 if island.lit >= MOVE_AFTER
@@ -434,6 +453,7 @@ impl State {
                     }
                     .at(island.presence.value.max(0.0)),
                     glow,
+                    glint: island.glint,
                 }
             })
             .collect()
@@ -455,16 +475,27 @@ impl State {
                 || i.lit < LIT_FOR
                 || !i.merge.at_rest()
                 || !i.glow.at_rest()
+                || i.glint.is_some_and(|l| {
+                    (l[0] - i.glint_to[0]).abs() + (l[1] - i.glint_to[1]).abs() > 0.002
+                })
                 || i.parts.iter().any(|p| !p.body.at_rest())
         })
     }
 }
 
 const MAX_ISLANDS: usize = 8;
+/// How far beyond its edge the pointer turns an island's light, in logical pixels, and how
+/// long the light takes to follow it, in seconds.
+const LIGHT_REACH: f32 = 400.0;
+const LIGHT_EASE: f32 = 0.12;
 const BACKDROPS: [&str; MAX_SHAPES] = ["backdrop0", "backdrop1", "backdrop2", "backdrop3"];
 
-fn ids() -> &'static [Id; MAX_ISLANDS] {
-    static IDS: std::sync::OnceLock<[Id; MAX_ISLANDS]> = std::sync::OnceLock::new();
+/// Glass of the compositor's own panels is numbered from here, after the islands.
+pub const PANELS: usize = MAX_ISLANDS;
+const ALL: usize = MAX_ISLANDS + 8;
+
+fn ids() -> &'static [Id; ALL] {
+    static IDS: std::sync::OnceLock<[Id; ALL]> = std::sync::OnceLock::new();
     IDS.get_or_init(|| std::array::from_fn(|_| Id::new()))
 }
 
@@ -517,6 +548,7 @@ fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
                     f4("glass_tint"),
                     f1("highlight"),
                     f2("light"),
+                    f2("down"),
                     f1("shadow"),
                     f1("shadow_radius"),
                     f1("glow"),
@@ -525,6 +557,8 @@ fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
                     UniformName::new(BACKDROPS[1], UniformType::_4f),
                     UniformName::new(BACKDROPS[2], UniformType::_4f),
                     UniformName::new(BACKDROPS[3], UniformType::_4f),
+                    UniformName::new("tex_x", UniformType::_3f),
+                    UniformName::new("tex_y", UniformType::_3f),
                 ],
             )
             .map_err(|e| tracing::warn!("glass is off, its shader did not compile: {e:?}"))
@@ -592,11 +626,14 @@ pub struct GlassElement {
 
 impl GlassElement {
     /// The islands of a screen of `screen` physical size, top one first.
+    /// `first` numbers them, so glass of different kinds keeps its own copies.
     pub fn of<R: AsGles>(
         renderer: &mut R,
         views: &[View],
         scale: f64,
         screen: Size<i32, Physical>,
+        first: usize,
+        turned: bool,
     ) -> Vec<GlassElement> {
         static FRAME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let Some(program) = program(renderer.gles()) else {
@@ -607,7 +644,12 @@ impl GlassElement {
         let commit = CommitCounter::from(FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let whole = Rectangle::from_size(screen);
         let mut out = Vec::new();
-        for (i, view) in views.iter().enumerate().take(MAX_ISLANDS) {
+        for (i, view) in views.iter().enumerate().take(if first == 0 {
+            MAX_ISLANDS
+        } else {
+            ALL.saturating_sub(first)
+        }) {
+            let i = first + i;
             let Some(bounds) = view.group.bounds() else {
                 continue;
             };
@@ -623,7 +665,13 @@ impl GlassElement {
             let Some(area) = logical.to_physical_precise_round(scale).intersection(whole) else {
                 continue;
             };
-            let Some(texture) = copy_texture(renderer.gles(), i, area.size) else {
+            // The copy keeps the screen's own orientation; the shader turns it back.
+            let held = if turned {
+                Size::from((area.size.h, area.size.w))
+            } else {
+                area.size
+            };
+            let Some(texture) = copy_texture(renderer.gles(), i, held) else {
                 continue;
             };
             let origin = area.loc.to_f64().to_logical(scale);
@@ -643,6 +691,14 @@ impl GlassElement {
             let outlines: Vec<probe::Outline> = (0..view.group.shapes.len().min(MAX_SHAPES))
                 .map(|j| (shapes[j], radii[j]))
                 .collect();
+            let own = {
+                let a = g.light_angle.to_radians();
+                [a.cos(), a.sin()]
+            };
+            let down = view.glint.unwrap_or([0.0, 1.0]);
+            // The light turns with the bright edge, as far as it turned from straight down.
+            let (c, s) = (down[1], -down[0]);
+            let light = [own[0] * c - own[1] * s, own[0] * s + own[1] * c];
             let adaptive = g.tint[3] > 0.0 && !g.fixed_tint;
             let probe = adaptive.then(|| probe_for(renderer.gles(), i));
             let behind = probe
@@ -674,10 +730,8 @@ impl GlassElement {
                 Uniform::new("saturation", g.saturation),
                 Uniform::new("glass_tint", g.tint),
                 Uniform::new("highlight", g.highlight),
-                Uniform::new("light", {
-                    let a = g.light_angle.to_radians();
-                    [a.cos(), a.sin()]
-                }),
+                Uniform::new("light", light),
+                Uniform::new("down", down),
                 Uniform::new("shadow", g.shadow),
                 Uniform::new("shadow_radius", g.shadow_radius),
                 Uniform::new("glow", view.glow),
@@ -708,7 +762,7 @@ impl Element for GlassElement {
         self.commit
     }
     fn src(&self) -> Rectangle<f64, Buffer> {
-        Rectangle::from_size((self.area.size.w as f64, self.area.size.h as f64).into())
+        Rectangle::from_size(smithay::backend::renderer::Texture::size(&self.texture).to_f64())
     }
     fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
         self.area
@@ -732,12 +786,32 @@ impl<R: AsGles> RenderElement<R> for GlassElement {
         _cache: Option<&smithay::utils::user_data::UserDataMap>,
     ) -> Result<(), R::Error> {
         let frame = R::gles_frame(frame);
-        // Rotated screens are not handled yet: the copy would come out turned.
-        if frame.transformation() != Transform::Normal {
+        let turn = frame.transformation();
+        let screen = frame.output_size();
+        let held = smithay::backend::renderer::Texture::size(&self.texture);
+        let fb = turn.transform_rect_in(dst, &screen);
+        if (fb.size.w, fb.size.h) != (held.w, held.h) {
             return Ok(());
         }
+        // Where a point of the area, 0 to 1 across it, lies in the copy, also 0 to 1.
+        let at = |qx: f64, qy: f64| {
+            let p = turn.transform_point_in(
+                Point::<f64, Physical>::from((
+                    dst.loc.x as f64 + qx * dst.size.w as f64,
+                    dst.loc.y as f64 + qy * dst.size.h as f64,
+                )),
+                &screen.to_f64(),
+            );
+            [
+                ((p.x - fb.loc.x as f64) / fb.size.w as f64) as f32,
+                ((p.y - fb.loc.y as f64) / fb.size.h as f64) as f32,
+            ]
+        };
+        let (o, ux, uy) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
+        let tex_x = [ux[0] - o[0], uy[0] - o[0], o[0]];
+        let tex_y = [ux[1] - o[1], uy[1] - o[1], o[1]];
         let tex = self.texture.tex_id();
-        let (x, y, w, h) = (dst.loc.x, dst.loc.y, dst.size.w, dst.size.h);
+        let (x, y, w, h) = (fb.loc.x, fb.loc.y, fb.size.w, fb.size.h);
         frame
             .with_context(|gl| unsafe {
                 // smithay draws with y flipped: row 0 of the target is the top of the screen.
@@ -773,13 +847,37 @@ impl<R: AsGles> RenderElement<R> for GlassElement {
                 gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, draw as u32);
                 gl.DeleteFramebuffers(1, &fbo);
                 if let Some((probe, size, outlines)) = &self.probe {
-                    probe.borrow_mut().read(gl, tex, w, h, *size, outlines);
+                    // The probe reads the copy as it lies, so the shapes are turned with it.
+                    let held_size = [
+                        tex_x[0].abs() * size[0] + tex_x[1].abs() * size[1],
+                        tex_y[0].abs() * size[0] + tex_y[1].abs() * size[1],
+                    ];
+                    let map = |px: f32, py: f32| {
+                        let (qx, qy) = (px / size[0], py / size[1]);
+                        [
+                            (tex_x[0] * qx + tex_x[1] * qy + tex_x[2]) * held_size[0],
+                            (tex_y[0] * qx + tex_y[1] * qy + tex_y[2]) * held_size[1],
+                        ]
+                    };
+                    let turned: Vec<probe::Outline> = outlines
+                        .iter()
+                        .map(|([rx, ry, rw, rh], r)| {
+                            let (a, b) = (map(*rx, *ry), map(rx + rw, ry + rh));
+                            let corner = [a[0].min(b[0]), a[1].min(b[1])];
+                            let span = [(a[0] - b[0]).abs(), (a[1] - b[1]).abs()];
+                            ([corner[0], corner[1], span[0], span[1]], *r)
+                        })
+                        .collect();
+                    probe.borrow_mut().read(gl, tex, w, h, held_size, &turned);
                 }
                 if scissor {
                     gl.Enable(ffi::SCISSOR_TEST);
                 }
             })
             .map_err(R::from_gles)?;
+        let mut uniforms = self.uniforms.clone();
+        uniforms.push(Uniform::new("tex_x", tex_x));
+        uniforms.push(Uniform::new("tex_y", tex_y));
         frame
             .render_texture_from_to(
                 &self.texture,
@@ -790,7 +888,7 @@ impl<R: AsGles> RenderElement<R> for GlassElement {
                 Transform::Normal,
                 1.0,
                 Some(&self.program),
-                &self.uniforms,
+                &uniforms,
             )
             .map_err(R::from_gles)
     }
@@ -801,6 +899,38 @@ impl<R: AsGles> RenderElement<R> for GlassElement {
 }
 
 impl Island {
+    /// Turns its bright edge toward the pointer at `near` (logical, from the screen's corner)
+    /// the closer it comes, and eases it there.
+    fn follow_pointer(&mut self, near: Option<[f32; 2]>, dt: f32) {
+        let own = [0.0, 1.0];
+        let mut to = own;
+        if let (Some([px, py]), Some(r)) = (
+            near,
+            self.parts
+                .iter()
+                .map(|p| p.body.drawn())
+                .reduce(agentwm_gfx::Rect::union),
+        ) {
+            let (dx, dy) = (px - (r.x + r.w / 2.0), py - (r.y + r.h / 2.0));
+            let d = dx.hypot(dy);
+            let reach = LIGHT_REACH + r.w.max(r.h) / 2.0;
+            if d > 1.0 && d < reach {
+                let pull = 1.5 * (1.0 - d / reach);
+                to = [own[0] + pull * dx / d, own[1] + pull * dy / d];
+            }
+        }
+        let len = to[0].hypot(to[1]).max(1e-3);
+        self.glint_to = [to[0] / len, to[1] / len];
+        let now = self.glint.unwrap_or(self.glint_to);
+        let k = 1.0 - (-dt / LIGHT_EASE).exp();
+        let mixed = [
+            now[0] + (self.glint_to[0] - now[0]) * k,
+            now[1] + (self.glint_to[1] - now[1]) * k,
+        ];
+        let len = mixed[0].hypot(mixed[1]).max(1e-3);
+        self.glint = Some([mixed[0] / len, mixed[1] / len]);
+    }
+
     /// Its shapes set off: they reach for each other until most of the way is done.
     fn set_off(&mut self) {
         self.span = self
@@ -810,6 +940,32 @@ impl Island {
             .fold(0.0, f32::max);
         self.joined = self.span > ARRIVED;
     }
+}
+
+/// Glass under one of the compositor's own panels: `shapes` are logical from the screen's
+/// corner with their radii. A lens is the glass of something picked, as a control under a
+/// finger.
+pub fn panel(shapes: &[([f32; 4], f32)], lens: bool) -> Option<View> {
+    let shapes: Vec<Shape> = shapes
+        .iter()
+        .take(MAX_SHAPES)
+        .map(|([x, y, w, h], r)| Shape::new(agentwm_gfx::Rect::new(*x, *y, *w, *h), *r))
+        .collect();
+    let size = shapes
+        .iter()
+        .map(|s| s.rect.w.min(s.rect.h))
+        .fold(f32::INFINITY, f32::min);
+    let glass = if lens {
+        Glass::lens()
+    } else {
+        Glass::default()
+    };
+    Some(View {
+        glass: glass.sized(if size.is_finite() { size } else { 40.0 }),
+        group: Group { shapes, blend: 0.0 },
+        glow: 0.0,
+        glint: None,
+    })
 }
 
 /// The logical size of the screen called `output`.

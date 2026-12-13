@@ -68,9 +68,11 @@ impl State {
             self.wallpapers.shown.remove(&name);
             return None;
         };
-        let mode = output.current_mode()?;
+        let mode = output
+            .current_transform()
+            .transform_size(output.current_mode()?.size);
         let scale = output.current_scale().fractional_scale();
-        let size = (mode.size.w.max(1) as u32, mode.size.h.max(1) as u32);
+        let size = (mode.w.max(1) as u32, mode.h.max(1) as u32);
         let blur = (self.config.background.blur * scale / BLUR_SHRINK as f64).round() as u32;
         let key = Key {
             path,
