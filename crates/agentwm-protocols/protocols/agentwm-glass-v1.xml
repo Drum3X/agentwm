@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="agentwm_glass_v1">
+  <copyright>
+    Copyright 2026 agentwm contributors. GPL-3.0-or-later.
+  </copyright>
+
+  <description summary="liquid glass under a surface">
+    A program (the shell) asks agentwm to draw Liquid Glass UI's glass under one of its
+    surfaces: what lies behind the surface on screen, bent at the glass's rim. Only the program
+    knows how its glass moves: it works out its lenses for every frame and sends them with the
+    frame they belong to, so glass and content never part. agentwm draws the glass under the
+    surface, cohering lenses of one surface that come close, and turns their rim light toward
+    the pointer.
+
+    Only the user's programs see this global, not those of agents, and only when agentwm is
+    built with glass; without it a program draws its surfaces plainly.
+  </description>
+
+  <interface name="agentwm_glass_manager_v1" version="1">
+    <description summary="makes glass for surfaces">
+      Lets a program put glass under its surfaces.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="the manager is no longer needed">
+        Glass objects made with it keep working.
+      </description>
+    </request>
+
+    <enum name="error">
+      <entry name="already_has_glass" value="0" summary="the surface has a glass object already"/>
+    </enum>
+
+    <request name="get_glass">
+      <description summary="glass for a surface">
+        Makes the glass object of a surface; a surface has at most one. It starts with no
+        lenses: nothing is drawn until a commit brings some.
+      </description>
+      <arg name="id" type="new_id" interface="agentwm_glass_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+
+  <interface name="agentwm_glass_v1" version="1">
+    <description summary="the glass under one surface">
+      The lenses of a surface. They are double-buffered: reset and add_lens change what the
+      next wl_surface.commit applies; a commit after neither keeps the lenses as they were.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="no more glass under the surface">
+        The glass goes at once, without waiting for a commit.
+      </description>
+    </request>
+
+    <enum name="error">
+      <entry name="bad_lens" value="0" summary="a lens could not be read"/>
+      <entry name="too_many" value="1" summary="more than 16 lenses on one surface"/>
+    </enum>
+
+    <request name="reset">
+      <description summary="start a new set of lenses">
+        The next commit draws only the lenses added after this request.
+      </description>
+    </request>
+
+    <request name="add_lens">
+      <description summary="one more lens">
+        One lens, as agentwm_gfx::liquid::Lens holds it, written as JSON in UTF-8. Its place is
+        in the surface's coordinates, logical pixels. A surface has at most 16.
+      </description>
+      <arg name="lens" type="array"/>
+    </request>
+
+    <enum name="state">
+      <entry name="plain" value="0" summary="glass is off: draw a plain surface"/>
+      <entry name="glass" value="1" summary="glass is drawn under the surface"/>
+    </enum>
+
+    <event name="state">
+      <description summary="whether glass is drawn">
+        Sent when the object is made and whenever it changes. While it is plain (glass is
+        turned off in agentwm's settings), lenses are kept but not drawn, and the program
+        should draw its surface as a plain, opaque one.
+      </description>
+      <arg name="state" type="uint" enum="state"/>
+    </event>
+  </interface>
+</protocol>

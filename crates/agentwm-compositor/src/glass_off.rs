@@ -83,6 +83,12 @@ impl State {
 
     pub fn glass_button(&mut self, _button: u32, _pressed: bool) {}
 
+    pub fn glass_state_changed(&mut self) {}
+
+    pub fn pointer_on(&self, _output: &str) -> Option<[f32; 2]> {
+        None
+    }
+
     pub fn show_controls(&mut self, _output: Option<String>, _dark: bool) {}
 
     pub fn controls_take_button(&mut self, _pressed: bool) -> bool {
@@ -194,4 +200,16 @@ impl<R: AsGles> RenderElement<R> for ControlElement {
     fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
         match *self {}
     }
+}
+
+pub fn surface_elements<R>(
+    _renderer: &mut R,
+    _surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    _at: [f32; 2],
+    _pointer: Option<[f32; 2]>,
+    _scale: f64,
+    _screen: smithay::utils::Size<i32, smithay::utils::Physical>,
+    _turned: bool,
+) -> Vec<LiquidElement> {
+    Vec::new()
 }

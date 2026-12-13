@@ -269,7 +269,7 @@ impl LiquidElement {
             );
             let radius = lens.radius.min(lens.hx).min(lens.hy);
             out.push(LiquidElement {
-                id: super::ids()[first + i].clone(),
+                id: super::slot_id(first + i),
                 commit,
                 canvas,
                 area,

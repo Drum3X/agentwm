@@ -16,6 +16,7 @@ agentwm-agent = { path = "crates/agentwm-agent" }
 agentwm-ipc = { path = "crates/agentwm-ipc" }
 agentwm-mcp = { path = "crates/agentwm-mcp" }
 agentwm-gfx = { path = "crates/agentwm-gfx" }
+agentwm-protocols = { path = "crates/agentwm-protocols" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

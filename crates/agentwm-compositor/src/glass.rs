@@ -33,6 +33,7 @@ use crate::{effects::AsGles, state::State};
 
 mod controls;
 mod liquid;
+pub mod surface;
 pub use controls::{ControlElement, View as ControlView};
 mod probe;
 
@@ -163,6 +164,12 @@ pub struct Islands {
     held: std::collections::HashSet<u32>,
     /// Liquid Glass UI's controls, while `debug-controls` shows them.
     controls: Option<controls::Shown>,
+    /// The glass objects programs made for their surfaces (agentwm-glass-v1).
+    objects: Vec<
+        smithay::reexports::wayland_server::Weak<
+            agentwm_protocols::server::agentwm_glass_v1::AgentwmGlassV1,
+        >,
+    >,
 }
 
 /// A body of glass as it is drawn now: logical, from the screen's corner.
@@ -450,34 +457,24 @@ impl State {
         }
     }
 
-    /// The islands of `output` as liquid glass: a lens for each of their shapes, white glass
-    /// over light things and black over dark, as the kit picks it for its page.
-    pub fn glass_lenses(&self, output: &str) -> Lenses {
-        // The rim light leans toward the pointer while it is on this screen, as the kit's does
-        // toward a pointer on its page, turning in half-degree steps.
-        let pointer = self.seat.get_pointer().map(|p| p.current_location());
-        let corner = self
+    /// The pointer on `output`, logical from its corner; None when it is elsewhere.
+    pub fn pointer_on(&self, output: &str) -> Option<[f32; 2]> {
+        let p = self.seat.get_pointer()?.current_location();
+        let g = self
             .space
             .outputs()
             .find(|o| o.name() == output)
-            .and_then(|o| self.space.output_geometry(o));
-        let local = pointer.zip(corner).and_then(|(p, g)| {
-            let (x, y) = (p.x - g.loc.x as f64, p.y - g.loc.y as f64);
-            (x >= 0.0 && y >= 0.0 && x < g.size.w as f64 && y < g.size.h as f64)
-                .then_some([x as f32, y as f32])
-        });
-        let aim = |lens: &agentwm_gfx::liquid::Lens| match local {
-            Some([px, py]) => {
-                let (dx, dy) = (px - (lens.left + lens.cx), py - (lens.top + lens.cy));
-                if dx.hypot(dy) > 0.5 {
-                    let a = (dy.atan2(dx) * (360.0 / std::f32::consts::PI)).round();
-                    [a * std::f32::consts::PI / 360.0, 1.0]
-                } else {
-                    [-std::f32::consts::FRAC_PI_2, 0.0]
-                }
-            }
-            None => [-std::f32::consts::FRAC_PI_2, 0.0],
-        };
+            .and_then(|o| self.space.output_geometry(o))?;
+        let (x, y) = (p.x - g.loc.x as f64, p.y - g.loc.y as f64);
+        (x >= 0.0 && y >= 0.0 && x < g.size.w as f64 && y < g.size.h as f64)
+            .then_some([x as f32, y as f32])
+    }
+
+    /// The islands of `output` as liquid glass: a lens for each of their shapes, white glass
+    /// over light things and black over dark, as the kit picks it for its page.
+    pub fn glass_lenses(&self, output: &str) -> Lenses {
+        let local = self.pointer_on(output);
+        let aim = |lens: &agentwm_gfx::liquid::Lens| aim_at(local, lens);
         let mut lenses = Vec::new();
         for island in self.glass.screens.get(output).into_iter().flatten() {
             let presence = island.presence.value.clamp(0.0, 1.0);
@@ -557,6 +554,14 @@ const BACKDROPS: [&str; MAX_SHAPES] = ["backdrop0", "backdrop1", "backdrop2", "b
 /// Glass of the compositor's own panels is numbered from here, after the islands.
 pub const PANELS: usize = MAX_ISLANDS;
 const ALL: usize = MAX_ISLANDS + 8;
+
+/// The id of the glass drawn from copy `slot`.
+pub(crate) fn slot_id(slot: usize) -> Id {
+    static IDS: std::sync::OnceLock<std::sync::Mutex<HashMap<usize, Id>>> =
+        std::sync::OnceLock::new();
+    let mut ids = IDS.get_or_init(Default::default).lock().unwrap();
+    ids.entry(slot).or_insert_with(Id::new).clone()
+}
 
 fn ids() -> &'static [Id; ALL] {
     static IDS: std::sync::OnceLock<[Id; ALL]> = std::sync::OnceLock::new();
@@ -1164,6 +1169,52 @@ fn tucked([x, y, w, h]: [f32; 4], blend: f32) -> [f32; 4] {
     let ix = blend.min((w - 2.0) / 2.0).max(0.0);
     let iy = blend.min((h - 2.0) / 2.0).max(0.0);
     [x + ix, y + iy, w - 2.0 * ix, h - 2.0 * iy]
+}
+
+/// Where a lens's rim light leans and how much: toward the pointer while it is on the screen,
+/// as the kit's does toward a pointer on its page, turning in half-degree steps.
+fn aim_at(pointer: Option<[f32; 2]>, lens: &agentwm_gfx::liquid::Lens) -> [f32; 2] {
+    let rest = [-std::f32::consts::FRAC_PI_2, 0.0];
+    let Some([px, py]) = pointer else {
+        return rest;
+    };
+    let (dx, dy) = (px - (lens.left + lens.cx), py - (lens.top + lens.cy));
+    if dx.hypot(dy) <= 0.5 {
+        return rest;
+    }
+    let a = (dy.atan2(dx) * (360.0 / std::f32::consts::PI)).round();
+    [a * std::f32::consts::PI / 360.0, 1.0]
+}
+
+/// The glass a program put under `surface` (agentwm-glass-v1), with the surface's corner at
+/// `at` (logical, from the screen's corner).
+pub fn surface_elements<R: AsGles>(
+    renderer: &mut R,
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    at: [f32; 2],
+    pointer: Option<[f32; 2]>,
+    scale: f64,
+    screen: Size<i32, Physical>,
+    turned: bool,
+) -> Vec<LiquidElement> {
+    let Some((lenses, first)) = surface::lenses_of(surface) else {
+        return Vec::new();
+    };
+    let logical = screen.to_f64().to_logical(scale);
+    let frames: Vec<_> = lenses
+        .into_iter()
+        .map(|mut lens| {
+            lens.left += at[0];
+            lens.top += at[1];
+            let [aim, mix] = aim_at(pointer, &lens);
+            let mut frame =
+                agentwm_gfx::liquid::Frame::new(scale as f32, [logical.w as f32, logical.h as f32]);
+            frame.aim = aim;
+            frame.aim_mix = mix;
+            (lens, frame)
+        })
+        .collect();
+    LiquidElement::of(renderer, &frames, scale, screen, first, turned)
 }
 
 #[cfg(test)]

@@ -272,6 +272,8 @@ impl State {
         crate::panel::create_globals(&dh);
         crate::output_management::create_global(&dh);
         crate::gamma::create_global(&dh);
+        #[cfg(feature = "glass")]
+        crate::glass::surface::create_global(&dh);
         crate::wlr_screencopy::create_global(&dh);
         let idle_notifier =
             smithay::wayland::idle_notify::IdleNotifierState::new(&dh, event_loop.handle());
@@ -531,6 +533,7 @@ impl State {
             self.apply_keyboard(&config.keyboard);
         }
         self.config = config;
+        self.glass_state_changed();
         self.apply_input_settings();
         if !self.config.glass.enabled {
             self.glass_off();

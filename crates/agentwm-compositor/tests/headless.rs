@@ -13,6 +13,7 @@ use agentwm_ipc::{Reply, Request, SeatEvent, WindowInfo};
 
 const AGENTWM: &str = env!("CARGO_BIN_EXE_agentwm");
 const CLIENT: &str = env!("CARGO_BIN_EXE_agentwm-test-client");
+const GLASS_CLIENT: &str = env!("CARGO_BIN_EXE_agentwm-glass-client");
 const CLEAR: [u8; 3] = [31, 31, 36];
 
 struct Agentwm {
@@ -6055,4 +6056,90 @@ fn the_pointer_works_liquid_glass_controls() {
         off: true,
     });
     agentwm.wait_for(|s| s.rgb(508, 294) == [236, 236, 238], "the controls gone");
+}
+
+#[test]
+fn a_program_puts_glass_under_its_surface_and_agents_cannot() {
+    const WALL: [u8; 3] = [40, 42, 50];
+    let wall = wallpaper("glass-surface", |_, _| WALL);
+    let config = format!(
+        "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+        wall.display()
+    );
+    let agentwm = Agentwm::start("glass-surface", &config);
+    agentwm.wait_for(|s| s.rgb(5, 5) == WALL, "the wallpaper");
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 300.0 });
+    let file = |name: &str| agentwm.dir.join(format!("{name}.log"));
+    let read = |name: &str| std::fs::read_to_string(file(name)).unwrap_or_default();
+    let wait_line = |name: &str, line: &str| {
+        wait_for(Duration::from_secs(10), || {
+            read(name).lines().any(|l| l == line).then_some(())
+        })
+        .unwrap_or_else(|| panic!("{name} never got {line:?}; it got:\n{}", read(name)));
+    };
+    agentwm.action(&format!(
+        "spawn {GLASS_CLIENT} --log {} --clicks {}",
+        file("glass").display(),
+        file("clicks").display()
+    ));
+    wait_line("glass", "state glass");
+    // A 240x100 surface along the top, its button's body 160x48 in its middle: the glass
+    // shows there over the wallpaper, and the surface itself draws nothing.
+    agentwm.wait_for(|s| s.rgb(640, 50) != WALL, "the glass button");
+    let rest = agentwm.screenshot();
+    assert_eq!(
+        rest.rgb(552, 50),
+        WALL,
+        "nothing past the button's edge at rest"
+    );
+    keep_shot(&agentwm, "surface-rest");
+
+    // Held, it grows past its edge; let go over it, the program gets its click.
+    agentwm.send(Request::PointerMotion { x: 640.0, y: 50.0 });
+    agentwm.send(Request::PointerButton {
+        button: 272,
+        pressed: true,
+    });
+    agentwm.wait_for(|s| s.rgb(552, 50) != WALL, "the pressed button grown");
+    keep_shot(&agentwm, "surface-pressed");
+    agentwm.send(Request::PointerButton {
+        button: 272,
+        pressed: false,
+    });
+    wait_line("clicks", "click");
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 300.0 });
+    agentwm.wait_for(|s| s.rgb(552, 50) == WALL, "the button back at rest");
+
+    // An agent's program does not see the glass global at all.
+    let reply = agentwm.send(Request::Launch {
+        agent: "claude".into(),
+        command: vec![
+            GLASS_CLIENT.into(),
+            "--log".into(),
+            file("agent").display().to_string(),
+        ],
+    });
+    assert!(matches!(reply, Reply::Launched { .. }), "{reply:?}");
+    wait_line("agent", "state none");
+
+    // Glass turned off in the settings: the program is told to draw plainly, and no glass is
+    // drawn under it.
+    std::fs::write(
+        agentwm.dir.join("cfg/agentwm/config.toml"),
+        format!("{config}[glass]\nenabled = false\n"),
+    )
+    .unwrap();
+    wait_line("glass", "state plain");
+    agentwm.wait_for(|s| s.rgb(640, 50) == WALL, "no glass while it is off");
+}
+
+/// With AGENTWM_SHOT_DIR set, keeps the last screenshot there as NAME.png, to look at.
+fn keep_shot(agentwm: &Agentwm, name: &str) {
+    if let Ok(dir) = std::env::var("AGENTWM_SHOT_DIR") {
+        std::fs::copy(
+            agentwm.dir.join("shot.png"),
+            Path::new(&dir).join(format!("{name}.png")),
+        )
+        .unwrap();
+    }
 }

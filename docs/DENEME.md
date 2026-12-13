@@ -826,3 +826,4 @@ Ajan testleri ve karşılaştırmalar gösterdi: Button, Card, Switch, Checkbox 
 
 Elle denemen gereken (dal Config'e bağlanınca, gerçek ekranda):
 1. `agentwm msg debug-controls` ile kontrolleri açıp fareyle oyna: his ve hız sitedekine benziyor mu?
+- L4: Shell için `agentwm-glass-v1` protokolü: bir program kendi yüzeyinin altına cam isteyebiliyor ve her karede camın şeklini gönderiyor. Küçük bir deneme programı (`agentwm-glass-client`) ekranın üstünde cam bir düğme gösteriyor. Bunun elle denenecek bir yanı yok: ajan testi düğmenin çizildiğini, basınca büyüdüğünü, tıklamanın programa ulaştığını, ajanların programlarının protokolü göremediğini ve cam kapatılınca programa "düz çiz" dendiğini gösterdi.

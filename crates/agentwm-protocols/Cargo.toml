@@ -1,0 +1,20 @@
+[package]
+name = "agentwm-protocols"
+description = "agentwm's own Wayland protocols"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+wayland-scanner = "0.31"
+wayland-backend = "0.3"
+wayland-server = { version = "0.31", optional = true }
+wayland-client = { version = "0.31", optional = true }
+
+[features]
+server = ["dep:wayland-server"]
+client = ["dep:wayland-client"]
+
+[lints]
+workspace = true

@@ -70,6 +70,8 @@ Durum (2026-12-13): yapıldı. Kontrollerin kendi shader'ı olduğu gibi alınd�
 
 ### L4. Shell protokolü (eski 7.2'nin yerine)
 
+Durum (2026-12-13): yapıldı. `agentwm-glass-v1` protokolü (`crates/agentwm-protocols`): bir program yüzeyi için cam nesnesi alıyor, her karede merceklerini (kitin `Lens`'i, JSON) o karenin `commit`'iyle gönderiyor; agentwm camı yüzeyin hemen altına çiziyor, aynı yüzeyin yakın mercekleri birleşiyor, kenar ışığı imlece dönüyor. Basma, şişme, parlama ve çekme programın kendi `wl_pointer`'ından hesaplanıyor. Cam ayarlardan kapatılınca programa "düz çiz" deniyor; agentwm camsız derlenince global hiç yok. Ajanların programları globali görmüyor. Şimdilik layer-shell yüzeyleri için; pencerelere gerekirse sonra.
+
 - Yüzeye bağlı cam durumu: şekil, malzeme, içerik dokusu. Yüzeyle aynı `commit`'te uygulanır.
 - İmleç ve tıklama bilgisinin cama ulaşması; cam kapalıyken shell'e "düz çiz" denmesi.
 - Agent girdisinin hiçbir izin yüzeyine ulaşmaması kuralı burada da test edilir.

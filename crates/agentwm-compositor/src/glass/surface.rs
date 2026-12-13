@@ -1,0 +1,212 @@
+//! agentwm-glass-v1: a program (the shell) puts Liquid Glass UI's glass under its surfaces. The
+//! lenses come with each commit, so glass and content move together; agentwm only draws them,
+//! under the surface, with their rim light turned toward the pointer. Only the user's programs
+//! see the global.
+
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use agentwm_gfx::liquid::Lens;
+use agentwm_protocols::server::{
+    agentwm_glass_manager_v1::{self, AgentwmGlassManagerV1},
+    agentwm_glass_v1::{self, AgentwmGlassV1},
+};
+use smithay::{
+    reexports::wayland_server::{
+        Client, DataInit, DisplayHandle, New, Resource, Weak, protocol::wl_surface::WlSurface,
+    },
+    wayland::{
+        Dispatch2, GlobalDispatch2,
+        compositor::{Cacheable, with_states},
+    },
+};
+
+use crate::state::State;
+
+/// The most lenses one surface may have.
+pub const MOST: usize = 16;
+
+pub struct ManagerGlobal;
+pub struct ManagerData;
+pub struct GlassData {
+    surface: Weak<WlSurface>,
+}
+
+/// A surface's lenses, double-buffered: pending holds what the next commit applies (None: no
+/// change), current what is drawn (None: no glass).
+#[derive(Debug, Default, Clone)]
+pub struct Lenses(Option<Vec<Lens>>);
+
+impl Cacheable for Lenses {
+    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
+        Lenses(self.0.take())
+    }
+
+    fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
+        if let Some(lenses) = self.0 {
+            into.0 = Some(lenses);
+        }
+    }
+}
+
+/// Whether a surface has its glass object, and the first of the slots its lenses copy into.
+struct Taken(Mutex<Option<usize>>);
+
+static NEXT_SLOT: AtomicUsize = AtomicUsize::new(1 << 16);
+
+pub fn create_global(dh: &DisplayHandle) {
+    dh.create_global::<State, AgentwmGlassManagerV1, _>(1, ManagerGlobal);
+}
+
+/// The lenses drawn under `surface` now, in its own coordinates, and the first slot of their
+/// copies; None when it has none.
+pub fn lenses_of(surface: &WlSurface) -> Option<(Vec<Lens>, usize)> {
+    with_states(surface, |states| {
+        let slot = (*states.data_map.get::<Taken>()?.0.lock().ok()?)?;
+        let lenses = states.cached_state.get::<Lenses>().current().0.clone()?;
+        (!lenses.is_empty()).then_some((lenses, slot))
+    })
+}
+
+impl State {
+    /// Tells every glass object whether glass is drawn, after the settings changed.
+    pub fn glass_state_changed(&mut self) {
+        let on = self.config.glass.enabled;
+        self.glass.objects.retain(|g| g.upgrade().is_ok());
+        for glass in &self.glass.objects {
+            if let Ok(glass) = glass.upgrade() {
+                glass.state(state_of(on));
+            }
+        }
+    }
+}
+
+fn state_of(on: bool) -> agentwm_glass_v1::State {
+    if on {
+        agentwm_glass_v1::State::Glass
+    } else {
+        agentwm_glass_v1::State::Plain
+    }
+}
+
+impl GlobalDispatch2<AgentwmGlassManagerV1, State> for ManagerGlobal {
+    fn bind(
+        &self,
+        _: &mut State,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<AgentwmGlassManagerV1>,
+        data_init: &mut DataInit<'_, State>,
+    ) {
+        data_init.init(resource, ManagerData);
+    }
+
+    fn can_view(&self, client: &Client) -> bool {
+        crate::agents::for_user(client)
+    }
+}
+
+impl Dispatch2<AgentwmGlassManagerV1, State> for ManagerData {
+    fn request(
+        &self,
+        state: &mut State,
+        _: &Client,
+        manager: &AgentwmGlassManagerV1,
+        request: agentwm_glass_manager_v1::Request,
+        _: &DisplayHandle,
+        data_init: &mut DataInit<'_, State>,
+    ) {
+        match request {
+            agentwm_glass_manager_v1::Request::GetGlass { id, surface } => {
+                let taken = with_states(&surface, |states| {
+                    states
+                        .data_map
+                        .insert_if_missing_threadsafe(|| Taken(Mutex::new(None)));
+                    let mut taken = states
+                        .data_map
+                        .get::<Taken>()
+                        .expect("inserted")
+                        .0
+                        .lock()
+                        .unwrap();
+                    if taken.is_some() {
+                        return true;
+                    }
+                    *taken = Some(NEXT_SLOT.fetch_add(MOST, Ordering::Relaxed));
+                    false
+                });
+                if taken {
+                    manager.post_error(
+                        agentwm_glass_manager_v1::Error::AlreadyHasGlass,
+                        "the surface has glass already",
+                    );
+                    return;
+                }
+                let glass = data_init.init(
+                    id,
+                    GlassData {
+                        surface: surface.downgrade(),
+                    },
+                );
+                glass.state(state_of(state.config.glass.enabled));
+                state.glass.objects.push(glass.downgrade());
+            }
+            agentwm_glass_manager_v1::Request::Destroy => {}
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch2<AgentwmGlassV1, State> for GlassData {
+    fn request(
+        &self,
+        state: &mut State,
+        _: &Client,
+        glass: &AgentwmGlassV1,
+        request: agentwm_glass_v1::Request,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, State>,
+    ) {
+        let Ok(surface) = self.surface.upgrade() else {
+            return;
+        };
+        match request {
+            agentwm_glass_v1::Request::Reset => with_states(&surface, |states| {
+                states.cached_state.get::<Lenses>().pending().0 = Some(Vec::new());
+            }),
+            agentwm_glass_v1::Request::AddLens { lens } => {
+                let Ok(lens) = serde_json::from_slice::<Lens>(&lens) else {
+                    glass.post_error(agentwm_glass_v1::Error::BadLens, "a lens could not be read");
+                    return;
+                };
+                let full = with_states(&surface, |states| {
+                    let mut cache = states.cached_state.get::<Lenses>();
+                    let current = cache.current().0.clone().unwrap_or_default();
+                    let pending = cache.pending().0.get_or_insert(current);
+                    if pending.len() >= MOST {
+                        return true;
+                    }
+                    pending.push(lens);
+                    false
+                });
+                if full {
+                    glass.post_error(agentwm_glass_v1::Error::TooMany, "more than 16 lenses");
+                }
+            }
+            agentwm_glass_v1::Request::Destroy => {
+                with_states(&surface, |states| {
+                    let mut cache = states.cached_state.get::<Lenses>();
+                    cache.pending().0 = None;
+                    cache.current().0 = None;
+                    if let Some(taken) = states.data_map.get::<Taken>() {
+                        *taken.0.lock().unwrap() = None;
+                    }
+                });
+                state.redraw_requested = true;
+            }
+            _ => {}
+        }
+    }
+}

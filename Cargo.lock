@@ -50,6 +50,7 @@ dependencies = [
  "agentwm-ipc",
  "agentwm-layout",
  "agentwm-mcp",
+ "agentwm-protocols",
  "anyhow",
  "async-channel",
  "base64 0.22.1",
@@ -89,6 +90,10 @@ dependencies = [
 [[package]]
 name = "agentwm-gfx"
 version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "agentwm-ipc"
@@ -121,6 +126,16 @@ dependencies = [
  "serde_json",
  "tokio",
  "zbus",
+]
+
+[[package]]
+name = "agentwm-protocols"
+version = "0.0.1"
+dependencies = [
+ "wayland-backend",
+ "wayland-client",
+ "wayland-scanner",
+ "wayland-server",
 ]
 
 [[package]]

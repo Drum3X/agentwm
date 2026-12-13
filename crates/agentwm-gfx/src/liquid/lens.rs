@@ -8,7 +8,7 @@ use super::tokens::{DESIGN_HEIGHT, light, mirror};
 pub type Rgb = [f32; 3];
 
 /// A shape and look of glass, as `GlassLens`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Lens {
     /// The canvas the glass is drawn in, from the screen's corner: room around the glass for its
     /// shadow and its rim.
@@ -61,6 +61,7 @@ pub struct Lens {
     pub kind: Kind,
     /// The glass it melts into (COHESION), nearest first, as its shader takes each: nine vec4s
     /// and a pair. Filled by [`cohere`].
+    #[serde(skip)]
     pub near: Vec<[f32; NEAR_VALUES]>,
     /// The flash of a press (GLOW) and the light of a press (LIGHT): centre from the lens centre,
     /// radius (logical px) and amount.
@@ -124,14 +125,14 @@ const NEAR_PAIR: [&str; 4] = [
 ];
 
 /// Which of the kit's glasses a lens is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Button,
     Card,
 }
 
 /// How the glass bends and frosts what is behind it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Refraction {
     pub refract: f32,
     pub magnify: f32,
@@ -148,7 +149,7 @@ pub struct Refraction {
 }
 
 /// Fine-tuning of the light and the bend (`tune`); each 1 (or the default) when left out.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Tune {
     pub rim: f32,
     pub caustic: f32,
@@ -868,6 +869,18 @@ mod tests {
         // Room for the shadow below: 0.8 of its height and 4 px.
         assert_eq!((lens.top, lens.height), (40.0, 40.0 + 10.0 + 36.0));
         assert_eq!(lens.left, 92.0);
+    }
+
+    #[test]
+    fn a_lens_goes_through_json_as_it_is_but_for_what_it_melts_into() {
+        let mut lens = Lens::card(10.0, 20.0, 200.0, 120.0, 28.0, [0.1; 3]);
+        lens.light = Some([1.0, 2.0, 40.0, 0.3]);
+        let back: Lens = serde_json::from_str(&serde_json::to_string(&lens).unwrap()).unwrap();
+        assert_eq!(back, lens);
+        assert!(
+            serde_json::to_string(&lens).unwrap().len() < 2000,
+            "fits a Wayland message"
+        );
     }
 
     #[test]

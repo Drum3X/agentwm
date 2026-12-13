@@ -77,7 +77,13 @@ pub struct Overlay {
     pub liquid: crate::glass::Lenses,
     /// Liquid Glass UI's controls, logical from the screen's corner.
     pub controls: Vec<crate::glass::ControlView>,
+    /// The pointer on this screen, logical from its corner, for the rim light of glass.
+    pub pointer: Option<[f32; 2]>,
 }
+
+/// When glass is drawn: the pointer on the screen, the screen's size as drawn and whether it
+/// is turned on its side, for the glass programs put under their surfaces.
+type SurfaceGlass = Option<(Option<[f32; 2]>, Size<i32, Physical>, bool)>;
 
 /// Ids for the four sides of each frame.
 fn frame_ids() -> &'static [[Id; 4]; MAX_FRAMES] {
@@ -273,6 +279,9 @@ where
             wallpaper,
             layers: &overlay.blur_layers,
         }),
+        overlay
+            .glass_ui
+            .then_some((overlay.pointer, screen, turned)),
     ));
     if let (Some(wallpaper), true) = (&overlay.wallpaper, output.is_some()) {
         let size = screen.to_f64().to_logical(output_scale).to_i32_round();
@@ -333,6 +342,7 @@ where
         Some(&view.agent_output),
         corner,
         false,
+        None,
         None,
     )
     .into_iter()
@@ -435,6 +445,7 @@ fn elements_at<R>(
     layer_offset: Point<i32, Physical>,
     covered: bool,
     backdrop: Option<Backdrop<'_>>,
+    glass: SurfaceGlass,
 ) -> Vec<OutputElement<R>>
 where
     R: Renderer + ImportAll + ImportMem + AsGles,
@@ -692,6 +703,7 @@ where
             scale,
             layer_offset,
             backdrop,
+            glass,
         ));
     }
     popups.extend(windows);
@@ -708,6 +720,7 @@ where
             scale,
             layer_offset,
             backdrop,
+            glass,
         ));
     }
     popups
@@ -736,6 +749,7 @@ impl State {
                 glass_ui: false,
                 liquid: Vec::new(),
                 controls: Vec::new(),
+                pointer: None,
             };
         }
         let glass_ui = cfg!(feature = "glass") && self.config.glass.enabled;
@@ -756,6 +770,7 @@ impl State {
         self.step_glass();
         let liquid = self.glass_lenses(&output.name());
         let now = self.anim_now();
+        let pointer = self.pointer_on(&output.name());
         let controls = self.controls_views(
             &output.name(),
             now,
@@ -780,6 +795,7 @@ impl State {
                 glass_ui,
                 liquid,
                 controls,
+                pointer,
             };
         };
         let mut frames = Vec::new();
@@ -811,6 +827,7 @@ impl State {
             glass_ui,
             liquid,
             controls,
+            pointer,
         }
     }
 
@@ -1098,6 +1115,7 @@ fn layer_elements<R>(
     scale: Scale<f64>,
     offset: Point<i32, Physical>,
     backdrop: Option<Backdrop<'_>>,
+    glass: SurfaceGlass,
 ) -> Vec<OutputElement<R>>
 where
     R: Renderer + ImportAll + ImportMem + AsGles,
@@ -1140,6 +1158,23 @@ where
                 .into_iter()
                 .map(OutputElement::Surface),
             );
+            // Glass the program asked for (agentwm-glass-v1), under its surface.
+            if let Some((pointer, screen, turned)) = glass {
+                let corner = geo.loc.to_f64() + offset.to_f64().to_logical(output_scale);
+                out.extend(
+                    crate::glass::surface_elements(
+                        renderer,
+                        wl,
+                        [corner.x as f32, corner.y as f32],
+                        pointer,
+                        output_scale,
+                        screen,
+                        turned,
+                    )
+                    .into_iter()
+                    .map(OutputElement::Liquid),
+                );
+            }
             let blurred = backdrop
                 .filter(|b| b.layers.iter().any(|n| *n == surface.namespace()))
                 .and_then(|b| {
