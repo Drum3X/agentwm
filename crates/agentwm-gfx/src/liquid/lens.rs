@@ -129,6 +129,9 @@ const NEAR_PAIR: [&str; 4] = [
 pub enum Kind {
     Button,
     Card,
+    /// Glass painted in a colour of its own (the kit's `tinted` material): the page only
+    /// tells it what it stands on.
+    Tinted,
 }
 
 /// How the glass bends and frosts what is behind it.
@@ -316,6 +319,7 @@ impl Lens {
         let light_page = luminance(surface) > 0.5;
         match self.kind {
             Kind::Button => self.color = if light_page { [1.0; 3] } else { [0.0; 3] },
+            Kind::Tinted => {}
             Kind::Card => {
                 let (color, tint) = if light_page {
                     ([1.0; 3], 0.85)

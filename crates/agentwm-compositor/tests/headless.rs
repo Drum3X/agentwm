@@ -5749,9 +5749,11 @@ fn glass_shot() {
     // The wallpaper loads on a thread of its own.
     std::thread::sleep(Duration::from_millis(4000));
     agentwm.send(Request::PointerMotion { x: 0.0, y: 0.0 });
-    // AGENTWM_SHOT_SHELL=1 runs the shell instead of glass islands.
-    if std::env::var("AGENTWM_SHOT_SHELL").is_ok() {
-        agentwm.action(&format!("spawn {SHELL}"));
+    // AGENTWM_SHOT_SHELL runs the shell instead of glass islands, with these arguments
+    // (none for "1").
+    if let Ok(args) = std::env::var("AGENTWM_SHOT_SHELL") {
+        let args = if args == "1" { String::new() } else { args };
+        agentwm.action(&format!("spawn {SHELL} {args}"));
     } else {
         // AGENTWM_SHOT_CONTROLS="light" or "dark" shows the controls instead of glass islands.
         match std::env::var("AGENTWM_SHOT_CONTROLS") {

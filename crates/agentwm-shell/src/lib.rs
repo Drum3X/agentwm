@@ -43,9 +43,14 @@ const PAGE: [f32; 3] = [0.87, 0.875, 0.886];
 #[derive(Debug, Default)]
 pub struct Options {
     pub log: Option<String>,
+    /// Instead of the islands, a gallery of components over the whole screen, laid out from
+    /// a point, for setting them beside the kit's: `buttons`.
+    pub gallery: Option<(String, [f32; 2])>,
 }
 
 struct Shell {
+    gallery: Option<(String, [f32; 2])>,
+    size: (u32, u32),
     registry: RegistryState,
     outputs: OutputState,
     shm: Shm,
@@ -86,13 +91,21 @@ pub fn run(options: Options) {
         .ok()
         .map(|manager| manager.get_glass(&surface, &qh, Quiet));
     let layer = layers.create_layer_surface(&qh, surface, Layer::Top, Some("agentwm-shell"), None);
-    layer.set_anchor(Anchor::TOP);
-    layer.set_size(SURFACE.0, SURFACE.1);
-    layer.set_exclusive_zone(ZONE);
+    if options.gallery.is_some() {
+        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_size(0, 0);
+        layer.set_exclusive_zone(-1);
+    } else {
+        layer.set_anchor(Anchor::TOP);
+        layer.set_size(SURFACE.0, SURFACE.1);
+        layer.set_exclusive_zone(ZONE);
+    }
     layer.set_keyboard_interactivity(KeyboardInteractivity::None);
     layer.commit();
     let pool = SlotPool::new((SURFACE.0 * SURFACE.1 * 4) as usize, &shm).expect("shm pool");
     let mut shell = Shell {
+        gallery: options.gallery,
+        size: SURFACE,
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
         shm,
@@ -173,6 +186,7 @@ fn island(time: &str) -> Node {
         }),
         radius: None,
         min: [96.0, 38.0],
+        material: agentwm_ui::Material::CLEAR,
     }
 }
 
@@ -196,17 +210,23 @@ impl Shell {
         };
         self.last = time.or(self.last);
         self.shown = clock();
-        let node = island(&self.shown);
-        let size = self.ui.measure(&node);
-        let at = [
-            ((SURFACE.0 as f32 - size[0]) / 2.0).round(),
-            ((SURFACE.1 as f32 - size[1]) / 2.0).round() - 6.0,
-        ];
+        let (node, at) = match &self.gallery {
+            Some((name, at)) => (gallery(name), *at),
+            None => {
+                let node = island(&self.shown);
+                let size = self.ui.measure(&node);
+                let at = [
+                    ((self.size.0 as f32 - size[0]) / 2.0).round(),
+                    ((self.size.1 as f32 - size[1]) / 2.0).round() - 6.0,
+                ];
+                (node, at)
+            }
+        };
         let dark = self.dark && !self.plain;
         let items = self.ui.layout(&node, at, dark);
         let moving = !self.plain && self.ui.step(&items, self.pointer, dt);
         let scale = self.scale.max(1);
-        let (w, h) = (SURFACE.0 as i32 * scale, SURFACE.1 as i32 * scale);
+        let (w, h) = (self.size.0 as i32 * scale, self.size.1 as i32 * scale);
         let mut canvas = Canvas::new(w as usize, h as usize, scale as f32);
         if self.plain {
             // Without glass: a plain white pill, as the kit falls back to.
@@ -265,9 +285,13 @@ impl LayerShellHandler for Shell {
         _: &Connection,
         qh: &QueueHandle<Self>,
         _: &LayerSurface,
-        _: LayerSurfaceConfigure,
+        configure: LayerSurfaceConfigure,
         _: u32,
     ) {
+        let (w, h) = configure.new_size;
+        if w > 0 && h > 0 {
+            self.size = (w, h);
+        }
         self.configured = true;
         self.draw(qh, None);
     }
@@ -430,5 +454,73 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for Quiet {
         if !shell.waiting {
             shell.draw(qh, None);
         }
+    }
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> [f32; 3] {
+    [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]
+}
+
+/// A gallery of components as the kit's site shows them: `buttons`, its Button page's props
+/// demo (material, tint and size rows).
+fn gallery(name: &str) -> Node {
+    use agentwm_ui::{Material, Size, button};
+    let white = Colour::Fixed([1.0; 3]);
+    let ink = Colour::Fixed(rgb(23, 23, 23));
+    let tinted = |r, g, b| Material::Tinted {
+        fill: rgb(r, g, b),
+        border: None,
+    };
+    let row = |children| Node::Row {
+        children,
+        gap: 10.0,
+        pad: [0.0; 4],
+        align: Align::Center,
+    };
+    match name {
+        "buttons" => Node::Column {
+            children: vec![
+                row(vec![
+                    button(1, "Clear", Size::Large, Material::CLEAR, Colour::TEXT, None),
+                    button(2, "Save", Size::Large, tinted(21, 93, 252), white, None),
+                    button(3, "Delete", Size::Large, tinted(236, 0, 63), white, None),
+                    button(
+                        4,
+                        "Share",
+                        Size::Large,
+                        Material::Tinted {
+                            fill: [1.0; 3],
+                            border: Some([0.0, 0.0, 0.0, 0.15]),
+                        },
+                        ink,
+                        None,
+                    ),
+                ]),
+                row([0.0, 0.25, 0.5, 0.75, 1.0]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        button(
+                            10 + i as u32,
+                            &format!("{t}"),
+                            Size::Large,
+                            Material::Clear { tint: *t },
+                            Colour::TEXT,
+                            Some(80.0),
+                        )
+                    })
+                    .collect()),
+                row(vec![
+                    button(20, "sm", Size::Small, tinted(0, 153, 102), white, None),
+                    button(21, "md", Size::Medium, tinted(0, 153, 102), white, None),
+                    button(22, "lg", Size::Large, tinted(0, 153, 102), white, None),
+                    button(23, "xl", Size::ExtraLarge, tinted(0, 153, 102), white, None),
+                ]),
+            ],
+            gap: 40.0,
+            pad: [0.0; 4],
+            align: Align::Start,
+        },
+        _ => Node::Space { size: [0.0, 0.0] },
     }
 }

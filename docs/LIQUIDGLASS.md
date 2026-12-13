@@ -87,7 +87,7 @@ Sıra (2026-12-13): bileşenler DOM yerleşimi, yazı ve simgelerle kurulu; bunl
 
 Projedeki sırayla, her biri ayrı denenir. Her bileşen için davranış (klavye, odak) arayüz kütüphanesinden, görünüş ve hareket projeden gelir.
 
-1. Button, Button Group, Badge, Card
+1. Button, Button Group, Badge, Card. Durum (2026-12-13): Button yapıldı (`agentwm-ui::button`: clear ve tinted malzeme, dört boy, kenar çizgisi); sitedeki "Every prop" örneğinin malzeme, tint ve boy satırları aynı arka planda yan yana neredeyse aynı, genişlikler yarım pikselin altında aynı. Card malzemesi var (L1'de karşılaştırıldı), içi yazı ve simgeyle sonra. Button Group ve Badge simgeye ve "camın içeriği bükmesi"ne (cam içeriğin üstünde) bağlı; sıradaki adım bunlar.
 2. Tabs (seçimin mercek olarak kayması), Select, Dropdown Menu, Popover, Menu (camın açılıp menüye dönüşmesi)
 3. Slider, Switch, Checkbox (L3'ün bileşen hâli)
 4. Input, Search (damla olarak ayrılan katmanlar)

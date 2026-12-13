@@ -81,10 +81,84 @@ pub enum Node {
         child: Box<Node>,
         radius: Option<f32>,
         min: [f32; 2],
+        material: Material,
     },
     Space {
         size: [f32; 2],
     },
+}
+
+/// What glass is made of (the kit's `material`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Material {
+    /// Clear glass that bends what is behind it, its tint covering that by `tint` (the kit's
+    /// default is 0.6).
+    Clear { tint: f32 },
+    /// Glass painted in `fill`, with light and shadow, and a line of `border` (colour, alpha)
+    /// on its edge if given.
+    Tinted { fill: Rgb, border: Option<[f32; 4]> },
+    /// A card: frosted, bent at its rim, still under the pointer.
+    Card,
+}
+
+impl Material {
+    pub const CLEAR: Material = Material::Clear { tint: 0.6 };
+}
+
+/// The kit's button sizes: height, room either side, text size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Size {
+    Small,
+    Medium,
+    Large,
+    ExtraLarge,
+}
+
+impl Size {
+    fn metrics(self) -> (f32, f32, f32) {
+        match self {
+            Size::Small => (32.0, 16.0, 13.0),
+            Size::Medium => (40.0, 20.0, 14.0),
+            Size::Large => (48.0, 24.0, 15.0),
+            Size::ExtraLarge => (64.0, 32.0, 18.0),
+        }
+    }
+}
+
+/// The kit's GlassButton: a pill of `material` with a semibold `label`, `size` tall; clear
+/// glass and bordered glass keep a pixel of border either side. `text` is the label's colour
+/// (on clear glass, the tone's). `width` fixes its width, as `w-20 px-0` does.
+pub fn button(
+    id: u32,
+    label: &str,
+    size: Size,
+    material: Material,
+    text: Colour,
+    width: Option<f32>,
+) -> Node {
+    let (height, room, font) = size.metrics();
+    let edge = match material {
+        Material::Clear { .. } => 1.0,
+        Material::Tinted { border, .. } => border.map_or(0.0, |_| 1.0),
+        Material::Card => 0.0,
+    };
+    let room = if width.is_some() { 0.0 } else { room + edge };
+    Node::Glass {
+        id,
+        child: Box::new(Node::Row {
+            children: vec![Node::Text {
+                text: label.into(),
+                style: Style::new(font, 600),
+                colour: text,
+            }],
+            gap: 0.0,
+            pad: [0.0, room, 0.0, room],
+            align: Align::Center,
+        }),
+        radius: None,
+        min: [width.unwrap_or(0.0), height],
+        material,
+    }
 }
 
 /// What a laid out tree draws.
@@ -100,6 +174,7 @@ pub enum Item {
         id: u32,
         body: [f32; 4],
         radius: Option<f32>,
+        material: Material,
     },
 }
 
@@ -204,12 +279,17 @@ impl Ui {
                 });
             }
             Node::Glass {
-                id, child, radius, ..
+                id,
+                child,
+                radius,
+                material,
+                ..
             } => {
                 out.push(Item::Glass {
                     id: *id,
                     body: [at[0], at[1], size[0], size[1]],
                     radius: *radius,
+                    material: *material,
                 });
                 let s = self.measure(child);
                 let inside = [
@@ -226,7 +306,14 @@ impl Ui {
     pub fn step(&mut self, items: &[Item], pointer: Pointer, dt: f32) -> bool {
         let mut moving = false;
         for item in items {
-            if let Item::Glass { id, body, radius } = item {
+            if let Item::Glass {
+                id,
+                body,
+                radius,
+                material,
+            } = item
+                && *material != Material::Card
+            {
                 let r = radius.unwrap_or(body[2].min(body[3]) / 2.0);
                 moving |= self
                     .buttons
@@ -243,21 +330,65 @@ impl Ui {
         items
             .iter()
             .filter_map(|item| match item {
-                Item::Glass { id, body, radius } => Some(
-                    self.buttons
-                        .entry(*id)
-                        .or_insert_with(resting)
-                        .lens(*body, *radius, surface),
-                ),
+                Item::Glass {
+                    id,
+                    body,
+                    radius,
+                    material,
+                } => Some(self.lens(*id, *body, *radius, *material, surface)),
                 _ => None,
             })
             .collect()
     }
 
+    fn lens(
+        &mut self,
+        id: u32,
+        body: [f32; 4],
+        radius: Option<f32>,
+        material: Material,
+        surface: Rgb,
+    ) -> Lens {
+        let [x, y, w, h] = body;
+        match material {
+            Material::Card => Lens::card(x, y, w, h, radius.unwrap_or(h.min(w) / 2.0), surface),
+            Material::Clear { tint } => {
+                let mut lens = self
+                    .buttons
+                    .entry(id)
+                    .or_insert_with(resting)
+                    .lens(body, radius, surface);
+                if let Some(r) = lens.refraction.as_mut() {
+                    r.frost = tint.clamp(0.0, 1.0);
+                }
+                lens
+            }
+            Material::Tinted { fill, border } => {
+                let mut lens = self
+                    .buttons
+                    .entry(id)
+                    .or_insert_with(resting)
+                    .lens(body, radius, surface);
+                lens.kind = agentwm_gfx::liquid::Kind::Tinted;
+                lens.refraction = None;
+                lens.reflection = None;
+                lens.color = fill;
+                if let Some([r, g, b, a]) = border {
+                    lens.border = Some([0, 1, 2].map(|i| fill[i] + ([r, g, b][i] - fill[i]) * a));
+                    lens.border_alpha = 1.0;
+                    lens.border_width = 1.0;
+                }
+                lens
+            }
+        }
+    }
+
     /// The id of the glass under `at`, if any: the last drawn, the one on top.
     pub fn glass_at(items: &[Item], at: [f32; 2]) -> Option<u32> {
         items.iter().rev().find_map(|item| match item {
-            Item::Glass { id, body, radius } => {
+            Item::Glass {
+                id, body, radius, ..
+            } => {
                 let r = radius.unwrap_or(body[2].min(body[3]) / 2.0);
                 Button::over(*body, r, at).then_some(*id)
             }
@@ -338,6 +469,7 @@ mod tests {
             child: Box::new(text("14:32")),
             radius: None,
             min: [120.0, 44.0],
+            material: Material::CLEAR,
         };
         let t = ui.measure(&text("14:32"));
         let items = ui.layout(&node, [0.0, 0.0], true);
@@ -346,7 +478,8 @@ mod tests {
             Item::Glass {
                 id: 7,
                 body: [0.0, 0.0, 120.0, 44.0],
-                radius: None
+                radius: None,
+                material: Material::CLEAR
             }
         );
         let Item::Text { x, colour, .. } = &items[1] else {
@@ -363,6 +496,49 @@ mod tests {
     }
 
     #[test]
+    fn buttons_are_as_wide_and_tall_as_the_kit_lays_them_out() {
+        let mut ui = ui();
+        let white = Colour::Fixed([1.0; 3]);
+        let tinted = Material::Tinted {
+            fill: [0.0; 3],
+            border: None,
+        };
+        let bordered = Material::Tinted {
+            fill: [1.0; 3],
+            border: Some([0.0, 0.0, 0.0, 0.15]),
+        };
+        // As the site lays out the props demo (px, from the browser).
+        let cases = [
+            ("Clear", Size::Large, Material::CLEAR, [88.67, 48.0]),
+            ("Save", Size::Large, tinted, [83.56, 48.0]),
+            ("Delete", Size::Large, tinted, [95.39, 48.0]),
+            ("Share", Size::Large, bordered, [92.08, 48.0]),
+            ("sm", Size::Small, tinted, [50.66, 32.0]),
+            ("md", Size::Medium, tinted, [61.02, 40.0]),
+            ("lg", Size::Large, tinted, [61.64, 48.0]),
+            ("xl", Size::ExtraLarge, tinted, [79.84, 64.0]),
+        ];
+        for (label, size, material, want) in cases {
+            let got = ui.measure(&button(1, label, size, material, white, None));
+            assert!(
+                (got[0] - want[0]).abs() < 0.05 && got[1] == want[1],
+                "{label}: {got:?} not {want:?}"
+            );
+        }
+        assert_eq!(
+            ui.measure(&button(
+                1,
+                "0.25",
+                Size::Large,
+                Material::CLEAR,
+                white,
+                Some(80.0)
+            )),
+            [80.0, 48.0]
+        );
+    }
+
+    #[test]
     fn the_pointer_swells_glass_it_is_over_and_lets_it_settle() {
         let mut ui = ui();
         let node = Node::Glass {
@@ -370,6 +546,7 @@ mod tests {
             child: Box::new(text("Saat")),
             radius: None,
             min: [120.0, 44.0],
+            material: Material::CLEAR,
         };
         let items = ui.layout(&node, [0.0, 0.0], false);
         let rest = ui.lenses(&items, [1.0; 3])[0].hx;
