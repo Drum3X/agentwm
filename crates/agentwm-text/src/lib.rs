@@ -18,6 +18,8 @@ pub struct Style {
     pub families: Vec<String>,
     /// Room added after each letter, in ems (CSS's letter-spacing).
     pub tracking: f32,
+    /// Figures all as wide as each other (CSS's tabular-nums).
+    pub tabular: bool,
 }
 
 impl Style {
@@ -27,6 +29,7 @@ impl Style {
             weight,
             families: vec![FAMILY.into()],
             tracking: 0.0,
+            tabular: false,
         }
     }
 }
@@ -233,7 +236,13 @@ impl Fonts {
             let mut buffer = rustybuzz::UnicodeBuffer::new();
             buffer.push_str(&part);
             buffer.guess_segment_properties();
-            let shaped = rustybuzz::shape(&rb, &[], buffer);
+            let tnum = [rustybuzz::Feature::new(
+                rustybuzz::ttf_parser::Tag::from_bytes(b"tnum"),
+                1,
+                ..,
+            )];
+            let features: &[rustybuzz::Feature] = if style.tabular { &tnum } else { &[] };
+            let shaped = rustybuzz::shape(&rb, features, buffer);
             for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
                 glyphs.push(Glyph {
                     face: id,

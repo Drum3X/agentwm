@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 mod icons;
 
-use agentwm_gfx::liquid::{Button, Lens, Pointer};
+use agentwm_gfx::liquid::{Button, Lens, Pointer, Spring};
 pub use agentwm_text::{Fonts, Run, Style};
 pub use icons::{Icon, Icons};
 
@@ -109,6 +109,15 @@ pub enum Node {
         size: f32,
         colour: Colour,
         filled: bool,
+    },
+    /// The kit's GlassTabs: `options` side by side on a track, the selected one on a white
+    /// pill; choosing another slides a lens of clear glass to it that bends the labels it passes.
+    /// `selected` is where it starts: after that the choice is its own.
+    Tabs {
+        id: u32,
+        options: Vec<String>,
+        size: Size,
+        selected: usize,
     },
     /// Text in a CSS line box `height` tall: its glyphs centred in it, half the leading above.
     Line {
@@ -217,10 +226,22 @@ pub fn button(
 /// What a laid out tree draws.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
+    /// Text cut to a rounded box (`clip`, corners of `radius`): a label as it reads under a lens.
+    Clipped {
+        run: Run,
+        x: f32,
+        baseline: f32,
+        colour: Rgb,
+        clip: [f32; 4],
+        radius: f32,
+    },
+    /// Glass whose lens a component builds itself (the sliding lens of Tabs).
+    Lens { id: u32, lens: Box<Lens> },
     Fill {
         rect: [f32; 4],
         radius: f32,
         colour: Rgb,
+        alpha: f32,
     },
     Text {
         run: Run,
@@ -275,6 +296,7 @@ pub struct Ui {
     was_down: bool,
     /// How dark each glass turned out (0 light to 1 dark), where the program was told.
     darks: HashMap<u32, f32>,
+    tabs: HashMap<u32, Tabs>,
 }
 
 impl Ui {
@@ -288,6 +310,7 @@ impl Ui {
             grabbed: None,
             was_down: false,
             darks: HashMap::new(),
+            tabs: HashMap::new(),
             buttons: HashMap::new(),
         }
     }
@@ -334,6 +357,18 @@ impl Ui {
                 ..
             } => [self.fonts.shape(text, style).width, *height],
             Node::Dim { child, .. } => self.measure(child),
+            Node::Tabs { options, size, .. } => {
+                let (h, room, font) = tab_metrics(*size);
+                let style = Style::new(font, 600);
+                let widths: f32 = options
+                    .iter()
+                    .map(|o| self.fonts.shape(o, &style).width + 2.0 * room)
+                    .sum();
+                [
+                    widths + TAB_GAP * options.len().saturating_sub(1) as f32 + 2.0 * TAB_PAD,
+                    h + 2.0 * TAB_PAD,
+                ]
+            }
             Node::Fill { size, .. } => *size,
             Node::Apart {
                 children,
@@ -533,6 +568,12 @@ impl Ui {
                     alpha: 1.0,
                 });
             }
+            Node::Tabs {
+                id,
+                options,
+                size: s,
+                selected,
+            } => self.place_tabs(*id, options, *s, *selected, at, size, dark, out),
             Node::Dim { alpha, child } => {
                 let from = out.len();
                 self.place(child, at, dark, out);
@@ -550,6 +591,7 @@ impl Ui {
                 rect: [at[0], at[1], s[0], s[1]],
                 radius: *radius,
                 colour: *colour,
+                alpha: 1.0,
             }),
             Node::Apart {
                 children,
@@ -658,6 +700,7 @@ impl Ui {
                     rect,
                     radius: *radius,
                     colour: *colour,
+                    alpha: 1.0,
                 });
             } else {
                 let room = inner - s[across];
@@ -704,6 +747,7 @@ impl Ui {
             }
         }
         moving |= self.step_parts(pointer, dt);
+        moving |= self.step_tabs(pointer, dt);
         moving
     }
 
@@ -713,7 +757,9 @@ impl Ui {
         items
             .iter()
             .filter_map(|item| match item {
-                Item::Glass { id, .. } | Item::Badge { id, .. } => Some(*id),
+                Item::Glass { id, .. } | Item::Badge { id, .. } | Item::Lens { id, .. } => {
+                    Some(*id)
+                }
                 _ => None,
             })
             .collect()
@@ -739,6 +785,11 @@ impl Ui {
                     material,
                 } => Some(self.lens(*id, *body, *radius, *material, surface)),
                 Item::Badge { body, .. } => Some(self.badge_lens(*body, surface)),
+                Item::Lens { lens, .. } => {
+                    let mut lens = (**lens).clone();
+                    lens.surface = surface;
+                    Some(lens)
+                }
                 _ => None,
             })
             .collect()
@@ -844,7 +895,28 @@ impl Ui {
                     rect,
                     radius,
                     colour,
-                } => fill(*rect, *radius, *colour, scale, layer, width),
+                    alpha,
+                } => fill(*rect, *radius, *colour, *alpha, scale, layer, width),
+                Item::Clipped {
+                    run,
+                    x,
+                    baseline,
+                    colour,
+                    clip,
+                    radius,
+                } => clipped(
+                    &mut self.fonts,
+                    run,
+                    *x,
+                    *baseline,
+                    *colour,
+                    *clip,
+                    *radius,
+                    scale,
+                    layer,
+                    width,
+                ),
+                Item::Lens { .. } => {}
                 Item::Glass {
                     body,
                     radius,
@@ -1110,6 +1182,7 @@ fn fill(
     rect: [f32; 4],
     radius: f32,
     colour: Rgb,
+    alpha: f32,
     scale: f32,
     layer: &mut [[f32; 4]],
     width: usize,
@@ -1129,7 +1202,7 @@ fn fill(
             let qx = (lx - (x + w / 2.0)).abs() - (w / 2.0 - r);
             let qy = (ly - (y + h / 2.0)).abs() - (h / 2.0 - r);
             let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r) * scale;
-            let a = (0.5 - d).clamp(0.0, 1.0);
+            let a = (0.5 - d).clamp(0.0, 1.0) * alpha;
             if a <= 0.0 {
                 continue;
             }
@@ -1193,6 +1266,351 @@ fn erf(x: f32) -> f32 {
             * t
             * (-x * x).exp();
     y.copysign(x)
+}
+
+/// Text drawn only inside a rounded box: painted aside, then laid over `layer` through the box.
+#[allow(clippy::too_many_arguments)]
+fn clipped(
+    fonts: &mut Fonts,
+    run: &Run,
+    x: f32,
+    baseline: f32,
+    colour: Rgb,
+    clip: [f32; 4],
+    radius: f32,
+    scale: f32,
+    layer: &mut [[f32; 4]],
+    width: usize,
+) {
+    let height = layer.len() / width.max(1);
+    let [cx, cy, cw, ch] = clip;
+    let x0 = (cx * scale).floor().max(0.0) as usize;
+    let y0 = (cy * scale).floor().max(0.0) as usize;
+    let x1 = (((cx + cw) * scale).ceil().max(0.0) as usize).min(width);
+    let y1 = (((cy + ch) * scale).ceil().max(0.0) as usize).min(height);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let (w, h) = (x1 - x0, y1 - y0);
+    let mut aside = vec![[0.0f32; 4]; w * h];
+    let (ox, oy) = (x0 as f32 / scale, y0 as f32 / scale);
+    fonts.paint(
+        run,
+        x - ox,
+        baseline - oy,
+        scale,
+        colour,
+        1.0,
+        &mut aside,
+        w,
+    );
+    let r = radius.min(cw / 2.0).min(ch / 2.0);
+    for py in 0..h {
+        for px in 0..w {
+            let s = aside[py * w + px];
+            if s[3] <= 0.0 {
+                continue;
+            }
+            let (lx, ly) = (
+                (px + x0) as f32 / scale + 0.5 / scale,
+                (py + y0) as f32 / scale + 0.5 / scale,
+            );
+            let qx = (lx - (cx + cw / 2.0)).abs() - (cw / 2.0 - r);
+            let qy = (ly - (cy + ch / 2.0)).abs() - (ch / 2.0 - r);
+            let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r) * scale;
+            let m = (0.5 - d).clamp(0.0, 1.0);
+            if m <= 0.0 {
+                continue;
+            }
+            let p = &mut layer[(py + y0) * width + px + x0];
+            for i in 0..4 {
+                p[i] = s[i] * m + p[i] * (1.0 - s[3] * m);
+            }
+        }
+    }
+}
+
+/// GlassTabs: the track's padding and the gap between options.
+const TAB_PAD: f32 = 4.0;
+const TAB_GAP: f32 = 4.0;
+/// GlassLens: an option is designed 80 units tall, its optics scaled from the slider's 120; the
+/// lens swells while it travels (width +12 %, height +35 %).
+const TAB_UNITS: f32 = 80.0;
+const TAB_OPTICS: f32 = TAB_UNITS * 1.35 / 120.0;
+const TAB_TRAVEL_W: f32 = 0.12;
+const TAB_TRAVEL_H: f32 = 0.35;
+
+/// A size of GlassTabs: an option's height, room either side of its label, and text size.
+fn tab_metrics(size: Size) -> (f32, f32, f32) {
+    match size {
+        Size::Small => (28.0, 12.0, 12.0),
+        Size::Medium => (32.0, 14.0, 13.0),
+        Size::Large | Size::ExtraLarge => (40.0, 16.0, 14.0),
+    }
+}
+
+/// A Tabs's choice and its lens: the options' places, the lens's centre and size on springs,
+/// how open (clear) it is, and a press on an option.
+struct Tabs {
+    selected: usize,
+    rects: Vec<[f32; 4]>,
+    x: Spring,
+    y: Spring,
+    w: Spring,
+    h: Spring,
+    press: Spring,
+    active: bool,
+    down_on: Option<usize>,
+    was_down: bool,
+}
+
+impl Tabs {
+    fn rest(&mut self) {
+        if let Some(&[x, y, w, h]) = self.rects.get(self.selected) {
+            self.x = Spring::at(x + w / 2.0);
+            self.y = Spring::at(y + h / 2.0);
+            self.w = Spring::at(w);
+            self.h = Spring::at(h);
+            self.press = Spring::at(0.0);
+        }
+    }
+
+    /// Whether the lens is still far from its option: it stays clear until it is within 6 % of
+    /// an option's width of it.
+    fn traveling(&self) -> bool {
+        let Some(&[x, y, w, h]) = self.rects.get(self.selected) else {
+            return false;
+        };
+        self.active && (self.x.x - (x + w / 2.0)).hypot(self.y.x - (y + h / 2.0)) > w * 0.06
+    }
+
+    /// The lens's body now: centre, half size.
+    fn body(&self) -> [f32; 4] {
+        let p = self.press.x.clamp(-0.12, 1.15);
+        [
+            self.x.x,
+            self.y.x,
+            self.w.x / 2.0 * (1.0 + TAB_TRAVEL_W * p),
+            self.h.x / 2.0 * (1.0 + TAB_TRAVEL_H * p),
+        ]
+    }
+
+    /// The lens as GlassLens builds it while it travels: clear and bending as it opens, the flat
+    /// highlight's colour as it lands.
+    fn lens(&self, highlight: Rgb) -> Lens {
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let p = self.press.x.clamp(-0.12, 1.15);
+        let pc = self.press.x.clamp(0.0, 1.0);
+        let frost = 1.0 - pc;
+        let [cx, cy, hx, hy] = self.body();
+        let tall = self
+            .h
+            .x
+            .max(self.rects.get(self.selected).map_or(0.0, |r| r[3]));
+        let mut lens = Lens::button(cx - hx, cy - hy, 2.0 * hx, 2.0 * hy, None, [1.0; 3]);
+        lens.unit = self.h.x / TAB_UNITS;
+        lens.hx = hx;
+        lens.hy = hy;
+        lens.radius = 999.0;
+        lens.bevel = lerp(TAB_UNITS * 0.42, 62.0 * TAB_OPTICS, pc);
+        lens.band = None;
+        lens.shadow = 0.12 * lerp(0.55, 1.0, pc);
+        lens.shadow_softness = 34.0 * TAB_OPTICS * lerp(0.6, 1.0, pc);
+        lens.shadow_offset = 22.0 * TAB_OPTICS * lerp(0.5, 1.0, pc);
+        lens.strength = pc;
+        lens.color = highlight;
+        // (The kit shows the selected label on top of the frosted lens, in a layer of its own; here
+        // the highlight and that label are drawn beneath the lens, fading as it clears, and the
+        // lens itself stays clear, bending them only as much as it is open.)
+        lens.kind = agentwm_gfx::liquid::Kind::Tinted;
+        lens.edge_clear = 0.0;
+        lens.over = true;
+        lens.cursor_light = true;
+        lens.reflection = Some(tall);
+        if let Some(r) = lens.refraction.as_mut() {
+            r.refract = lerp(6.0, 37.0, pc) * TAB_OPTICS * lerp(0.06, 1.0, pc);
+            r.magnify = 0.12 * pc;
+            r.dispersion = 0.12 * pc;
+            r.blur_center = lerp(0.35, 4.0, frost) * pc;
+            r.blur_edge = lerp(2.2, 4.0, frost) * pc;
+            r.frost = 0.0;
+        }
+        let _ = p;
+        lens
+    }
+}
+
+impl Ui {
+    /// The choice of Tabs `id`, once it has been laid out.
+    pub fn selected(&self, id: u32) -> Option<usize> {
+        self.tabs.get(&id).map(|t| t.selected)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn place_tabs(
+        &mut self,
+        id: u32,
+        options: &[String],
+        size: Size,
+        selected: usize,
+        at: [f32; 2],
+        whole: [f32; 2],
+        dark: f32,
+        out: &mut Vec<Item>,
+    ) {
+        let (h, room, font) = tab_metrics(size);
+        let style = Style::new(font, 600);
+        let runs: Vec<Run> = options
+            .iter()
+            .map(|o| self.fonts.shape(o, &style))
+            .collect();
+        let mut x = at[0] + TAB_PAD;
+        let rects: Vec<[f32; 4]> = runs
+            .iter()
+            .map(|r| {
+                let rect = [x, at[1] + TAB_PAD, r.width + 2.0 * room, h];
+                x += rect[2] + TAB_GAP;
+                rect
+            })
+            .collect();
+        let state = self.tabs.entry(id).or_insert_with(|| Tabs {
+            selected: selected.min(options.len().saturating_sub(1)),
+            rects: Vec::new(),
+            x: Spring::default(),
+            y: Spring::default(),
+            w: Spring::default(),
+            h: Spring::default(),
+            press: Spring::default(),
+            active: false,
+            down_on: None,
+            was_down: false,
+        });
+        state.rects = rects.clone();
+        if !state.active {
+            state.rest();
+        }
+        let mix = |a: Rgb, b: Rgb| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * dark);
+        let grey = |v: f32| [v / 255.0; 3];
+        // The kit's colours on a light page and a dark one.
+        let chosen = mix(grey(23.0), [1.0; 3]);
+        let other = mix(grey(115.0), grey(163.0));
+        let highlight = mix([1.0; 3], grey(64.0));
+        out.push(Item::Fill {
+            rect: [at[0], at[1], whole[0], whole[1]],
+            radius: whole[1] / 2.0,
+            colour: mix([0.0; 3], [1.0; 3]),
+            alpha: 0.05 + 0.03 * dark,
+        });
+        let sel = state.selected;
+        if state.active {
+            // The highlight goes with the lens, fading as the lens opens into clear glass.
+            let [cx, cy, hx, hy] = state.body();
+            out.push(Item::Fill {
+                rect: [cx - hx, cy - hy, 2.0 * hx, 2.0 * hy],
+                radius: hy,
+                colour: highlight,
+                alpha: 1.0 - state.press.x.clamp(0.0, 1.0),
+            });
+        } else {
+            out.push(Item::Fill {
+                rect: rects[sel],
+                radius: h / 2.0,
+                colour: highlight,
+                alpha: 1.0,
+            });
+        }
+        // While the lens travels, the chosen label reads as the others do, and every label
+        // takes the chosen colour where the lens covers it.
+        let traveling = state.traveling();
+        let lens = state.active.then(|| (state.body(), state.lens(highlight)));
+        for (i, (run, rect)) in runs.into_iter().zip(&rects).enumerate() {
+            let baseline = rect[1] + (h - run.height()) / 2.0 + run.ascent;
+            let x = rect[0] + room;
+            let colour = if i == sel && !traveling {
+                chosen
+            } else {
+                other
+            };
+            if let Some(([cx, cy, hx, hy], _)) = &lens {
+                out.push(Item::Text {
+                    run: run.clone(),
+                    x,
+                    baseline,
+                    colour,
+                    alpha: 1.0,
+                });
+                out.push(Item::Clipped {
+                    run,
+                    x,
+                    baseline,
+                    colour: chosen,
+                    clip: [cx - hx, cy - hy, 2.0 * hx, 2.0 * hy],
+                    radius: *hy,
+                });
+            } else {
+                out.push(Item::Text {
+                    run,
+                    x,
+                    baseline,
+                    colour,
+                    alpha: 1.0,
+                });
+            }
+        }
+        if let Some((_, lens)) = lens {
+            out.push(Item::Lens {
+                id,
+                lens: Box::new(lens),
+            });
+        }
+    }
+
+    /// Chooses an option a press began and ended on, and slides each Tabs's lens to its choice;
+    /// true while any moves.
+    fn step_tabs(&mut self, pointer: Pointer, dt: f32) -> bool {
+        use agentwm_gfx::liquid::tokens::springs;
+        let mut moving = false;
+        for state in self.tabs.values_mut() {
+            let on = |r: &[f32; 4]| {
+                pointer.at.is_some_and(|[x, y]| {
+                    x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]
+                })
+            };
+            if pointer.down && !state.was_down {
+                state.down_on = state.rects.iter().position(on);
+            } else if !pointer.down
+                && state.was_down
+                && let Some(i) = state.down_on.take()
+                && state.rects.get(i).is_some_and(on)
+                && i != state.selected
+            {
+                state.selected = i;
+                state.active = true;
+            }
+            state.was_down = pointer.down;
+            if !state.active {
+                continue;
+            }
+            let Some(&[x, y, w, h]) = state.rects.get(state.selected) else {
+                continue;
+            };
+            let a = state.x.step(x + w / 2.0, springs::SLIDE, dt);
+            let b = state.y.step(y + h / 2.0, springs::SLIDE, dt);
+            let c = state.w.step(w, springs::SLIDE, dt);
+            let d = state.h.step(h, springs::SLIDE, dt);
+            let open = state.traveling();
+            let e = state
+                .press
+                .step(if open { 1.0 } else { 0.0 }, springs::PRESS, dt);
+            if a || b || c || d || e || open {
+                moving = true;
+            } else {
+                state.active = false;
+                state.rest();
+            }
+        }
+        moving
+    }
 }
 
 /// A button at rest (its `Default` has no scale yet: `new` gives it one).
@@ -1442,6 +1860,52 @@ mod tests {
         };
         assert_eq!(rect, [0.0, 0.0, 4.0, 32.75], "as tall as the row");
         assert!(items[1..].iter().all(|i| matches!(i, Item::Text { alpha, x, .. } if (*alpha - 0.6).abs() < 1e-6 && *x == 14.0)));
+    }
+
+    #[test]
+    fn tabs_choose_on_a_click_and_slide_a_lens_to_the_choice() {
+        let mut ui = ui();
+        let node = Node::Tabs {
+            id: 1,
+            options: ["Day", "Week", "Month", "Year"].map(String::from).to_vec(),
+            size: Size::Large,
+            selected: 1,
+        };
+        // As wide and tall as the site lays out its demo.
+        let size = ui.measure(&node);
+        assert!(
+            (size[0] - 284.53).abs() < 0.1 && size[1] == 48.0,
+            "{size:?}"
+        );
+        let items = ui.layout(&node, [0.0, 0.0], 0.0);
+        let year = [226.0 + 30.0, 24.0];
+        let at = |down| Pointer {
+            at: Some(year),
+            down,
+        };
+        ui.step(&items, at(true), 1.0 / 60.0);
+        ui.step(&items, at(false), 1.0 / 60.0);
+        assert_eq!(ui.selected(1), Some(3));
+        let mut lensed = false;
+        for _ in 0..120 {
+            let items = ui.layout(&node, [0.0, 0.0], 0.0);
+            lensed |= items.iter().any(|i| matches!(i, Item::Lens { .. }));
+            ui.step(&items, at(false), 1.0 / 60.0);
+        }
+        assert!(lensed, "a lens slid there");
+        let items = ui.layout(&node, [0.0, 0.0], 0.0);
+        assert!(
+            !items.iter().any(|i| matches!(i, Item::Lens { .. })),
+            "and became the highlight"
+        );
+        let highlight = items.iter().find_map(|i| match i {
+            Item::Fill { rect, alpha, .. } if *alpha == 1.0 => Some(*rect),
+            _ => None,
+        });
+        assert!(
+            highlight.is_some_and(|r| (r[0] - 218.85).abs() < 0.1),
+            "on Year: {highlight:?}"
+        );
     }
 
     #[test]

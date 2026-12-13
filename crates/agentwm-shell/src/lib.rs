@@ -107,7 +107,7 @@ pub fn run(options: Options) {
     // A gallery gets a surface just around it (with room for items that open and for the glass's
     // shadow): drawing a whole screen on the CPU every frame is too slow to keep up.
     let gallery = options.gallery.map(|(name, at)| {
-        let [w, h] = ui.measure(&gallery(&name));
+        let [w, h] = ui.measure(&gallery(&name, &ui));
         let corner = [
             (at[0] - 40.0).max(0.0).floor(),
             (at[1] - 40.0).max(0.0).floor(),
@@ -273,7 +273,7 @@ impl Shell {
         self.last = time.or(self.last);
         self.shown = clock();
         let (node, at) = match &self.gallery {
-            Some((name, at)) => (gallery(name), *at),
+            Some((name, at)) => (gallery(name, &self.ui), *at),
             None => {
                 let node = island(&self.shown);
                 let size = self.ui.measure(&node);
@@ -551,7 +551,7 @@ fn rgb(r: u8, g: u8, b: u8) -> [f32; 3] {
 
 /// A gallery of components as the kit's site shows them: `buttons`, its Button page's props
 /// demo (material, tint and size rows).
-fn gallery(name: &str) -> Node {
+fn gallery(name: &str, ui: &Ui) -> Node {
     use agentwm_ui::{Material, Size, button};
     let white = Colour::Fixed([1.0; 3]);
     let ink = Colour::Fixed(rgb(23, 23, 23));
@@ -660,6 +660,7 @@ fn gallery(name: &str) -> Node {
         }
         "badge" => agentwm_ui::badge(40, "New", rgb(245, 73, 0), [1.0; 3]),
         "cards" => cards(),
+        "tabs" => tabs(ui.selected(60).unwrap_or(1)),
         _ => Node::Space { size: [0.0, 0.0] },
     }
 }
@@ -809,6 +810,90 @@ fn cards() -> Node {
     Node::Row {
         children: vec![weather, calendar],
         gap: 20.0,
+        pad: [0.0; 4],
+        align: Align::Center,
+    }
+}
+
+/// The kit's Tabs demo: a distance for the range chosen, above the tabs that choose it.
+fn tabs(selected: usize) -> Node {
+    use agentwm_ui::Size;
+    const RANGES: [(&str, &str); 4] = [
+        ("Day", "8.4"),
+        ("Week", "52.1"),
+        ("Month", "214"),
+        ("Year", "2,480"),
+    ];
+    let (range, distance) = RANGES[selected.min(3)];
+    let line = |text: &str, size: f32, weight: u16, tracking: f32, height: f32, colour| {
+        let mut style = Style::new(size, weight);
+        style.tracking = tracking;
+        Node::Line {
+            text: text.into(),
+            style,
+            colour,
+            height,
+        }
+    };
+    let ink = Colour::OnGlass {
+        light: rgb(23, 23, 23),
+        dark: [1.0; 3],
+    };
+    let figure = Node::Row {
+        children: vec![
+            {
+                // (The kit's counter turns each digit in a cell of its own: tabular figures.)
+                let mut style = Style::new(60.0, 600);
+                style.tracking = -0.025;
+                style.tabular = true;
+                Node::Line {
+                    text: distance.into(),
+                    style,
+                    colour: ink,
+                    height: 60.0,
+                }
+            },
+            Node::Space { size: [6.0, 0.0] },
+            line(
+                "km",
+                24.0,
+                500,
+                -0.0625,
+                32.0,
+                Colour::Fixed(rgb(115, 115, 115)),
+            ),
+        ],
+        gap: 0.0,
+        pad: [0.0; 4],
+        align: Align::Baseline,
+    };
+    Node::Column {
+        children: vec![
+            Node::Column {
+                children: vec![
+                    figure,
+                    Node::Space { size: [0.0, 8.0] },
+                    line(
+                        &format!("Distance this {}", range.to_lowercase()),
+                        14.0,
+                        400,
+                        0.0,
+                        20.0,
+                        Colour::Fixed(rgb(82, 82, 82)),
+                    ),
+                ],
+                gap: 0.0,
+                pad: [0.0; 4],
+                align: Align::Center,
+            },
+            Node::Tabs {
+                id: 60,
+                options: RANGES.iter().map(|(r, _)| r.to_string()).collect(),
+                size: Size::Large,
+                selected: 1,
+            },
+        ],
+        gap: 32.0,
         pad: [0.0; 4],
         align: Align::Center,
     }

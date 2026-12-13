@@ -88,7 +88,8 @@ Sıra (2026-12-13): bileşenler DOM yerleşimi, yazı ve simgelerle kurulu; bunl
 Projedeki sırayla, her biri ayrı denenir. Her bileşen için davranış (klavye, odak) arayüz kütüphanesinden, görünüş ve hareket projeden gelir.
 
 1. Button, Button Group, Badge, Card. Durum (2026-12-13): Button yapıldı (`agentwm-ui::button`: clear ve tinted malzeme, dört boy, kenar çizgisi); sitedeki "Every prop" örneğinin malzeme, tint ve boy satırları aynı arka planda yan yana neredeyse aynı, genişlikler yarım pikselin altında aynı. Card malzemesi var (L1'de karşılaştırıldı), içi yazı ve simgeyle sonra. Sonra Button Group (öğelerin imleç gelince kelimesini açması dahil) ve Badge (kayan yazısını camın altından büken) yapıldı; ikisi de sitedekiyle yan yana neredeyse aynı. Bunun için kitin simge seti (Hugeicons, MIT) ve camın yüzeyin içeriğinin üstünde durabilmesi (`Lens::over`) eklendi. Son olarak Card'ın içi yapıldı: arayüz kütüphanesine CSS satır kutusu (`Line`), saydamlık (`Dim`), renkli kutu (`Fill`), iki uca yayma (`Apart`, justify-between) ve taban çizgisine hizalama eklendi; kartın iki katmanlı gölgesi de çiziliyor. Sitedeki hava durumu ve takvim kartları aynı arka planda yan yana neredeyse aynı. Grup 1 bitti.
-2. Tabs (seçimin mercek olarak kayması), Select, Dropdown Menu, Popover, Menu (camın açılıp menüye dönüşmesi)
+
+2. Tabs (seçimin mercek olarak kayması), Select, Dropdown Menu, Popover, Menu (camın açılıp menüye dönüşmesi). Durum (2026-12-14): Tabs yapıldı: iz, beyaz vurgu, tıklanan seçeneğe kayan, kayarken şişip berraklaşan ve geçtiği yazıları büken mercek; sitedeki örnek durağan hâlde neredeyse aynı, kayma anı da benzer. Kitte seçili yazı merceğin üstünde ayrı bir katmanda çiziliyor; bizde vurgu ve o yazı merceğin altında, mercek açıldıkça soluyor. Sürükleyerek seçme ve basılı tutunca cam açma henüz yok.
 3. Slider, Switch, Checkbox (L3'ün bileşen hâli)
 4. Input, Search (damla olarak ayrılan katmanlar)
 5. Dialog, Accordion, Toast
