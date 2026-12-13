@@ -831,3 +831,13 @@ Elle denemen gereken (dal Config'e bağlanınca, gerçek ekranda):
 - L5b: `agentwm-shell` adlı shell programının ilk hâli: ekranın üstünde ortada cam bir hapın içinde saat. Cam arkasına göre açık ya da koyu çıkıyor, yazı da ona göre koyu ya da beyaz. Pencereler adanın altından başlıyor. Ajan testi saatin koyu duvar kağıdında koyu camda beyaz yazıyla çizildiğini gösterdi. Config'e geçince elle denenecek: saat doğru mu, ada göze hoş geliyor mu.
 - L5c (ilk parça): Kitin Button'ı arayüz kütüphanesinde: clear ve tinted (renkli) cam, dört boy. `agentwm-shell --gallery buttons X,Y` sitedeki örneğin aynısını gösteriyor. Elle denenecek bir şey yok: ajan sitedekiyle yan yana karşılaştırdı.
 - L5c (ikinci parça): Button Group ve Badge. `agentwm-shell --gallery group X,Y` ve `--gallery badge X,Y` sitedekilerin aynısını gösteriyor; gruptaki saat ve geri düğmeleri imleç gelince kelimesini açıyor, rozetin yazısı camın altından kayıyor ve imleç üstündeyken hızlanıyor. Elle denenecek bir şey yok: ajan sitedekiyle yan yana karşılaştırdı.
+
+#### Liquid Glass UI'ı gerçek oturumda denemek (Config liquidglass dalında, 18c6a0b)
+
+Oturumu kapatıp yeniden aç. Sonra:
+1. Ekranın üstünde, ortada camda saat görünüyor mu (Waybar'ın altında)? Saat doğru mu, imleç üstüne gelince cam şişiyor, basınca parlıyor mu?
+2. `agentwm msg debug-controls` (koyu için `--dark`, kaldırmak için `--off`): Switch, Checkbox ve Slider fareyle sitedeki gibi hissettiriyor mu?
+3. `agentwm-shell --gallery group 400,300` ve `agentwm-shell --gallery buttons 400,200` (Ctrl+C ile kapanır; ekranı kapladıkları için açıkken tıklamalar onlara gider): düğmeler, imleç gelince kelimesi açılan grup ve camlar göze nasıl geliyor?
+4. `agentwm msg debug-glass demo` ile eski adalar artık Liquid Glass UI camıyla çiziliyor; duvar kağıdına göre beyaz ya da siyah cam çıkıyor mu?
+
+Beğenmediğin her şeyi (renk, boyut, hız, his) yazman yeterli.
