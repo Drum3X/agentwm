@@ -91,10 +91,27 @@ pub fn run(options: Options) {
         .ok()
         .map(|manager| manager.get_glass(&surface, &qh, Quiet));
     let layer = layers.create_layer_surface(&qh, surface, Layer::Top, Some("agentwm-shell"), None);
-    if options.gallery.is_some() {
-        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-        layer.set_size(0, 0);
+    let mut ui = Ui::new(Fonts::system());
+    let mut size = SURFACE;
+    // A gallery gets a surface just around it (with room for items that open and for the glass's
+    // shadow): drawing a whole screen on the CPU every frame is too slow to keep up.
+    let gallery = options.gallery.map(|(name, at)| {
+        let [w, h] = ui.measure(&gallery(&name));
+        let corner = [
+            (at[0] - 40.0).max(0.0).floor(),
+            (at[1] - 40.0).max(0.0).floor(),
+        ];
+        size = (
+            (w + 240.0 + at[0] - corner[0]).ceil() as u32,
+            (h + 40.0 + at[1] - corner[1]).ceil() as u32,
+        );
+        layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+        layer.set_margin(corner[1] as i32, 0, 0, corner[0] as i32);
         layer.set_exclusive_zone(-1);
+        (name, [at[0] - corner[0], at[1] - corner[1]])
+    });
+    if gallery.is_some() {
+        layer.set_size(size.0, size.1);
     } else {
         layer.set_anchor(Anchor::TOP);
         layer.set_size(SURFACE.0, SURFACE.1);
@@ -104,8 +121,8 @@ pub fn run(options: Options) {
     layer.commit();
     let pool = SlotPool::new((SURFACE.0 * SURFACE.1 * 4) as usize, &shm).expect("shm pool");
     let mut shell = Shell {
-        gallery: options.gallery,
-        size: SURFACE,
+        gallery,
+        size,
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
         shm,
@@ -113,7 +130,7 @@ pub fn run(options: Options) {
         plain: glass.is_none(),
         layer,
         glass,
-        ui: Ui::new(Fonts::system()),
+        ui,
         pointer: Pointer::default(),
         dark: false,
         scale: 1,
