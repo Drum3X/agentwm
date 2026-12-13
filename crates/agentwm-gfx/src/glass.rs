@@ -17,6 +17,8 @@ pub struct Glass {
     pub thickness: f32,
     /// How wide the bending rim is; inside it the glass is flat.
     pub bezel: f32,
+    /// How fast the rim widens with the glass's size: 1 in step with it, more for faster.
+    pub bezel_power: f32,
     /// How fast the bending falls off inward: (1 - depth / bezel)^curve.
     pub curve: f32,
     /// Just inside the rim a lens bends the other way, outward, by up to this much: what is
@@ -51,6 +53,8 @@ pub struct Glass {
 /// The measured shape of the bend, as shares of the glass's shorter side.
 const THICKNESS: f32 = 0.3;
 const BEZEL: f32 = 0.06;
+/// (40 / 330)^0.9: a lens's rim at 40 pixels, from 0.085 of its side at 330.
+const LENS_RIM_AT_40: f32 = 0.149_69;
 
 impl Default for Glass {
     /// Glass as on a shape whose shorter side is 40 logical pixels; [`Glass::sized`] fits it
@@ -59,6 +63,7 @@ impl Default for Glass {
         Glass {
             thickness: THICKNESS * 40.0,
             bezel: BEZEL * 40.0,
+            bezel_power: 1.0,
             curve: 1.5,
             lobe: 0.0,
             lobe_width: 0.0,
@@ -82,6 +87,7 @@ impl Glass {
     pub const IDENTITY: Glass = Glass {
         thickness: 0.0,
         bezel: 1.0,
+        bezel_power: 1.0,
         curve: 1.6,
         lobe: 0.0,
         lobe_width: 0.0,
@@ -118,7 +124,10 @@ impl Glass {
     pub fn lens() -> Glass {
         Glass {
             thickness: 0.42 * 40.0,
-            bezel: 0.085 * 40.0,
+            // 0.085 of the shorter side at 330, widening faster than the lens grows: the tab's
+            // (268) measured 0.065, the slider knob's (280) 0.06 to 0.07, the switch's (425) 0.1.
+            bezel: 0.085 * 40.0 * LENS_RIM_AT_40,
+            bezel_power: 1.9,
             curve: 1.5,
             lobe: 0.04 * 40.0,
             lobe_width: 0.2 * 40.0,
@@ -171,7 +180,7 @@ impl Glass {
         let grow = size / 40.0;
         Glass {
             thickness: self.thickness * grow,
-            bezel: (self.bezel * grow).min(size / 2.0),
+            bezel: (self.bezel * grow.powf(self.bezel_power)).min(size / 2.0),
             lobe: self.lobe * grow,
             lobe_width: self.lobe_width * grow,
             rim: self.rim * grow,
@@ -230,17 +239,24 @@ mod tests {
     #[test]
     fn a_lens_bends_back_just_inside_its_rim_as_apples_selected_tab() {
         // The keynote's tab lens is 268 high and stands 23 above the bar under it: next to its
-        // rim it shows the bar, then from about 8 to 33 in the grey beyond the bar's edge. The rim
-        // here is a little wider, between the tab's and the switch's, so the grey starts near 20.
+        // rim it shows the bar, then from about 8 to 33 in the grey beyond the bar's edge.
         let lens = Glass::lens().sized(268.0);
         let shows_bar = |depth: f32| depth + lens.shift(-depth) >= 23.0;
         assert!(shows_bar(2.0));
-        for d in [22.0, 26.0, 30.0] {
+        for d in [16.0, 22.0, 26.0, 30.0] {
             assert!(!shows_bar(d), "no grey band at {d}");
         }
         assert!(shows_bar(40.0));
         assert!(lens.shift(-30.0) < -4.0, "{}", lens.shift(-30.0));
         assert_eq!(lens.shift(-100.0), 0.0);
+    }
+
+    #[test]
+    fn a_lens_rim_widens_with_its_size_as_measured_on_apples_controls() {
+        for (side, measured) in [(268.0, 0.065), (280.0, 0.065), (425.0, 0.1)] {
+            let share = Glass::lens().sized(side).bezel / side;
+            assert!((share - measured).abs() < 0.012, "{side}: {share}");
+        }
     }
 
     #[test]
