@@ -845,3 +845,4 @@ Beğenmediğin her şeyi (renk, boyut, hız, his) yazman yeterli.
 - L5c (son parça): Card'ın içi. `agentwm-shell --gallery cards X,Y` sitedeki hava durumu ve takvim kartlarını gösteriyor. Elle denenecek bir şey yok: ajan sitedekiyle yan yana karşılaştırdı.
 - Grup 2 (Tabs): `agentwm-shell --gallery tabs 400,300` sitedeki Tabs örneğini gösteriyor. Elle denenecek: bir seçeneğe tıklayınca mercek oraya kayarken his ve hız sitedeki gibi mi?
 - Grup 2 (Select): `agentwm-shell --gallery select 400,300` sitedeki Select örneğini gösteriyor. Elle denenecek: açılırken listenin kontrolden şişip boynun kopması ve kapanışın tersten oynaması sitedeki gibi mi?
+- Grup 2 (Dropdown Menu): `agentwm-shell --gallery menu 400,300` sitedeki Dropdown Menu (stretch) örneğini gösteriyor. Elle denenecek: menü düğmeden şişip açılıyor mu, bir eyleme tıklayınca tersten kapanıyor mu?

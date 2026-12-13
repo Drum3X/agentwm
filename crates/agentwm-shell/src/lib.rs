@@ -9,7 +9,7 @@ use agentwm_protocols::client::{
     agentwm_glass_manager_v1::AgentwmGlassManagerV1,
     agentwm_glass_v1::{self, AgentwmGlassV1},
 };
-use agentwm_ui::{Align, Colour, Fonts, Item, Node, Style, Ui};
+use agentwm_ui::{Align, Colour, Fonts, Icon, Item, MenuItem, Node, Style, Ui};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_registry,
@@ -661,6 +661,17 @@ fn gallery(name: &str, ui: &Ui) -> Node {
         "badge" => agentwm_ui::badge(40, "New", rgb(245, 73, 0), [1.0; 3]),
         "cards" => cards(),
         "tabs" => tabs(ui.selected(60).unwrap_or(1)),
+        "menu" => Node::DropdownMenu {
+            id: 80,
+            label: "Actions".into(),
+            items: vec![
+                action(Icon::Pencil, "Rename", false),
+                action(Icon::Copy, "Duplicate", false),
+                action(Icon::Share, "Share", false),
+                MenuItem::Separator,
+                action(Icon::Delete, "Delete", true),
+            ],
+        },
         "select" => Node::Select {
             id: 70,
             label: "Delivery".into(),
@@ -908,5 +919,13 @@ fn tabs(selected: usize) -> Node {
         gap: 32.0,
         pad: [0.0; 4],
         align: Align::Center,
+    }
+}
+
+fn action(icon: Icon, label: &str, destructive: bool) -> MenuItem {
+    MenuItem::Action {
+        icon: Some(icon),
+        label: label.into(),
+        destructive,
     }
 }

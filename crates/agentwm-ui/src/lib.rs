@@ -57,6 +57,19 @@ impl Colour {
 /// Room inside a row or column: top, right, bottom, left.
 pub type Pad = [f32; 4];
 
+/// A child of a Dropdown Menu's list.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MenuItem {
+    /// An action; `destructive` paints it red.
+    Action {
+        icon: Option<Icon>,
+        label: String,
+        destructive: bool,
+    },
+    /// A hairline between actions.
+    Separator,
+}
+
 /// A piece of interface.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
@@ -118,6 +131,14 @@ pub enum Node {
         placeholder: String,
         options: Vec<(String, bool)>,
         width: f32,
+    },
+    /// The kit's GlassDropdownMenu: a glass button (`label` and a chevron) whose menu of actions
+    /// swells out of it as one body of glass, centred under it. The last action pressed is
+    /// [`Ui::chosen`].
+    DropdownMenu {
+        id: u32,
+        label: String,
+        items: Vec<MenuItem>,
     },
     /// The kit's GlassTabs: `options` side by side on a track, the selected one on a white
     /// pill; choosing another slides a lens of clear glass to it that bends the labels it passes.
@@ -276,6 +297,7 @@ pub enum Item {
         at: [f32; 2],
         size: f32,
         colour: Rgb,
+        alpha: f32,
         filled: bool,
     },
     Badge {
@@ -312,7 +334,7 @@ pub struct Ui {
     /// How dark each glass turned out (0 light to 1 dark), where the program was told.
     darks: HashMap<u32, f32>,
     tabs: HashMap<u32, Tabs>,
-    selects: HashMap<u32, Select>,
+    selects: HashMap<u32, Popup>,
 }
 
 impl Ui {
@@ -375,6 +397,7 @@ impl Ui {
             } => [self.fonts.shape(text, style).width, *height],
             Node::Dim { child, .. } => self.measure(child),
             Node::Select { width, .. } => [*width, SELECT_LABEL + SELECT_GAP + SELECT_HEIGHT],
+            Node::DropdownMenu { label, .. } => [self.menu_trigger(label), SELECT_HEIGHT],
             Node::Tabs { options, size, .. } => {
                 let (h, room, font) = tab_metrics(*size);
                 let style = Style::new(font, 600);
@@ -525,6 +548,7 @@ impl Ui {
                     at: [left, at[1] + (m.height - m.icon) / 2.0],
                     size: m.icon,
                     colour: c,
+                    alpha: 1.0,
                     filled: false,
                 });
                 if o > 0.01 {
@@ -567,6 +591,7 @@ impl Ui {
                 at,
                 size: *size,
                 colour: colour.pick(dark),
+                alpha: 1.0,
                 filled: *filled,
             }),
             Node::Space { .. } => {}
@@ -585,6 +610,9 @@ impl Ui {
                     colour: colour.pick(dark),
                     alpha: 1.0,
                 });
+            }
+            Node::DropdownMenu { id, label, items } => {
+                self.place_menu(*id, label, items, at, dark, out)
             }
             Node::Select {
                 id,
@@ -913,9 +941,10 @@ impl Ui {
                     at,
                     size,
                     colour,
+                    alpha,
                     filled,
                 } => self.icons.paint(
-                    *icon, at[0], at[1], *size, *colour, *filled, scale, layer, width,
+                    *icon, at[0], at[1], *size, *colour, *alpha, *filled, scale, layer, width,
                 ),
                 Item::Fill {
                     rect,
@@ -1685,6 +1714,10 @@ const SELECT_PAD: f32 = 6.0;
 const OPTION_HEIGHT: f32 = 40.0;
 const OPTION_ROOM: f32 = 14.0;
 const PANEL_RADIUS: f32 = 24.0;
+/// A Dropdown Menu: the gap between its trigger's label and chevron, and between an action's
+/// icon and label.
+const MENU_GAP: f32 = 8.0;
+const MENU_ICON_GAP: f32 = 10.0;
 
 /// The gooey popup (the kit's GOOEY): how heavy the two halves are, the opening and closing
 /// springs, when the surface lets go of its control, how fast the neck snaps, its softness and
@@ -1726,10 +1759,10 @@ struct Played {
     snapped: bool,
 }
 
-/// A Select's state: its choice, whether it is open, the popup's springs and the opening as it
+/// A popup's state (a Select's or a Dropdown Menu's): its choice, whether it is open, the popup's springs and the opening as it
 /// played, where its control and list lie, and the option under the pointer.
 #[derive(Default)]
-struct Select {
+struct Popup {
     chosen: Option<usize>,
     goal: bool,
     open: Spring,
@@ -1747,7 +1780,11 @@ struct Select {
     control: [f32; 4],
     panel: [f32; 4],
     options: usize,
+    /// Each child of the list, where it lies; a separator is not to be chosen.
+    rows: Vec<[f32; 4]>,
     disabled: Vec<bool>,
+    /// A menu opens with nothing highlighted; a Select with its first option.
+    menu: bool,
     hover: Option<usize>,
     down_on: Option<Target>,
     was_down: bool,
@@ -1776,7 +1813,7 @@ fn smoothstep(a: f32, b: f32, v: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-impl Select {
+impl Popup {
     /// GlassPopup's `measure` for a surface that stretches out below its control.
     fn shape(&self) -> Shape {
         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
@@ -2074,6 +2111,16 @@ impl Ui {
         state.panel = panel;
         state.options = options.len();
         state.disabled = options.iter().map(|o| o.1).collect();
+        state.rows = (0..options.len())
+            .map(|i| {
+                [
+                    panel[0] + SELECT_PAD,
+                    panel[1] + SELECT_PAD + OPTION_HEIGHT * i as f32,
+                    width - 2.0 * SELECT_PAD,
+                    OPTION_HEIGHT,
+                ]
+            })
+            .collect();
         let (chosen, showing, reveal, list_out, hover) = (
             state.chosen,
             state.showing(),
@@ -2107,6 +2154,7 @@ impl Ui {
             size: 16.0,
             // (The chevron at 60 % over the glass.)
             colour: mix([116.0 / 255.0; 3], [163.0 / 255.0; 3]),
+            alpha: 1.0,
             filled: false,
         });
         if showing {
@@ -2158,6 +2206,178 @@ impl Ui {
         });
     }
 
+    /// A Dropdown Menu's trigger: as wide as its label and chevron with their room (CSS px-6,
+    /// gap-2 and its 1 px border).
+    fn menu_trigger(&mut self, label: &str) -> f32 {
+        let run = self.fonts.shape(label, &Style::new(15.0, 600));
+        2.0 * (1.0 + 24.0) + run.width + MENU_GAP + 16.0
+    }
+
+    fn place_menu(
+        &mut self,
+        id: u32,
+        label: &str,
+        items: &[MenuItem],
+        at: [f32; 2],
+        dark: f32,
+        out: &mut Vec<Item>,
+    ) {
+        let mix = |a: Rgb, b: Rgb| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * dark);
+        let ink = mix([23.0 / 255.0; 3], [1.0; 3]);
+        // Tailwind's red-600, and red-400 on dark glass.
+        let red = mix(
+            [231.0 / 255.0, 0.0, 11.0 / 255.0],
+            [1.0, 100.0 / 255.0, 103.0 / 255.0],
+        );
+        let width = self.menu_trigger(label);
+        let control = [at[0], at[1], width, SELECT_HEIGHT];
+        let runs: Vec<Option<Run>> = items
+            .iter()
+            .map(|item| match item {
+                MenuItem::Action { label, .. } => {
+                    Some(self.fonts.shape(label, &Style::new(15.0, 500)))
+                }
+                MenuItem::Separator => None,
+            })
+            .collect();
+        let widest = runs.iter().flatten().map(|r| r.width).fold(0.0, f32::max);
+        let pw = (2.0 * SELECT_PAD + 2.0 * OPTION_ROOM + 16.0 + MENU_ICON_GAP + widest).max(176.0);
+        let height = |item: &MenuItem| match item {
+            MenuItem::Action { .. } => OPTION_HEIGHT,
+            MenuItem::Separator => 1.0 + 2.0 * 4.0,
+        };
+        let ph = 2.0 * SELECT_PAD + items.iter().map(height).sum::<f32>();
+        let panel = [
+            control[0] + width / 2.0 - pw / 2.0,
+            control[1] + control[3] + SELECT_OFFSET,
+            pw,
+            ph,
+        ];
+        let mut top = panel[1] + SELECT_PAD;
+        let rows: Vec<[f32; 4]> = items
+            .iter()
+            .map(|item| {
+                let row = [
+                    panel[0] + SELECT_PAD,
+                    top,
+                    pw - 2.0 * SELECT_PAD,
+                    height(item),
+                ];
+                top += row[3];
+                row
+            })
+            .collect();
+        let state = self.selects.entry(id).or_default();
+        state.menu = true;
+        state.control = control;
+        state.panel = panel;
+        state.options = items.len();
+        state.rows = rows.clone();
+        state.disabled = items
+            .iter()
+            .map(|i| matches!(i, MenuItem::Separator))
+            .collect();
+        let (showing, reveal, list_out, hover) =
+            (state.showing(), state.reveal, state.out, state.hover);
+        let shape_now = state.shape();
+        let lens = state.lens([1.0; 3]);
+        // The label and chevron are one element on the glass: they sag with it.
+        let sag = shape_now.body[1] - (control[1] + SELECT_HEIGHT / 2.0);
+        let run = self.fonts.shape(label, &Style::new(15.0, 600));
+        let x = control[0] + 25.0;
+        let baseline = control[1] + sag + (SELECT_HEIGHT - run.height()) / 2.0 + run.ascent;
+        let chevron = x + run.width + MENU_GAP;
+        out.push(Item::Text {
+            run,
+            x,
+            baseline,
+            colour: ink,
+            alpha: 1.0,
+        });
+        out.push(Item::Icon {
+            icon: Icon::ArrowDown,
+            at: [chevron, control[1] + sag + SELECT_HEIGHT / 2.0 - 8.0],
+            size: 16.0,
+            colour: ink,
+            alpha: 0.6,
+            filled: false,
+        });
+        if showing {
+            let [bx, by] = [shape_now.body[0], shape_now.body[1]];
+            let b = shape_now.blob;
+            out.push(Item::Shadow {
+                rect: [bx + b[0] - b[2], by + b[1] - b[3], 2.0 * b[2], 2.0 * b[3]],
+                radius: b[4],
+                amount: shape_now.out,
+            });
+            for (i, (item, run)) in items.iter().zip(runs).enumerate() {
+                let arrive =
+                    ((reveal - i as f32 * gooey::ITEMS_GAP) / gooey::ITEMS_FADE).clamp(0.0, 1.0);
+                let alpha = list_out * arrive;
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let mut row = rows[i];
+                row[1] += (1.0 - arrive) * 6.0;
+                match (item, run) {
+                    (
+                        MenuItem::Action {
+                            icon, destructive, ..
+                        },
+                        Some(run),
+                    ) => {
+                        let colour = if *destructive { red } else { ink };
+                        if hover == Some(i) {
+                            out.push(Item::Fill {
+                                rect: row,
+                                radius: 16.0,
+                                colour,
+                                alpha: 0.1 * alpha,
+                            });
+                        }
+                        let x = row[0] + OPTION_ROOM;
+                        if let Some(icon) = icon {
+                            out.push(Item::Icon {
+                                icon: *icon,
+                                at: [x, row[1] + (OPTION_HEIGHT - 16.0) / 2.0],
+                                size: 16.0,
+                                colour,
+                                alpha,
+                                filled: false,
+                            });
+                        }
+                        out.push(Item::Text {
+                            baseline: row[1] + (OPTION_HEIGHT - run.height()) / 2.0 + run.ascent,
+                            x: x + if icon.is_some() {
+                                16.0 + MENU_ICON_GAP
+                            } else {
+                                0.0
+                            },
+                            run,
+                            colour,
+                            alpha,
+                        });
+                    }
+                    _ => out.push(Item::Fill {
+                        rect: [
+                            row[0] + OPTION_ROOM,
+                            row[1] + 4.0,
+                            row[2] - 2.0 * OPTION_ROOM,
+                            1.0,
+                        ],
+                        radius: 0.0,
+                        colour: ink,
+                        alpha: 0.15 * alpha,
+                    }),
+                }
+            }
+        }
+        out.push(Item::Lens {
+            id,
+            lens: Box::new(lens),
+        });
+    }
+
     /// Opens a Select on a click on its control, chooses on a click on an option, shuts on a
     /// click anywhere else; moves the popups on. True while any moves.
     fn step_selects(&mut self, pointer: Pointer, dt: f32) -> bool {
@@ -2168,18 +2388,11 @@ impl Ui {
                     x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]
                 })
             };
-            let option_at = |state: &Select| {
+            let option_at = |state: &Popup| {
                 if !state.goal || state.reveal <= 0.0 {
                     return None;
                 }
-                (0..state.options).find(|&i| {
-                    inside([
-                        state.panel[0] + SELECT_PAD,
-                        state.panel[1] + SELECT_PAD + OPTION_HEIGHT * i as f32,
-                        state.panel[2] - 2.0 * SELECT_PAD,
-                        OPTION_HEIGHT,
-                    ])
-                })
+                state.rows.iter().position(|&r| inside(r))
             };
             let target = if inside(state.control) {
                 Target::Control
@@ -2190,8 +2403,13 @@ impl Ui {
             };
             // An open list keeps an option highlighted: the first at first (as UI SDK has it), then
             // the last the pointer was over.
-            if let Target::Option(i) = target {
-                state.hover = Some(i);
+            // (A menu's highlight goes with the pointer.)
+            match target {
+                Target::Option(i) if !state.disabled.get(i).copied().unwrap_or(true) => {
+                    state.hover = Some(i)
+                }
+                _ if state.menu => state.hover = None,
+                _ => {}
             }
             if pointer.down && !state.was_down {
                 state.down_on = Some(target);
@@ -2199,7 +2417,11 @@ impl Ui {
                 match (state.down_on.take(), target) {
                     (Some(Target::Control), Target::Control) => {
                         state.goal = !state.goal;
-                        state.hover = state.disabled.iter().position(|d| !d);
+                        state.hover = if state.menu {
+                            None
+                        } else {
+                            state.disabled.iter().position(|d| !d)
+                        };
                     }
                     (Some(Target::Option(i)), Target::Option(j))
                         if i == j && !state.disabled.get(i).copied().unwrap_or(true) =>
@@ -2563,6 +2785,67 @@ mod tests {
         assert!(
             closing.last().unwrap().blob.is_none(),
             "back in its control"
+        );
+    }
+
+    #[test]
+    fn a_menu_opens_centred_under_its_button_and_runs_the_action_pressed() {
+        let mut ui = ui();
+        let action = |label: &str| MenuItem::Action {
+            icon: Some(Icon::Pencil),
+            label: label.into(),
+            destructive: false,
+        };
+        let node = Node::DropdownMenu {
+            id: 1,
+            label: "Actions".into(),
+            items: vec![action("Rename"), MenuItem::Separator, action("Delete")],
+        };
+        let [w, h] = ui.measure(&node);
+        let frames = |ui: &mut Ui, at: [f32; 2], down: bool, n: usize| {
+            let mut items = Vec::new();
+            for _ in 0..n {
+                items = ui.layout(&node, [0.0, 0.0], 0.0);
+                ui.step(&items, Pointer { at: Some(at), down }, 1.0 / 60.0);
+            }
+            items
+        };
+        frames(&mut ui, [w / 2.0, h / 2.0], true, 1);
+        frames(&mut ui, [w / 2.0, h / 2.0], false, 90);
+        // Open, 176 px wide (its least), centred under the button, 12 px below it; nothing lit.
+        let open = frames(&mut ui, [w / 2.0, h / 2.0], false, 1);
+        let shadow = open.iter().find_map(|i| match i {
+            Item::Shadow { rect, .. } => Some(*rect),
+            _ => None,
+        });
+        let s = shadow.expect("open");
+        assert!(
+            (s[2] - 176.0).abs() < 1.0 && (s[0] + s[2] / 2.0 - w / 2.0).abs() < 1.0,
+            "{s:?}"
+        );
+        assert!(
+            (s[1] - (h + 12.0)).abs() < 1.0 && (s[3] - (12.0 + 80.0 + 9.0)).abs() < 1.0,
+            "{s:?}"
+        );
+        assert!(
+            !open
+                .iter()
+                .any(|i| matches!(i, Item::Fill { radius, .. } if *radius > 0.0)),
+            "nothing lit"
+        );
+        // The separator is not an action; Delete is.
+        let sep = [w / 2.0, h + 12.0 + 6.0 + 40.0 + 4.0];
+        frames(&mut ui, sep, true, 1);
+        frames(&mut ui, sep, false, 2);
+        assert_eq!(ui.chosen(1), None);
+        let delete = [w / 2.0, h + 12.0 + 6.0 + 49.0 + 20.0];
+        frames(&mut ui, delete, true, 1);
+        frames(&mut ui, delete, false, 1);
+        assert_eq!(ui.chosen(1), Some(2));
+        let shut = frames(&mut ui, delete, false, 60);
+        assert!(
+            !shut.iter().any(|i| matches!(i, Item::Shadow { .. })),
+            "it went back in"
         );
     }
 
