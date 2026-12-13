@@ -791,7 +791,7 @@ Elle denemen gereken (gerçek ekranda, gözle):
 
 ### 7.1f Alt-Tab ve bildirimler camda, döndürülmüş ekranlar, imleci izleyen ışık
 
-- Alt-Tab: önizlemeler cam bir tepside, seçili pencere mercek camın içinde, üstteki kapsam satırı cam bir hapta. Ekranı karartan perde artık çok daha hafif (0.8 yerine 0.35); çerçeveli gri kutu kalktı.
+- Alt-Tab (Apple'ın kuralına göre değişti: cam yalnız küçük kontrollerde, büyük alanlarda bulanık "standart malzeme"): arkadaki ekran geniş bulanıklaşıp kararıyor, önizlemeler doğrudan bunun üstünde; seçili pencere ince bir mercek camın içinde, üstteki kapsam satırı cam bir hapta. Büyük cam tepsi kaldırıldı.
 - Bildirimler (ayar hatası, "ayarlar yüklendi", ajanın izin sorusu): renkleri yarı saydam, köşeleri yuvarlak, arkalarında cam var. Renkleri anlamlarını korusun diye yeterince güçlü.
 - Cam kapalıyken (`[glass] enabled = false`) Alt-Tab ve bildirimler eski düz hâline döner.
 - Döndürülmüş ekranlarda (`transform = "90"` gibi) cam artık çiziliyor; daha önce hiç çizilmiyordu. Aynı düzeltmeyle döndürülmüş ekranda duvar kağıdı, bildirimlerin ortalanması ve ekran görüntüsünün yönü de doğru.

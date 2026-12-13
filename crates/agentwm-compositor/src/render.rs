@@ -1348,42 +1348,11 @@ where
                 .map(OutputElement::Glass)
                 .collect::<Vec<_>>()
         };
-        // The tray holds every preview and its title, a margin around them.
-        let tray = view
-            .previews
-            .iter()
-            .map(|p| {
-                let title = p
-                    .title
-                    .as_ref()
-                    .map_or(0.0, |(_, (_, h))| *h as f64 / output_scale);
-                [
-                    p.rect.x,
-                    p.rect.y,
-                    p.rect.right(),
-                    p.rect.bottom() + crate::switcher::TITLE_GAP + title,
-                ]
-            })
-            .reduce(|a, b| {
-                [
-                    a[0].min(b[0]),
-                    a[1].min(b[1]),
-                    a[2].max(b[2]),
-                    a[3].max(b[3]),
-                ]
-            })
-            .map(|[x0, y0, x1, y1]| {
-                let m = 2.0 * PADDING + 8.0;
-                [
-                    (x0 - m) as f32,
-                    (y0 - m) as f32,
-                    (x1 - x0 + 2.0 * m) as f32,
-                    (y1 - y0 + 2.0 * m) as f32,
-                ]
-            });
-        let mut views = Vec::new();
-        views.extend(lens.and_then(|r| crate::glass::panel(&[(r, 18.0)], true)));
-        views.extend(tray.and_then(|r| crate::glass::panel(&[(r, 28.0)], false)));
+        // As Apple keeps glass to small controls: a lens behind the picked window only.
+        let views = lens
+            .and_then(|r| crate::glass::panel(&[(r, 18.0)], true))
+            .into_iter()
+            .collect();
         out.extend(glass_of(renderer, views, crate::glass::PANELS + 2));
         if let Some((at, rect, r)) = panel_glass {
             let pill = crate::glass::panel(&[(rect, r)], false);
@@ -1394,11 +1363,22 @@ where
             );
             out.splice(at..at, made);
         }
+        // Everything else lies on a frosted, darkened screen.
+        let whole = [0.0, 0.0, screen.w as f32 / s, screen.h as f32 / s];
+        let made = glass_of(
+            renderer,
+            crate::glass::backdrop(whole).into_iter().collect(),
+            crate::glass::PANELS + 3,
+        );
+        if !made.is_empty() {
+            out.extend(made);
+            return out;
+        }
     }
     out.push(fill(
         backdrop,
         Rectangle::new(Point::default(), output_size),
-        [0.0, 0.0, 0.0, if glass.is_some() { 0.35 } else { 0.8 }],
+        [0.0, 0.0, 0.0, 0.8],
     ));
     out
 }

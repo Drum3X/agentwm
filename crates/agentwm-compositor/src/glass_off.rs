@@ -36,6 +36,10 @@ impl GlassElement {
 
 pub const PANELS: usize = 0;
 
+pub fn backdrop(_rect: [f32; 4]) -> Option<View> {
+    None
+}
+
 pub fn panel(_shapes: &[([f32; 4], f32)], _lens: bool) -> Option<View> {
     None
 }

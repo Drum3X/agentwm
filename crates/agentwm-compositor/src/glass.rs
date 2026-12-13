@@ -132,6 +132,9 @@ pub struct View {
     pub glow: f32,
     /// Which way its bright lower edge faces; straight down when None.
     pub glint: Option<[f32; 2]>,
+    /// How many times what is behind is halved in size before the glass shows it, for a wide
+    /// blur: 0 for glass, more for a frosted backdrop (Apple's standard materials).
+    pub blur: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -454,6 +457,7 @@ impl State {
                     .at(island.presence.value.max(0.0)),
                     glow,
                     glint: island.glint,
+                    blur: 0,
                 }
             })
             .collect()
@@ -622,6 +626,7 @@ pub struct GlassElement {
     uniforms: Vec<Uniform<'static>>,
     /// Reads what is under the island for its adaptive tint, with the shapes to read it for.
     probe: Option<(probe::Shared, [f32; 2], Vec<probe::Outline>)>,
+    blur: u32,
 }
 
 impl GlassElement {
@@ -748,6 +753,7 @@ impl GlassElement {
                 program: program.clone(),
                 uniforms,
                 probe: probe.map(|p| (p, [size.w as f32, size.h as f32], outlines)),
+                blur: view.blur,
             });
         }
         out
@@ -843,6 +849,9 @@ impl<R: AsGles> RenderElement<R> for GlassElement {
                     ffi::COLOR_BUFFER_BIT,
                     ffi::NEAREST,
                 );
+                if self.blur > 0 {
+                    soften(gl, tex, w, h, self.blur);
+                }
                 gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, read as u32);
                 gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, draw as u32);
                 gl.DeleteFramebuffers(1, &fbo);
@@ -898,6 +907,83 @@ impl<R: AsGles> RenderElement<R> for GlassElement {
     }
 }
 
+/// Blurs the texture `tex` (`w` by `h`) widely and cheaply: halved `times` in size, each
+/// halving averaging four pixels, then stretched back. The glass's own frost smooths the rest.
+///
+/// # Safety
+/// Needs the renderer's GL context current, as inside `with_context`.
+unsafe fn soften(gl: &ffi::Gles2, tex: u32, w: i32, h: i32, times: u32) {
+    unsafe {
+        let (mut read, mut draw) = (0, 0);
+        gl.GetIntegerv(ffi::READ_FRAMEBUFFER_BINDING, &mut read);
+        gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut draw);
+        let mut fbos = [0u32; 2];
+        gl.GenFramebuffers(2, fbos.as_mut_ptr());
+        let mut steps: Vec<(u32, i32, i32)> = vec![(tex, w, h)];
+        for _ in 0..times {
+            let &(_, pw, ph) = steps.last().expect("starts with the copy");
+            let (sw, sh) = ((pw / 2).max(1), (ph / 2).max(1));
+            let mut small = 0;
+            gl.GenTextures(1, &mut small);
+            gl.BindTexture(ffi::TEXTURE_2D, small);
+            gl.TexImage2D(
+                ffi::TEXTURE_2D,
+                0,
+                ffi::RGBA8 as i32,
+                sw,
+                sh,
+                0,
+                ffi::RGBA,
+                ffi::UNSIGNED_BYTE,
+                std::ptr::null(),
+            );
+            steps.push((small, sw, sh));
+        }
+        gl.BindTexture(ffi::TEXTURE_2D, 0);
+        let blit = |from: (u32, i32, i32), to: (u32, i32, i32)| {
+            gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, fbos[0]);
+            gl.FramebufferTexture2D(
+                ffi::READ_FRAMEBUFFER,
+                ffi::COLOR_ATTACHMENT0,
+                ffi::TEXTURE_2D,
+                from.0,
+                0,
+            );
+            gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, fbos[1]);
+            gl.FramebufferTexture2D(
+                ffi::DRAW_FRAMEBUFFER,
+                ffi::COLOR_ATTACHMENT0,
+                ffi::TEXTURE_2D,
+                to.0,
+                0,
+            );
+            gl.BlitFramebuffer(
+                0,
+                0,
+                from.1,
+                from.2,
+                0,
+                0,
+                to.1,
+                to.2,
+                ffi::COLOR_BUFFER_BIT,
+                ffi::LINEAR,
+            );
+        };
+        for pair in steps.windows(2) {
+            blit(pair[0], pair[1]);
+        }
+        if let Some(&last) = steps.last() {
+            blit(last, steps[0]);
+        }
+        gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, read as u32);
+        gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, draw as u32);
+        gl.DeleteFramebuffers(2, fbos.as_ptr());
+        let smalls: Vec<u32> = steps[1..].iter().map(|s| s.0).collect();
+        gl.DeleteTextures(smalls.len() as i32, smalls.as_ptr());
+    }
+}
+
 impl Island {
     /// Turns its bright edge toward the pointer at `near` (logical, from the screen's corner)
     /// the closer it comes, and eases it there.
@@ -942,6 +1028,31 @@ impl Island {
     }
 }
 
+/// A frosted backdrop over the rectangle `rect` (logical, from the screen's corner), as Apple's
+/// standard materials behind large things: what is behind it widely blurred, darkened and a
+/// little more vivid, with no bending and no edge.
+pub fn backdrop(rect: [f32; 4]) -> Option<View> {
+    let [x, y, w, h] = rect;
+    Some(View {
+        group: Group {
+            shapes: vec![Shape::new(agentwm_gfx::Rect::new(x, y, w, h), 0.0)],
+            blend: 0.0,
+        },
+        glass: Glass {
+            frost: 6.0,
+            saturation: 1.1,
+            tint: [0.0, 0.0, 0.0, 0.5],
+            ..Glass::IDENTITY
+        },
+        glow: 0.0,
+        glint: None,
+        blur: BACKDROP_BLUR,
+    })
+}
+
+/// How many times a backdrop halves what is behind it: 16 times smaller.
+const BACKDROP_BLUR: u32 = 4;
+
 /// Glass under one of the compositor's own panels: `shapes` are logical from the screen's
 /// corner with their radii. A lens is the glass of something picked, as a control under a
 /// finger.
@@ -965,6 +1076,7 @@ pub fn panel(shapes: &[([f32; 4], f32)], lens: bool) -> Option<View> {
         group: Group { shapes, blend: 0.0 },
         glow: 0.0,
         glint: None,
+        blur: 0,
     })
 }
 
