@@ -6465,6 +6465,55 @@ fn a_programs_glasses_turn_together() {
     assert!(a.abs_diff(b) <= 1, "they turn together: frames {a} and {b}");
 }
 
+/// Text on glass fades with its glass when the page behind turns, rather than changing at the
+/// end of the glass's fade.
+#[test]
+#[cfg(feature = "glass")]
+fn text_on_glass_fades_with_it() {
+    const LIGHT: [u8; 3] = [230, 230, 235];
+    const DARK: [u8; 3] = [30, 30, 36];
+    let light = wallpaper("text-fade-light", |_, _| LIGHT);
+    let dark = wallpaper("text-fade-dark", |_, _| DARK);
+    let config = |wall: &Path| {
+        format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            wall.display()
+        )
+    };
+    let agentwm = Agentwm::start("text-fade", &config(&light));
+    agentwm.wait_for(|s| s.rgb(5, 5) == LIGHT, "the light wallpaper");
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 600.0 });
+    agentwm.action(&format!("spawn {SHELL} --gallery cards 100,100"));
+    // The calendar card's glass, and the darkest and lightest of "13" on it.
+    let glass = (530, 250);
+    let text = |s: &Image| {
+        let cells: Vec<u8> = (500..530)
+            .flat_map(|x| (122..152).map(move |y| (x, y)))
+            .map(|(x, y)| s.rgb(x, y)[0])
+            .collect();
+        (*cells.iter().min().unwrap(), *cells.iter().max().unwrap())
+    };
+    agentwm.wait_for(|s| text(s).0 < 60, "dark text on white glass");
+    std::thread::sleep(Duration::from_millis(800));
+    std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), config(&dark)).unwrap();
+    let mut seen = Vec::new();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(6) {
+        let s = agentwm.screenshot();
+        let (lo, hi) = text(&s);
+        seen.push((s.rgb(glass.0, glass.1)[0], lo, hi));
+        if hi > 230 && s.rgb(glass.0, glass.1)[0] < 70 && seen.len() > 5 {
+            break;
+        }
+    }
+    // While the glass is half way to black, the text is half way to white.
+    assert!(
+        seen.iter()
+            .any(|(g, _, hi)| (50..=150).contains(g) && (100..=230).contains(hi)),
+        "the text fades with its glass: {seen:?}"
+    );
+}
+
 fn keep_shot(agentwm: &Agentwm, name: &str) {
     if let Ok(dir) = std::env::var("AGENTWM_SHOT_DIR") {
         std::fs::copy(

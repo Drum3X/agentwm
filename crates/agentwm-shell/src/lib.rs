@@ -69,6 +69,8 @@ struct Shell {
     /// the glass each lens was for when last drawn.
     lights: Vec<Option<f32>>,
     lens_ids: Vec<u32>,
+    /// Something changed since it was last drawn.
+    dirty: bool,
     plain: bool,
     scale: i32,
     configured: bool,
@@ -146,6 +148,7 @@ pub fn run(options: Options) {
         dark_mix: None,
         lights: Vec::new(),
         lens_ids: Vec::new(),
+        dirty: false,
         scale: 1,
         configured: false,
         waiting: false,
@@ -155,7 +158,15 @@ pub fn run(options: Options) {
     };
     // Wakes at each new minute for the clock, and whenever agentwm says something.
     loop {
-        if queue.dispatch_pending(&mut shell).is_err() || conn.flush().is_err() {
+        if queue.dispatch_pending(&mut shell).is_err() {
+            return;
+        }
+        // Whatever came in is drawn once, not once for each event: agentwm tells each lens's
+        // light every frame while glass fades, and a mouse moves many times a frame.
+        if shell.dirty && !shell.waiting {
+            shell.draw(&qh, None);
+        }
+        if conn.flush().is_err() {
             return;
         }
         let Some(guard) = queue.prepare_read() else {
@@ -254,6 +265,7 @@ impl Shell {
         if !self.configured {
             return;
         }
+        self.dirty = false;
         let dt = match (self.last, time) {
             (Some(a), Some(b)) => (b.wrapping_sub(a) as f32 / 1000.0).clamp(0.0, 1.0 / 30.0),
             _ => 0.0,
@@ -475,13 +487,11 @@ impl Dispatch2<AgentwmGlassV1, Shell> for Quiet {
                     shell.lights.resize(index + 1, None);
                 }
                 shell.lights[index] = Some(light as f32);
-                if shell.waiting {
-                    return;
-                }
             }
             _ => return,
         }
-        shell.draw(qh, None);
+        let _ = qh;
+        shell.dirty = true;
     }
 }
 
@@ -530,9 +540,8 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for Quiet {
             }
             _ => return,
         }
-        if !shell.waiting {
-            shell.draw(qh, None);
-        }
+        let _ = qh;
+        shell.dirty = true;
     }
 }
 
