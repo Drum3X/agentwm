@@ -20,6 +20,8 @@ pub enum Align {
     #[default]
     Center,
     End,
+    /// Text lined up on its baseline (CSS's items-baseline); other nodes on their bottom.
+    Baseline,
 }
 
 /// A colour, or one for content on light glass and one for content on dark glass (the kit's
@@ -110,6 +112,32 @@ pub enum Node {
         colour: Colour,
         filled: bool,
     },
+    /// Text in a CSS line box `height` tall: its glyphs centred in it, half the leading above.
+    Line {
+        text: String,
+        style: Style,
+        colour: Colour,
+        height: f32,
+    },
+    /// `child` with its text and icons drawn at `alpha` (CSS's opacity).
+    Dim {
+        alpha: f32,
+        child: Box<Node>,
+    },
+    /// A box of `colour` with corners of `radius`; 0 for its height stretches it across a row.
+    Fill {
+        size: [f32; 2],
+        radius: f32,
+        colour: Rgb,
+    },
+    /// `children` spread over `length` (down if `vertical`, else across): the first at the start,
+    /// the last at the end, the room shared between them (CSS's justify-between).
+    Apart {
+        children: Vec<Node>,
+        length: f32,
+        vertical: bool,
+        align: Align,
+    },
     Space {
         size: [f32; 2],
     },
@@ -191,6 +219,11 @@ pub fn button(
 /// What a laid out tree draws.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
+    Fill {
+        rect: [f32; 4],
+        radius: f32,
+        colour: Rgb,
+    },
     Text {
         run: Run,
         x: f32,
@@ -262,17 +295,23 @@ impl Ui {
     pub fn measure(&mut self, node: &Node) -> [f32; 2] {
         match node {
             Node::Row {
-                children, gap, pad, ..
+                children,
+                gap,
+                pad,
+                align,
             }
             | Node::Column {
-                children, gap, pad, ..
+                children,
+                gap,
+                pad,
+                align,
             } => {
                 let row = matches!(node, Node::Row { .. });
                 let sizes: Vec<[f32; 2]> = children.iter().map(|c| self.measure(c)).collect();
                 let (along, across) = if row { (0, 1) } else { (1, 0) };
                 let length = sizes.iter().map(|s| s[along]).sum::<f32>()
                     + gap * sizes.len().saturating_sub(1) as f32;
-                let thick = sizes.iter().map(|s| s[across]).fold(0.0, f32::max);
+                let thick = self.across(children, &sizes, across, *align).0;
                 let mut size = [0.0; 2];
                 size[along] = length;
                 size[across] = thick;
@@ -287,6 +326,29 @@ impl Ui {
                 [s[0].max(min[0]), s[1].max(min[1])]
             }
             Node::Space { size } => *size,
+            Node::Line {
+                text,
+                style,
+                height,
+                ..
+            } => [self.fonts.shape(text, style).width, *height],
+            Node::Dim { child, .. } => self.measure(child),
+            Node::Fill { size, .. } => *size,
+            Node::Apart {
+                children,
+                length,
+                vertical,
+                align,
+            } => {
+                let sizes: Vec<[f32; 2]> = children.iter().map(|c| self.measure(c)).collect();
+                let across = usize::from(!*vertical);
+                let thick = self.across(children, &sizes, across, *align).0;
+                if *vertical {
+                    [thick, *length]
+                } else {
+                    [*length, thick]
+                }
+            }
             Node::Icon { size, .. } => [*size, *size],
             Node::Item {
                 id,
@@ -338,19 +400,18 @@ impl Ui {
                 let row = matches!(node, Node::Row { .. });
                 let (along, across) = if row { (0, 1) } else { (1, 0) };
                 let inner = [size[0] - pad[1] - pad[3], size[1] - pad[0] - pad[2]];
-                let mut pen = [at[0] + pad[3], at[1] + pad[0]];
-                for child in children {
-                    let s = self.measure(child);
-                    let mut p = pen;
-                    let room = inner[across] - s[across];
-                    p[across] += match align {
-                        Align::Start => 0.0,
-                        Align::Center => room / 2.0,
-                        Align::End => room,
-                    };
-                    self.place(child, p, dark, out);
-                    pen[along] += s[along] + gap;
-                }
+                let pen = [at[0] + pad[3], at[1] + pad[0]];
+                let gaps = vec![*gap; children.len()];
+                self.flow(
+                    children,
+                    &gaps,
+                    along,
+                    *align,
+                    pen,
+                    inner[across],
+                    dark,
+                    out,
+                );
             }
             Node::Text {
                 text,
@@ -453,6 +514,159 @@ impl Ui {
                 filled: *filled,
             }),
             Node::Space { .. } => {}
+            Node::Line {
+                text,
+                style,
+                colour,
+                height,
+            } => {
+                let run = self.fonts.shape(text, style);
+                let baseline = at[1] + (height - run.height()) / 2.0 + run.ascent;
+                out.push(Item::Text {
+                    run,
+                    x: at[0],
+                    baseline,
+                    colour: colour.pick(dark),
+                    alpha: 1.0,
+                });
+            }
+            Node::Dim { alpha, child } => {
+                let from = out.len();
+                self.place(child, at, dark, out);
+                for item in &mut out[from..] {
+                    if let Item::Text { alpha: a, .. } = item {
+                        *a *= alpha;
+                    }
+                }
+            }
+            Node::Fill {
+                size: s,
+                radius,
+                colour,
+            } => out.push(Item::Fill {
+                rect: [at[0], at[1], s[0], s[1]],
+                radius: *radius,
+                colour: *colour,
+            }),
+            Node::Apart {
+                children,
+                length,
+                vertical,
+                align,
+            } => {
+                let along = usize::from(*vertical);
+                let sizes: Vec<[f32; 2]> = children.iter().map(|c| self.measure(c)).collect();
+                let used: f32 = sizes.iter().map(|s| s[along]).sum();
+                let between = if children.len() > 1 {
+                    (length - used) / (children.len() - 1) as f32
+                } else {
+                    0.0
+                };
+                let gaps = vec![between; children.len()];
+                self.flow(
+                    children,
+                    &gaps,
+                    along,
+                    *align,
+                    at,
+                    size[1 - along],
+                    dark,
+                    out,
+                );
+            }
+        }
+    }
+
+    /// The thickness across a row or column of `children` (`sizes` measured), and where each
+    /// lies across it when lined up on their baselines.
+    fn across(
+        &mut self,
+        children: &[Node],
+        sizes: &[[f32; 2]],
+        across: usize,
+        align: Align,
+    ) -> (f32, Vec<f32>) {
+        let plain = sizes.iter().map(|s| s[across]).fold(0.0, f32::max);
+        if align != Align::Baseline || across != 1 {
+            return (plain, vec![0.0; children.len()]);
+        }
+        let lines: Vec<f32> = children
+            .iter()
+            .zip(sizes)
+            .map(|(c, s)| self.baseline(c).unwrap_or(s[1]))
+            .collect();
+        let top = lines.iter().copied().fold(0.0, f32::max);
+        let offsets: Vec<f32> = lines.iter().map(|b| top - b).collect();
+        let thick = offsets
+            .iter()
+            .zip(sizes)
+            .map(|(o, s)| o + s[1])
+            .fold(0.0, f32::max);
+        (thick, offsets)
+    }
+
+    /// How far down from its top a node's first line of text sits, if it is text.
+    fn baseline(&mut self, node: &Node) -> Option<f32> {
+        match node {
+            Node::Text { text, style, .. } => Some(self.fonts.shape(text, style).ascent),
+            Node::Line {
+                text,
+                style,
+                height,
+                ..
+            } => {
+                let run = self.fonts.shape(text, style);
+                Some((height - run.height()) / 2.0 + run.ascent)
+            }
+            Node::Dim { child, .. } => self.baseline(child),
+            _ => None,
+        }
+    }
+
+    /// Places `children` one after another along axis `along` from `pen`, `gaps` after each,
+    /// lined up across a room `inner` thick by `align`. A fill with no thickness across fills it.
+    #[allow(clippy::too_many_arguments)]
+    fn flow(
+        &mut self,
+        children: &[Node],
+        gaps: &[f32],
+        along: usize,
+        align: Align,
+        mut pen: [f32; 2],
+        inner: f32,
+        dark: bool,
+        out: &mut Vec<Item>,
+    ) {
+        let across = 1 - along;
+        let sizes: Vec<[f32; 2]> = children.iter().map(|c| self.measure(c)).collect();
+        let (_, lines) = self.across(children, &sizes, across, align);
+        for ((child, s), (gap, line)) in children.iter().zip(&sizes).zip(gaps.iter().zip(lines)) {
+            let mut p = pen;
+            if let Node::Fill {
+                size,
+                radius,
+                colour,
+            } = child
+                && size[across] == 0.0
+            {
+                let mut rect = [p[0], p[1], size[0], size[1]];
+                rect[2 + across] = inner;
+                out.push(Item::Fill {
+                    rect,
+                    radius: *radius,
+                    colour: *colour,
+                });
+            } else {
+                let room = inner - s[across];
+                p[across] += match align {
+                    Align::Start => 0.0,
+                    Align::Center => room / 2.0,
+                    Align::End => room,
+                    Align::Baseline => line,
+                };
+                self.place(child, p, dark, out);
+            }
+            pen[along] += s[along] + gap;
         }
     }
 
@@ -602,6 +816,23 @@ impl Ui {
                     filled,
                 } => self.icons.paint(
                     *icon, at[0], at[1], *size, *colour, *filled, scale, layer, width,
+                ),
+                Item::Fill {
+                    rect,
+                    radius,
+                    colour,
+                } => fill(*rect, *radius, *colour, scale, layer, width),
+                Item::Glass {
+                    body,
+                    radius,
+                    material: Material::Card,
+                    ..
+                } => card_shadow(
+                    *body,
+                    radius.unwrap_or(body[3].min(body[2]) / 2.0),
+                    scale,
+                    layer,
+                    width,
                 ),
                 Item::Glass { .. } => {}
             }
@@ -851,6 +1082,96 @@ pub fn badge(id: u32, word: &str, fill: Rgb, ink: Rgb) -> Node {
     }
 }
 
+/// A box of `colour` with corners of `radius`, smoothed at its edge, painted over `layer`.
+fn fill(
+    rect: [f32; 4],
+    radius: f32,
+    colour: Rgb,
+    scale: f32,
+    layer: &mut [[f32; 4]],
+    width: usize,
+) {
+    let [x, y, w, h] = rect;
+    let r = radius.min(w / 2.0).min(h / 2.0);
+    let height = layer.len() / width.max(1);
+    let (x0, y0) = (
+        (x * scale).floor().max(0.0) as usize,
+        (y * scale).floor().max(0.0) as usize,
+    );
+    let x1 = (((x + w) * scale).ceil().max(0.0) as usize).min(width);
+    let y1 = (((y + h) * scale).ceil().max(0.0) as usize).min(height);
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let (lx, ly) = ((px as f32 + 0.5) / scale, (py as f32 + 0.5) / scale);
+            let qx = (lx - (x + w / 2.0)).abs() - (w / 2.0 - r);
+            let qy = (ly - (y + h / 2.0)).abs() - (h / 2.0 - r);
+            let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r) * scale;
+            let a = (0.5 - d).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let p = &mut layer[py * width + px];
+            for c in 0..3 {
+                p[c] = colour[c] * a + p[c] * (1.0 - a);
+            }
+            p[3] = a + p[3] * (1.0 - a);
+        }
+    }
+}
+
+/// The kit's card shadow (GlassCard's SHADOW, two soft layers of CSS box-shadow): drawn around
+/// the card only, as an outer box-shadow is, since the card's own glass lies over the inside.
+fn card_shadow(body: [f32; 4], radius: f32, scale: f32, layer: &mut [[f32; 4]], width: usize) {
+    const LAYERS: [(f32, f32, f32); 2] = [(16.5, 36.0, 0.08), (26.4, 55.9, 0.08)];
+    let [x, y, w, h] = body;
+    let height = layer.len() / width.max(1);
+    let reach = 3.0 * 55.9 / 2.0 + 26.4;
+    let x0 = ((x - reach) * scale).floor().max(0.0) as usize;
+    let y0 = ((y - reach) * scale).floor().max(0.0) as usize;
+    let x1 = (((x + w + reach) * scale).ceil().max(0.0) as usize).min(width);
+    let y1 = (((y + h + reach) * scale).ceil().max(0.0) as usize).min(height);
+    let r = radius.min(w / 2.0).min(h / 2.0);
+    // How much of a 1D span [a, b] a Gaussian of `sigma` at `t` covers.
+    let span = |t: f32, a: f32, b: f32, sigma: f32| {
+        let k = std::f32::consts::FRAC_1_SQRT_2 / sigma;
+        0.5 * (erf((b - t) * k) - erf((a - t) * k))
+    };
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let (lx, ly) = ((px as f32 + 0.5) / scale, (py as f32 + 0.5) / scale);
+            let qx = (lx - (x + w / 2.0)).abs() - (w / 2.0 - r);
+            let qy = (ly - (y + h / 2.0)).abs() - (h / 2.0 - r);
+            let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r) * scale;
+            let outside = (0.5 + d).clamp(0.0, 1.0);
+            if outside <= 0.0 {
+                continue;
+            }
+            let mut a = 0.0;
+            for (dy, blur, alpha) in LAYERS {
+                let sigma = blur / 2.0;
+                a += alpha * span(lx, x, x + w, sigma) * span(ly, y + dy, y + dy + h, sigma);
+            }
+            let a = (a * outside).min(1.0);
+            let p = &mut layer[py * width + px];
+            for c in p.iter_mut().take(3) {
+                *c *= 1.0 - a;
+            }
+            p[3] = a + p[3] * (1.0 - a);
+        }
+    }
+}
+
+/// The error function (Abramowitz and Stegun 7.1.26, within 1.5e-7).
+fn erf(x: f32) -> f32 {
+    let t = 1.0 / (1.0 + 0.327_591_1 * x.abs());
+    let y = 1.0
+        - (((((1.061_405_4 * t - 1.453_152_1) * t) + 1.421_413_7) * t - 0.284_496_74) * t
+            + 0.254_829_6)
+            * t
+            * (-x * x).exp();
+    y.copysign(x)
+}
+
 /// A button at rest (its `Default` has no scale yet: `new` gives it one).
 fn resting() -> Button {
     Button::new()
@@ -1034,6 +1355,70 @@ mod tests {
             ui.measure(&badge(10, "New", [1.0; 3], [1.0; 3])),
             [64.0, 22.0]
         );
+    }
+
+    #[test]
+    fn apart_spreads_its_children_and_rows_line_up_baselines_and_stretch_fills() {
+        let mut ui = ui();
+        let ink = Colour::Fixed([0.0; 3]);
+        let line = |text: &str, size: f32, height: f32| Node::Line {
+            text: text.into(),
+            style: Style::new(size, 600),
+            colour: ink,
+            height,
+        };
+        let node = Node::Apart {
+            children: vec![line("Sunday", 14.0, 21.0), line("13", 34.0, 34.0)],
+            length: 214.0,
+            vertical: false,
+            align: Align::Baseline,
+        };
+        assert_eq!(ui.measure(&node)[0], 214.0);
+        let items = ui.layout(&node, [0.0, 0.0], false);
+        let (
+            Item::Text { baseline: a, .. },
+            Item::Text {
+                x,
+                baseline: b,
+                run,
+                ..
+            },
+        ) = (&items[0], &items[1])
+        else {
+            panic!("two lines");
+        };
+        assert!((a - b).abs() < 0.01, "one baseline: {a} {b}");
+        assert!((x + run.width - 214.0).abs() < 0.01, "the last at the end");
+        let row = Node::Row {
+            children: vec![
+                Node::Fill {
+                    size: [4.0, 0.0],
+                    radius: 2.0,
+                    colour: [1.0, 0.0, 0.0],
+                },
+                Node::Dim {
+                    alpha: 0.6,
+                    child: Box::new(Node::Column {
+                        children: vec![
+                            line("Design review", 13.0, 16.25),
+                            line("10:00", 11.0, 16.5),
+                        ],
+                        gap: 0.0,
+                        pad: [0.0; 4],
+                        align: Align::Start,
+                    }),
+                },
+            ],
+            gap: 10.0,
+            pad: [0.0; 4],
+            align: Align::Start,
+        };
+        let items = ui.layout(&row, [0.0, 0.0], false);
+        let Item::Fill { rect, .. } = items[0] else {
+            panic!("a fill first");
+        };
+        assert_eq!(rect, [0.0, 0.0, 4.0, 32.75], "as tall as the row");
+        assert!(items[1..].iter().all(|i| matches!(i, Item::Text { alpha, x, .. } if (*alpha - 0.6).abs() < 1e-6 && *x == 14.0)));
     }
 
     #[test]

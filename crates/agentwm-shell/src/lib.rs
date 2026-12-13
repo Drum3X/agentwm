@@ -101,9 +101,10 @@ pub fn run(options: Options) {
             (at[0] - 40.0).max(0.0).floor(),
             (at[1] - 40.0).max(0.0).floor(),
         ];
+        // (Below, room for a card's shadow.)
         size = (
             (w + 240.0 + at[0] - corner[0]).ceil() as u32,
-            (h + 40.0 + at[1] - corner[1]).ceil() as u32,
+            (h + 120.0 + at[1] - corner[1]).ceil() as u32,
         );
         layer.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer.set_margin(corner[1] as i32, 0, 0, corner[0] as i32);
@@ -177,6 +178,26 @@ fn clock() -> String {
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&now, &mut tm);
         format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+    }
+}
+
+/// Today: the day of the week (English, as the kit's demo shows it) and of the month.
+fn today() -> (&'static str, i32) {
+    const DAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    // SAFETY: time and localtime_r only write into the struct given.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        (DAYS[tm.tm_wday.clamp(0, 6) as usize], tm.tm_mday)
     }
 }
 
@@ -588,6 +609,157 @@ fn gallery(name: &str) -> Node {
             }
         }
         "badge" => agentwm_ui::badge(40, "New", rgb(245, 73, 0), [1.0; 3]),
+        "cards" => cards(),
         _ => Node::Space { size: [0.0, 0.0] },
+    }
+}
+
+/// The kit's Card demo: a weather card and a calendar card on glass.
+fn cards() -> Node {
+    use agentwm_ui::{Icon, Material};
+    let ink = Colour::TEXT;
+    let line = |text: &str, size: f32, weight: u16, tracking: f32, height: f32| {
+        let mut style = Style::new(size, weight);
+        style.tracking = tracking;
+        Node::Line {
+            text: text.into(),
+            style,
+            colour: ink,
+            height,
+        }
+    };
+    let dim = |node| Node::Dim {
+        alpha: 0.6,
+        child: Box::new(node),
+    };
+    let column = |children, gap| Node::Column {
+        children,
+        gap,
+        pad: [0.0; 4],
+        align: Align::Start,
+    };
+    // A card's content sits inside its padding and its pixel of border.
+    let card = |id, size: [f32; 2], pad: f32, content: Node| {
+        let inner = [size[0] - 2.0 * (pad + 1.0), size[1] - 2.0 * (pad + 1.0)];
+        Node::Glass {
+            id,
+            child: Box::new(column(
+                vec![
+                    Node::Space {
+                        size: [inner[0], 0.0],
+                    },
+                    Node::Apart {
+                        children: match content {
+                            Node::Column { children, .. } => children,
+                            other => vec![other],
+                        },
+                        length: inner[1],
+                        vertical: true,
+                        align: Align::Start,
+                    },
+                ],
+                0.0,
+            )),
+            radius: Some(28.0),
+            min: size,
+            material: Material::Card,
+        }
+    };
+    let weather = card(
+        50,
+        [176.0, 176.0],
+        16.0,
+        column(
+            vec![
+                column(
+                    vec![
+                        Node::Row {
+                            children: vec![
+                                line("Istanbul", 13.0, 600, 0.0, 19.5),
+                                Node::Icon {
+                                    icon: Icon::Navigation,
+                                    size: 10.0,
+                                    colour: ink,
+                                    filled: true,
+                                },
+                            ],
+                            gap: 4.0,
+                            pad: [0.0; 4],
+                            align: Align::Center,
+                        },
+                        Node::Space { size: [0.0, 2.0] },
+                        line("16°", 44.0, 300, -0.04, 44.0),
+                    ],
+                    0.0,
+                ),
+                column(
+                    vec![
+                        Node::Icon {
+                            icon: Icon::Cloud,
+                            size: 16.0,
+                            colour: ink,
+                            filled: true,
+                        },
+                        Node::Space { size: [0.0, 4.0] },
+                        line("Cloudy", 12.0, 600, 0.0, 16.5),
+                        dim(line("H:19° L:15°", 12.0, 600, 0.0, 16.5)),
+                    ],
+                    0.0,
+                ),
+            ],
+            0.0,
+        ),
+    );
+    let (day, date) = today();
+    let event = |title: &str, note: &str, colour| Node::Row {
+        children: vec![
+            Node::Fill {
+                size: [4.0, 0.0],
+                radius: 2.0,
+                colour,
+            },
+            column(
+                vec![
+                    line(title, 13.0, 600, 0.0, 16.25),
+                    dim(line(note, 11.0, 500, 0.0, 16.5)),
+                ],
+                0.0,
+            ),
+        ],
+        gap: 10.0,
+        pad: [0.0; 4],
+        align: Align::Start,
+    };
+    let calendar = card(
+        51,
+        [256.0, 176.0],
+        20.0,
+        column(
+            vec![
+                Node::Apart {
+                    children: vec![
+                        line(day, 14.0, 600, 0.0, 21.0),
+                        line(&date.to_string(), 34.0, 600, -0.05, 34.0),
+                    ],
+                    length: 214.0,
+                    vertical: false,
+                    align: Align::Baseline,
+                },
+                column(
+                    vec![
+                        event("Design review", "10:00 · Studio", rgb(10, 132, 255)),
+                        event("Team standup", "14:30 · Room 4", rgb(255, 107, 61)),
+                    ],
+                    8.0,
+                ),
+            ],
+            0.0,
+        ),
+    );
+    Node::Row {
+        children: vec![weather, calendar],
+        gap: 20.0,
+        pad: [0.0; 4],
+        align: Align::Center,
     }
 }

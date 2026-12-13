@@ -842,3 +842,4 @@ Oturumu kapatıp yeniden aç. Sonra:
 
 Beğenmediğin her şeyi (renk, boyut, hız, his) yazman yeterli.
 - Düzeltme (d204c10): Kontroller imleç yaklaşınca titriyordu (gerçek ekran yalnızca değişen yeri yeniden çizdiği için kenarları üst üste biniyordu); shell paketlenmiş hâliyle hiç açılmıyordu. Oturumu yeniden açıp yukarıdaki adımlara dön.
+- L5c (son parça): Card'ın içi. `agentwm-shell --gallery cards X,Y` sitedeki hava durumu ve takvim kartlarını gösteriyor. Elle denenecek bir şey yok: ajan sitedekiyle yan yana karşılaştırdı.
