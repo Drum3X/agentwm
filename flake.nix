@@ -71,6 +71,7 @@
             # Tests run with `cargo test` and in CI; the package only builds.
             doCheck = false;
             cargoExtraArgs = "--locked --bin agentwm --bin agentwm-shell";
+            nativeBuildInputs = common.nativeBuildInputs ++ [ pkgs.makeWrapper ];
             # X11 programs: agentwm starts this xwayland-satellite when the first one opens.
             AGENTWM_XWAYLAND_SATELLITE = "${pkgs.xwayland-satellite}/bin/xwayland-satellite";
             # Agents read programs' accessibility trees through a bus this launcher starts.
@@ -89,6 +90,10 @@
             '';
             postFixup = ''
               patchelf --add-rpath ${libPath} $out/bin/agentwm
+              # The shell loads Wayland at run time as agentwm does, and sets its text in Geist.
+              patchelf --add-rpath ${libPath} $out/bin/agentwm-shell
+              wrapProgram $out/bin/agentwm-shell \
+                --prefix AGENTWM_FONT_DIRS : "${pkgs.geist-font}/share/fonts:${pkgs.dejavu_fonts}/share/fonts"
             '';
             passthru.providedSessions = [ "agentwm" ];
             meta = {

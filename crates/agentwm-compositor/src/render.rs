@@ -862,16 +862,17 @@ impl State {
         let banner = self.overlay(&output);
         let preview = self.preview_view(&output);
         let (width, height, rgba) = match &mut self.backend {
-            Backend::Headless(data) => {
-                capture::<_, smithay::backend::renderer::gles::GlesRenderbuffer>(
+            Backend::Headless(data) => match data.drawn(&output) {
+                Some(drawn) => drawn,
+                None => capture::<_, smithay::backend::renderer::gles::GlesRenderbuffer>(
                     &mut data.renderer,
                     &output,
                     &self.space,
                     &items,
                     &banner,
                     preview.as_ref(),
-                )?
-            }
+                )?,
+            },
             Backend::Winit(data) => {
                 capture::<_, smithay::backend::renderer::gles::GlesRenderbuffer>(
                     data.backend.renderer(),

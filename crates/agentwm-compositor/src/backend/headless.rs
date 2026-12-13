@@ -42,6 +42,8 @@ struct Screen {
     size: (smithay::utils::Size<i32, smithay::utils::Physical>, f64),
     turn: smithay::utils::Transform,
     cycle: u32,
+    /// The buffer's age for the next frame (0: drawn whole).
+    age: usize,
 }
 
 pub fn init(
@@ -151,11 +153,17 @@ impl State {
                     size: (mode.size, scale),
                     turn: output.current_transform(),
                     cycle: 0,
+                    age: 0,
                 },
             );
         }
         let screen = data.screens.get_mut(&name)?;
         screen.cycle = screen.cycle.wrapping_add(1);
+        // AGENTWM_HEADLESS_DAMAGE draws only what changed into the buffer as it was, as a real
+        // screen does, and screenshots read that buffer: for tests of damage.
+        let damaged = !std::env::var("AGENTWM_HEADLESS_DAMAGE")
+            .unwrap_or_default()
+            .is_empty();
         let elements = crate::render::output_elements(
             &mut data.renderer,
             &items,
@@ -172,11 +180,39 @@ impl State {
             .render_output(
                 &mut data.renderer,
                 &mut framebuffer,
-                0,
+                screen.age,
                 &elements,
                 overlay.background,
             )
             .ok()?;
+        screen.age = usize::from(damaged);
         Some((result.states, screen.cycle))
+    }
+}
+
+impl HeadlessData {
+    /// The screen as last drawn into its own buffer, when AGENTWM_HEADLESS_DAMAGE is set.
+    pub fn drawn(&mut self, output: &Output) -> Option<(u32, u32, Vec<u8>)> {
+        use smithay::backend::renderer::{ExportMem, Renderer as _};
+        if std::env::var("AGENTWM_HEADLESS_DAMAGE")
+            .unwrap_or_default()
+            .is_empty()
+        {
+            return None;
+        }
+        let screen = self.screens.get_mut(&output.name())?;
+        let size = screen.size.0;
+        let framebuffer = self.renderer.bind(&mut screen.buffer).ok()?;
+        let rect = smithay::utils::Rectangle::from_size((size.w, size.h).into());
+        let mapping = self
+            .renderer
+            .copy_framebuffer(&framebuffer, rect, Fourcc::Abgr8888)
+            .ok()?;
+        drop(framebuffer);
+        self.renderer
+            .wait(&smithay::backend::renderer::sync::SyncPoint::signaled())
+            .ok();
+        let bytes = self.renderer.map_texture(&mapping).ok()?.to_vec();
+        Some((size.w as u32, size.h as u32, bytes))
     }
 }

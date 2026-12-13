@@ -515,8 +515,8 @@ impl<R: AsGles> RenderElement<R> for ControlElement {
         &self,
         frame: &mut R::Frame<'_, '_>,
         _src: Rectangle<f64, Buffer>,
-        _dst: Rectangle<i32, Physical>,
-        _damage: &[Rectangle<i32, Physical>],
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
         _opaque_regions: &[Rectangle<i32, Physical>],
         _cache: Option<&smithay::utils::user_data::UserDataMap>,
     ) -> Result<(), R::Error> {
@@ -533,16 +533,34 @@ impl<R: AsGles> RenderElement<R> for ControlElement {
         };
         let c = self.canvas;
         let (x0, y0, x1, y1) = (c.loc.x, c.loc.y, c.loc.x + c.size.w, c.loc.y + c.size.h);
-        let corner = |x: f64, y: f64, u: f32, v: f32| {
+        let corner = |x: f64, y: f64| {
             let [a, b] = to_ndc(x, y);
+            let u = ((x - x0) / (x1 - x0).max(1.0)) as f32;
+            let v = 1.0 - ((y - y0) / (y1 - y0).max(1.0)) as f32;
             [a, b, u, v]
         };
-        let quad = [
-            corner(x0, y0, 0.0, 1.0),
-            corner(x1, y0, 1.0, 1.0),
-            corner(x0, y1, 0.0, 0.0),
-            corner(x1, y1, 1.0, 0.0),
-        ];
+        // Only where the screen is drawn again this frame: elsewhere the layer is already there,
+        // and blending it twice would leave its soft edges darker each frame.
+        let quad: Vec<[f32; 4]> = damage
+            .iter()
+            .filter_map(|d| {
+                Rectangle::new(dst.loc + d.loc, d.size)
+                    .to_f64()
+                    .intersection(c)
+            })
+            .flat_map(|r| {
+                let (a, b) = (r.loc, r.loc + r.size);
+                [
+                    corner(a.x, a.y),
+                    corner(b.x, a.y),
+                    corner(a.x, b.y),
+                    corner(b.x, b.y),
+                ]
+            })
+            .collect();
+        if quad.is_empty() {
+            return Ok(());
+        }
         let view = self.view.clone();
         let made = self.program.clone();
         frame_gl
@@ -639,7 +657,7 @@ impl<R: AsGles> RenderElement<R> for ControlElement {
                 gl.BindBuffer(ffi::ARRAY_BUFFER, program.quad);
                 gl.BufferData(
                     ffi::ARRAY_BUFFER,
-                    std::mem::size_of_val(&quad) as isize,
+                    std::mem::size_of_val(quad.as_slice()) as isize,
                     quad.as_ptr() as *const _,
                     ffi::STREAM_DRAW,
                 );
@@ -656,7 +674,9 @@ impl<R: AsGles> RenderElement<R> for ControlElement {
                 gl.Viewport(0, 0, native.w, native.h);
                 gl.Enable(ffi::BLEND);
                 gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
-                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                for i in 0..quad.len() / 4 {
+                    gl.DrawArrays(ffi::TRIANGLE_STRIP, (4 * i) as i32, 4);
+                }
                 gl.DisableVertexAttribArray(0);
                 gl.DisableVertexAttribArray(1);
                 for (i, d) in divisors.iter().enumerate() {

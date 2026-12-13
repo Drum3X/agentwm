@@ -6142,6 +6142,81 @@ fn a_program_puts_glass_under_its_surface_and_agents_cannot() {
 }
 
 /// With AGENTWM_SHOT_DIR set, keeps the last screenshot there as NAME.png, to look at.
+/// Glass drawn only where the screen changed (as a real screen draws it, into the buffer it
+/// showed before) looks as glass drawn whole: moving the pointer over it and away leaves it as
+/// it was, and it never goes missing on the way.
+#[test]
+#[cfg(feature = "glass")]
+fn glass_drawn_only_where_the_screen_changed_stays_as_drawn_whole() {
+    let wall = wallpaper("glass-damage", |x, y| {
+        [(x / 3 % 256) as u8, (y / 3 % 256) as u8, 200]
+    });
+    let agentwm = Agentwm::start_with_env(
+        "glass-damage",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n",
+            wall.display()
+        ),
+        &[("AGENTWM_HEADLESS_DAMAGE", "1")],
+    );
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 5.0 });
+    agentwm.send(Request::DebugControls {
+        output: None,
+        dark: false,
+        off: false,
+    });
+    let blue = |c: [u8; 3]| c[2] > 200 && c[0] < 120 && c[1] < 160;
+    agentwm.wait_for(|s| blue(s.rgb(508, 294)), "the switch on");
+    std::thread::sleep(Duration::from_millis(1500));
+    let rest = agentwm.screenshot();
+    keep_shot(&agentwm, "damage-rest");
+    let differs = |a: &Image, b: &Image| {
+        let off: Vec<(u32, u32)> = a
+            .data
+            .chunks_exact(4)
+            .zip(b.data.chunks_exact(4))
+            .enumerate()
+            .filter(|(_, (p, q))| (0..3).any(|i| p[i].abs_diff(q[i]) > 24))
+            .map(|(i, _)| (i as u32 % a.width, i as u32 / a.width))
+            .collect();
+        let corner = |f: fn(u32, u32) -> u32, x: bool| {
+            off.iter().map(|p| if x { p.0 } else { p.1 }).reduce(f)
+        };
+        (
+            off.len(),
+            [
+                corner(u32::min, true),
+                corner(u32::max, true),
+                corner(u32::min, false),
+                corner(u32::max, false),
+            ],
+        )
+    };
+    for (i, (x, y)) in [
+        (470.0, 260.0),
+        (508.0, 294.0),
+        (540.0, 330.0),
+        (561.0, 349.0),
+        (640.0, 407.0),
+        (700.0, 380.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        agentwm.send(Request::PointerMotion { x, y });
+        std::thread::sleep(Duration::from_millis(60));
+        let shot = agentwm.screenshot();
+        keep_shot(&agentwm, &format!("damage-{i}"));
+        assert!(blue(shot.rgb(508, 294)), "the switch is there at step {i}");
+    }
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 5.0 });
+    std::thread::sleep(Duration::from_millis(2500));
+    let after = agentwm.screenshot();
+    keep_shot(&agentwm, "damage-after");
+    let (n, at) = differs(&rest, &after);
+    assert!(n < 50, "{n} pixels are not as they were, in x, y {at:?}");
+}
+
 fn keep_shot(agentwm: &Agentwm, name: &str) {
     if let Ok(dir) = std::env::var("AGENTWM_SHOT_DIR") {
         std::fs::copy(
