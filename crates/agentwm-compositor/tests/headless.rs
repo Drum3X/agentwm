@@ -5203,6 +5203,41 @@ fn wallpaper(name: &str, colour: impl Fn(u32, u32) -> [u8; 3]) -> std::path::Pat
 }
 
 #[test]
+fn glass_turned_off_takes_islands_away_and_refuses_new_ones() {
+    let agentwm = Agentwm::start("glass-off", "[animations]\nenabled = false\n");
+    let island = || {
+        agentwm.send(Request::DebugGlass {
+            slow: None,
+            output: None,
+            groups: serde_json::from_value(serde_json::json!(
+                [{ "shapes": [[200, 200, 300, 120, 60]] }]
+            ))
+            .unwrap(),
+        })
+    };
+    let bare = agentwm.screenshot();
+    assert_eq!(island(), Reply::Ok);
+    agentwm.wait_for(|s| s.rgb(350, 260) != bare.rgb(350, 260), "the island");
+
+    std::fs::write(
+        agentwm.dir.join("cfg/agentwm/config.toml"),
+        "[animations]\nenabled = false\n[glass]\nenabled = false\n",
+    )
+    .unwrap();
+    agentwm.action("reload-config");
+    agentwm.wait_for(
+        |s| s.rgb(350, 260) == bare.rgb(350, 260),
+        "the island to go",
+    );
+    assert_eq!(
+        island(),
+        Reply::Error {
+            message: "glass is off".into()
+        }
+    );
+}
+
+#[test]
 fn moving_glass_over_lines_of_text_keeps_its_tint_instead_of_flickering() {
     // Bright lines on dark, as a terminal, at the brightness where the tint turns light.
     let wall = wallpaper("glass-lines", |_, y| {
@@ -5276,21 +5311,21 @@ fn glass_shows_what_is_under_it_bent_at_its_rim_and_keeps_shapes_at_rest_as_they
     agentwm.wait_for(|s| s.rgb(300, 250) == [44, 250, 128], "the wallpaper");
     let base = agentwm.screenshot();
 
-    // Clear glass changes nothing: the copy of the screen under it lines up exactly.
-    glass(serde_json::json!([{ "shapes": [[260, 200, 400, 120, 40]], "clear": true }]));
+    // Identity glass changes nothing: the copy of the screen under it lines up exactly.
+    glass(serde_json::json!([{ "shapes": [[260, 200, 400, 120, 40]], "identity": true }]));
     let clear = agentwm.screenshot();
     for (x, y) in [(300, 250), (270, 260), (650, 210), (460, 315), (400, 205)] {
         assert_eq!(
             clear.rgb(x, y),
             base.rgb(x, y),
-            "clear glass changed ({x}, {y})"
+            "identity glass changed ({x}, {y})"
         );
     }
 
     // Real glass: tinted, flat in the middle, and at its rim it shows what lies further in.
     glass(serde_json::json!([{
         "shapes": [[260, 200, 400, 120, 40]],
-        "thickness": 20, "frost": 0, "highlight": 0, "tint": 0
+        "thickness": 20, "bezel": 10, "frost": 0, "highlight": 0, "tint": 0
     }]));
     let shot = agentwm.screenshot();
     let middle = shot.rgb(460, 260);
@@ -5451,7 +5486,7 @@ fn glass_shot() {
         &size,
     );
     // The wallpaper loads on a thread of its own.
-    std::thread::sleep(Duration::from_millis(1500));
+    std::thread::sleep(Duration::from_millis(4000));
     let groups = serde_json::from_str(&var("AGENTWM_SHOT_GLASS")).unwrap();
     agentwm.send(Request::DebugGlass {
         output: None,

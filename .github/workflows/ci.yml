@@ -37,6 +37,8 @@ jobs:
         run: nix develop -c cargo fmt --all --check
       - name: Clippy
         run: nix develop -c cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy without glass
+        run: nix develop -c cargo clippy -p agentwm-compositor --no-default-features --all-targets -- -D warnings
       - name: Test
         # The runner has no GPU and no system EGL: the compositor draws with Mesa's software
         # renderer from the dev shell.

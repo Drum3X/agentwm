@@ -774,3 +774,17 @@ Elle denemen gereken (gerçek ekranda, gözle):
 1. `agentwm msg debug-glass demo-select`, sonra `agentwm msg debug-glass demo-split`, sonra yine `demo-select`: düğme ışıyıp üçe bölünmeli, geri birleşirken sallanmalı.
 2. `agentwm msg debug-glass demo-siri`, sonra `agentwm msg debug-glass '[]'`: koyu küre üst kenardan damla gibi çıkıp geri girmeli.
 3. Yavaş izlemek için komutun sonuna `--slow 4` ekle.
+
+### 7.1e Apple'ın WWDC26 tanıtımı ve tasarım kılavuzuyla eşleştirilmiş cam
+
+WWDC26 Keynote'undaki cam sahneleri (kaydırıcı, toggle, sekme çubuğu) ve Apple'ın tasarım kılavuzundaki (HIG Materials) resmi görseller, aynı arka plan, aynı yer ve aynı boyutla agentwm'de yeniden çizilip yan yana karşılaştırıldı (düzenek `target/glass-bench/`, Apple'ın görselleri repoya girmez):
+
+- Kenar ince: bükülme en kenarda güçlü, kısa kenarın 0.06–0.085'i içeride sönüyor; ortası arkadakini olduğu gibi gösteriyor. WWDC25'teki ufuk hapının geniş kenarı yeni kanıtlarla değişti.
+- Dokunulan kontrolün merceği (`lens`): buzsuz, ince kenar, hemen içinde hafif ters bükülme (kenarın ötesindeki zemin içeride sivri uçlu bant olarak görünüyor), altta parlak kenar ışığı.
+- Apple'ın türleri: regular (varsayılan), clear (fotoğraf ve video üstü, az boya, az buz), identity (cam yok).
+- Gölgeler çok daha hafif; buzlanma camın boyutuyla birlikte büyüyor.
+- Cam kapatılabiliyor: config'de `[glass] enabled = false` (cam istekleri reddedilir, adalar kalkar) ve derlemeden çıkarılabiliyor (`glass` özelliği).
+
+Elle denemen gereken (gerçek ekranda, gözle):
+1. `agentwm msg debug-glass demo-select`, `demo-split`, yine `demo-select`: düğmeler ince kenarlı, gölgesi hafif olmalı.
+2. Bir mercek: `agentwm msg debug-glass '[{"shapes": [[800,400,240,150,75]], "lens": true}]'` (bir pencerenin üstünde), sonra `'[]'`.

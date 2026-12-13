@@ -1,12 +1,13 @@
-//! How glass looks, set side by side with frames of Apple's "Meet Liquid Glass" (WWDC25): what
-//! is behind the rim is seen from further inside, a lot at the very edge and less and less
-//! inward, so lines behind the glass bend along its outline; the middle shows what is behind
-//! it as it is. Light catches only a thin line along the edge. It does not fade in and out: it
-//! appears by its lensing growing.
+//! How glass looks, set side by side with Apple's: the WWDC26 keynote's slider, switch and tab
+//! bar (6:56-7:08) and the Materials images of the Human Interface Guidelines, drawn over the
+//! same backgrounds. What is behind a thin rim is seen from further inside, a lot at the very
+//! edge, so lines behind the glass bend along its outline; the middle shows what is behind it as
+//! it is, blurred more the bigger the glass. It does not fade in and out: it appears by its
+//! lensing growing.
 //!
-//! The curve was measured on the session's pill over a horizon (2:35): at the edge the light
-//! comes from 0.42 of the pill's height further in, falling to nothing 0.26 of its height in,
-//! as (1 - depth / rim)^1.6.
+//! Measured there, as shares of the shorter side: the edge looks 0.3 to 0.42 further in, and the
+//! bend is gone 0.06 to 0.085 in. (WWDC25's pill over a horizon bent over a rim four times as
+//! wide; nothing Apple has shown since does.)
 
 use crate::sdf::Group;
 
@@ -18,6 +19,11 @@ pub struct Glass {
     pub bezel: f32,
     /// How fast the bending falls off inward: (1 - depth / bezel)^curve.
     pub curve: f32,
+    /// Just inside the rim a lens bends the other way, outward, by up to this much: what is
+    /// beyond its edge shows inside it, as a band with pointed ends. 0 for flat glass.
+    pub lobe: f32,
+    /// How wide that outward bend is, from 0.6 of `bezel` inward.
+    pub lobe_width: f32,
     /// How far apart red and blue bend, as a share of the bend.
     pub dispersion: f32,
     /// Blur radius of what is seen through the glass, in logical pixels.
@@ -30,6 +36,11 @@ pub struct Glass {
     pub fixed_tint: bool,
     /// How bright the line of light along the edge is, 0 to 1.
     pub highlight: f32,
+    /// How much lighter (or, below 0, darker) its top is than its bottom, 0 to 1.
+    pub sheen: f32,
+    /// How wide the band of light inside the edge is, in logical pixels: light on its lower
+    /// side, a little shade on its upper side, which gives a lens its volume. 0 for none.
+    pub rim: f32,
     /// Where the light comes from, in degrees (0 from the right, -90 from above).
     pub light_angle: f32,
     /// How dark the shadow under it is, 0 to 1, and how soft, in logical pixels.
@@ -38,8 +49,8 @@ pub struct Glass {
 }
 
 /// The measured shape of the bend, as shares of the glass's shorter side.
-const THICKNESS: f32 = 0.45;
-const BEZEL: f32 = 0.26;
+const THICKNESS: f32 = 0.3;
+const BEZEL: f32 = 0.06;
 
 impl Default for Glass {
     /// Glass as on a shape whose shorter side is 40 logical pixels; [`Glass::sized`] fits it
@@ -48,45 +59,97 @@ impl Default for Glass {
         Glass {
             thickness: THICKNESS * 40.0,
             bezel: BEZEL * 40.0,
-            curve: 1.6,
+            curve: 1.5,
+            lobe: 0.0,
+            lobe_width: 0.0,
             dispersion: 0.005,
-            frost: 4.0,
+            frost: 5.0,
             saturation: 1.15,
             tint: [0.45, 0.45, 0.45, 0.45],
             fixed_tint: false,
             highlight: 0.55,
+            sheen: 0.04,
+            rim: 0.0,
             light_angle: -45.0,
-            shadow: 0.16,
-            shadow_radius: 16.0,
+            shadow: 0.06,
+            shadow_radius: 20.0,
         }
     }
 }
 
 impl Glass {
-    /// Clear glass that changes nothing: what is behind shows through unchanged.
-    pub const CLEAR: Glass = Glass {
+    /// No glass at all: what is behind shows through unchanged (Apple's `identity`).
+    pub const IDENTITY: Glass = Glass {
         thickness: 0.0,
         bezel: 1.0,
         curve: 1.6,
+        lobe: 0.0,
+        lobe_width: 0.0,
         dispersion: 0.0,
         frost: 0.0,
         saturation: 1.0,
         tint: [0.0; 4],
         fixed_tint: false,
         highlight: 0.0,
+        sheen: 0.0,
+        rim: 0.0,
         light_angle: -125.0,
         shadow: 0.0,
         shadow_radius: 0.0,
     };
 
+    /// Apple's clear variant: highly see-through, for glass over photos and video; bends and
+    /// blurs a little, with hardly any tint.
+    pub fn clear() -> Glass {
+        Glass {
+            frost: 2.5,
+            tint: [0.06; 4],
+            sheen: 0.02,
+            ..Glass::default()
+        }
+    }
+
+    /// Glass a control turns into while it is touched, as Apple's slider and switch knobs and
+    /// the tab under a finger in the WWDC26 keynote: a lens bending strongly in a thin rim and a
+    /// little the other way just inside it, clear and sharp in the middle. Measured there, as
+    /// shares of the shorter side: 0.42 at the edge, gone by 0.085, then outward by 0.04 over 0.2.
+    pub fn lens() -> Glass {
+        Glass {
+            thickness: 0.42 * 40.0,
+            bezel: 0.085 * 40.0,
+            curve: 1.5,
+            lobe: 0.04 * 40.0,
+            lobe_width: 0.2 * 40.0,
+            frost: 0.0,
+            saturation: 1.05,
+            tint: [0.1; 4],
+            highlight: 0.8,
+            sheen: -0.03,
+            rim: 0.035 * 40.0,
+            ..Glass::default()
+        }
+    }
+
     /// How far inward light comes from at `distance` from the edge (negative inside): all of
-    /// `thickness` at the edge, none from `bezel` inward.
+    /// `thickness` at the edge, none from `bezel` inward; a lens then looks a little outward.
     pub fn shift(&self, distance: f32) -> f32 {
-        let x = -distance / self.bezel.max(1e-3);
-        if !(0.0..1.0).contains(&x) {
+        let depth = -distance;
+        if depth < 0.0 {
             return 0.0;
         }
-        self.thickness * (1.0 - x).powf(self.curve)
+        let x = depth / self.bezel.max(1e-3);
+        let mut s = if x < 1.0 {
+            self.thickness * (1.0 - x).powf(self.curve)
+        } else {
+            0.0
+        };
+        if self.lobe > 0.0 && self.lobe_width > 0.0 {
+            let u = (depth - 0.6 * self.bezel) / self.lobe_width;
+            if u > 0.0 && u < 1.0 {
+                s -= self.lobe * (std::f32::consts::PI * u).sin();
+            }
+        }
+        s
     }
 
     /// Where the glass at (x, y) shows what is behind it from.
@@ -107,7 +170,11 @@ impl Glass {
         Glass {
             thickness: self.thickness * grow,
             bezel: (self.bezel * grow).min(size / 2.0),
+            lobe: self.lobe * grow,
+            lobe_width: self.lobe_width * grow,
+            rim: self.rim * grow,
             shadow_radius: self.shadow_radius * grow.sqrt(),
+            frost: self.frost * grow.sqrt(),
             ..*self
         }
     }
@@ -118,8 +185,10 @@ impl Glass {
         let p = presence.clamp(0.0, 1.0);
         Glass {
             thickness: self.thickness * p,
+            lobe: self.lobe * p,
             tint: self.tint.map(|c| c * p),
             highlight: self.highlight * p,
+            sheen: self.sheen * p,
             shadow: self.shadow * p,
             saturation: 1.0 + (self.saturation - 1.0) * p,
             frost: self.frost * p,
@@ -141,24 +210,35 @@ mod tests {
     }
 
     #[test]
-    fn the_bend_follows_the_curve_measured_on_apples_pill() {
-        // The session's pill is 215 high: at the top edge the dark below the horizon, 87
-        // pixels further in, shows in a band a few pixels wide; 38 pixels in it bends ~10.
-        let glass = Glass::default().sized(215.0);
-        assert!(glass.shift(0.0) >= 87.0, "{}", glass.shift(0.0));
-        assert!(glass.shift(-7.0) < 87.0 - 7.0, "{}", glass.shift(-7.0));
-        assert!(
-            (glass.shift(-38.0) - 12.0).abs() < 5.0,
-            "{}",
-            glass.shift(-38.0)
-        );
-        assert_eq!(glass.shift(-56.0), 0.0);
+    fn the_rim_is_thin_as_on_apples_slider_knob() {
+        // The WWDC26 keynote's knob is 280 high: its top edge shows the track 112 below as a
+        // thin line, and 15 to 20 pixels in nothing bends any more.
+        let glass = Glass::default().sized(280.0);
+        assert!(glass.shift(0.0) >= 80.0, "{}", glass.shift(0.0));
+        assert!(glass.shift(-3.0) < 112.0 - 3.0, "{}", glass.shift(-3.0));
+        assert_eq!(glass.shift(-17.0), 0.0);
         let mut last = f32::INFINITY;
-        for d in 0..56 {
+        for d in 0..20 {
             let s = glass.shift(-(d as f32));
             assert!(s <= last, "the bend grows inward at {d}");
             last = s;
         }
+    }
+
+    #[test]
+    fn a_lens_bends_back_just_inside_its_rim_as_apples_selected_tab() {
+        // The keynote's tab lens is 268 high and stands 23 above the bar under it: next to its
+        // rim it shows the bar, then from about 8 to 33 in the grey beyond the bar's edge. The rim
+        // here is a little wider, between the tab's and the switch's, so the grey starts near 20.
+        let lens = Glass::lens().sized(268.0);
+        let shows_bar = |depth: f32| depth + lens.shift(-depth) >= 23.0;
+        assert!(shows_bar(2.0));
+        for d in [22.0, 26.0, 30.0] {
+            assert!(!shows_bar(d), "no grey band at {d}");
+        }
+        assert!(shows_bar(40.0));
+        assert!(lens.shift(-30.0) < -4.0, "{}", lens.shift(-30.0));
+        assert_eq!(lens.shift(-100.0), 0.0);
     }
 
     #[test]
@@ -168,14 +248,14 @@ mod tests {
         let (x, y) = glass.source(&g, 186.0, 107.0);
         assert!((x - 186.0).abs() < 1e-3 && (y - 107.0).abs() < 1e-3);
         let (_, y) = glass.source(&g, 186.0, 1.0);
-        assert!(y > 80.0, "the top edge looks only to {y}");
+        assert!(y > 50.0, "the top edge looks only to {y}");
     }
 
     #[test]
     fn clear_and_absent_glass_change_nothing() {
         let g = pill();
         for (x, y) in [(1.0, 100.0), (186.0, 1.0), (30.0, 30.0)] {
-            assert_eq!(Glass::CLEAR.source(&g, x, y), (x, y));
+            assert_eq!(Glass::IDENTITY.source(&g, x, y), (x, y));
             assert_eq!(Glass::default().at(0.0).source(&g, x, y), (x, y));
         }
         let half = Glass::default().at(0.5);

@@ -32,10 +32,16 @@ use agentwm_ipc::GlassSpec as Spec;
 use crate::{effects::AsGles, state::State};
 
 fn glass_of(spec: &Spec) -> Glass {
-    if spec.clear {
-        return Glass::CLEAR;
+    if spec.identity {
+        return Glass::IDENTITY;
     }
-    let mut glass = Glass::default();
+    let mut glass = if spec.lens {
+        Glass::lens()
+    } else if spec.clear {
+        Glass::clear()
+    } else {
+        Glass::default()
+    };
     if let Some(t) = spec.thickness {
         glass.thickness = t as f32;
     }
@@ -59,6 +65,7 @@ fn glass_of(spec: &Spec) -> Glass {
         glass.highlight = h as f32;
         if h == 0.0 {
             glass.shadow = 0.0;
+            glass.sheen = 0.0;
             glass.saturation = 1.0;
             glass.dispersion = 0.0;
         }
@@ -430,6 +437,12 @@ impl State {
             .collect()
     }
 
+    /// Takes every island away at once, as when glass is turned off.
+    pub fn glass_off(&mut self) {
+        self.glass.screens.clear();
+        self.redraw_requested = true;
+    }
+
     pub fn glass_animating(&self, _now: Duration) -> bool {
         self.glass.screens.values().flatten().any(|i| {
             !i.presence.at_rest()
@@ -488,6 +501,10 @@ fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
                     f1("thickness"),
                     f1("bezel"),
                     f1("curve"),
+                    f1("lobe"),
+                    f1("lobe_width"),
+                    f1("sheen"),
+                    f1("rim"),
                     f1("dispersion"),
                     f1("frost"),
                     f1("saturation"),
@@ -612,6 +629,10 @@ impl GlassElement {
                 Uniform::new("thickness", g.thickness),
                 Uniform::new("bezel", g.bezel),
                 Uniform::new("curve", g.curve),
+                Uniform::new("lobe", g.lobe),
+                Uniform::new("lobe_width", g.lobe_width),
+                Uniform::new("sheen", g.sheen),
+                Uniform::new("rim", g.rim),
                 Uniform::new("dispersion", g.dispersion),
                 Uniform::new("frost", g.frost),
                 Uniform::new("saturation", g.saturation),

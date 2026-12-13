@@ -169,6 +169,7 @@ pub struct State {
     /// Connections that get a line for every change on the desktop.
     pub events: crate::events::Events,
     /// Glass islands on each screen.
+    #[cfg_attr(not(feature = "glass"), allow(dead_code))]
     pub glass: crate::glass::Islands,
     /// Notifications programs sent the user, for agents allowed to read them.
     pub notifications: crate::notifications::Notifications,
@@ -529,6 +530,9 @@ impl State {
         }
         self.config = config;
         self.apply_input_settings();
+        if !self.config.glass.enabled {
+            self.glass_off();
+        }
         self.output_overrides.clear();
         self.reconfigure_outputs();
         self.apply_output_modes();

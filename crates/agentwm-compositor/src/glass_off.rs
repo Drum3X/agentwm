@@ -1,0 +1,78 @@
+//! Stands in for the glass when agentwm is built without it: there are no islands, and asking
+//! for glass is turned down.
+
+use std::time::Duration;
+
+use smithay::{
+    backend::renderer::{
+        element::{Element, Id, RenderElement, UnderlyingStorage},
+        utils::CommitCounter,
+    },
+    utils::{Buffer, Physical, Rectangle, Scale, Size},
+};
+
+use crate::{effects::AsGles, state::State};
+
+#[derive(Default)]
+pub struct Islands;
+
+#[derive(Debug, Clone)]
+pub enum View {}
+
+pub enum GlassElement {}
+
+impl GlassElement {
+    pub fn of<R: AsGles>(
+        _renderer: &mut R,
+        _views: &[View],
+        _scale: f64,
+        _screen: Size<i32, Physical>,
+    ) -> Vec<GlassElement> {
+        Vec::new()
+    }
+}
+
+impl State {
+    pub fn set_glass(&mut self, _output: String, _specs: Vec<agentwm_ipc::GlassSpec>, _slow: f64) {}
+    pub fn step_glass(&mut self) {}
+    pub fn glass_views(&self, _output: &str) -> Vec<View> {
+        Vec::new()
+    }
+    pub fn glass_animating(&self, _now: Duration) -> bool {
+        false
+    }
+    pub fn glass_off(&mut self) {}
+}
+
+impl Element for GlassElement {
+    fn id(&self) -> &Id {
+        match *self {}
+    }
+    fn current_commit(&self) -> CommitCounter {
+        match *self {}
+    }
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        match *self {}
+    }
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        match *self {}
+    }
+}
+
+impl<R: AsGles> RenderElement<R> for GlassElement {
+    fn draw(
+        &self,
+        _frame: &mut R::Frame<'_, '_>,
+        _src: Rectangle<f64, Buffer>,
+        _dst: Rectangle<i32, Physical>,
+        _damage: &[Rectangle<i32, Physical>],
+        _opaque_regions: &[Rectangle<i32, Physical>],
+        _cache: Option<&smithay::utils::user_data::UserDataMap>,
+    ) -> Result<(), R::Error> {
+        match *self {}
+    }
+
+    fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
+        match *self {}
+    }
+}

@@ -672,6 +672,9 @@ pub struct GlassSpec {
     pub blend: f64,
     /// Glass that changes nothing, to check that what is under it shows through exactly.
     #[serde(default)]
+    pub identity: bool,
+    /// Apple's clear variant, for glass over photos and video.
+    #[serde(default)]
     pub clear: bool,
     /// Lights the glass up from within for a moment, as a touch does.
     #[serde(default)]
@@ -700,6 +703,9 @@ pub struct GlassSpec {
     /// Dark glass whatever is behind it, like Siri's orb.
     #[serde(default)]
     pub dark: bool,
+    /// Glass a control turns into while it is touched: a clear lens with a thin rim.
+    #[serde(default)]
+    pub lens: bool,
     #[serde(default)]
     pub highlight: Option<f64>,
 }

@@ -15,6 +15,10 @@ mod events;
 mod fullscreen;
 mod gamma;
 mod gestures;
+#[cfg(feature = "glass")]
+mod glass;
+#[cfg(not(feature = "glass"))]
+#[path = "glass_off.rs"]
 mod glass;
 mod handlers;
 mod input;

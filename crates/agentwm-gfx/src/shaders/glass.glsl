@@ -13,11 +13,15 @@ uniform float blend;
 uniform float thickness;
 uniform float bezel;
 uniform float curve;
+uniform float lobe;
+uniform float lobe_width;
 uniform float dispersion;
 uniform float frost;
 uniform float saturation;
 uniform vec4 glass_tint;
 uniform float highlight;
+uniform float sheen;
+uniform float rim;
 uniform vec2 light;
 uniform float shadow;
 uniform float shadow_radius;
@@ -44,11 +48,19 @@ vec2 group_normal(vec2 p) {
 
 // How far inward light comes from (see Glass::shift); `k` scales it, for the colours.
 float shift(float d, float k) {
-    float x = -d / max(bezel, 0.001);
-    if (x < 0.0 || x >= 1.0) {
+    float depth = -d;
+    if (depth < 0.0) {
         return 0.0;
     }
-    return thickness * k * pow(1.0 - x, curve);
+    float x = depth / max(bezel, 0.001);
+    float s = x < 1.0 ? thickness * pow(1.0 - x, curve) : 0.0;
+    if (lobe > 0.0 && lobe_width > 0.0) {
+        float u = (depth - 0.6 * bezel) / lobe_width;
+        if (u > 0.0 && u < 1.0) {
+            s -= lobe * sin(3.14159265 * u);
+        }
+    }
+    return s * k;
 }
 
 vec4 behind(vec2 p) {
@@ -77,9 +89,9 @@ vec4 frosted(vec2 p) {
     // A disc of samples, closer ones weighing more.
     vec4 sum = behind(p) * 2.0;
     float total = 2.0;
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < 24; i++) {
         float a = float(i) * 2.39996;
-        float r = sqrt((float(i) + 0.5) / 12.0);
+        float r = sqrt((float(i) + 0.5) / 24.0);
         vec2 o = vec2(cos(a), sin(a)) * r * frost;
         float w = 1.0 - 0.5 * r;
         sum += behind(p + o) * w;
@@ -95,7 +107,7 @@ void main() {
     float cover = clamp(0.5 - d / pixel, 0.0, 1.0);
 
     // Outside the glass: its shadow, lower than it, as from light above.
-    float lift = shadow_radius * 0.9;
+    float lift = shadow_radius * 0.4;
     float ds = group_sdf(p - vec2(0.0, lift));
     float shade = shadow * exp(-max(ds, 0.0) * max(ds, 0.0) / max(shadow_radius * shadow_radius * 0.5, 1e-3));
     vec4 under = vec4(0.0, 0.0, 0.0, shade * (1.0 - cover));
@@ -120,15 +132,16 @@ void main() {
         tint_colour = mix(vec3(0.12), tint_colour, smoothstep(0.22, 0.5, bg));
     }
     // The rim shows more of what it bends and less of the tint, which gives the glass its depth.
-    float rim = thickness > 0.0 ? shift(d, 1.0) / thickness : 0.0;
-    float tint_amount = glass_tint.a * (1.0 - 0.6 * rim);
+    float bent = thickness > 0.0 ? clamp(shift(d, 1.0) / thickness, 0.0, 1.0) : 0.0;
+    float tint_amount = glass_tint.a * (1.0 - 0.6 * bent);
     if (fixed_tint > 0.5) {
         // Dark glass like Siri's orb: dark above, clear below, where it shows what it bends.
         tint_amount = mix(0.94, glass_tint.a * 0.15, smoothstep(0.38, 0.66, (p.y - shape0.y) / max(shape0.w, 1.0)));
     }
     color.rgb = color.rgb * (1.0 - tint_amount) + tint_colour * tint_amount * color.a;
-    // Light from above: the upper part is a little brighter.
-    color.rgb += vec3(highlight * 0.07 * (1.0 - p.y / size.y)) * color.a;
+    // Light from above: the upper part is a little brighter, or on a lens a little darker.
+    float top = clamp(1.0 - (p.y - shape0.y) / max(shape0.w, 1.0), 0.0, 1.0);
+    color.rgb += vec3(sheen * top) * color.a;
     // Lit from within.
     color.rgb = mix(color.rgb, vec3(color.a), glow * 0.85);
 
@@ -140,6 +153,12 @@ void main() {
     float line = 1.0 - smoothstep(0.4 * pixel, 1.6 * pixel, depth);
     float shine = highlight * line * (0.05 + lit);
     color.rgb += vec3(shine) * color.a;
+
+    if (rim > 0.0 && depth < rim) {
+        float band = (1.0 - depth / rim) * (1.0 - depth / rim);
+        color.rgb += vec3(highlight * 0.45 * band * max(n.y, 0.0)) * color.a;
+        color.rgb *= 1.0 - 0.12 * band * max(-n.y, 0.0);
+    }
 
     gl_FragColor = (color * cover + under) * alpha;
 }

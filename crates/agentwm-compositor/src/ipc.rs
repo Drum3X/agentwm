@@ -365,7 +365,11 @@ impl State {
                 slow,
             } => {
                 let output = output.unwrap_or_else(|| self.workspaces.focused_screen().to_string());
-                if self.space.outputs().any(|o| o.name() == output) {
+                if !cfg!(feature = "glass") || !self.config.glass.enabled {
+                    Reply::Error {
+                        message: "glass is off".into(),
+                    }
+                } else if self.space.outputs().any(|o| o.name() == output) {
                     self.set_glass(output, groups, slow.unwrap_or(1.0));
                     Reply::Ok
                 } else {

@@ -78,6 +78,10 @@ avoid_panels = true
 off = false
 # path = "/path/to/xwayland-satellite"   # default: the one agentwm was built with, else PATH
 
+# Liquid glass under shell surfaces (bars, islands, popups). Off, shells draw plain surfaces.
+[glass]
+enabled = true
+
 [agents]
 # Agents that can use agentwm through `agentwm mcp --agent NAME`. Each one gets its own screen,
 # pointer and keyboard when agentwm starts, and the programs it starts see only those. Read

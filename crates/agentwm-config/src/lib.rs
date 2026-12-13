@@ -50,8 +50,22 @@ pub struct Config {
     pub cursor: Cursor,
     pub outputs: Vec<Output>,
     pub xwayland: Xwayland,
+    pub glass: Glass,
     pub agents: Agents,
     pub binds: Vec<Bind>,
+}
+
+/// Liquid glass under shell surfaces. Off, the compositor turns glass down and shells draw
+/// plain surfaces instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Glass {
+    pub enabled: bool,
+}
+
+impl Default for Glass {
+    fn default() -> Self {
+        Glass { enabled: true }
+    }
 }
 
 /// X11 programs through xwayland-satellite; read only when agentwm starts.
@@ -144,6 +158,7 @@ struct RawConfig {
     cursor: Option<theme::RawCursor>,
     outputs: Option<BTreeMap<String, output::RawOutput>>,
     xwayland: Option<RawXwayland>,
+    glass: Option<RawGlass>,
     agents: Option<agents::RawAgents>,
     binds: Option<BTreeMap<String, String>>,
 }
@@ -207,6 +222,12 @@ fn pointer(
         accel_speed,
         accel_flat,
     })
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawGlass {
+    enabled: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -480,6 +501,13 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
         off: ux.off.or(bx.off).unwrap_or(false),
         path: ux.path.or(bx.path).filter(|p| !p.is_empty()),
     };
+    let glass = Glass {
+        enabled: user
+            .glass
+            .and_then(|g| g.enabled)
+            .or(base.glass.and_then(|g| g.enabled))
+            .unwrap_or(true),
+    };
     let agents = agents::merge(
         base.agents.unwrap_or_default(),
         user.agents.unwrap_or_default(),
@@ -536,6 +564,7 @@ fn merge(base: RawConfig, user: RawConfig) -> Result<Config, Error> {
         cursor,
         outputs,
         xwayland,
+        glass,
         agents,
         binds,
     })
@@ -578,6 +607,18 @@ fn parse_key(spec: &str) -> Result<(Mods, String), Error> {
 mod tests {
     use super::*;
     use agentwm_layout::{Command, Direction};
+
+    #[test]
+    fn glass_is_on_unless_turned_off() {
+        assert!(Config::parse("").unwrap().glass.enabled);
+        assert!(
+            !Config::parse("[glass]\nenabled = false")
+                .unwrap()
+                .glass
+                .enabled
+        );
+        assert!(Config::parse("[glass]\nblur = 3").is_err());
+    }
 
     fn bind<'a>(c: &'a Config, mods: Mods, key: &str) -> Option<&'a Action> {
         c.binds
