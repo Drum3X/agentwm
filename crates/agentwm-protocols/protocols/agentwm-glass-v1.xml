@@ -91,6 +91,18 @@
       <arg name="tone" type="uint" enum="tone"/>
     </event>
 
+    <event name="lens_light">
+      <description summary="how light the page under one lens is">
+        For each lens, by its place among those added since the last reset (from 0): how
+        light what is behind it is, from 0 (a dark page: black glass) to 1 (a light page: white
+        glass). When what is behind turns, the glass fades from one to the other and this is
+        sent as it goes, so the program can fade what it draws on that lens with it. Tinted
+        glass keeps its own colour and gets none.
+      </description>
+      <arg name="index" type="uint"/>
+      <arg name="light" type="fixed"/>
+    </event>
+
     <event name="state">
       <description summary="whether glass is drawn">
         Sent when the object is made and whenever it changes. While it is plain (glass is

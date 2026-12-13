@@ -59,6 +59,8 @@ struct Held {
     slot: usize,
     glass: Option<Weak<AgentwmGlassV1>>,
     tone: Option<bool>,
+    /// The lightness last told for each lens.
+    lights: Vec<Option<f32>>,
 }
 
 static NEXT_SLOT: AtomicUsize = AtomicUsize::new(1 << 16);
@@ -107,6 +109,35 @@ pub fn tell_tone(surface: &WlSurface, dark: bool) {
             } else {
                 agentwm_glass_v1::Tone::Light
             });
+        }
+    });
+}
+
+/// Tells the program how light the page under each lens (by its index) is, where that changed.
+pub fn tell_lights(surface: &WlSurface, lights: &[(usize, f32)]) {
+    with_states(surface, |states| {
+        let Some(taken) = states.data_map.get::<Taken>() else {
+            return;
+        };
+        let Ok(mut taken) = taken.0.lock() else {
+            return;
+        };
+        let Some(held) = taken.as_mut() else {
+            return;
+        };
+        let Some(glass) = held.glass.as_ref().and_then(|g| g.upgrade().ok()) else {
+            return;
+        };
+        for &(index, light) in lights {
+            if held.lights.len() <= index {
+                held.lights.resize(index + 1, None);
+            }
+            // (Fixed-point carries 1/256; nearer than that is the same value.)
+            if held.lights[index].is_some_and(|l| (l - light).abs() < 1.0 / 256.0) {
+                continue;
+            }
+            held.lights[index] = Some(light);
+            glass.lens_light(index as u32, light as f64);
         }
     });
 }
@@ -179,6 +210,7 @@ impl Dispatch2<AgentwmGlassManagerV1, State> for ManagerData {
                         slot: NEXT_SLOT.fetch_add(MOST, Ordering::Relaxed),
                         glass: None,
                         tone: None,
+                        lights: Vec::new(),
                     });
                     false
                 });

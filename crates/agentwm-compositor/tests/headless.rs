@@ -6377,6 +6377,94 @@ fn glass_fades_between_light_and_dark_as_what_is_behind_turns() {
     assert!(between >= 3, "a fade, not a jump: {seen:?}");
 }
 
+/// Two glasses of one program on pages of different lightness each get their own tone, and the
+/// program colours what it draws on each by it: light text on the dark one, dark on the light.
+#[test]
+#[cfg(feature = "glass")]
+fn each_glass_of_a_program_gets_its_own_tone() {
+    const DARK: [u8; 3] = [30, 30, 36];
+    const LIGHT: [u8; 3] = [230, 230, 235];
+    let wall = wallpaper("lens-tone", |x, _| if x < 286 { DARK } else { LIGHT });
+    let agentwm = Agentwm::start(
+        "lens-tone",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            wall.display()
+        ),
+    );
+    agentwm.wait_for(|s| s.rgb(5, 5) == DARK, "the wallpaper");
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 600.0 });
+    agentwm.action(&format!("spawn {SHELL} --gallery cards 100,100"));
+    // "Istanbul" on the weather card over the dark half, "Design review" on the calendar card
+    // over the light half.
+    let count =
+        |s: &Image, xs: std::ops::Range<u32>, ys: std::ops::Range<u32>, f: fn([u8; 3]) -> bool| {
+            xs.flat_map(|x| ys.clone().map(move |y| (x, y)))
+                .filter(|&(x, y)| f(s.rgb(x, y)))
+                .count()
+        };
+    let light_text = |s: &Image| count(s, 117..170, 117..137, |c| c[0] > 220);
+    let dark_text = |s: &Image| count(s, 331..420, 182..197, |c| c[0] < 90);
+    agentwm.wait_for(
+        |s| light_text(s) > 20 && dark_text(s) > 20,
+        "light text on the dark card and dark text on the light one",
+    );
+    keep_shot(&agentwm, "lens-tone");
+}
+
+/// When the page behind a program's glasses turns dark, a glass whose page is only just past the
+/// middle turns with the one whose page is clearly dark, instead of later or not at all.
+#[test]
+#[cfg(feature = "glass")]
+fn a_programs_glasses_turn_together() {
+    const LIGHT: [u8; 3] = [230, 230, 235];
+    // Just past the middle (luminance 0.46), and clearly dark.
+    const GREY: [u8; 3] = [118, 118, 118];
+    const DARK: [u8; 3] = [30, 30, 36];
+    let light = wallpaper("together-light", |_, _| LIGHT);
+    let dark = wallpaper("together-dark", |x, _| if x < 286 { GREY } else { DARK });
+    let config = |wall: &Path| {
+        format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            wall.display()
+        )
+    };
+    let agentwm = Agentwm::start("glass-together", &config(&light));
+    agentwm.wait_for(|s| s.rgb(5, 5) == LIGHT, "the light wallpaper");
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 600.0 });
+    agentwm.action(&format!("spawn {SHELL} --gallery cards 100,100"));
+    // Plain glass on each card, away from its text.
+    let (left, right) = ((250, 230), (530, 250));
+    agentwm.wait_for(
+        |s| s.rgb(left.0, left.1)[0] > 220 && s.rgb(right.0, right.1)[0] > 220,
+        "white cards on the light page",
+    );
+    std::thread::sleep(Duration::from_millis(800));
+    std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), config(&dark)).unwrap();
+    // Watched frame by frame: each starts to turn (drops fast) within a frame or two of the
+    // other. (Before that each only darkens slowly as the new wallpaper fades in.)
+    let mut last = [None::<u8>; 2];
+    let mut first: [Option<u32>; 2] = [None, None];
+    let start = Instant::now();
+    let mut i = 0u32;
+    while start.elapsed() < Duration::from_secs(5) && first.iter().any(Option::is_none) {
+        let shot = agentwm.screenshot();
+        for (k, at) in [left, right].into_iter().enumerate() {
+            let c = shot.rgb(at.0, at.1)[0];
+            if first[k].is_none() && last[k].is_some_and(|l| l.saturating_sub(c) >= 12) {
+                first[k] = Some(i);
+            }
+            last[k] = Some(c);
+        }
+        i += 1;
+    }
+    keep_shot(&agentwm, "together");
+    let [Some(a), Some(b)] = first else {
+        panic!("both cards turn dark: {first:?}");
+    };
+    assert!(a.abs_diff(b) <= 1, "they turn together: frames {a} and {b}");
+}
+
 fn keep_shot(agentwm: &Agentwm, name: &str) {
     if let Ok(dir) = std::env::var("AGENTWM_SHOT_DIR") {
         std::fs::copy(

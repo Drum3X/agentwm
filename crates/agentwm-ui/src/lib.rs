@@ -273,6 +273,8 @@ pub struct Ui {
     /// The item a press held now began on, and whether the button was down at the last step.
     grabbed: Option<u32>,
     was_down: bool,
+    /// How dark each glass turned out (0 light to 1 dark), where the program was told.
+    darks: HashMap<u32, f32>,
 }
 
 impl Ui {
@@ -285,6 +287,7 @@ impl Ui {
             badges: HashMap::new(),
             grabbed: None,
             was_down: false,
+            darks: HashMap::new(),
             buttons: HashMap::new(),
         }
     }
@@ -439,6 +442,8 @@ impl Ui {
                     radius: *radius,
                     material: *material,
                 });
+                // Content on this glass takes its colour from how dark this glass turned out.
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
                 let s = self.measure(child);
                 let inside = [
                     at[0] + (size[0] - s[0]) / 2.0,
@@ -703,6 +708,26 @@ impl Ui {
     }
 
     /// The lenses of the glass of `items` as it is now, on a page of colour `surface`.
+    /// The glass ids of `items`, in the order `lenses` gives their lenses.
+    pub fn lens_ids(items: &[Item]) -> Vec<u32> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Glass { id, .. } | Item::Badge { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// How dark glass `id` turned out (0 light, 1 dark); `None` leaves it to the darkness given
+    /// to `layout`.
+    pub fn set_dark(&mut self, id: u32, dark: Option<f32>) {
+        match dark {
+            Some(d) => self.darks.insert(id, d),
+            None => self.darks.remove(&id),
+        };
+    }
+
     pub fn lenses(&mut self, items: &[Item], surface: Rgb) -> Vec<Lens> {
         items
             .iter()

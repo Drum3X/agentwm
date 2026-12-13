@@ -194,10 +194,19 @@ pub struct LiquidElement {
     /// Reads what is under the glass, for the colour of the page it stands on: the body, physical
     /// on the screen as drawn, its radius, and the screen's scale.
     probe: Option<(super::probe::Shared, Rectangle<f64, Physical>, f32, f64)>,
+    /// Its lens's place in the list it was made from, and how light a page it stands on (eased;
+    /// none for tinted glass, or before it is known).
+    index: usize,
+    light: Option<f32>,
 }
 
 impl LiquidElement {
     /// Whether it came out black glass, as on a dark page.
+    /// Its lens's index and how light a page it is on, if known.
+    pub fn light(&self) -> Option<(usize, f32)> {
+        self.light.map(|l| (self.index, l))
+    }
+
     pub fn tinted(&self) -> bool {
         self.lens.kind == agentwm_gfx::liquid::Kind::Tinted
     }
@@ -259,14 +268,18 @@ impl LiquidElement {
             // The kit takes the colour of the page under the glass: white glass on a light
             // one, black on a dark one. Here the page is what is really under it.
             let mut lens = lens.clone();
+            let mut light = None;
             let probe = Some(super::probe_for(renderer.gles(), first + i));
-            if let Some((seen, light)) = probe.as_ref().and_then(|p| {
+            if let Some((seen, shade)) = probe.as_ref().and_then(|p| {
                 let mut p = p.borrow_mut();
                 let seen = p.update(renderer.gles())?;
                 Some((seen, p.light().unwrap_or(1.0)))
             }) {
                 let frost = lens.refraction.map(|r| r.frost);
-                lens.on_page_eased(seen[0], light);
+                lens.on_page_eased(seen[0], shade);
+                if lens.kind != agentwm_gfx::liquid::Kind::Tinted {
+                    light = Some(shade);
+                }
                 // A tint given for the glass stays as it was given.
                 if let (Some(f), Some(r), agentwm_gfx::liquid::Kind::Button) =
                     (frost, lens.refraction.as_mut(), lens.kind)
@@ -303,7 +316,21 @@ impl LiquidElement {
                 },
                 program: program.clone(),
                 probe: probe.map(|p| (p, body, radius, scale)),
+                index: i,
+                light,
             });
+        }
+        // The glass of one program turns between light and dark together: when one turns, the
+        // others already past the middle turn with it.
+        let probes: Vec<_> = out
+            .iter()
+            .filter_map(|e| e.probe.as_ref().map(|p| p.0.clone()))
+            .collect();
+        let turned: Vec<bool> = probes.iter().filter_map(|p| p.borrow().turned()).collect();
+        if let Some(&light) = turned.first() {
+            for p in &probes {
+                p.borrow_mut().follow(light);
+            }
         }
         // Buttons near each other melt into one body, with the colours they took here.
         let mut melting: Vec<Lens> = out.iter().map(|e| e.lens.clone()).collect();

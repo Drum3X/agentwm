@@ -1220,6 +1220,8 @@ pub fn surface_elements<R: AsGles>(
     if let Some(first) = out.iter().find(|e| !e.tinted()) {
         surface::tell_tone(surface, first.dark());
     }
+    let lights: Vec<(usize, f32)> = out.iter().filter_map(LiquidElement::light).collect();
+    surface::tell_lights(surface, &lights);
     out.into_iter().partition(LiquidElement::over)
 }
 

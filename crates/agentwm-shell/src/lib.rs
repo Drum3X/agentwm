@@ -65,6 +65,10 @@ struct Shell {
     dark: bool,
     /// How dark the text is now, fading toward `dark`.
     dark_mix: Option<f32>,
+    /// How light the page under each lens is, as agentwm last told (by the lens's index), and
+    /// the glass each lens was for when last drawn.
+    lights: Vec<Option<f32>>,
+    lens_ids: Vec<u32>,
     plain: bool,
     scale: i32,
     configured: bool,
@@ -140,6 +144,8 @@ pub fn run(options: Options) {
         pointer: Pointer::default(),
         dark: false,
         dark_mix: None,
+        lights: Vec::new(),
+        lens_ids: Vec::new(),
         scale: 1,
         configured: false,
         waiting: false,
@@ -275,7 +281,18 @@ impl Shell {
             mix = target;
         }
         self.dark_mix = Some(mix);
+        // Each glass's content fades with that glass, as agentwm tells it lens by lens.
+        for (i, id) in self.lens_ids.iter().enumerate() {
+            let light = self
+                .lights
+                .get(i)
+                .copied()
+                .flatten()
+                .filter(|_| !self.plain);
+            self.ui.set_dark(*id, light.map(|l| 1.0 - l));
+        }
         let items = self.ui.layout(&node, at, mix);
+        self.lens_ids = Ui::lens_ids(&items);
         let moving = (!self.plain && self.ui.step(&items, self.pointer, dt)) || mix != target;
         let scale = self.scale.max(1);
         let (w, h) = (self.size.0 as i32 * scale, self.size.1 as i32 * scale);
@@ -451,6 +468,16 @@ impl Dispatch2<AgentwmGlassV1, Shell> for Quiet {
             }
             agentwm_glass_v1::Event::Tone { tone } => {
                 shell.dark = tone == WEnum::Value(agentwm_glass_v1::Tone::Dark);
+            }
+            agentwm_glass_v1::Event::LensLight { index, light } => {
+                let index = index as usize;
+                if shell.lights.len() <= index {
+                    shell.lights.resize(index + 1, None);
+                }
+                shell.lights[index] = Some(light as f32);
+                if shell.waiting {
+                    return;
+                }
             }
             _ => return,
         }

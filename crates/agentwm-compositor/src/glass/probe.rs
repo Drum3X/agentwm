@@ -27,6 +27,8 @@ const SLOTS: usize = 3;
 const EASE: f32 = 0.18;
 /// How long glass takes to get most of the way between its dark look and its light one, in seconds.
 const FADE: f32 = 0.12;
+/// How long a glass leans the way another glass of its program turned, in seconds.
+const LEAN: f32 = 1.5;
 
 /// Whether some tint is still on its way to its background, so frames must keep coming.
 pub static SETTLING: AtomicBool = AtomicBool::new(false);
@@ -56,6 +58,15 @@ pub struct Probe {
     /// for: it turns only once the page is clearly past the middle, so it does not flicker.
     light: Option<f32>,
     light_page: bool,
+    /// Whether the last update turned it toward the other look.
+    turned: bool,
+    /// Another glass of the same program turned this way (light or not): this one turns too
+    /// once its page is past the middle, rather than once it is clearly so.
+    lean: Option<(bool, Instant)>,
+    /// The luminance under the first shape as last read, before easing.
+    measured: Option<f32>,
+    /// When the last read came back.
+    read_at: Option<Instant>,
 }
 
 pub type Shared = Rc<RefCell<Probe>>;
@@ -93,9 +104,15 @@ impl Probe {
             .map_or(0.0, |l| now.duration_since(l).as_secs_f32());
         self.last = Some(now);
         if let Some(m) = measured {
+            self.measured = Some(0.2126 * m[0][0] + 0.7152 * m[0][1] + 0.0722 * m[0][2]);
+            // (Reads come back only every few frames: the colour eases by the time since the last.)
+            let since = self
+                .read_at
+                .map_or(0.0, |r| now.duration_since(r).as_secs_f32());
+            self.read_at = Some(now);
             self.colour = Some(match self.colour {
                 None => m,
-                Some(c) => ease(c, m, dt),
+                Some(c) => ease(c, m, since),
             });
             if self.colour.is_some_and(|c| far(c, m)) {
                 SETTLING.store(true, Ordering::Relaxed);
@@ -105,13 +122,21 @@ impl Probe {
         }
         if let Some(c) = self.colour {
             let l = 0.2126 * c[0][0] + 0.7152 * c[0][1] + 0.0722 * c[0][2];
+            let was = self.light_page;
             if self.light.is_none() {
                 self.light_page = l > 0.5;
+            } else if let Some(to) = self.leaning() {
+                // Leaning the way another glass turned: it goes that way once its page is past
+                // the middle, and not back while the lean lasts.
+                if to != self.light_page && (l > 0.5) == to {
+                    self.light_page = to;
+                }
             } else if self.light_page && l < 0.45 {
                 self.light_page = false;
             } else if !self.light_page && l > 0.55 {
                 self.light_page = true;
             }
+            self.turned = self.light.is_some() && was != self.light_page;
             let target = if self.light_page { 1.0 } else { 0.0 };
             let now = self.light.unwrap_or(target);
             let mut next = now + (target - now) * (1.0 - (-dt / FADE).exp());
@@ -123,6 +148,42 @@ impl Probe {
             self.light = Some(next);
         }
         self.colour
+    }
+
+    /// Whether the last update turned it toward the other look.
+    pub fn turned(&self) -> Option<bool> {
+        self.turned.then_some(self.light_page)
+    }
+
+    fn leaning(&self) -> Option<bool> {
+        self.lean
+            .filter(|(_, since)| since.elapsed().as_secs_f32() < LEAN)
+            .map(|(to, _)| to)
+    }
+
+    /// Another glass of the same program turned toward `light` (or dark): this one turns that
+    /// way too once its page is past the middle, rather than once it is clearly so, so the
+    /// two turn together.
+    pub fn follow(&mut self, light: bool) {
+        if self.light.is_none() || self.light_page == light {
+            return;
+        }
+        // Its page past the middle that way already, or turning that way now (as when the
+        // wallpaper changes and fades in): it turns now, with the other.
+        let eased = self
+            .colour
+            .map(|c| 0.2126 * c[0][0] + 0.7152 * c[0][1] + 0.0722 * c[0][2]);
+        let heading = match (self.measured, eased) {
+            (Some(m), Some(e)) => {
+                (m > 0.5) == light || (m - e > 0.02) == light && (m - e).abs() > 0.02
+            }
+            _ => false,
+        };
+        if heading {
+            self.light_page = light;
+        }
+        self.lean = Some((light, Instant::now()));
+        SETTLING.store(true, Ordering::Relaxed);
     }
 
     /// How light a page the first shape is on, eased: 0 dark, 1 light.
