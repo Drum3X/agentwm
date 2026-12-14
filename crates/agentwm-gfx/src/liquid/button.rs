@@ -125,6 +125,8 @@ pub struct Button {
     held: Option<Held>,
     hovered: bool,
     pressed: bool,
+    /// Whether dragging while pressed pulls and stretches the glass (`pull` prop in `glass-button.tsx`).
+    pub pull: bool,
     /// Whether the pointer's button was down at the last step: a press begins only as it goes
     /// down, so glass a held press is dragged over is not pressed too.
     was_down: bool,
@@ -134,6 +136,7 @@ impl Button {
     pub fn new() -> Button {
         Button {
             scale: Spring::at(1.0),
+            pull: true,
             ..Button::default()
         }
     }
@@ -164,11 +167,13 @@ impl Button {
         if began && !self.pressed && over {
             let at = pointer.at.expect("over the glass");
             self.pressed = true;
-            self.held = Some(Held {
-                from: at,
-                rest: centre,
-                now: at,
-            });
+            if self.pull {
+                self.held = Some(Held {
+                    from: at,
+                    rest: centre,
+                    now: at,
+                });
+            }
             self.light_at = [at[0] - centre[0], at[1] - centre[1]];
             self.start_flash(
                 [

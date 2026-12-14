@@ -1108,6 +1108,7 @@ impl SearchState {
 struct DialogState {
     trigger: Button,
     pane_light: SurfaceLight,
+    pane_pressed: bool,
     motion: DialogMotion,
     saved_value: String,
     buf: TextBuf,
@@ -1125,6 +1126,7 @@ impl DialogState {
         Self {
             trigger: Button::new(),
             pane_light: SurfaceLight::default(),
+            pane_pressed: false,
             motion: DialogMotion::new(),
             saved_value: s,
             buf,
@@ -1162,6 +1164,7 @@ struct AccordionState {
     motion: AccordionMotion,
     tile_lights: Vec<SurfaceLight>,
     open_pulse: Vec<f32>,
+    pressed_tile: Option<usize>,
     hovered: Option<usize>,
     cache: Option<AccordionCache>,
 }
@@ -1172,6 +1175,7 @@ impl AccordionState {
             motion: AccordionMotion::new(count, initial_open),
             tile_lights: vec![SurfaceLight::default(); count],
             open_pulse: vec![0.0; count],
+            pressed_tile: None,
             hovered: None,
             cache: None,
         }
@@ -1239,10 +1243,14 @@ struct ToasterState {
 
 impl ToasterState {
     fn new() -> Self {
+        let mut less_btn = Button::new();
+        less_btn.pull = false;
+        let mut clear_btn = Button::new();
+        clear_btn.pull = false;
         Self {
             trigger: Button::new(),
-            less_btn: Button::new(),
-            clear_btn: Button::new(),
+            less_btn,
+            clear_btn,
             motion: ToasterMotion::new(),
             next_id: 1,
             next_preset: 0,
@@ -1460,7 +1468,7 @@ impl Ui {
                     .filter(|st| initial_value.is_some() && !st.saved_value.is_empty())
                     .map(|st| st.saved_value.as_str())
                     .unwrap_or(trigger_label.as_str());
-                let run = self.fonts.shape(label, &Style::new(15.0, 500));
+                let run = self.fonts.shape(label, &Style::new(15.0, 600));
                 let icon_w = if trigger_icon.is_some() {
                     18.0 + 8.0
                 } else {
@@ -1488,7 +1496,7 @@ impl Ui {
                 trigger_label,
                 ..
             } => {
-                let run = self.fonts.shape(trigger_label, &Style::new(15.0, 500));
+                let run = self.fonts.shape(trigger_label, &Style::new(15.0, 600));
                 let icon_w = if trigger_icon.is_some() {
                     18.0 + 8.0
                 } else {
@@ -1700,7 +1708,7 @@ impl Ui {
                     .iter()
                     .map(|e| match e {
                         MenuEntry::Action { icon, label, .. } => {
-                            let run = self.fonts.shape(label, &Style::new(15.0, 500));
+                            let run = self.fonts.shape(label, &Style::new(15.0, 600));
                             let icon_w = if icon.is_some() { 16.0 + 10.0 } else { 0.0 };
                             inner_w = inner_w.max(run.width + icon_w + 2.0 * SELECT_OPTION_PAD_X);
                             Some(run)
@@ -2906,8 +2914,13 @@ impl Ui {
                     .trigger
                     .step(*trigger_rect, trigger_rect[3] / 2.0, trig_ptr, dt);
                 let pane = dialog_pane_rect(*trigger_rect, *pane_width, *pane_height, *canvas);
+                if !pointer.down || !modal_open {
+                    st.pane_pressed = false;
+                } else if just_pressed && point_in(pointer.at, pane) {
+                    st.pane_pressed = true;
+                }
                 if st.motion.visible() {
-                    let down_on_pane = if modal_open && pointer.down && point_in(pointer.at, pane) {
+                    let down_on_pane = if modal_open && st.pane_pressed {
                         pointer.at
                     } else {
                         None
@@ -3000,6 +3013,9 @@ impl Ui {
                 if st.open_pulse.len() < tiles.len() {
                     st.open_pulse.resize(tiles.len(), 0.0);
                 }
+                if !bg_pointer.down {
+                    st.pressed_tile = None;
+                }
                 let mut hovered = None;
                 for (i, t) in tiles.iter().enumerate() {
                     let hdr = [rect[0], t.y, rect[2], ACCORDION_HEADER_H];
@@ -3007,6 +3023,7 @@ impl Ui {
                     if point_in(bg_pointer.at, hdr) {
                         hovered = Some(i);
                         if began {
+                            st.pressed_tile = Some(i);
                             st.motion.toggle(i);
                             if st.motion.active() == Some(i) {
                                 st.open_pulse[i] = 0.18;
@@ -3019,7 +3036,7 @@ impl Ui {
                         st.open_pulse[i] = (st.open_pulse[i] - dt).max(0.0);
                         moving = true;
                     }
-                    let down_on_hdr = if bg_pointer.down && point_in(bg_pointer.at, hdr) {
+                    let down_on_hdr = if st.pressed_tile == Some(i) && bg_pointer.down {
                         bg_pointer.at
                     } else if pulsing {
                         Some([rect[0] + rect[2] / 2.0, t.y + ACCORDION_HEADER_H / 2.0])
@@ -3068,12 +3085,14 @@ impl Ui {
                 let clearing_p = st.motion.clearing_progress();
 
                 // Header (`ToastHead`): two real GlassButtons (`Show less` <-> `^`, `×` <-> `Clear`).
+                let mut header_handled = false;
                 if expanded || head_op > 0.01 {
                     let hy = stack_y + (1.0 - head_op) * 8.0;
                     let (less_r, clear_r) = toaster_header_rects(stack_x, hy, clearing_p);
                     let hdr_band = [stack_x, hy, TOAST_W, toast_tune::HEADER_ROW];
                     if expanded && point_in(toaster_pointer.at, hdr_band) {
                         any_hover = true;
+                        header_handled = true;
                     }
                     let over_clear = expanded && point_in(toaster_pointer.at, clear_r);
                     let over_less = expanded && point_in(toaster_pointer.at, less_r);
@@ -3087,9 +3106,11 @@ impl Ui {
                     moving |= st.clear_btn.step(clear_r, clear_r[3] / 2.0, hdr_ptr, dt);
                     if toast_began && over_less {
                         st.motion.set_expanded(false);
+                        header_handled = true;
                         moving = true;
                     } else if toast_began && over_clear {
                         st.motion.clear();
+                        header_handled = true;
                         moving = true;
                     }
                 } else {
@@ -3113,7 +3134,7 @@ impl Ui {
                         }
                         moving = true;
                     }
-                } else {
+                } else if !header_handled {
                     // Hit-test front-to-back so the top toast catches hover & press first.
                     for f in frames.iter().rev() {
                         if f.leaving {
@@ -3195,12 +3216,7 @@ impl Ui {
                 let swiping_id = st.motion.swiping_id();
                 for f in &frames {
                     let card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
-                    let down_at = if toaster_pointer.down
-                        && (swiping_id == Some(f.id)
-                            || (swiping_id.is_none()
-                                && hov_toast == Some(f.id)
-                                && hov_close != Some(f.id)))
-                    {
+                    let down_at = if toaster_pointer.down && swiping_id == Some(f.id) {
                         toaster_pointer.at
                     } else {
                         None
@@ -5413,49 +5429,104 @@ impl Ui {
                     } => {
                         // Trigger pill content only; modal backdrop + pane render in the overlay pass
                         // after all base items so no sibling ever paints on top of an open Dialog.
-                        let saved_val = self
+                        let (saved_val, ([ox, oy], [sx, sy])) = self
                             .dialogs
                             .get(id)
-                            .map(|st| st.saved_value.clone())
-                            .unwrap_or_default();
+                            .map(|st| (st.saved_value.clone(), st.trigger.transform(*trigger_rect)))
+                            .unwrap_or_else(|| (String::new(), ([0.0; 2], [1.0; 2])));
                         let label = if *has_input && !saved_val.is_empty() {
                             saved_val.as_str()
                         } else {
                             trigger_label.as_str()
                         };
-                        let lrun = self.fonts.shape(label, &Style::new(15.0, 500));
+                        let lrun = self.fonts.shape(label, &Style::new(15.0, 600));
                         let icon_w = if trigger_icon.is_some() {
                             18.0 + 8.0
                         } else {
                             0.0
                         };
                         let total_w = icon_w + lrun.width;
-                        let tx0 = trigger_rect[0] - shift[0] + (trigger_rect[2] - total_w) / 2.0;
-                        let ty_mid = trigger_rect[1] - shift[1] + trigger_rect[3] / 2.0;
-                        if let Some(ic) = trigger_icon {
-                            self.icons.paint_alpha(
-                                *ic,
-                                tx0,
-                                ty_mid - 9.0,
-                                18.0,
+                        let dst_body = [
+                            trigger_rect[0] - shift[0],
+                            trigger_rect[1] - shift[1],
+                            trigger_rect[2],
+                            trigger_rect[3],
+                        ];
+                        let moving = ox.abs() > 0.01
+                            || oy.abs() > 0.01
+                            || (sx - 1.0).abs() > 1e-4
+                            || (sy - 1.0).abs() > 1e-4;
+                        if moving {
+                            let pad = 2.0;
+                            let lw = ((dst_body[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let lh = ((dst_body[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let mut local = vec![[0.0f32; 4]; lw * lh];
+                            let lx0 = pad + (dst_body[2] - total_w) / 2.0;
+                            let ly_mid = pad + dst_body[3] / 2.0;
+                            if let Some(ic) = trigger_icon {
+                                self.icons.paint_alpha(
+                                    *ic,
+                                    lx0,
+                                    ly_mid - 9.0,
+                                    18.0,
+                                    *text_colour,
+                                    0.9,
+                                    false,
+                                    scale,
+                                    &mut local,
+                                    lw,
+                                );
+                            }
+                            self.fonts.paint(
+                                &lrun,
+                                lx0 + icon_w,
+                                ly_mid - lrun.height() / 2.0 + lrun.ascent,
+                                scale,
                                 *text_colour,
-                                0.9,
-                                false,
+                                1.0,
+                                &mut local,
+                                lw,
+                            );
+                            blit_transformed(
+                                &local,
+                                lw,
+                                lh,
+                                pad,
+                                dst_body,
+                                [ox, oy],
+                                [sx, sy],
                                 scale,
                                 layer,
                                 width,
                             );
+                        } else {
+                            let tx0 = dst_body[0] + (dst_body[2] - total_w) / 2.0;
+                            let ty_mid = dst_body[1] + dst_body[3] / 2.0;
+                            if let Some(ic) = trigger_icon {
+                                self.icons.paint_alpha(
+                                    *ic,
+                                    tx0,
+                                    ty_mid - 9.0,
+                                    18.0,
+                                    *text_colour,
+                                    0.9,
+                                    false,
+                                    scale,
+                                    layer,
+                                    width,
+                                );
+                            }
+                            self.fonts.paint(
+                                &lrun,
+                                tx0 + icon_w,
+                                ty_mid - lrun.height() / 2.0 + lrun.ascent,
+                                scale,
+                                *text_colour,
+                                1.0,
+                                layer,
+                                width,
+                            );
                         }
-                        self.fonts.paint(
-                            &lrun,
-                            tx0 + icon_w,
-                            ty_mid - lrun.height() / 2.0 + lrun.ascent,
-                            scale,
-                            *text_colour,
-                            1.0,
-                            layer,
-                            width,
-                        );
                     }
                     Item::Accordion {
                         id,
@@ -5566,6 +5637,7 @@ impl Ui {
                         }
                     }
                     Item::Toaster {
+                        id,
                         trigger_rect,
                         trigger_icon,
                         trigger_label,
@@ -5573,39 +5645,98 @@ impl Ui {
                         ..
                     } => {
                         // Trigger pill content only; floating header + toasts render in the overlay pass.
-                        let lrun = self.fonts.shape(trigger_label, &Style::new(15.0, 500));
+                        let ([ox, oy], [sx, sy]) =
+                            self.toasters.get(id).map_or(([0.0; 2], [1.0; 2]), |st| {
+                                st.trigger.transform(*trigger_rect)
+                            });
+                        let lrun = self.fonts.shape(trigger_label, &Style::new(15.0, 600));
                         let icon_w = if trigger_icon.is_some() {
                             18.0 + 8.0
                         } else {
                             0.0
                         };
                         let total_w = icon_w + lrun.width;
-                        let tx0 = trigger_rect[0] - shift[0] + (trigger_rect[2] - total_w) / 2.0;
-                        let ty_mid = trigger_rect[1] - shift[1] + trigger_rect[3] / 2.0;
-                        if let Some(ic) = trigger_icon {
-                            self.icons.paint_alpha(
-                                *ic,
-                                tx0,
-                                ty_mid - 9.0,
-                                18.0,
+                        let dst_body = [
+                            trigger_rect[0] - shift[0],
+                            trigger_rect[1] - shift[1],
+                            trigger_rect[2],
+                            trigger_rect[3],
+                        ];
+                        let moving = ox.abs() > 0.01
+                            || oy.abs() > 0.01
+                            || (sx - 1.0).abs() > 1e-4
+                            || (sy - 1.0).abs() > 1e-4;
+                        if moving {
+                            let pad = 2.0;
+                            let lw = ((dst_body[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let lh = ((dst_body[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let mut local = vec![[0.0f32; 4]; lw * lh];
+                            let lx0 = pad + (dst_body[2] - total_w) / 2.0;
+                            let ly_mid = pad + dst_body[3] / 2.0;
+                            if let Some(ic) = trigger_icon {
+                                self.icons.paint_alpha(
+                                    *ic,
+                                    lx0,
+                                    ly_mid - 9.0,
+                                    18.0,
+                                    *text_colour,
+                                    0.9,
+                                    false,
+                                    scale,
+                                    &mut local,
+                                    lw,
+                                );
+                            }
+                            self.fonts.paint(
+                                &lrun,
+                                lx0 + icon_w,
+                                ly_mid - lrun.height() / 2.0 + lrun.ascent,
+                                scale,
                                 *text_colour,
-                                0.9,
-                                false,
+                                1.0,
+                                &mut local,
+                                lw,
+                            );
+                            blit_transformed(
+                                &local,
+                                lw,
+                                lh,
+                                pad,
+                                dst_body,
+                                [ox, oy],
+                                [sx, sy],
                                 scale,
                                 layer,
                                 width,
                             );
+                        } else {
+                            let tx0 = dst_body[0] + (dst_body[2] - total_w) / 2.0;
+                            let ty_mid = dst_body[1] + dst_body[3] / 2.0;
+                            if let Some(ic) = trigger_icon {
+                                self.icons.paint_alpha(
+                                    *ic,
+                                    tx0,
+                                    ty_mid - 9.0,
+                                    18.0,
+                                    *text_colour,
+                                    0.9,
+                                    false,
+                                    scale,
+                                    layer,
+                                    width,
+                                );
+                            }
+                            self.fonts.paint(
+                                &lrun,
+                                tx0 + icon_w,
+                                ty_mid - lrun.height() / 2.0 + lrun.ascent,
+                                scale,
+                                *text_colour,
+                                1.0,
+                                layer,
+                                width,
+                            );
                         }
-                        self.fonts.paint(
-                            &lrun,
-                            tx0 + icon_w,
-                            ty_mid - lrun.height() / 2.0 + lrun.ascent,
-                            scale,
-                            *text_colour,
-                            1.0,
-                            layer,
-                            width,
-                        );
                     }
                 }
                 i += 1;
@@ -5625,9 +5756,23 @@ impl Ui {
             else {
                 continue;
             };
-            let (frames, head_op, clearing_p, hov_close, hov_action, corner_alphas, specs) =
-                match self.toasters.get(id) {
-                    Some(st) => (
+            let (
+                frames,
+                head_op,
+                clearing_p,
+                hov_close,
+                hov_action,
+                corner_alphas,
+                specs,
+                less_xf,
+                clear_xf,
+            ) = match self.toasters.get(id) {
+                Some(st) => {
+                    let stack_x0 = toaster_x(*trigger_rect, *canvas);
+                    let hy0 = TOAST_TOP + (1.0 - st.motion.header_opacity()) * 8.0;
+                    let (lr0, cr0) =
+                        toaster_header_rects(stack_x0, hy0, st.motion.clearing_progress());
+                    (
                         st.motion.frames(TOAST_TOP),
                         st.motion.header_opacity(),
                         st.motion.clearing_progress(),
@@ -5635,9 +5780,12 @@ impl Ui {
                         st.hovered_action,
                         st.corner_alpha.clone(),
                         st.items.clone(),
-                    ),
-                    None => continue,
-                };
+                        st.less_btn.transform(lr0),
+                        st.clear_btn.transform(cr0),
+                    )
+                }
+                None => continue,
+            };
             let stack_x = toaster_x(*trigger_rect, *canvas);
             if head_op > 0.01 {
                 let hx = stack_x - shift[0];
@@ -5655,58 +5803,96 @@ impl Ui {
                 );
                 let (less_r, clear_r) = toaster_header_rects(hx, hy, clearing_p);
                 let show_less_a = (1.0 - clearing_p) * head_op;
-                if show_less_a > 0.05 {
-                    let lrun = self.fonts.shape("Show less", &Style::new(13.0, 600));
-                    self.fonts.paint(
-                        &lrun,
-                        less_r[0] + (less_r[2] - lrun.width) / 2.0,
-                        less_r[1] + (less_r[3] - lrun.height()) / 2.0 + lrun.ascent,
-                        scale,
-                        *text_colour,
-                        show_less_a,
-                        layer,
-                        width,
-                    );
-                }
                 let chev_a = clearing_p * head_op;
-                if chev_a > 0.05 {
-                    paint_rotated_chevron(
-                        less_r[0] + less_r[2] / 2.0,
-                        less_r[1] + less_r[3] / 2.0,
-                        4.5,
-                        std::f32::consts::PI,
-                        *text_colour,
-                        chev_a,
+                if show_less_a > 0.05 || chev_a > 0.05 {
+                    let ([ox, oy], [sx, sy]) = less_xf;
+                    let pad = 2.0;
+                    let lw = ((less_r[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                    let lh = ((less_r[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                    let mut local = vec![[0.0f32; 4]; lw * lh];
+                    if show_less_a > 0.05 {
+                        let lrun = self.fonts.shape("Show less", &Style::new(13.0, 600));
+                        self.fonts.paint(
+                            &lrun,
+                            pad + (less_r[2] - lrun.width) / 2.0,
+                            pad + (less_r[3] - lrun.height()) / 2.0 + lrun.ascent,
+                            scale,
+                            *text_colour,
+                            show_less_a,
+                            &mut local,
+                            lw,
+                        );
+                    }
+                    if chev_a > 0.05 {
+                        paint_rotated_chevron(
+                            pad + less_r[2] / 2.0,
+                            pad + less_r[3] / 2.0,
+                            4.5,
+                            std::f32::consts::PI,
+                            *text_colour,
+                            chev_a,
+                            scale,
+                            &mut local,
+                            lw,
+                        );
+                    }
+                    blit_transformed(
+                        &local,
+                        lw,
+                        lh,
+                        pad,
+                        less_r,
+                        [ox, oy],
+                        [sx, sy],
                         scale,
                         layer,
                         width,
                     );
                 }
                 let cross_a = (1.0 - clearing_p) * head_op;
-                if cross_a > 0.05 {
-                    self.icons.paint_alpha(
-                        Icon::Close,
-                        clear_r[0] + (clear_r[2] - 12.0) / 2.0,
-                        clear_r[1] + (clear_r[3] - 12.0) / 2.0,
-                        12.0,
-                        *text_colour,
-                        cross_a,
-                        false,
-                        scale,
-                        layer,
-                        width,
-                    );
-                }
                 let clear_word_a = clearing_p * head_op;
-                if clear_word_a > 0.05 {
-                    let crun = self.fonts.shape("Clear", &Style::new(13.0, 600));
-                    self.fonts.paint(
-                        &crun,
-                        clear_r[0] + (clear_r[2] - crun.width) / 2.0,
-                        clear_r[1] + (clear_r[3] - crun.height()) / 2.0 + crun.ascent,
+                if cross_a > 0.05 || clear_word_a > 0.05 {
+                    let ([ox, oy], [sx, sy]) = clear_xf;
+                    let pad = 2.0;
+                    let lw = ((clear_r[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                    let lh = ((clear_r[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                    let mut local = vec![[0.0f32; 4]; lw * lh];
+                    if cross_a > 0.05 {
+                        self.icons.paint_alpha(
+                            Icon::Close,
+                            pad + (clear_r[2] - 12.0) / 2.0,
+                            pad + (clear_r[3] - 12.0) / 2.0,
+                            12.0,
+                            *text_colour,
+                            cross_a,
+                            false,
+                            scale,
+                            &mut local,
+                            lw,
+                        );
+                    }
+                    if clear_word_a > 0.05 {
+                        let crun = self.fonts.shape("Clear", &Style::new(13.0, 600));
+                        self.fonts.paint(
+                            &crun,
+                            pad + (clear_r[2] - crun.width) / 2.0,
+                            pad + (clear_r[3] - crun.height()) / 2.0 + crun.ascent,
+                            scale,
+                            *text_colour,
+                            clear_word_a,
+                            &mut local,
+                            lw,
+                        );
+                    }
+                    blit_transformed(
+                        &local,
+                        lw,
+                        lh,
+                        pad,
+                        clear_r,
+                        [ox, oy],
+                        [sx, sy],
                         scale,
-                        *text_colour,
-                        clear_word_a,
                         layer,
                         width,
                     );
@@ -6241,10 +6427,10 @@ fn toaster_x(trigger: [f32; 4], canvas: [f32; 2]) -> f32 {
 }
 
 fn toaster_header_rects(x: f32, y: f32, clearing: f32) -> ([f32; 4], [f32; 4]) {
-    let bh = 36.0;
+    let bh = 32.0;
     let by = y + (toast_tune::HEADER_ROW - bh) / 2.0;
-    let clear_w = 36.0 + (62.0 - 36.0) * clearing;
-    let less_w = 94.0 + (36.0 - 94.0) * clearing;
+    let clear_w = 32.0 + (62.0 - 32.0) * clearing;
+    let less_w = 94.0 + (32.0 - 94.0) * clearing;
     let clear_r = [x + TOAST_W - 6.0 - clear_w, by, clear_w, bh];
     let less_r = [clear_r[0] - 8.0 - less_w, by, less_w, bh];
     (less_r, clear_r)
