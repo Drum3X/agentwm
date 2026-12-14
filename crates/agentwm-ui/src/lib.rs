@@ -144,6 +144,13 @@ pub enum Node {
         options: Vec<SelectOption>,
         width: f32,
     },
+    /// The kit's GlassDropdownMenu (stretch opening): a pill button whose menu of actions swells
+    /// out centred below it.
+    DropdownMenu {
+        id: u32,
+        label: String,
+        entries: Vec<MenuEntry>,
+    },
     Space {
         size: [f32; 2],
     },
@@ -154,6 +161,27 @@ pub enum Node {
 pub struct SelectOption {
     pub label: String,
     pub disabled: bool,
+}
+
+/// One row inside a [`Node::DropdownMenu`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum MenuEntry {
+    Action {
+        icon: Option<Icon>,
+        label: String,
+        destructive: bool,
+        disabled: bool,
+    },
+    Separator,
+}
+
+/// Convenience constructor for the kit's GlassDropdownMenu.
+pub fn dropdown_menu(id: u32, label: &str, entries: Vec<MenuEntry>) -> Node {
+    Node::DropdownMenu {
+        id,
+        label: label.into(),
+        entries,
+    }
 }
 
 /// Convenience constructor for the kit's GlassSelect (256 px wide by default).
@@ -291,6 +319,31 @@ pub enum Item {
         dark: f32,
         text_colour: Rgb,
     },
+    DropdownMenu {
+        id: u32,
+        control: [f32; 4],
+        panel: [f32; 4],
+        label_run: Run,
+        rows: Vec<MenuRow>,
+        hovered: Option<usize>,
+        dark: f32,
+        text_colour: Rgb,
+    },
+}
+
+/// One laid-out row of a [`Item::DropdownMenu`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum MenuRow {
+    Action {
+        icon: Option<Icon>,
+        run: Run,
+        destructive: bool,
+        disabled: bool,
+        rect: [f32; 4],
+    },
+    Separator {
+        rect: [f32; 4],
+    },
 }
 
 /// When an item of a Button Group shows its word.
@@ -318,12 +371,21 @@ impl Default for SelectState {
     }
 }
 
+/// State of one [`Node::DropdownMenu`] across frames.
+#[derive(Default)]
+struct MenuState {
+    popup: Popup,
+    hovered: Option<usize>,
+    last_action: Option<usize>,
+}
+
 /// Lays out trees, and keeps the glass's motion between frames.
 pub struct Ui {
     pub fonts: Fonts,
     icons: Icons,
     buttons: HashMap<u32, Button>,
     selects: HashMap<u32, SelectState>,
+    menus: HashMap<u32, MenuState>,
     /// How open each item of a Button Group is (0 to 1), and where it was last laid out.
     opens: HashMap<u32, f32>,
     places: HashMap<u32, ([f32; 4], Open)>,
@@ -349,6 +411,7 @@ impl Ui {
             darks: HashMap::new(),
             buttons: HashMap::new(),
             selects: HashMap::new(),
+            menus: HashMap::new(),
         }
     }
 
@@ -439,6 +502,11 @@ impl Ui {
                     self.fonts.shape(label, &Style::new(14.0, 500)).height() + 8.0
                 };
                 [*width, label_h + SELECT_TRIGGER_H]
+            }
+            Node::DropdownMenu { label, .. } => {
+                let label_w = self.fonts.shape(label, &Style::new(15.0, 600)).width;
+                // px-6 (24 either side) + 1 px clear border either side + gap-2 (8) + 16 px chevron.
+                [label_w + 2.0 * (24.0 + 1.0) + 8.0 + 16.0, SELECT_TRIGGER_H]
             }
         }
     }
@@ -629,6 +697,67 @@ impl Ui {
                     value_run,
                     options: opt_runs,
                     selected,
+                    hovered,
+                    dark,
+                    text_colour,
+                });
+            }
+            Node::DropdownMenu { id, label, entries } => {
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                let text_colour = Colour::TEXT.pick(dark);
+                let label_run = self.fonts.shape(label, &Style::new(15.0, 600));
+                let control = [at[0], at[1], size[0], size[1]];
+                let mut inner_w = MENU_MIN_W - 2.0 * SELECT_PANEL_PAD;
+                let shaped: Vec<Option<Run>> = entries
+                    .iter()
+                    .map(|e| match e {
+                        MenuEntry::Action { icon, label, .. } => {
+                            let run = self.fonts.shape(label, &Style::new(15.0, 500));
+                            let icon_w = if icon.is_some() { 16.0 + 10.0 } else { 0.0 };
+                            inner_w = inner_w.max(run.width + icon_w + 2.0 * SELECT_OPTION_PAD_X);
+                            Some(run)
+                        }
+                        MenuEntry::Separator => None,
+                    })
+                    .collect();
+                let panel_w = inner_w + 2.0 * SELECT_PANEL_PAD;
+                let panel_x = control[0] + (control[2] - panel_w) / 2.0;
+                let panel_y = control[1] + control[3] + SELECT_GAP;
+                let mut y = panel_y + SELECT_PANEL_PAD;
+                let mut rows = Vec::with_capacity(entries.len());
+                for (entry, run) in entries.iter().zip(shaped) {
+                    match entry {
+                        MenuEntry::Action {
+                            icon,
+                            destructive,
+                            disabled,
+                            ..
+                        } => {
+                            rows.push(MenuRow::Action {
+                                icon: *icon,
+                                run: run.expect("action has run"),
+                                destructive: *destructive,
+                                disabled: *disabled,
+                                rect: [panel_x + SELECT_PANEL_PAD, y, inner_w, SELECT_OPTION_H],
+                            });
+                            y += SELECT_OPTION_H;
+                        }
+                        MenuEntry::Separator => {
+                            rows.push(MenuRow::Separator {
+                                rect: [panel_x + SELECT_PANEL_PAD, y, inner_w, MENU_SEP_H],
+                            });
+                            y += MENU_SEP_H;
+                        }
+                    }
+                }
+                let panel_h = (y - panel_y) + SELECT_PANEL_PAD;
+                let hovered = self.menus.entry(*id).or_default().hovered;
+                out.push(Item::DropdownMenu {
+                    id: *id,
+                    control,
+                    panel: [panel_x, panel_y, panel_w, panel_h],
+                    label_run,
+                    rows,
                     hovered,
                     dark,
                     text_colour,
@@ -879,6 +1008,48 @@ impl Ui {
                         .popup
                         .step(*control, *panel, SELECT_PANEL_RADIUS, options.len(), dt);
             }
+            if let Item::DropdownMenu {
+                id,
+                control,
+                panel,
+                rows,
+                ..
+            } = item
+            {
+                let hits: Vec<([f32; 4], bool)> = rows
+                    .iter()
+                    .map(|r| match r {
+                        MenuRow::Action { rect, disabled, .. } => (*rect, *disabled),
+                        MenuRow::Separator { rect } => (*rect, true),
+                    })
+                    .collect();
+                let state = self.menus.entry(*id).or_default();
+                let was_hovered = state.hovered;
+                state.hovered = if state.popup.goal {
+                    pointer.at.and_then(|[px, py]| {
+                        hits.iter().enumerate().find_map(|(i, (r, disabled))| {
+                            (!*disabled
+                                && px >= r[0]
+                                && py >= r[1]
+                                && px < r[0] + r[2]
+                                && py < r[1] + r[3])
+                                .then_some(i)
+                        })
+                    })
+                } else {
+                    None
+                };
+                if state.hovered != was_hovered {
+                    moving = true;
+                }
+                if let Some(chosen) = state.popup.handle_pointer(*control, *panel, &hits, pointer) {
+                    state.last_action = Some(chosen);
+                    moving = true;
+                }
+                moving |= state
+                    .popup
+                    .step(*control, *panel, SELECT_PANEL_RADIUS, rows.len(), dt);
+            }
         }
         moving |= self.step_parts(pointer, dt);
         moving
@@ -913,6 +1084,21 @@ impl Ui {
                         out.push((*id, lens));
                     }
                 }
+                Item::DropdownMenu {
+                    id, control, panel, ..
+                } => {
+                    let control_index = out.len();
+                    let state = self.menus.entry(*id).or_default();
+                    for lens in state.popup.lenses(
+                        *control,
+                        *panel,
+                        SELECT_PANEL_RADIUS,
+                        surface,
+                        control_index,
+                    ) {
+                        out.push((*id, lens));
+                    }
+                }
                 _ => {}
             }
         }
@@ -924,9 +1110,10 @@ impl Ui {
         items
             .iter()
             .filter_map(|item| match item {
-                Item::Glass { id, .. } | Item::Badge { id, .. } | Item::Select { id, .. } => {
-                    Some(*id)
-                }
+                Item::Glass { id, .. }
+                | Item::Badge { id, .. }
+                | Item::Select { id, .. }
+                | Item::DropdownMenu { id, .. } => Some(*id),
                 _ => None,
             })
             .collect()
@@ -1286,6 +1473,195 @@ impl Ui {
                         );
                     }
                 }
+                Item::DropdownMenu {
+                    id,
+                    control,
+                    panel,
+                    label_run,
+                    rows,
+                    hovered,
+                    dark,
+                    text_colour,
+                } => {
+                    let (ctrl_off, ctrl_scale, shadow, ride_y, row_states) = {
+                        let state = self.menus.entry(*id).or_default();
+                        let (off, sc) =
+                            state
+                                .popup
+                                .control_transform(*control, *panel, SELECT_PANEL_RADIUS);
+                        let shadow =
+                            state
+                                .popup
+                                .panel_shadow(*control, *panel, SELECT_PANEL_RADIUS);
+                        let ride_y = state
+                            .popup
+                            .list_ride_y(*control, *panel, SELECT_PANEL_RADIUS);
+                        let row_states: Vec<(f32, f32)> = (0..rows.len())
+                            .map(|idx| state.popup.option_state(idx))
+                            .collect();
+                        (off, sc, shadow, ride_y, row_states)
+                    };
+                    if let Some((rect, radius, alpha)) = shadow {
+                        popup_shadow(
+                            [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
+                            radius,
+                            alpha,
+                            *dark,
+                            scale,
+                            layer,
+                            width,
+                        );
+                    }
+                    let ctrl_moving = ctrl_off[0].abs() > 0.01
+                        || ctrl_off[1].abs() > 0.01
+                        || (ctrl_scale[0] - 1.0).abs() > 1e-4
+                        || (ctrl_scale[1] - 1.0).abs() > 1e-4;
+                    let paint_ctrl = |fonts: &mut Fonts,
+                                      icons: &mut Icons,
+                                      c: [f32; 4],
+                                      dst: &mut [[f32; 4]],
+                                      w: usize| {
+                        let content_w = label_run.width + 8.0 + 16.0;
+                        let start_x = c[0] + (c[2] - content_w) / 2.0;
+                        let baseline = c[1] + (c[3] - label_run.height()) / 2.0 + label_run.ascent;
+                        fonts.paint(
+                            label_run,
+                            start_x,
+                            baseline,
+                            scale,
+                            *text_colour,
+                            1.0,
+                            dst,
+                            w,
+                        );
+                        icons.paint_alpha(
+                            Icon::ChevronDown,
+                            start_x + label_run.width + 8.0,
+                            c[1] + (c[3] - 16.0) / 2.0,
+                            16.0,
+                            *text_colour,
+                            0.6,
+                            false,
+                            scale,
+                            dst,
+                            w,
+                        );
+                    };
+                    if ctrl_moving {
+                        let pad = 2.0;
+                        let lw = ((control[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                        let lh = ((control[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                        let mut local = vec![[0.0f32; 4]; lw * lh];
+                        paint_ctrl(
+                            &mut self.fonts,
+                            &mut self.icons,
+                            [pad, pad, control[2], control[3]],
+                            &mut local,
+                            lw,
+                        );
+                        let dst_body = [
+                            control[0] - shift[0],
+                            control[1] - shift[1],
+                            control[2],
+                            control[3],
+                        ];
+                        blit_transformed(
+                            &local, lw, lh, pad, dst_body, ctrl_off, ctrl_scale, scale, layer,
+                            width,
+                        );
+                    } else {
+                        paint_ctrl(
+                            &mut self.fonts,
+                            &mut self.icons,
+                            [
+                                control[0] - shift[0],
+                                control[1] - shift[1],
+                                control[2],
+                                control[3],
+                            ],
+                            layer,
+                            width,
+                        );
+                    }
+                    let red = Colour::OnGlass {
+                        light: [220.0 / 255.0, 38.0 / 255.0, 38.0 / 255.0],
+                        dark: [248.0 / 255.0, 113.0 / 255.0, 113.0 / 255.0],
+                    }
+                    .pick(*dark);
+                    for (idx, row) in rows.iter().enumerate() {
+                        let (op, dy) = row_states[idx];
+                        if op <= 0.004 {
+                            continue;
+                        }
+                        let oy = dy + ride_y;
+                        match row {
+                            MenuRow::Action {
+                                icon,
+                                run,
+                                destructive,
+                                disabled,
+                                rect,
+                            } => {
+                                let col = if *destructive { red } else { *text_colour };
+                                let alpha = if *disabled { op * 0.4 } else { op };
+                                if *hovered == Some(idx) && !*disabled {
+                                    fill_alpha(
+                                        [
+                                            rect[0] - shift[0],
+                                            rect[1] - shift[1] + oy,
+                                            rect[2],
+                                            rect[3],
+                                        ],
+                                        SELECT_OPTION_RADIUS,
+                                        col,
+                                        0.10 * op,
+                                        scale,
+                                        layer,
+                                        width,
+                                    );
+                                }
+                                let mut tx = rect[0] - shift[0] + SELECT_OPTION_PAD_X;
+                                if let Some(ic) = icon {
+                                    self.icons.paint_alpha(
+                                        *ic,
+                                        tx,
+                                        rect[1] - shift[1] + oy + (rect[3] - 16.0) / 2.0,
+                                        16.0,
+                                        col,
+                                        alpha,
+                                        false,
+                                        scale,
+                                        layer,
+                                        width,
+                                    );
+                                    tx += 16.0 + 10.0;
+                                }
+                                let baseline = rect[1] - shift[1]
+                                    + oy
+                                    + (rect[3] - run.height()) / 2.0
+                                    + run.ascent;
+                                self.fonts
+                                    .paint(run, tx, baseline, scale, col, alpha, layer, width);
+                            }
+                            MenuRow::Separator { rect } => {
+                                fill_alpha(
+                                    [
+                                        rect[0] - shift[0] + SELECT_OPTION_PAD_X,
+                                        rect[1] - shift[1] + oy + 4.0,
+                                        (rect[2] - 2.0 * SELECT_OPTION_PAD_X).max(0.0),
+                                        1.0,
+                                    ],
+                                    0.0,
+                                    *text_colour,
+                                    0.15 * op,
+                                    scale,
+                                    layer,
+                                    width,
+                                );
+                            }
+                        }
+                    }
+                }
             }
             i += 1;
         }
@@ -1304,6 +1680,8 @@ const SELECT_PANEL_RADIUS: f32 = 24.0;
 const SELECT_OPTION_H: f32 = 40.0;
 const SELECT_OPTION_RADIUS: f32 = 16.0;
 const SELECT_OPTION_PAD_X: f32 = 14.0;
+const MENU_MIN_W: f32 = 176.0;
+const MENU_SEP_H: f32 = 9.0;
 
 fn select_option_rects(panel: [f32; 4], count: usize) -> Vec<[f32; 4]> {
     let w = (panel[2] - 2.0 * SELECT_PANEL_PAD).max(0.0);
@@ -2385,5 +2763,91 @@ mod tests {
         };
         ui.step(&open_items, express_pt, 1.0 / 144.0);
         assert_eq!(ui.selects[&60].selected, Some(1));
+    }
+
+    #[test]
+    fn dropdown_menu_centres_under_trigger_skips_separator_and_runs_destructive_action() {
+        let mut ui = ui();
+        let node = dropdown_menu(
+            70,
+            "Actions",
+            vec![
+                MenuEntry::Action {
+                    icon: Some(Icon::Pencil),
+                    label: "Rename".into(),
+                    destructive: false,
+                    disabled: false,
+                },
+                MenuEntry::Separator,
+                MenuEntry::Action {
+                    icon: Some(Icon::Delete),
+                    label: "Delete".into(),
+                    destructive: true,
+                    disabled: false,
+                },
+            ],
+        );
+        let items = ui.layout(&node, [120.0, 40.0], 0.0);
+        let Item::DropdownMenu {
+            control,
+            panel,
+            rows,
+            ..
+        } = &items[0]
+        else {
+            panic!("expected DropdownMenu");
+        };
+        assert_eq!(control[3], 48.0);
+        assert!(panel[2] >= MENU_MIN_W);
+        let ctrl_cx = control[0] + control[2] / 2.0;
+        let panel_cx = panel[0] + panel[2] / 2.0;
+        assert!(
+            (ctrl_cx - panel_cx).abs() < 0.01,
+            "panel centred on trigger"
+        );
+        // Open on click + release.
+        let on = Pointer {
+            at: Some([ctrl_cx, control[1] + 24.0]),
+            down: true,
+        };
+        ui.step(&items, on, 1.0 / 144.0);
+        ui.step(&items, Pointer { down: false, ..on }, 1.0 / 144.0);
+        for _ in 0..200 {
+            ui.step(&items, Pointer::default(), 1.0 / 144.0);
+        }
+        let open_items = ui.layout(&node, [120.0, 40.0], 0.0);
+        let lenses = ui.lenses_with_ids(&open_items, [1.0; 3]);
+        assert_eq!(lenses.len(), 2);
+        assert_eq!(lenses[1].1.tone_of, Some(0));
+        // Clicking the separator (row 1) does nothing.
+        let MenuRow::Separator { rect: sep } = rows[1] else {
+            panic!("expected separator");
+        };
+        let sep_pt = Pointer {
+            at: Some([sep[0] + 20.0, sep[1] + 4.0]),
+            down: true,
+        };
+        ui.step(&open_items, sep_pt, 1.0 / 144.0);
+        ui.step(
+            &open_items,
+            Pointer {
+                down: false,
+                ..sep_pt
+            },
+            1.0 / 144.0,
+        );
+        assert_eq!(ui.menus[&70].last_action, None);
+        assert!(ui.menus[&70].popup.goal, "separator click leaves menu open");
+        // Clicking Delete (row 2) triggers action 2 and closes.
+        let MenuRow::Action { rect: del, .. } = rows[2] else {
+            panic!("expected Delete");
+        };
+        let del_pt = Pointer {
+            at: Some([del[0] + 20.0, del[1] + 20.0]),
+            down: true,
+        };
+        ui.step(&open_items, del_pt, 1.0 / 144.0);
+        assert_eq!(ui.menus[&70].last_action, Some(2));
+        assert!(!ui.menus[&70].popup.goal);
     }
 }

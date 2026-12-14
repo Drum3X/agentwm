@@ -858,3 +858,7 @@ Beğenmediğin her şeyi (renk, boyut, hız, his) yazman yeterli.
   - Elle denemen gereken (oturumu yeniden açtıktan sonra):
     1. `agentwm-shell --gallery select 400,200`: Düğmeye basılı tut (çekme ve şişme) ve üstünde bırak — liste akıcı biçimde şişip koparak açılıyor mu, açıldıktan sonra 1 px kayma ya da ton/bulanıklık değişimi oluyor mu?
     2. Seçenekler arasında gez ve birine tıkla (ve devre dışı "Pickup" seçeneğine tıkla), ayrıca hızlıca arka arkaya aç-kapa yap — yazılar camdan önce geliyor mu, kapanınca altta parça kalıyor mu?
+- L5 Grup 2 (Dropdown Menu): Kitin `GlassDropdownMenu` bileşeni (`Actions` tetikleyici + ortalı eylem listesi, Hugeicons `Pencil`, `Copy`, `Share`, `Delete` ve `ChevronDown`, ayırıcı çizgi, kırmızı `Delete`, ortak yapışkan `Popup` motoru) ve `agentwm-shell --gallery menu X,Y` eklendi.
+  - Ajan testleri gösterdi: menünün tetikleyici altında ortalanması, ayrılan yüzeyin kontrol tonunu devralması (`tone_of`), ayırıcıya tıklamanın menüyü kapatmaması, `Delete` eyleminin çalışıp menüyü kapatması, tüm ikonların çizilmesi ve tam workspace gate (`ALL-CHECKS-PASSED`).
+  - Elle denemen gereken (compositor değişmedi, oturumu kapatman gerekmiyor):
+    1. `agentwm-shell --gallery menu 400,200`: `Actions` düğmesine tıklayıp aç — menü ortalı şişip kopuyor mu, simgeler, ayırıcı ve kırmızı `Delete` satırı net ve düzgün görünüyor mu?

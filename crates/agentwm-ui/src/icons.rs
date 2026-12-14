@@ -10,14 +10,18 @@ pub enum Icon {
     ArrowLeft,
     ArrowRight,
     BellOff,
+    ChevronDown,
     Clock,
     Cloud,
+    Copy,
     Delete,
     Ellipsis,
     Flag,
     MailOpen,
     Navigation,
+    Pencil,
     Plus,
+    Share,
     Tag,
 }
 
@@ -28,14 +32,18 @@ impl Icon {
             Icon::ArrowLeft => include_str!("../icons/arrow-left-02.svg"),
             Icon::ArrowRight => include_str!("../icons/arrow-right-02.svg"),
             Icon::BellOff => include_str!("../icons/bell-off.svg"),
+            Icon::ChevronDown => include_str!("../icons/arrow-down-01.svg"),
             Icon::Clock => include_str!("../icons/clock-01.svg"),
             Icon::Cloud => include_str!("../icons/cloud.svg"),
+            Icon::Copy => include_str!("../icons/copy.svg"),
             Icon::Delete => include_str!("../icons/delete-02.svg"),
             Icon::Ellipsis => include_str!("../icons/ellipsis.svg"),
             Icon::Flag => include_str!("../icons/flag-02.svg"),
             Icon::MailOpen => include_str!("../icons/mail-open.svg"),
             Icon::Navigation => include_str!("../icons/navigation.svg"),
+            Icon::Pencil => include_str!("../icons/pencil.svg"),
             Icon::Plus => include_str!("../icons/plus.svg"),
+            Icon::Share => include_str!("../icons/share-08.svg"),
             Icon::Tag => include_str!("../icons/tag-01.svg"),
         }
     }
@@ -75,6 +83,28 @@ impl Icons {
         layer: &mut [[f32; 4]],
         width: usize,
     ) {
+        self.paint_alpha(icon, x, y, size, colour, 1.0, filled, scale, layer, width);
+    }
+
+    /// As [`paint`], multiplied by `alpha` (0 to 1).
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_alpha(
+        &mut self,
+        icon: Icon,
+        x: f32,
+        y: f32,
+        size: f32,
+        colour: [f32; 3],
+        alpha: f32,
+        filled: bool,
+        scale: f32,
+        layer: &mut [[f32; 4]],
+        width: usize,
+    ) {
+        let alpha = alpha.clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            return;
+        }
         let pixels = (size * scale).round().max(1.0) as u32;
         let key = Key {
             icon,
@@ -94,10 +124,11 @@ impl Icons {
                 if tx < 0 || ty < 0 || tx as usize >= width || ty as usize >= height {
                     continue;
                 }
-                let s = pixels[(row * *side as i64 + col) as usize];
-                if s[3] <= 0.0 {
+                let raw = pixels[(row * *side as i64 + col) as usize];
+                if raw[3] <= 0.0 {
                     continue;
                 }
+                let s = raw.map(|v| v * alpha);
                 let p = &mut layer[ty as usize * width + tx as usize];
                 for i in 0..4 {
                     p[i] = s[i] + p[i] * (1.0 - s[3]);
@@ -143,14 +174,18 @@ mod tests {
             Icon::ArrowLeft,
             Icon::ArrowRight,
             Icon::BellOff,
+            Icon::ChevronDown,
             Icon::Clock,
             Icon::Cloud,
+            Icon::Copy,
             Icon::Delete,
             Icon::Ellipsis,
             Icon::Flag,
             Icon::MailOpen,
             Icon::Navigation,
+            Icon::Pencil,
             Icon::Plus,
+            Icon::Share,
             Icon::Tag,
         ];
         let mut icons = Icons::default();

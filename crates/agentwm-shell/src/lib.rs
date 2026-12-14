@@ -108,12 +108,17 @@ pub fn run(options: Options) {
     // shadow): drawing a whole screen on the CPU every frame is too slow to keep up.
     let gallery = options.gallery.map(|(name, at)| {
         let [w, h] = ui.measure(&gallery(&name));
+        let pad_left = if name == "menu" { 100.0 } else { 40.0 };
         let corner = [
-            (at[0] - 40.0).max(0.0).floor(),
+            (at[0] - pad_left).max(0.0).floor(),
             (at[1] - 40.0).max(0.0).floor(),
         ];
-        // (Below, room for a card's shadow, or a Select's open list and shadow.)
-        let extra_h = if name == "select" { 320.0 } else { 120.0 };
+        // (Below, room for a card's shadow, or a Select/Menu's open list and shadow.)
+        let extra_h = if name == "select" || name == "menu" {
+            320.0
+        } else {
+            120.0
+        };
         size = (
             (w + 240.0 + at[0] - corner[0]).ceil() as u32,
             (h + extra_h + at[1] - corner[1]).ceil() as u32,
@@ -688,6 +693,40 @@ fn gallery(name: &str) -> Node {
                 },
             ],
         ),
+        "menu" => {
+            use agentwm_ui::{Icon, MenuEntry, dropdown_menu};
+            dropdown_menu(
+                70,
+                "Actions",
+                vec![
+                    MenuEntry::Action {
+                        icon: Some(Icon::Pencil),
+                        label: "Rename".into(),
+                        destructive: false,
+                        disabled: false,
+                    },
+                    MenuEntry::Action {
+                        icon: Some(Icon::Copy),
+                        label: "Duplicate".into(),
+                        destructive: false,
+                        disabled: false,
+                    },
+                    MenuEntry::Action {
+                        icon: Some(Icon::Share),
+                        label: "Share".into(),
+                        destructive: false,
+                        disabled: false,
+                    },
+                    MenuEntry::Separator,
+                    MenuEntry::Action {
+                        icon: Some(Icon::Delete),
+                        label: "Delete".into(),
+                        destructive: true,
+                        disabled: false,
+                    },
+                ],
+            )
+        }
         _ => Node::Space { size: [0.0, 0.0] },
     }
 }
