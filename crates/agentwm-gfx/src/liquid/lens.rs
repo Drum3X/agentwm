@@ -34,15 +34,6 @@ pub struct Lens {
     /// A second rounded box melted into the body: centre from the body's, half size, radius,
     /// softness.
     pub blob: Option<[f32; 6]>,
-    /// The bridge to the blob as a neck: its centre x and width (none: the whole width).
-    #[serde(default)]
-    pub blob_neck: Option<[f32; 2]>,
-    /// How much the bridge softness fades towards the body's far edge, and how far in it recovers.
-    #[serde(default)]
-    pub blob_fade: Option<[f32; 2]>,
-    /// The blob's own glass (a popup's surface, where the body is its control).
-    #[serde(default)]
-    pub blob_material: Option<BlobMaterial>,
     /// Bevel width, design units.
     pub bevel: f32,
     pub band: Option<f32>,
@@ -75,12 +66,6 @@ pub struct Lens {
     /// The flash of a press (GLOW) and the light of a press (LIGHT): centre from the lens centre,
     /// radius (logical px) and amount.
     pub glow: Option<[f32; 4]>,
-    /// How much of the glow spills past the blob's edge (`halo` around the blob, 0 to 1).
-    #[serde(default)]
-    pub glow_halo: Option<f32>,
-    /// How much of the glow the blob takes (1: all of it; 0: the light is kept to the body).
-    #[serde(default)]
-    pub glow_blob: Option<f32>,
     pub light: Option<[f32; 4]>,
     /// Drawn over the content of the surface it belongs to, bending it (the kit's Badge draws
     /// its words under its glass), rather than under it.
@@ -151,9 +136,6 @@ pub enum Kind {
     /// Glass painted in a colour of its own (the kit's `tinted` material): the page only
     /// tells it what it stands on.
     Tinted,
-    /// The surface a control opens (a list, a menu): Card's glass, white with a black hairline on
-    /// a light page and black with a white one on a dark page, as its control turns.
-    Surface,
 }
 
 /// How the glass bends and frosts what is behind it.
@@ -260,11 +242,6 @@ impl Lens {
             droplet: None,
             droplets: Vec::new(),
             blob: None,
-            blob_neck: None,
-            blob_fade: None,
-            blob_material: None,
-            glow_halo: None,
-            glow_blob: None,
             bevel: match corner {
                 None => bevel,
                 Some(_) => bevel.min(radius / unit * 1.2),
@@ -354,22 +331,8 @@ impl Lens {
         let t = light.clamp(0.0, 1.0);
         let mix = |a: f32, b: f32| a + (b - a) * t;
         match self.kind {
-            Kind::Button => {
-                self.color = [t; 3];
-                // A popup's surface turns with its control: white glass with a black hairline on
-                // a light page, black with a white one on a dark page.
-                if let Some(m) = self.blob_material.as_mut() {
-                    m.color = [t; 3];
-                    m.border_alpha = mix(0.79, 0.08);
-                    m.border_shade = 1.0 - t;
-                }
-            }
+            Kind::Button => self.color = [t; 3],
             Kind::Tinted => {}
-            Kind::Surface => {
-                self.color = [t; 3];
-                self.border = Some([1.0 - t; 3]);
-                self.border_alpha = mix(0.79, 0.08);
-            }
             Kind::Card => {
                 self.color = [mix(40.0 / 255.0, 1.0); 3];
                 if let Some(r) = self.refraction.as_mut() {
@@ -534,39 +497,18 @@ impl Lens {
         let [bx, by, bhx, bhy, br, bk] = self.blob.unwrap_or([0.0; 6]);
         u.push(("uBlob", F4([bx / unit, by / unit, bhx / unit, bhy / unit])));
         u.push(("uBlobShape", F2([br / unit, bk / unit])));
-        let [nx, nw] = self.blob_neck.unwrap_or([0.0; 2]);
-        u.push(("uBlobNeck", F2([nx / unit, nw / unit])));
-        u.push(("uBlobFade", F2(self.blob_fade.unwrap_or([0.0, 0.5]))));
-        let m = self.blob_material;
-        u.push((
-            "uBlobMat",
-            F4(match m {
-                Some(m) => [
-                    m.frost.clamp(0.0, 1.0),
-                    m.blur.max(0.0) / unit,
-                    m.bend_curve.max(0.05),
-                    0.35 * m.bend_depth.max(0.05),
-                ],
-                None => [0.0, 0.0, 1.6, 0.35],
-            }),
-        ));
-        u.push((
-            "uBlobLine",
-            F4(match m {
-                Some(m) => [
-                    m.border_width.max(0.0) / unit,
-                    m.border_alpha.clamp(0.0, 1.0),
-                    1.0,
-                    m.border_shade.clamp(0.0, 1.0),
-                ],
-                None => [0.0, 0.0, 0.0, 1.0],
-            }),
-        ));
-        let look = m.map_or(self.color, |m| m.color);
-        let saturation = m.map_or(k.saturation, |m| m.saturation);
+        u.push(("uBlobNeck", F2([0.0, 0.0])));
+        u.push(("uBlobFade", F2([0.0, 0.5])));
+        u.push(("uBlobMat", F4([0.0, 0.0, 1.6, 0.35])));
+        u.push(("uBlobLine", F4([0.0, 0.0, 0.0, 1.0])));
         u.push((
             "uBlobLook",
-            F4([look[0], look[1], look[2], saturation.max(0.0)]),
+            F4([
+                self.color[0],
+                self.color[1],
+                self.color[2],
+                k.saturation.max(0.0),
+            ]),
         ));
         u.push(("uBevel", F1(self.bevel.max(2.0))));
         let s = self.strength;
@@ -680,17 +622,8 @@ impl Lens {
                 glow[3].max(0.0),
             ]),
         ));
-        u.push((
-            "uGlowHalo",
-            F2(match self.glow_halo {
-                Some(amount) if self.blob.is_some() => [2.0, amount.clamp(0.0, 1.0)],
-                _ => [0.0, 0.0],
-            }),
-        ));
-        u.push((
-            "uGlowBlob",
-            F1(self.glow_blob.unwrap_or(1.0).clamp(0.0, 1.0)),
-        ));
+        u.push(("uGlowHalo", F2([0.0, 0.0])));
+        u.push(("uGlowBlob", F1(1.0)));
         match self.light {
             Some([x, y, radius, amount]) => {
                 u.push(("uLight", F4([x / unit, y / unit, radius / unit, amount])));
@@ -808,8 +741,7 @@ pub fn cohere(lenses: &mut [Lens], aims: &[f32]) {
     for (ia, a) in pool.iter().enumerate() {
         let mut found: Vec<(usize, f32, f32, f32)> = Vec::new();
         for (ib, b) in pool.iter().enumerate() {
-            // A popup's surface apart from its control melts into nothing.
-            if ia == ib || lenses[ia].kind == Kind::Surface || lenses[ib].kind == Kind::Surface {
+            if ia == ib {
                 continue;
             }
             let soft = cohesion_softness(a.rest.min(b.rest));
@@ -1010,19 +942,4 @@ mod tests {
         assert_eq!(get(&u, "uBorderAlpha"), Value::F1(0.45));
         assert_eq!(get(&u, "uFrost"), Value::F1(0.62));
     }
-}
-
-/// The glass of a lens's blob where it has its own (`material` of the kit's blob): a popup's
-/// surface, Card's glass, beside its control's.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct BlobMaterial {
-    pub frost: f32,
-    pub blur: f32,
-    pub bend_curve: f32,
-    pub bend_depth: f32,
-    pub border_width: f32,
-    pub border_alpha: f32,
-    pub border_shade: f32,
-    pub color: Rgb,
-    pub saturation: f32,
 }

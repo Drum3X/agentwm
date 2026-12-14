@@ -9,16 +9,16 @@ use agentwm_protocols::client::{
     agentwm_glass_manager_v1::AgentwmGlassManagerV1,
     agentwm_glass_v1::{self, AgentwmGlassV1},
 };
-use agentwm_ui::{Align, Colour, Fonts, Icon, Item, MenuItem, Node, Style, Ui};
+use agentwm_ui::{Align, Colour, Fonts, Item, Node, Style, Ui};
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_registry,
     dispatch2::Dispatch2,
     output::{OutputHandler, OutputState},
     reexports::client::{
         Connection, QueueHandle, WEnum,
         globals::registry_queue_init,
-        protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_subsurface, wl_surface},
+        protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -30,7 +30,6 @@ use smithay_client_toolkit::{
         },
     },
     shm::{Shm, ShmHandler, slot::SlotPool},
-    subcompositor::SubcompositorState,
 };
 
 /// The surface the clock island lies in: room around the glass for its swell and its pull.
@@ -79,54 +78,6 @@ struct Shell {
     last: Option<u32>,
     shown: String,
     log: Option<std::fs::File>,
-    script: Option<Script>,
-    /// A layer above the glass agentwm lays over the shell's content, for what a lens carries in
-    /// front of it (Tabs' selected label on its frost), and whether it shows something now.
-    front: Option<(wl_subsurface::WlSubsurface, wl_surface::WlSurface)>,
-    front_shown: bool,
-}
-
-/// For comparing motion frame by frame with the kit's (AGENTWM_SHELL_SCRIPT): from the first
-/// time the pointer comes in, each frame steps exactly 1/60 s, the button goes down and up
-/// and the pointer moves on the frames given; after the last event it runs as it would, and at
-/// `stop` all stands still.
-/// "down@1 up@4 move:200,90@10 stop@30".
-#[derive(Debug, Default)]
-struct Script {
-    events: Vec<(u32, ScriptEvent)>,
-    stop: u32,
-    frame: Option<u32>,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum ScriptEvent {
-    Down,
-    Up,
-    Move([f32; 2]),
-}
-
-impl Script {
-    fn parse(text: &str) -> Option<Script> {
-        let mut script = Script::default();
-        for word in text.split_whitespace() {
-            let (what, at) = word.split_once('@')?;
-            let at: u32 = at.parse().ok()?;
-            let event = match what {
-                "down" => ScriptEvent::Down,
-                "up" => ScriptEvent::Up,
-                "stop" => {
-                    script.stop = at;
-                    continue;
-                }
-                _ => {
-                    let (x, y) = what.strip_prefix("move:")?.split_once(',')?;
-                    ScriptEvent::Move([x.parse().ok()?, y.parse().ok()?])
-                }
-            };
-            script.events.push((at, event));
-        }
-        Some(script)
-    }
 }
 
 /// Runs the shell until agentwm goes away.
@@ -151,31 +102,20 @@ pub fn run(options: Options) {
         .ok()
         .map(|manager| manager.get_glass(&surface, &qh, Quiet));
     let layer = layers.create_layer_surface(&qh, surface, Layer::Top, Some("agentwm-shell"), None);
-    let front = SubcompositorState::bind(compositor.wl_compositor().clone(), &globals, &qh)
-        .ok()
-        .map(|sub| {
-            let (subsurface, surface) = sub.create_subsurface(layer.wl_surface().clone(), &qh);
-            subsurface.set_position(0, 0);
-            // (It takes no input: the pointer goes to the shell's own surface beneath.)
-            if let Ok(region) = Region::new(&compositor) {
-                surface.set_input_region(Some(region.wl_region()));
-            }
-            (subsurface, surface)
-        });
     let mut ui = Ui::new(Fonts::system());
     let mut size = SURFACE;
     // A gallery gets a surface just around it (with room for items that open and for the glass's
     // shadow): drawing a whole screen on the CPU every frame is too slow to keep up.
     let gallery = options.gallery.map(|(name, at)| {
-        let [w, h] = ui.measure(&gallery(&name, &ui));
+        let [w, h] = ui.measure(&gallery(&name));
         let corner = [
             (at[0] - 40.0).max(0.0).floor(),
             (at[1] - 40.0).max(0.0).floor(),
         ];
-        // (Below, room for a card's shadow and a popup's list.)
+        // (Below, room for a card's shadow.)
         size = (
             (w + 240.0 + at[0] - corner[0]).ceil() as u32,
-            (h + 300.0 + at[1] - corner[1]).ceil() as u32,
+            (h + 120.0 + at[1] - corner[1]).ceil() as u32,
         );
         layer.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer.set_margin(corner[1] as i32, 0, 0, corner[0] as i32);
@@ -215,11 +155,6 @@ pub fn run(options: Options) {
         last: None,
         shown: String::new(),
         log: options.log.map(|p| std::fs::File::create(p).expect("log")),
-        script: std::env::var("AGENTWM_SHELL_SCRIPT")
-            .ok()
-            .and_then(|s| Script::parse(&s)),
-        front,
-        front_shown: false,
     };
     // Wakes at each new minute for the clock, and whenever agentwm says something.
     loop {
@@ -331,42 +266,14 @@ impl Shell {
             return;
         }
         self.dirty = false;
-        // (As the kit's engine does, the first frame of a motion steps a 60th of a second.)
-        let mut dt = match (self.last, time) {
+        let dt = match (self.last, time) {
             (Some(a), Some(b)) => (b.wrapping_sub(a) as f32 / 1000.0).clamp(0.0, 1.0 / 30.0),
-            (None, Some(_)) => 1.0 / 60.0,
             _ => 0.0,
         };
-        let mut scripted = None;
-        if let Some(script) = self.script.as_mut() {
-            if script.frame.is_none() && self.pointer.at.is_some() {
-                script.frame = Some(0);
-            }
-            dt = 0.0;
-            if let Some(f) = script.frame {
-                if time.is_some() && f < script.stop {
-                    script.frame = Some(f + 1);
-                    dt = 1.0 / 60.0;
-                }
-                let f = script.frame.unwrap_or(0);
-                for &(at, event) in &script.events {
-                    if at <= f {
-                        match event {
-                            ScriptEvent::Down => self.pointer.down = true,
-                            ScriptEvent::Up => self.pointer.down = false,
-                            ScriptEvent::Move(p) => self.pointer.at = Some(p),
-                        }
-                    }
-                }
-                // Frames go on until the last event; after it, only while something moves.
-                let last = script.events.iter().map(|e| e.0).max().unwrap_or(0);
-                scripted = Some((f < last, f < script.stop));
-            }
-        }
         self.last = time.or(self.last);
         self.shown = clock();
         let (node, at) = match &self.gallery {
-            Some((name, at)) => (gallery(name, &self.ui), *at),
+            Some((name, at)) => (gallery(name), *at),
             None => {
                 let node = island(&self.shown);
                 let size = self.ui.measure(&node);
@@ -396,17 +303,9 @@ impl Shell {
                 .filter(|_| !self.plain);
             self.ui.set_dark(*id, light.map(|l| 1.0 - l));
         }
-        let (items, moving) = if self.plain {
-            (self.ui.layout(&node, at, mix), false)
-        } else {
-            self.ui.frame(&node, at, mix, self.pointer, dt)
-        };
+        let items = self.ui.layout(&node, at, mix);
         self.lens_ids = Ui::lens_ids(&items);
-        let moving = moving || mix != target;
-        let moving = match scripted {
-            Some((waiting, going)) => waiting || (moving && going),
-            None => moving,
-        };
+        let moving = (!self.plain && self.ui.step(&items, self.pointer, dt)) || mix != target;
         let scale = self.scale.max(1);
         let (w, h) = (self.size.0 as i32 * scale, self.size.1 as i32 * scale);
         let mut canvas = Canvas::new(w as usize, h as usize, scale as f32);
@@ -449,34 +348,6 @@ impl Shell {
             surface.frame(qh, FrameCallbackData(surface.clone()));
         } else {
             self.last = None;
-        }
-        // What lies in front of the glass, committed with the shell's surface (the layer is synced).
-        if let Some((_, front)) = self.front.clone() {
-            let any = !self.plain && items.iter().any(|i| matches!(i, Item::Front(_)));
-            if any {
-                let mut layer = Canvas::new(w as usize, h as usize, scale as f32);
-                self.ui
-                    .paint_front(&items, scale as f32, &mut layer.pixels, w as usize);
-                if let Ok((buffer, bytes)) =
-                    self.pool
-                        .create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
-                {
-                    for (out, p) in bytes.chunks_exact_mut(4).zip(&layer.pixels) {
-                        let [r, g, b, a] = p.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
-                        out.copy_from_slice(&[b, g, r, a]);
-                    }
-                    if buffer.attach_to(&front).is_ok() {
-                        front.set_buffer_scale(scale);
-                        front.damage_buffer(0, 0, w, h);
-                        front.commit();
-                        self.front_shown = true;
-                    }
-                }
-            } else if self.front_shown {
-                front.attach(None, 0, 0);
-                front.commit();
-                self.front_shown = false;
-            }
         }
         self.layer.commit();
         let shown = self.shown.clone();
@@ -662,16 +533,8 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for Quiet {
                 surface_x,
                 surface_y,
                 ..
-            } => {
-                // (A script moves the pointer itself once it has begun.)
-                if shell.script.as_ref().is_some_and(|s| s.frame.is_some()) {
-                    return;
-                }
-                shell.pointer.at = Some([surface_x as f32, surface_y as f32])
-            }
-            wl_pointer::Event::Leave { .. } if shell.script.is_some() => return,
+            } => shell.pointer.at = Some([surface_x as f32, surface_y as f32]),
             wl_pointer::Event::Leave { .. } => shell.pointer.at = None,
-            wl_pointer::Event::Button { .. } if shell.script.is_some() => return,
             wl_pointer::Event::Button { state, .. } => {
                 shell.pointer.down = state == WEnum::Value(wl_pointer::ButtonState::Pressed);
             }
@@ -688,7 +551,7 @@ fn rgb(r: u8, g: u8, b: u8) -> [f32; 3] {
 
 /// A gallery of components as the kit's site shows them: `buttons`, its Button page's props
 /// demo (material, tint and size rows).
-fn gallery(name: &str, ui: &Ui) -> Node {
+fn gallery(name: &str) -> Node {
     use agentwm_ui::{Material, Size, button};
     let white = Colour::Fixed([1.0; 3]);
     let ink = Colour::Fixed(rgb(23, 23, 23));
@@ -797,30 +660,6 @@ fn gallery(name: &str, ui: &Ui) -> Node {
         }
         "badge" => agentwm_ui::badge(40, "New", rgb(245, 73, 0), [1.0; 3]),
         "cards" => cards(),
-        "tabs" => tabs(ui.selected(60).unwrap_or(1)),
-        "menu" => Node::DropdownMenu {
-            id: 80,
-            label: "Actions".into(),
-            items: vec![
-                action(Icon::Pencil, "Rename", false),
-                action(Icon::Copy, "Duplicate", false),
-                action(Icon::Share, "Share", false),
-                MenuItem::Separator,
-                action(Icon::Delete, "Delete", true),
-            ],
-        },
-        "select" => Node::Select {
-            id: 70,
-            label: "Delivery".into(),
-            placeholder: "Choose a speed".into(),
-            options: vec![
-                ("Standard".into(), false),
-                ("Express".into(), false),
-                ("Same day".into(), false),
-                ("Pickup (closed today)".into(), true),
-            ],
-            width: 256.0,
-        },
         _ => Node::Space { size: [0.0, 0.0] },
     }
 }
@@ -972,97 +811,5 @@ fn cards() -> Node {
         gap: 20.0,
         pad: [0.0; 4],
         align: Align::Center,
-    }
-}
-
-/// The kit's Tabs demo: a distance for the range chosen, above the tabs that choose it.
-fn tabs(selected: usize) -> Node {
-    use agentwm_ui::Size;
-    const RANGES: [(&str, &str); 4] = [
-        ("Day", "8.4"),
-        ("Week", "52.1"),
-        ("Month", "214"),
-        ("Year", "2,480"),
-    ];
-    let (range, distance) = RANGES[selected.min(3)];
-    let line = |text: &str, size: f32, weight: u16, tracking: f32, height: f32, colour| {
-        let mut style = Style::new(size, weight);
-        style.tracking = tracking;
-        Node::Line {
-            text: text.into(),
-            style,
-            colour,
-            height,
-        }
-    };
-    let ink = Colour::OnGlass {
-        light: rgb(23, 23, 23),
-        dark: [1.0; 3],
-    };
-    let figure = Node::Row {
-        children: vec![
-            {
-                // (The kit's counter turns each digit in a cell of its own: tabular figures.)
-                let mut style = Style::new(60.0, 600);
-                style.tracking = -0.025;
-                style.tabular = true;
-                Node::Line {
-                    text: distance.into(),
-                    style,
-                    colour: ink,
-                    height: 60.0,
-                }
-            },
-            Node::Space { size: [6.0, 0.0] },
-            line(
-                "km",
-                24.0,
-                500,
-                -0.0625,
-                32.0,
-                Colour::Fixed(rgb(115, 115, 115)),
-            ),
-        ],
-        gap: 0.0,
-        pad: [0.0; 4],
-        align: Align::Baseline,
-    };
-    Node::Column {
-        children: vec![
-            Node::Column {
-                children: vec![
-                    figure,
-                    Node::Space { size: [0.0, 8.0] },
-                    line(
-                        &format!("Distance this {}", range.to_lowercase()),
-                        14.0,
-                        400,
-                        0.0,
-                        20.0,
-                        Colour::Fixed(rgb(82, 82, 82)),
-                    ),
-                ],
-                gap: 0.0,
-                pad: [0.0; 4],
-                align: Align::Center,
-            },
-            Node::Tabs {
-                id: 60,
-                options: RANGES.iter().map(|(r, _)| r.to_string()).collect(),
-                size: Size::Large,
-                selected: 1,
-            },
-        ],
-        gap: 32.0,
-        pad: [0.0; 4],
-        align: Align::Center,
-    }
-}
-
-fn action(icon: Icon, label: &str, destructive: bool) -> MenuItem {
-    MenuItem::Action {
-        icon: Some(icon),
-        label: label.into(),
-        destructive,
     }
 }

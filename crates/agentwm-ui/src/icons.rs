@@ -10,12 +10,6 @@ pub enum Icon {
     ArrowLeft,
     ArrowRight,
     BellOff,
-    ChevronDown,
-    /// Hugeicons' chevron (ArrowDown01), where the kit uses ChevronDownIcon.
-    ArrowDown,
-    Copy,
-    Pencil,
-    Share,
     Clock,
     Cloud,
     Delete,
@@ -34,11 +28,6 @@ impl Icon {
             Icon::ArrowLeft => include_str!("../icons/arrow-left-02.svg"),
             Icon::ArrowRight => include_str!("../icons/arrow-right-02.svg"),
             Icon::BellOff => include_str!("../icons/bell-off.svg"),
-            Icon::ChevronDown => include_str!("../icons/chevron-down.svg"),
-            Icon::ArrowDown => include_str!("../icons/arrow-down-01.svg"),
-            Icon::Copy => include_str!("../icons/copy.svg"),
-            Icon::Pencil => include_str!("../icons/pencil.svg"),
-            Icon::Share => include_str!("../icons/share-08.svg"),
             Icon::Clock => include_str!("../icons/clock-01.svg"),
             Icon::Cloud => include_str!("../icons/cloud.svg"),
             Icon::Delete => include_str!("../icons/delete-02.svg"),
@@ -72,7 +61,7 @@ pub struct Icons {
 impl Icons {
     /// Draws `icon`, `size` logical px square with its corner at (`x`, `y`), into `layer`
     /// (premultiplied RGBA, `width` device pixels a row) at `scale`; `filled` fills its shapes
-    /// as well, as the kit's `fill-current` does; `alpha` fades it.
+    /// as well, as the kit's `fill-current` does.
     #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &mut self,
@@ -81,7 +70,6 @@ impl Icons {
         y: f32,
         size: f32,
         colour: [f32; 3],
-        alpha: f32,
         filled: bool,
         scale: f32,
         layer: &mut [[f32; 4]],
@@ -106,7 +94,7 @@ impl Icons {
                 if tx < 0 || ty < 0 || tx as usize >= width || ty as usize >= height {
                     continue;
                 }
-                let s = pixels[(row * *side as i64 + col) as usize].map(|v| v * alpha);
+                let s = pixels[(row * *side as i64 + col) as usize];
                 if s[3] <= 0.0 {
                     continue;
                 }
@@ -155,11 +143,6 @@ mod tests {
             Icon::ArrowLeft,
             Icon::ArrowRight,
             Icon::BellOff,
-            Icon::ChevronDown,
-            Icon::ArrowDown,
-            Icon::Copy,
-            Icon::Pencil,
-            Icon::Share,
             Icon::Clock,
             Icon::Cloud,
             Icon::Delete,
@@ -179,7 +162,6 @@ mod tests {
                 4.0,
                 16.0,
                 [1.0, 0.0, 0.0],
-                1.0,
                 filled,
                 2.0,
                 &mut layer,
@@ -202,7 +184,6 @@ mod tests {
             0.0,
             16.0,
             [1.0; 3],
-            1.0,
             false,
             1.0,
             &mut layer,

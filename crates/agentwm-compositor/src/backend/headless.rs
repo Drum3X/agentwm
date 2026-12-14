@@ -36,15 +36,14 @@ pub struct HeadlessData {
 
 /// What a screen was drawn into, and its refresh cycles.
 struct Screen {
-    /// The buffers it is drawn into in turn (as a real screen's swap chain), each with the cycle
-    /// it was last drawn on (0: never), and the one drawn last.
-    buffers: Vec<(GlesRenderbuffer, u32)>,
-    last: usize,
+    buffer: GlesRenderbuffer,
     damage: OutputDamageTracker,
     /// The mode size and scale the buffer was made for.
     size: (smithay::utils::Size<i32, smithay::utils::Physical>, f64),
     turn: smithay::utils::Transform,
     cycle: u32,
+    /// The buffer's age for the next frame (0: drawn whole).
+    age: usize,
 }
 
 pub fn init(
@@ -142,36 +141,27 @@ impl State {
             .get(&name)
             .is_none_or(|s| s.size != (mode.size, scale) || s.turn != output.current_transform())
         {
-            // AGENTWM_HEADLESS_DAMAGE draws only what changed into the buffer as it was, as a real
-            // screen does, and screenshots read that buffer: for tests of damage. Its number is
-            // how many buffers take turns (a real screen has two or three), 1 if it is not one.
-            let count = std::env::var("AGENTWM_HEADLESS_DAMAGE")
-                .ok()
-                .filter(|v| !v.is_empty())
-                .map_or(1, |v| v.parse::<usize>().unwrap_or(1).clamp(1, 4));
-            let mut buffers = Vec::new();
-            for _ in 0..count {
-                let buffer = data
-                    .renderer
-                    .create_buffer(Fourcc::Abgr8888, (mode.size.w, mode.size.h).into())
-                    .ok()?;
-                buffers.push((buffer, 0));
-            }
+            let buffer = data
+                .renderer
+                .create_buffer(Fourcc::Abgr8888, (mode.size.w, mode.size.h).into())
+                .ok()?;
             let damage = OutputDamageTracker::new(mode.size, scale, output.current_transform());
             data.screens.insert(
                 name.clone(),
                 Screen {
-                    buffers,
-                    last: 0,
+                    buffer,
                     damage,
                     size: (mode.size, scale),
                     turn: output.current_transform(),
                     cycle: 0,
+                    age: 0,
                 },
             );
         }
         let screen = data.screens.get_mut(&name)?;
         screen.cycle = screen.cycle.wrapping_add(1);
+        // AGENTWM_HEADLESS_DAMAGE draws only what changed into the buffer as it was, as a real
+        // screen does, and screenshots read that buffer: for tests of damage.
         let damaged = !std::env::var("AGENTWM_HEADLESS_DAMAGE")
             .unwrap_or_default()
             .is_empty();
@@ -185,27 +175,18 @@ impl State {
             Some(output),
             preview.as_ref(),
         );
-        let turn = (screen.last + 1) % screen.buffers.len();
-        let cycle = screen.cycle;
-        let (buffer, drawn_on) = &mut screen.buffers[turn];
-        let age = if damaged && *drawn_on > 0 {
-            cycle.wrapping_sub(*drawn_on) as usize
-        } else {
-            0
-        };
-        *drawn_on = cycle;
-        screen.last = turn;
-        let mut framebuffer = data.renderer.bind(buffer).ok()?;
+        let mut framebuffer = data.renderer.bind(&mut screen.buffer).ok()?;
         let result = screen
             .damage
             .render_output(
                 &mut data.renderer,
                 &mut framebuffer,
-                age,
+                screen.age,
                 &elements,
                 overlay.background,
             )
             .ok()?;
+        screen.age = usize::from(damaged);
         if self.frames.recording {
             let _ = data.renderer.with_context(|gl| unsafe { gl.Finish() });
             self.frames
@@ -227,8 +208,7 @@ impl HeadlessData {
         }
         let screen = self.screens.get_mut(&output.name())?;
         let size = screen.size.0;
-        let last = screen.last;
-        let framebuffer = self.renderer.bind(&mut screen.buffers[last].0).ok()?;
+        let framebuffer = self.renderer.bind(&mut screen.buffer).ok()?;
         let rect = smithay::utils::Rectangle::from_size((size.w, size.h).into());
         let mapping = self
             .renderer

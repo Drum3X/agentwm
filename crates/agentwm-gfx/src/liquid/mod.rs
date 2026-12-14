@@ -13,7 +13,7 @@ pub mod lens;
 pub mod tokens;
 
 pub use button::{Button, Pointer};
-pub use lens::{BlobMaterial, Frame, Kind, Lens, Refraction, Rgb, Tune, Value, cohere};
+pub use lens::{Frame, Kind, Lens, Refraction, Rgb, Tune, Value, cohere};
 pub use tokens::{Motion, Spring};
 
 /// The kit's fragment shader, untouched.

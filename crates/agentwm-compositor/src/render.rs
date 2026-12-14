@@ -1149,24 +1149,6 @@ where
                 }
                 None => (Vec::new(), Vec::new()),
             };
-            // A program's subsurfaces above its surface lie in front of the glass it lays over its
-            // content (the shell draws there what a lens carries on its frost); the rest of its
-            // tree lies under that glass.
-            let tree = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(
-                renderer,
-                wl,
-                at,
-                scale,
-                1.0,
-                Kind::Unspecified,
-            );
-            let own = smithay::backend::renderer::element::Id::from_wayland_resource(wl);
-            let split = tree
-                .iter()
-                .position(|e| smithay::backend::renderer::element::Element::id(e) == &own)
-                .unwrap_or(0);
-            let mut tree = tree.into_iter();
-            out.extend(tree.by_ref().take(split).map(OutputElement::Surface));
             out.extend(over.into_iter().map(OutputElement::Liquid));
             for (popup, offset) in PopupManager::popups_for_surface(wl) {
                 let offset = (offset - popup.geometry().loc).to_physical_precise_round(scale);
@@ -1183,7 +1165,18 @@ where
                     .map(OutputElement::Surface),
                 );
             }
-            out.extend(tree.map(OutputElement::Surface));
+            out.extend(
+                render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(
+                    renderer,
+                    wl,
+                    at,
+                    scale,
+                    1.0,
+                    Kind::Unspecified,
+                )
+                .into_iter()
+                .map(OutputElement::Surface),
+            );
             out.extend(under.into_iter().map(OutputElement::Liquid));
             let blurred = backdrop
                 .filter(|b| b.layers.iter().any(|n| *n == surface.namespace()))
