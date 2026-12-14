@@ -3215,7 +3215,9 @@ impl Ui {
                     if let Some(st) = self.toasters.get(id) {
                         out.push((*id, st.trigger.lens(*trigger_rect, None, surface)));
                         let stack_x = toaster_x(*trigger_rect, *canvas);
-                        for f in st.motion.frames(TOAST_TOP) {
+                        // Smithay renders elements front-to-back, so emit newest toast first
+                        // so its opaque frosted glass cleanly covers the stacked cards behind it.
+                        for f in st.motion.frames(TOAST_TOP).into_iter().rev() {
                             let card = toast_card_rect(stack_x, f.y, f.scale);
                             out.push((
                                 *id,
@@ -5397,19 +5399,19 @@ impl Ui {
                             raw_card[2],
                             raw_card[3],
                         ];
+                        let co = f.content_opacity;
+                        if co <= 0.01 {
+                            continue;
+                        }
                         popup_shadow(
                             card,
                             toast_tune::RADIUS * f.scale,
-                            f.opacity * 0.75,
+                            co * 0.75,
                             *dark,
                             scale,
                             layer,
                             width,
                         );
-                        let co = f.content_opacity;
-                        if co <= 0.01 {
-                            continue;
-                        }
                         let pad_x = 16.0 * f.scale;
                         let trun = self.fonts.shape(&spec.title, &Style::new(14.0, 600));
                         let drun = self.fonts.shape(&spec.description, &Style::new(13.0, 400));
@@ -5583,7 +5585,8 @@ fn toast_card_rect(stack_x: f32, y: f32, scale: f32) -> [f32; 4] {
     let w = TOAST_W * scale;
     let h = TOAST_H * scale;
     let cx = stack_x + TOAST_W / 2.0;
-    [cx - w / 2.0, y, w, h]
+    let bottom = y + TOAST_H;
+    [cx - w / 2.0, bottom - h, w, h]
 }
 
 fn toast_close_rect(card: [f32; 4]) -> [f32; 4] {
