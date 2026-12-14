@@ -9,6 +9,7 @@
 
 pub mod button;
 pub mod controls;
+pub mod field;
 pub mod lens;
 pub mod popup;
 pub mod tabs;
@@ -16,6 +17,7 @@ pub mod tokens;
 
 pub use button::{Button, Pointer};
 pub use controls::ControlSnapshot;
+pub use field::{BudPlacement, Field};
 pub use lens::{Blob, BlobMaterial, Frame, Kind, Lens, Refraction, Rgb, Tune, Value, cohere};
 pub use popup::{ContentView, Opening, Popup};
 pub use tabs::Tabs;

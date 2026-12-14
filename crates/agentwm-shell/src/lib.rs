@@ -13,7 +13,7 @@ use agentwm_protocols::client::{
     agentwm_glass_manager_v1::AgentwmGlassManagerV1,
     agentwm_glass_v1::{self, AgentwmGlassV1},
 };
-use agentwm_ui::{Align, Colour, Fonts, Item, Node, Style, Ui};
+use agentwm_ui::{Align, Colour, Fonts, Item, Key, Node, Style, Ui};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_registry,
@@ -23,8 +23,8 @@ use smithay_client_toolkit::{
         Connection, QueueHandle, WEnum,
         globals::registry_queue_init,
         protocol::{
-            wl_output, wl_pointer, wl_region, wl_seat, wl_shm, wl_subcompositor, wl_subsurface,
-            wl_surface,
+            wl_keyboard, wl_output, wl_pointer, wl_region, wl_seat, wl_shm, wl_subcompositor,
+            wl_subsurface, wl_surface,
         },
     },
     registry::{ProvidesRegistryState, RegistryState},
@@ -71,6 +71,8 @@ struct Shell {
     glass: Option<AgentwmGlassV1>,
     ui: Ui,
     pointer: Pointer,
+    xkb: Option<xkbcommon::xkb::State>,
+    pending_keys: Vec<Key>,
     dark: bool,
     /// How dark the text is now, fading toward `dark`.
     dark_mix: Option<f32>,
@@ -144,7 +146,7 @@ pub fn run(options: Options) {
         ];
         // (Below, room for a card's shadow, or a Select/Menu/Popover's open surface and shadow.)
         let extra_h = match name.as_str() {
-            "select" | "menu" | "grow-menu" => 320.0,
+            "select" | "menu" | "grow-menu" | "search" => 320.0,
             "popover" => 260.0,
             _ => 120.0,
         };
@@ -164,7 +166,14 @@ pub fn run(options: Options) {
         layer.set_size(SURFACE.0, SURFACE.1);
         layer.set_exclusive_zone(ZONE);
     }
-    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+    let takes_keys = gallery
+        .as_ref()
+        .is_some_and(|(name, _)| name == "input" || name == "search");
+    layer.set_keyboard_interactivity(if takes_keys {
+        KeyboardInteractivity::OnDemand
+    } else {
+        KeyboardInteractivity::None
+    });
     layer.commit();
     let pool = SlotPool::new((SURFACE.0 * SURFACE.1 * 4) as usize, &shm).expect("shm pool");
     let mut shell = Shell {
@@ -181,6 +190,8 @@ pub fn run(options: Options) {
         glass,
         ui,
         pointer: Pointer::default(),
+        xkb: None,
+        pending_keys: Vec::new(),
         dark: false,
         dark_mix: None,
         lights: Vec::new(),
@@ -347,7 +358,12 @@ impl Shell {
             self.ui.set_dark(*id, light.map(|l| 1.0 - l));
         }
         let probed = self.ui.layout(&node, at, mix);
-        let moving = (!self.plain && self.ui.step(&probed, self.pointer, dt)) || mix != target;
+        let mut keyed = false;
+        for k in self.pending_keys.drain(..) {
+            keyed |= self.ui.key(&probed, k);
+        }
+        let moving =
+            (!self.plain && self.ui.step(&probed, self.pointer, dt)) || keyed || mix != target;
         // Re-lay out after stepping so revealed items, badges and resting frames match the
         // glass on the very same commit rather than trailing by one frame.
         let items = self.ui.layout(&node, at, mix);
@@ -587,9 +603,87 @@ impl Dispatch2<wl_seat::WlSeat, Shell> for Quiet {
         if let wl_seat::Event::Capabilities {
             capabilities: WEnum::Value(c),
         } = event
-            && c.contains(wl_seat::Capability::Pointer)
         {
-            seat.get_pointer(qh, Quiet);
+            if c.contains(wl_seat::Capability::Pointer) {
+                seat.get_pointer(qh, Quiet);
+            }
+            if c.contains(wl_seat::Capability::Keyboard) {
+                seat.get_keyboard(qh, Quiet);
+            }
+        }
+    }
+}
+
+impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for Quiet {
+    fn event(
+        &self,
+        shell: &mut Shell,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &Connection,
+        _: &QueueHandle<Shell>,
+    ) {
+        use xkbcommon::xkb::{self, Keycode, Keysym};
+        match event {
+            wl_keyboard::Event::Keymap { format, fd, size } => {
+                if format == WEnum::Value(wl_keyboard::KeymapFormat::XkbV1) {
+                    let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+                    // SAFETY: compositor provides a valid keymap memfd of `size` bytes.
+                    if let Ok(Some(map)) = unsafe {
+                        xkb::Keymap::new_from_fd(
+                            &ctx,
+                            fd,
+                            size as usize,
+                            xkb::KEYMAP_FORMAT_TEXT_V1,
+                            xkb::KEYMAP_COMPILE_NO_FLAGS,
+                        )
+                    } {
+                        shell.xkb = Some(xkb::State::new(&map));
+                    }
+                }
+            }
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => {
+                if let Some(st) = shell.xkb.as_mut() {
+                    st.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
+                }
+            }
+            wl_keyboard::Event::Key { key, state, .. } => {
+                if state != WEnum::Value(wl_keyboard::KeyState::Pressed) {
+                    return;
+                }
+                let Some(st) = shell.xkb.as_ref() else {
+                    return;
+                };
+                let code = Keycode::new(key + 8);
+                let sym = st.key_get_one_sym(code);
+                let mapped = match sym {
+                    Keysym::BackSpace => Some(Key::Backspace),
+                    Keysym::Return | Keysym::KP_Enter => Some(Key::Enter),
+                    Keysym::Escape => Some(Key::Escape),
+                    Keysym::Tab => Some(Key::Tab),
+                    Keysym::Up => Some(Key::Up),
+                    Keysym::Down => Some(Key::Down),
+                    _ => None,
+                };
+                if let Some(k) = mapped {
+                    shell.pending_keys.push(k);
+                    shell.dirty = true;
+                } else {
+                    for c in st.key_get_utf8(code).chars() {
+                        if !c.is_control() {
+                            shell.pending_keys.push(Key::Char(c));
+                            shell.dirty = true;
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -947,6 +1041,75 @@ fn gallery(name: &str) -> Node {
                 min: [308.0, 0.0],
                 material: Material::Card,
             }
+        }
+        "input" => {
+            use agentwm_ui::{Icon, input};
+            input(
+                110,
+                "you@example.com",
+                Some(Icon::MailOpen),
+                true,
+                Size::Large,
+                320.0,
+            )
+        }
+        "search" => {
+            use agentwm_ui::{Icon, SearchItem, SearchLayer, search};
+            let item = |label: &str, desc: Option<&str>, kw: &[&str]| SearchItem {
+                label: label.into(),
+                description: desc.map(String::from),
+                keywords: kw.iter().map(|s| (*s).into()).collect(),
+            };
+            search(
+                120,
+                "Search",
+                vec![
+                    SearchLayer {
+                        label: "Apps".into(),
+                        icon: Icon::Grid,
+                        items: vec![
+                            item("Calendar", None, &["hijri"]),
+                            item("Maps", None, &[]),
+                            item("Notes", None, &[]),
+                            item("Prayer times", None, &["salah", "adhan"]),
+                            item("Qibla", None, &["compass"]),
+                            item("Quran", None, &["mushaf"]),
+                        ],
+                    },
+                    SearchLayer {
+                        label: "Files".into(),
+                        icon: Icon::Folder,
+                        items: vec![
+                            item("Friday khutbah notes.md", Some("Documents"), &[]),
+                            item("Hajj checklist.pdf", Some("Documents"), &[]),
+                            item("Ramadan plan.md", Some("Documents"), &[]),
+                            item("Zakat sheet.xlsx", Some("Documents"), &[]),
+                        ],
+                    },
+                    SearchLayer {
+                        label: "People".into(),
+                        icon: Icon::Users,
+                        items: vec![
+                            item("Bilal ibn Rabah", Some("The first muezzin"), &[]),
+                            item("Muadh ibn Jabal", Some("Teacher of Yemen"), &[]),
+                            item("Musab ibn Umayr", Some("Envoy to Medina"), &[]),
+                            item("Umar ibn al-Khattab", Some("Al-Faruq"), &[]),
+                        ],
+                    },
+                    SearchLayer {
+                        label: "Actions".into(),
+                        icon: Icon::Zap,
+                        items: vec![
+                            item("New note", None, &["create", "write"]),
+                            item("Give sadaqah", None, &["charity", "donate"]),
+                            item("Mute for prayer", None, &["silence", "quiet"]),
+                            item("Night mode", None, &["dark"]),
+                        ],
+                    },
+                ],
+                448.0,
+                4,
+            )
         }
         _ => Node::Space { size: [0.0, 0.0] },
     }

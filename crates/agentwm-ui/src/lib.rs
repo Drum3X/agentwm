@@ -8,13 +8,42 @@ use std::collections::HashMap;
 mod icons;
 
 use agentwm_gfx::liquid::{
-    Button, ControlSnapshot, Lens, Motion, Opening, Pointer, Popup, Spring, Tabs,
+    Button, ControlSnapshot, Field, Lens, Motion, Opening, Pointer, Popup, Spring, Tabs,
     controls::{Checkbox, Control, Slider, Switch, Touch},
+    field::search_tune,
 };
 pub use agentwm_text::{Fonts, Run, Style};
 pub use icons::{Icon, Icons};
 
 pub type Rgb = [f32; 3];
+
+/// Keyboard events delivered to focused text/search fields in [`Ui::key`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Backspace,
+    Enter,
+    Escape,
+    Tab,
+    Up,
+    Down,
+}
+
+/// One searchable item inside a [`SearchLayer`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchItem {
+    pub label: String,
+    pub description: Option<String>,
+    pub keywords: Vec<String>,
+}
+
+/// One layer of a [`Node::Search`] (up to 4 layers bud off as droplets).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchLayer {
+    pub label: String,
+    pub icon: Icon,
+    pub items: Vec<SearchItem>,
+}
 
 /// Where children lie across a row or a column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -202,9 +231,66 @@ pub enum Node {
         size: Size,
         color: Option<Rgb>,
     },
+    /// The kit's GlassInput: frosted field whose clear button pinches off the right end as a
+    /// droplet while text is present and melts back in when cleared.
+    Input {
+        id: u32,
+        placeholder: String,
+        start_icon: Option<Icon>,
+        clearable: bool,
+        size: Size,
+        width: f32,
+    },
+    /// The kit's GlassSearch: frosted 48 px search field whose layers bud off as droplets when
+    /// waited on, melt back in when typing, and grow downward as one glass body into results.
+    Search {
+        id: u32,
+        placeholder: String,
+        layers: Vec<SearchLayer>,
+        width: f32,
+        limit: usize,
+        layers_after: f32,
+    },
     Space {
         size: [f32; 2],
     },
+}
+
+/// Convenience constructor for the kit's GlassInput.
+pub fn input(
+    id: u32,
+    placeholder: &str,
+    start_icon: Option<Icon>,
+    clearable: bool,
+    size: Size,
+    width: f32,
+) -> Node {
+    Node::Input {
+        id,
+        placeholder: placeholder.into(),
+        start_icon,
+        clearable,
+        size,
+        width,
+    }
+}
+
+/// Convenience constructor for the kit's GlassSearch.
+pub fn search(
+    id: u32,
+    placeholder: &str,
+    layers: Vec<SearchLayer>,
+    width: f32,
+    limit: usize,
+) -> Node {
+    Node::Search {
+        id,
+        placeholder: placeholder.into(),
+        layers,
+        width,
+        limit,
+        layers_after: search_tune::LAYERS_AFTER_SECS,
+    }
 }
 
 /// Convenience constructor for the kit's liquid glass Switch.
@@ -489,6 +575,26 @@ pub enum Item {
         rect: [f32; 4],
         dark: f32,
     },
+    Input {
+        id: u32,
+        rect: [f32; 4],
+        size: Size,
+        start_icon: Option<Icon>,
+        clearable: bool,
+        placeholder: String,
+        dark: f32,
+        text_colour: Rgb,
+    },
+    Search {
+        id: u32,
+        rect: [f32; 4],
+        placeholder: String,
+        layers: Vec<SearchLayer>,
+        limit: usize,
+        layers_after: f32,
+        dark: f32,
+        text_colour: Rgb,
+    },
 }
 
 /// One laid-out row of a [`Item::DropdownMenu`].
@@ -592,6 +698,52 @@ impl ControlState {
     }
 }
 
+/// State of one [`Node::Input`] across frames.
+struct InputState {
+    field: Field,
+    value: String,
+    blink: f32,
+}
+
+impl InputState {
+    fn new(height: f32) -> InputState {
+        InputState {
+            field: Field::input(height),
+            value: String::new(),
+            blink: 0.0,
+        }
+    }
+}
+
+/// State of one [`Node::Search`] across frames.
+struct SearchState {
+    field: Field,
+    query: String,
+    active_layer: Option<usize>,
+    wait_timer: f32,
+    melt_timer: f32,
+    highlighted: usize,
+    hovered_row: Option<usize>,
+    last_opened: Option<String>,
+    blink: f32,
+}
+
+impl SearchState {
+    fn new(layer_count: usize) -> SearchState {
+        SearchState {
+            field: Field::search(layer_count),
+            query: String::new(),
+            active_layer: None,
+            wait_timer: 0.0,
+            melt_timer: 0.0,
+            highlighted: 0,
+            hovered_row: None,
+            last_opened: None,
+            blink: 0.0,
+        }
+    }
+}
+
 /// Lays out trees, and keeps the glass's motion between frames.
 pub struct Ui {
     pub fonts: Fonts,
@@ -603,6 +755,10 @@ pub struct Ui {
     popovers: HashMap<u32, PopoverState>,
     grow_menus: HashMap<u32, GrowMenuState>,
     controls: HashMap<u32, ControlState>,
+    inputs: HashMap<u32, InputState>,
+    searches: HashMap<u32, SearchState>,
+    /// Currently focused Input or Search id.
+    focused: Option<u32>,
     /// Control id currently grabbed by a held pointer, and accumulated seconds for switch flicks.
     grabbed_control: Option<u32>,
     clock: f32,
@@ -636,6 +792,9 @@ impl Ui {
             popovers: HashMap::new(),
             grow_menus: HashMap::new(),
             controls: HashMap::new(),
+            inputs: HashMap::new(),
+            searches: HashMap::new(),
+            focused: None,
             grabbed_control: None,
             clock: 0.0,
         }
@@ -767,6 +926,8 @@ impl Ui {
             Node::Slider { width, size, .. } => {
                 Control::Slider(Slider::new(0.0, *width, slider_track(*size))).size()
             }
+            Node::Input { size, width, .. } => [*width, input_metrics(*size).0],
+            Node::Search { width, .. } => [*width, search_tune::HEIGHT],
         }
     }
 
@@ -1239,6 +1400,53 @@ impl Ui {
                     dark,
                 });
             }
+            Node::Input {
+                id,
+                placeholder,
+                start_icon,
+                clearable,
+                size: sz,
+                ..
+            } => {
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                let text_colour = Colour::TEXT.pick(dark);
+                let h = input_metrics(*sz).0;
+                self.inputs.entry(*id).or_insert_with(|| InputState::new(h));
+                out.push(Item::Input {
+                    id: *id,
+                    rect: [at[0], at[1], size[0], size[1]],
+                    size: *sz,
+                    start_icon: *start_icon,
+                    clearable: *clearable,
+                    placeholder: placeholder.clone(),
+                    dark,
+                    text_colour,
+                });
+            }
+            Node::Search {
+                id,
+                placeholder,
+                layers,
+                limit,
+                layers_after,
+                ..
+            } => {
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                let text_colour = Colour::TEXT.pick(dark);
+                self.searches
+                    .entry(*id)
+                    .or_insert_with(|| SearchState::new(layers.len().max(1)));
+                out.push(Item::Search {
+                    id: *id,
+                    rect: [at[0], at[1], size[0], size[1]],
+                    placeholder: placeholder.clone(),
+                    layers: layers.clone(),
+                    limit: *limit,
+                    layers_after: *layers_after,
+                    dark,
+                    text_colour,
+                });
+            }
             Node::Icon {
                 icon,
                 size,
@@ -1671,8 +1879,287 @@ impl Ui {
                 moving |= moved || glowing;
             }
         }
+        // Step Input and Search fields (droplets, focus, wait timer, press light, height spring).
+        let began = pointer.down && !self.was_down;
+        for item in items {
+            if let Item::Input {
+                id,
+                rect,
+                clearable,
+                ..
+            } = item
+                && let Some(st) = self.inputs.get_mut(id)
+            {
+                let [x, y, w, h] = *rect;
+                let droplets = st.field.droplet_placements(*rect, h);
+                let over_clear = *clearable
+                    && droplets.first().is_some_and(|d| {
+                        pointer.at.is_some_and(|[px, py]| {
+                            (px - d.center[0]).hypot(py - d.center[1]) <= d.radius
+                        })
+                    });
+                let body_w = st.field.body_width(w, h);
+                let over_body = pointer
+                    .at
+                    .is_some_and(|[px, py]| px >= x && py >= y && px <= x + body_w && py <= y + h);
+                if began {
+                    if over_clear {
+                        st.value.clear();
+                        self.focused = Some(*id);
+                        st.blink = 0.0;
+                        moving = true;
+                    } else if over_body {
+                        self.focused = Some(*id);
+                        st.blink = 0.0;
+                        moving = true;
+                    } else if self.focused == Some(*id) {
+                        self.focused = None;
+                        moving = true;
+                    }
+                }
+                if pointer.down && (over_body || over_clear) {
+                    if let Some([px, py]) = pointer.at {
+                        st.field
+                            .set_press_light(Some([px - (x + w / 2.0), py - (y + h / 2.0)]));
+                    }
+                } else {
+                    st.field.set_press_light(None);
+                }
+                if self.focused == Some(*id) {
+                    st.blink = (st.blink + dt) % 1.1;
+                }
+                let apart = *clearable && !st.value.is_empty();
+                moving |= st.field.step(apart, h, dt);
+            }
+            if let Item::Search {
+                id,
+                rect,
+                layers,
+                limit,
+                layers_after,
+                ..
+            } = item
+                && let Some(st) = self.searches.get_mut(id)
+            {
+                let [x, y, w, row_h] = *rect;
+                let cur_h = st.field.current_height();
+                let droplets = st.field.droplet_placements(*rect, row_h);
+                let hit_droplet = pointer.at.and_then(|[px, py]| {
+                    droplets.iter().enumerate().find_map(|(i, d)| {
+                        ((px - d.center[0]).hypot(py - d.center[1]) <= d.radius).then_some(i)
+                    })
+                });
+                let body_w = st.field.body_width(w, row_h);
+                let over_row = pointer.at.is_some_and(|[px, py]| {
+                    px >= x && py >= y && px <= x + body_w && py <= y + row_h
+                });
+                let results = search_results(layers, &st.query, st.active_layer, *limit);
+                let show_list = !st.query.is_empty() || st.active_layer.is_some();
+                let list_y0 = y + row_h + 6.0;
+                let hit_row = if show_list && cur_h > row_h + 20.0 {
+                    pointer.at.and_then(|[px, py]| {
+                        (0..results.len()).find(|&idx| {
+                            let ry = list_y0 + idx as f32 * SEARCH_ROW_H;
+                            px >= x + 6.0 && px <= x + w - 6.0 && py >= ry && py < ry + SEARCH_ROW_H
+                        })
+                    })
+                } else {
+                    None
+                };
+                if st.hovered_row != hit_row {
+                    st.hovered_row = hit_row;
+                    if let Some(r) = hit_row {
+                        st.highlighted = r;
+                    }
+                    moving = true;
+                }
+                if began {
+                    if let Some(d_idx) = hit_droplet {
+                        st.active_layer = Some(d_idx);
+                        self.focused = Some(*id);
+                        st.highlighted = 0;
+                        st.wait_timer = 0.0;
+                        moving = true;
+                    } else if let Some(r_idx) = hit_row {
+                        if let Some((item_ref, _)) = results.get(r_idx) {
+                            st.last_opened = Some(item_ref.label.clone());
+                            st.query.clear();
+                            st.active_layer = None;
+                            st.highlighted = 0;
+                            st.wait_timer = 0.0;
+                            moving = true;
+                        }
+                    } else if over_row {
+                        self.focused = Some(*id);
+                        st.blink = 0.0;
+                        moving = true;
+                    } else if self.focused == Some(*id) {
+                        self.focused = None;
+                        moving = true;
+                    }
+                }
+                if pointer.down && (over_row || hit_droplet.is_some() || hit_row.is_some()) {
+                    if let Some([px, py]) = pointer.at {
+                        st.field
+                            .set_press_light(Some([px - (x + w / 2.0), py - (y + cur_h / 2.0)]));
+                    }
+                } else {
+                    st.field.set_press_light(None);
+                }
+                let focused = self.focused == Some(*id);
+                if focused {
+                    st.blink = (st.blink + dt) % 1.1;
+                }
+                let waiting = !show_list && (focused || over_row || hit_droplet.is_some());
+                if waiting {
+                    if st.wait_timer < *layers_after {
+                        st.wait_timer += dt;
+                        moving = true;
+                    }
+                } else {
+                    st.wait_timer = 0.0;
+                }
+                let apart = waiting && st.wait_timer >= *layers_after;
+                if show_list && st.field.apart_amount() > 0.05 {
+                    st.melt_timer = search_tune::MELT_SECS;
+                } else if st.melt_timer > 0.0 {
+                    st.melt_timer = (st.melt_timer - dt).max(0.0);
+                    moving = true;
+                }
+                let target_h = if show_list && st.melt_timer <= 0.0 {
+                    let rows = results.len().max(1);
+                    row_h + 12.0 + rows as f32 * SEARCH_ROW_H
+                } else {
+                    row_h
+                };
+                moving |= st.field.step(apart, target_h, dt);
+            }
+        }
         moving |= self.step_parts(pointer, dt);
         moving
+    }
+
+    /// Delivers a keyboard event to the focused [`Node::Input`] or [`Node::Search`].
+    /// Returns `true` if state changed and a redraw is needed.
+    pub fn key(&mut self, items: &[Item], key: Key) -> bool {
+        let Some(fid) = self.focused else {
+            return false;
+        };
+        for item in items {
+            if let Item::Input { id, .. } = item
+                && *id == fid
+                && let Some(st) = self.inputs.get_mut(id)
+            {
+                st.blink = 0.0;
+                match key {
+                    Key::Char(c) if !c.is_control() => {
+                        st.value.push(c);
+                        return true;
+                    }
+                    Key::Backspace => return st.value.pop().is_some(),
+                    Key::Escape => {
+                        if !st.value.is_empty() {
+                            st.value.clear();
+                            return true;
+                        }
+                        self.focused = None;
+                        return true;
+                    }
+                    _ => return false,
+                }
+            }
+            if let Item::Search {
+                id, layers, limit, ..
+            } = item
+                && *id == fid
+                && let Some(st) = self.searches.get_mut(id)
+            {
+                st.blink = 0.0;
+                let results = search_results(layers, &st.query, st.active_layer, *limit);
+                match key {
+                    Key::Char(c) if !c.is_control() => {
+                        st.query.push(c);
+                        st.highlighted = 0;
+                        st.wait_timer = 0.0;
+                        return true;
+                    }
+                    Key::Char(_) => return false,
+                    Key::Backspace => {
+                        if st.query.pop().is_some() {
+                            st.highlighted = 0;
+                            return true;
+                        }
+                        if st.active_layer.take().is_some() {
+                            st.highlighted = 0;
+                            return true;
+                        }
+                        return false;
+                    }
+                    Key::Escape => {
+                        if !st.query.is_empty() || st.active_layer.is_some() {
+                            st.query.clear();
+                            st.active_layer = None;
+                            st.highlighted = 0;
+                            st.wait_timer = 0.0;
+                            return true;
+                        }
+                        self.focused = None;
+                        return true;
+                    }
+                    Key::Tab => {
+                        if !st.query.is_empty()
+                            && let Some((first, _)) = results.first()
+                            && first
+                                .label
+                                .to_lowercase()
+                                .starts_with(&st.query.to_lowercase())
+                        {
+                            st.query = first.label.clone();
+                            return true;
+                        }
+                        return false;
+                    }
+                    Key::Down => {
+                        if !results.is_empty() {
+                            st.highlighted = (st.highlighted + 1) % results.len();
+                            return true;
+                        }
+                        return false;
+                    }
+                    Key::Up => {
+                        if !results.is_empty() {
+                            st.highlighted = (st.highlighted + results.len() - 1) % results.len();
+                            return true;
+                        }
+                        return false;
+                    }
+                    Key::Enter => {
+                        if let Some((picked, _)) = results.get(st.highlighted) {
+                            st.last_opened = Some(picked.label.clone());
+                            st.query.clear();
+                            st.active_layer = None;
+                            st.highlighted = 0;
+                            st.wait_timer = 0.0;
+                            return true;
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Current text of a [`Node::Input`] by `id`.
+    pub fn input_value(&self, id: u32) -> Option<&str> {
+        self.inputs.get(&id).map(|s| s.value.as_str())
+    }
+
+    /// Last item opened from a [`Node::Search`] by `id`.
+    pub fn search_opened(&self, id: u32) -> Option<&str> {
+        self.searches
+            .get(&id)
+            .and_then(|s| s.last_opened.as_deref())
     }
 
     /// The GPU control snapshots of `items` (Switch, Checkbox, Slider), for `agentwm-glass-v1`.
@@ -1775,6 +2262,16 @@ impl Ui {
                         out.push((*id, lens));
                     }
                 }
+                Item::Input { id, rect, .. } => {
+                    if let Some(st) = self.inputs.get(id) {
+                        out.push((*id, st.field.lens(*rect, surface)));
+                    }
+                }
+                Item::Search { id, rect, .. } => {
+                    if let Some(st) = self.searches.get(id) {
+                        out.push((*id, st.field.lens(*rect, surface)));
+                    }
+                }
                 _ => {}
             }
         }
@@ -1792,7 +2289,9 @@ impl Ui {
                 | Item::DropdownMenu { id, .. }
                 | Item::Tabs { id, .. }
                 | Item::Popover { id, .. }
-                | Item::Menu { id, .. } => Some(*id),
+                | Item::Menu { id, .. }
+                | Item::Input { id, .. }
+                | Item::Search { id, .. } => Some(*id),
                 _ => None,
             })
             .collect()
@@ -2960,6 +3459,374 @@ impl Ui {
                     }
                 }
                 Item::Control { .. } => {}
+                Item::Input {
+                    id,
+                    rect,
+                    size,
+                    start_icon,
+                    placeholder,
+                    text_colour,
+                    ..
+                } => {
+                    let (h, pad, font, icon_sz) = input_metrics(*size);
+                    let [x, y, w, _] = *rect;
+                    let sx = x - shift[0];
+                    let sy = y - shift[1];
+                    let (value, droplets, body_w, show_caret) = match self.inputs.get(id) {
+                        Some(st) => (
+                            st.value.clone(),
+                            st.field.droplet_placements(*rect, h),
+                            st.field.body_width(w, h),
+                            self.focused == Some(*id) && st.blink < 0.55,
+                        ),
+                        None => (String::new(), Vec::new(), w, false),
+                    };
+                    let mut tx = sx + pad;
+                    if let Some(ic) = start_icon {
+                        self.icons.paint_alpha(
+                            *ic,
+                            tx,
+                            sy + (h - icon_sz) / 2.0,
+                            icon_sz,
+                            *text_colour,
+                            0.6,
+                            false,
+                            scale,
+                            layer,
+                            width,
+                        );
+                        tx += icon_sz + 8.0;
+                    }
+                    let text_str = if value.is_empty() {
+                        placeholder.as_str()
+                    } else {
+                        value.as_str()
+                    };
+                    let alpha = if value.is_empty() { 0.45 } else { 1.0 };
+                    let run = self.fonts.shape(text_str, &Style::new(font, 400));
+                    let baseline = sy + (h - run.height()) / 2.0 + run.ascent;
+                    let max_text_x = sx + body_w - pad;
+                    if tx < max_text_x {
+                        self.fonts.paint(
+                            &run,
+                            tx,
+                            baseline,
+                            scale,
+                            *text_colour,
+                            alpha,
+                            layer,
+                            width,
+                        );
+                    }
+                    if show_caret {
+                        let cx = if value.is_empty() {
+                            tx
+                        } else {
+                            (tx + run.width + 1.0).min(max_text_x)
+                        };
+                        fill_alpha(
+                            [cx, sy + (h - font * 1.15) / 2.0, 1.5, font * 1.15],
+                            0.75,
+                            *text_colour,
+                            0.85,
+                            scale,
+                            layer,
+                            width,
+                        );
+                    }
+                    if let Some(d) = droplets.first()
+                        && d.icon_opacity > 0.004
+                    {
+                        let sz = (icon_sz * d.icon_scale).max(4.0);
+                        self.icons.paint_alpha(
+                            Icon::Close,
+                            d.center[0] - shift[0] - sz / 2.0,
+                            d.center[1] - shift[1] - sz / 2.0,
+                            sz,
+                            *text_colour,
+                            d.icon_opacity * 0.75,
+                            false,
+                            scale,
+                            layer,
+                            width,
+                        );
+                    }
+                }
+                Item::Search {
+                    id,
+                    rect,
+                    placeholder,
+                    layers,
+                    limit,
+                    dark,
+                    text_colour,
+                    ..
+                } => {
+                    let [x, y, w, row_h] = *rect;
+                    let sx = x - shift[0];
+                    let sy = y - shift[1];
+                    let (
+                        query,
+                        active_layer,
+                        droplets,
+                        cur_h,
+                        highlighted,
+                        last_opened,
+                        show_caret,
+                    ) = match self.searches.get(id) {
+                        Some(st) => (
+                            st.query.clone(),
+                            st.active_layer,
+                            st.field.droplet_placements(*rect, row_h),
+                            st.field.current_height(),
+                            st.highlighted,
+                            st.last_opened.clone(),
+                            self.focused == Some(*id) && st.blink < 0.55,
+                        ),
+                        None => (String::new(), None, Vec::new(), row_h, 0, None, false),
+                    };
+                    // Magnifying glass icon.
+                    let mut tx = sx + 16.0;
+                    self.icons.paint_alpha(
+                        Icon::Search,
+                        tx,
+                        sy + (row_h - 18.0) / 2.0,
+                        18.0,
+                        *text_colour,
+                        0.6,
+                        false,
+                        scale,
+                        layer,
+                        width,
+                    );
+                    tx += 18.0 + 10.0;
+                    // Active layer chip when filtered to one layer.
+                    if let Some(l_idx) = active_layer
+                        && let Some(lay) = layers.get(l_idx)
+                    {
+                        let chip_run = self.fonts.shape(&lay.label, &Style::new(13.0, 500));
+                        let chip_w = 10.0 + 14.0 + 6.0 + chip_run.width + 10.0;
+                        let chip_h = 26.0;
+                        let chip_y = sy + (row_h - chip_h) / 2.0;
+                        fill_alpha(
+                            [tx, chip_y, chip_w, chip_h],
+                            chip_h / 2.0,
+                            *text_colour,
+                            0.12,
+                            scale,
+                            layer,
+                            width,
+                        );
+                        self.icons.paint_alpha(
+                            lay.icon,
+                            tx + 10.0,
+                            chip_y + (chip_h - 14.0) / 2.0,
+                            14.0,
+                            *text_colour,
+                            0.85,
+                            false,
+                            scale,
+                            layer,
+                            width,
+                        );
+                        self.fonts.paint(
+                            &chip_run,
+                            tx + 10.0 + 14.0 + 6.0,
+                            chip_y + (chip_h - chip_run.height()) / 2.0 + chip_run.ascent,
+                            scale,
+                            *text_colour,
+                            0.9,
+                            layer,
+                            width,
+                        );
+                        tx += chip_w + 8.0;
+                    }
+                    let results = search_results(layers, &query, active_layer, *limit);
+                    let shown_placeholder = match &last_opened {
+                        Some(name) if query.is_empty() && active_layer.is_none() => {
+                            format!("Opened {name}. {placeholder}")
+                        }
+                        _ => placeholder.clone(),
+                    };
+                    let font = 15.0;
+                    if query.is_empty() {
+                        let run = self.fonts.shape(&shown_placeholder, &Style::new(font, 400));
+                        let baseline = sy + (row_h - run.height()) / 2.0 + run.ascent;
+                        self.fonts.paint(
+                            &run,
+                            tx,
+                            baseline,
+                            scale,
+                            *text_colour,
+                            0.45,
+                            layer,
+                            width,
+                        );
+                        if show_caret {
+                            fill_alpha(
+                                [tx, sy + (row_h - 18.0) / 2.0, 1.5, 18.0],
+                                0.75,
+                                *text_colour,
+                                0.85,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                    } else {
+                        let qrun = self.fonts.shape(&query, &Style::new(font, 400));
+                        let baseline = sy + (row_h - qrun.height()) / 2.0 + qrun.ascent;
+                        self.fonts.paint(
+                            &qrun,
+                            tx,
+                            baseline,
+                            scale,
+                            *text_colour,
+                            1.0,
+                            layer,
+                            width,
+                        );
+                        if show_caret {
+                            fill_alpha(
+                                [tx + qrun.width + 1.0, sy + (row_h - 18.0) / 2.0, 1.5, 18.0],
+                                0.75,
+                                *text_colour,
+                                0.85,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                        // Inline ghost completion from the top match.
+                        if let Some((first, _)) = results.first()
+                            && first
+                                .label
+                                .to_lowercase()
+                                .starts_with(&query.to_lowercase())
+                            && first.label.len() > query.len()
+                        {
+                            let rest = &first.label[query.len()..];
+                            let rrun = self.fonts.shape(rest, &Style::new(font, 400));
+                            self.fonts.paint(
+                                &rrun,
+                                tx + qrun.width,
+                                baseline,
+                                scale,
+                                *text_colour,
+                                0.35,
+                                layer,
+                                width,
+                            );
+                        }
+                    }
+                    // Budding layer droplets' icons.
+                    for (i, d) in droplets.iter().enumerate() {
+                        if d.icon_opacity <= 0.004 {
+                            continue;
+                        }
+                        if let Some(lay) = layers.get(i) {
+                            let sz = (18.0 * d.icon_scale).max(4.0);
+                            self.icons.paint_alpha(
+                                lay.icon,
+                                d.center[0] - shift[0] - sz / 2.0,
+                                d.center[1] - shift[1] - sz / 2.0,
+                                sz,
+                                *text_colour,
+                                d.icon_opacity * 0.85,
+                                false,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                    }
+                    // Results list inside the expanded single glass body.
+                    let show_list = !query.is_empty() || active_layer.is_some();
+                    if show_list && cur_h > row_h + 12.0 {
+                        let list_alpha = ((cur_h - row_h - 12.0) / 36.0).clamp(0.0, 1.0);
+                        // Subtle hairline separator under the search row.
+                        fill_alpha(
+                            [sx + 14.0, sy + row_h, (w - 28.0).max(0.0), 1.0],
+                            0.0,
+                            *text_colour,
+                            0.12 * list_alpha,
+                            scale,
+                            layer,
+                            width,
+                        );
+                        let list_y0 = sy + row_h + 6.0;
+                        if results.is_empty() {
+                            let erun = self.fonts.shape("No results", &Style::new(14.0, 400));
+                            self.fonts.paint(
+                                &erun,
+                                sx + (w - erun.width) / 2.0,
+                                list_y0 + (SEARCH_ROW_H - erun.height()) / 2.0 + erun.ascent,
+                                scale,
+                                *text_colour,
+                                0.5 * list_alpha,
+                                layer,
+                                width,
+                            );
+                        } else {
+                            let hl_bg = if *dark > 0.5 { [1.0; 3] } else { [0.0; 3] };
+                            let hl_a = if *dark > 0.5 { 0.12 } else { 0.08 } * list_alpha;
+                            for (idx, (res, layer_ref)) in results.iter().enumerate() {
+                                let ry = list_y0 + idx as f32 * SEARCH_ROW_H;
+                                if ry + SEARCH_ROW_H > sy + cur_h - 4.0 {
+                                    break;
+                                }
+                                if idx == highlighted {
+                                    fill_alpha(
+                                        [sx + 6.0, ry, (w - 12.0).max(0.0), SEARCH_ROW_H],
+                                        14.0,
+                                        hl_bg,
+                                        hl_a,
+                                        scale,
+                                        layer,
+                                        width,
+                                    );
+                                }
+                                self.icons.paint_alpha(
+                                    layer_ref.icon,
+                                    sx + 16.0,
+                                    ry + (SEARCH_ROW_H - 16.0) / 2.0,
+                                    16.0,
+                                    *text_colour,
+                                    0.7 * list_alpha,
+                                    false,
+                                    scale,
+                                    layer,
+                                    width,
+                                );
+                                let lrun = self.fonts.shape(&res.label, &Style::new(14.0, 500));
+                                let lbase = ry + (SEARCH_ROW_H - lrun.height()) / 2.0 + lrun.ascent;
+                                self.fonts.paint(
+                                    &lrun,
+                                    sx + 42.0,
+                                    lbase,
+                                    scale,
+                                    *text_colour,
+                                    list_alpha,
+                                    layer,
+                                    width,
+                                );
+                                if let Some(desc) = &res.description {
+                                    let drun = self.fonts.shape(desc, &Style::new(12.0, 400));
+                                    self.fonts.paint(
+                                        &drun,
+                                        sx + w - 16.0 - drun.width,
+                                        ry + (SEARCH_ROW_H - drun.height()) / 2.0 + drun.ascent,
+                                        scale,
+                                        *text_colour,
+                                        0.5 * list_alpha,
+                                        layer,
+                                        width,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
             }
             i += 1;
         }
@@ -3042,6 +3909,80 @@ fn slider_track(size: Size) -> f32 {
         Size::Large => 18.0,
         Size::ExtraLarge => 26.0,
     }
+}
+
+const SEARCH_ROW_H: f32 = 40.0;
+
+fn input_metrics(size: Size) -> (f32, f32, f32, f32) {
+    match size {
+        Size::Small => (32.0, 12.0, 13.0, 14.0),
+        Size::Medium => (40.0, 16.0, 14.0, 16.0),
+        Size::Large | Size::ExtraLarge => (48.0, 18.0, 16.0, 18.0),
+    }
+}
+
+fn fold_search(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            'İ' | 'I' | 'ı' => 'i',
+            'Ç' | 'ç' => 'c',
+            'Ğ' | 'ğ' => 'g',
+            'Ö' | 'ö' => 'o',
+            'Ş' | 'ş' => 's',
+            'Ü' | 'ü' => 'u',
+            _ => c.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+fn rank_item(item: &SearchItem, query: &str) -> u8 {
+    if query.is_empty() {
+        return 1;
+    }
+    let q = fold_search(query);
+    let label = fold_search(&item.label);
+    if label.starts_with(&q) {
+        return 5;
+    }
+    if label
+        .split([' ', '-', '_', '.', '/'])
+        .any(|w| w.starts_with(&q))
+    {
+        return 4;
+    }
+    if label.contains(&q) {
+        return 3;
+    }
+    if item.keywords.iter().any(|k| fold_search(k).contains(&q)) {
+        return 2;
+    }
+    0
+}
+
+fn search_results<'a>(
+    layers: &'a [SearchLayer],
+    query: &str,
+    active_layer: Option<usize>,
+    limit: usize,
+) -> Vec<(&'a SearchItem, &'a SearchLayer)> {
+    let mut scored: Vec<(u8, &SearchItem, &SearchLayer)> = Vec::new();
+    for (idx, layer) in layers.iter().enumerate() {
+        if active_layer.is_some_and(|only| only != idx) {
+            continue;
+        }
+        for item in &layer.items {
+            let s = rank_item(item, query);
+            if s > 0 {
+                scored.push((s, item, layer));
+            }
+        }
+    }
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+    scored
+        .into_iter()
+        .take(limit)
+        .map(|(_, item, layer)| (item, layer))
+        .collect()
 }
 
 fn select_option_rects(panel: [f32; 4], count: usize) -> Vec<[f32; 4]> {
@@ -4508,5 +5449,115 @@ mod tests {
         );
         let v = ui.control_value(103).expect("slider value");
         assert!((v - 0.75).abs() < 0.02, "slider moved to {v}");
+    }
+
+    #[test]
+    fn input_types_pinches_clear_droplet_and_clears_on_droplet_click() {
+        let mut ui = ui();
+        let node = input(110, "Email", Some(Icon::MailOpen), true, Size::Large, 320.0);
+        let items = ui.layout(&node, [40.0, 40.0], 0.0);
+        // Click inside field to focus.
+        let click = Pointer {
+            at: Some([100.0, 64.0]),
+            down: true,
+        };
+        ui.step(&items, click, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..click
+            },
+            1.0 / 144.0,
+        );
+        for c in "hi@a.io".chars() {
+            assert!(ui.key(&items, Key::Char(c)));
+        }
+        assert_eq!(ui.input_value(110), Some("hi@a.io"));
+        for _ in 0..300 {
+            ui.step(&items, Pointer::default(), 1.0 / 144.0);
+        }
+        let lenses = ui.lenses(&items, [1.0; 3]);
+        assert_eq!(lenses.len(), 1);
+        assert!(lenses[0].droplet.is_some(), "clear droplet pinched off");
+        // Click the clear droplet on the right end (x = 40 + 320 - 24 = 336).
+        let clear_pt = Pointer {
+            at: Some([336.0, 64.0]),
+            down: true,
+        };
+        ui.step(&items, clear_pt, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..clear_pt
+            },
+            1.0 / 144.0,
+        );
+        assert_eq!(ui.input_value(110), Some(""));
+    }
+
+    #[test]
+    fn search_buds_droplets_ranks_results_and_opens_on_enter() {
+        let mut ui = ui();
+        let layers = vec![
+            SearchLayer {
+                label: "Apps".into(),
+                icon: Icon::Grid,
+                items: vec![
+                    SearchItem {
+                        label: "Notes".into(),
+                        description: None,
+                        keywords: vec![],
+                    },
+                    SearchItem {
+                        label: "Calendar".into(),
+                        description: None,
+                        keywords: vec!["hijri".into()],
+                    },
+                ],
+            },
+            SearchLayer {
+                label: "Files".into(),
+                icon: Icon::Folder,
+                items: vec![SearchItem {
+                    label: "Ramadan plan.md".into(),
+                    description: Some("Documents".into()),
+                    keywords: vec![],
+                }],
+            },
+        ];
+        let node = search(120, "Search", layers, 400.0, 4);
+        let items = ui.layout(&node, [40.0, 40.0], 0.0);
+        let click = Pointer {
+            at: Some([100.0, 64.0]),
+            down: true,
+        };
+        ui.step(&items, click, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..click
+            },
+            1.0 / 144.0,
+        );
+        // Wait > 2.0s so droplets bud off.
+        for _ in 0..450 {
+            ui.step(&items, Pointer::default(), 1.0 / 144.0);
+        }
+        assert_eq!(ui.lenses(&items, [1.0; 3])[0].droplets.len(), 2);
+        // Type "no" -> melts droplets and expands into "Notes".
+        assert!(ui.key(&items, Key::Char('n')));
+        assert!(ui.key(&items, Key::Char('o')));
+        for _ in 0..350 {
+            ui.step(&items, Pointer::default(), 1.0 / 144.0);
+        }
+        let l = &ui.lenses(&items, [1.0; 3])[0];
+        assert!(l.droplets.is_empty());
+        assert!(l.hy * 2.0 > 70.0, "search expanded into results");
+        // Enter opens "Notes" and clears query.
+        assert!(ui.key(&items, Key::Enter));
+        assert_eq!(ui.search_opened(120), Some("Notes"));
     }
 }
