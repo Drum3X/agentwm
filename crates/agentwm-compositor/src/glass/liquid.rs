@@ -237,6 +237,7 @@ impl LiquidElement {
         let commit = CommitCounter::from(FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let whole = Rectangle::from_size(screen);
         let mut out = Vec::new();
+        let mut lead = None;
         for (i, (lens, frame)) in lenses.iter().enumerate() {
             let canvas = Rectangle::new(
                 Point::<f64, Physical>::from((
@@ -275,12 +276,23 @@ impl LiquidElement {
             lens.left = (canvas.loc.x as f64 / scale) as f32;
             lens.top = (canvas.loc.y as f64 / scale) as f32;
             let mut light = None;
-            let probe = Some(super::probe_for(renderer.gles(), first + i));
-            if let Some((seen, shade)) = probe.as_ref().and_then(|p| {
-                let mut p = p.borrow_mut();
-                let seen = p.update(renderer.gles())?;
-                Some((seen, p.light().unwrap_or(1.0)))
-            }) {
+            // A popup's surface turns with its control, as the kit's does: it reads no page of its
+            // own, or it would come out white until its first reading and could turn apart from it.
+            let surface = lens.kind == agentwm_gfx::liquid::Kind::Surface && lead.is_some();
+            let probe = (!surface).then(|| super::probe_for(renderer.gles(), first + i));
+            let page = if surface {
+                lead
+            } else {
+                probe.as_ref().and_then(|p| {
+                    let mut p = p.borrow_mut();
+                    let seen = p.update(renderer.gles())?;
+                    Some((seen, p.light().unwrap_or(1.0)))
+                })
+            };
+            if let Some((seen, shade)) = page {
+                if lead.is_none() && lens.kind == agentwm_gfx::liquid::Kind::Button {
+                    lead = Some((seen, shade));
+                }
                 let frost = lens.refraction.map(|r| r.frost);
                 lens.on_page_eased(seen[0], shade);
                 if lens.kind != agentwm_gfx::liquid::Kind::Tinted {
