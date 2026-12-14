@@ -3332,9 +3332,10 @@ impl Ui {
                             let mut lens =
                                 Lens::surface_pane(card[0], card[1], card[2], card[3], r, surface);
                             if let Some(btn) = st.toast_lights.get(&f.id) {
+                                // `engine.ts`: a surface (`swell = false`) is lit by `LIGHT`
+                                // alone — never a button's `GLOW` flash.
                                 let lit = btn.lens(card, Some(r), surface);
                                 lens.light = lit.light;
-                                lens.glow = lit.glow;
                             }
                             out.push((*id, lens));
                         }
