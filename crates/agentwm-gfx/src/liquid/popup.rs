@@ -1642,11 +1642,13 @@ impl Popup {
                 );
                 let kx = ms.zoom_x * fit;
                 let ky = ms.zoom_y * fit;
+                let needs_clip =
+                    fit < 0.999 || inner_hx * kx > ms.hx - 0.5 || inner_hy * ky > ms.hy - 0.5;
                 ContentView {
                     opacity: self.list_out,
                     offset: [ms.cx - (px + pw / 2.0), ms.cy - (py + ph / 2.0)],
                     scale: [kx, ky],
-                    clip: Some((
+                    clip: needs_clip.then_some((
                         [ms.cx - ms.hx, ms.cy - ms.hy, 2.0 * ms.hx, 2.0 * ms.hy],
                         ms.r,
                     )),

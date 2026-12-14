@@ -2463,10 +2463,8 @@ impl Ui {
                             }
                         };
                         let transformed = cv.clip.is_some()
-                            || cv.offset[0].abs() > 0.01
-                            || cv.offset[1].abs() > 0.01
-                            || (cv.scale[0] - 1.0).abs() > 1e-4
-                            || (cv.scale[1] - 1.0).abs() > 1e-4;
+                            || (cv.scale[0] - 1.0).abs() > 2e-3
+                            || (cv.scale[1] - 1.0).abs() > 2e-3;
                         if transformed {
                             let pad = 2.0;
                             let lw = ((panel[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
@@ -2498,10 +2496,12 @@ impl Ui {
                                 width,
                             );
                         } else {
+                            let ox = (cv.offset[0] * scale).round() / scale;
+                            let oy = (cv.offset[1] * scale).round() / scale;
                             paint_card(
                                 &mut self.fonts,
                                 &mut self.icons,
-                                [panel[0] - shift[0], panel[1] - shift[1]],
+                                [panel[0] - shift[0] + ox, panel[1] - shift[1] + oy],
                                 cv.opacity,
                                 layer,
                                 width,
@@ -2684,10 +2684,8 @@ impl Ui {
                             }
                         };
                         let transformed = cv.clip.is_some()
-                            || cv.offset[0].abs() > 0.01
-                            || cv.offset[1].abs() > 0.01
-                            || (cv.scale[0] - 1.0).abs() > 1e-4
-                            || (cv.scale[1] - 1.0).abs() > 1e-4;
+                            || (cv.scale[0] - 1.0).abs() > 2e-3
+                            || (cv.scale[1] - 1.0).abs() > 2e-3;
                         if transformed {
                             let pad = 2.0;
                             let lw = ((panel[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
@@ -2719,10 +2717,12 @@ impl Ui {
                                 width,
                             );
                         } else {
+                            let ox = (cv.offset[0] * scale).round() / scale;
+                            let oy = (cv.offset[1] * scale).round() / scale;
                             paint_rows(
                                 &mut self.fonts,
                                 &mut self.icons,
-                                [panel[0] - shift[0], panel[1] - shift[1]],
+                                [panel[0] - shift[0] + ox, panel[1] - shift[1] + oy],
                                 cv.opacity,
                                 layer,
                                 width,
