@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 mod icons;
 
-use agentwm_gfx::liquid::{Button, Lens, Pointer, Popup};
+use agentwm_gfx::liquid::{Button, Lens, Pointer, Popup, Tabs};
 pub use agentwm_text::{Fonts, Run, Style};
 pub use icons::{Icon, Icons};
 
@@ -151,9 +151,26 @@ pub enum Node {
         label: String,
         entries: Vec<MenuEntry>,
     },
+    /// The kit's GlassTabs: a segmented control whose selection slides as a clear glass lens.
+    Tabs {
+        id: u32,
+        options: Vec<String>,
+        initial: usize,
+        size: Size,
+    },
     Space {
         size: [f32; 2],
     },
+}
+
+/// Convenience constructor for the kit's GlassTabs.
+pub fn tabs(id: u32, options: Vec<&str>, initial: usize, size: Size) -> Node {
+    Node::Tabs {
+        id,
+        options: options.into_iter().map(String::from).collect(),
+        initial,
+        size,
+    }
 }
 
 /// One option inside a [`Node::Select`].
@@ -329,6 +346,13 @@ pub enum Item {
         dark: f32,
         text_colour: Rgb,
     },
+    Tabs {
+        id: u32,
+        track: [f32; 4],
+        options: Vec<(Run, [f32; 4])>,
+        selected: usize,
+        dark: f32,
+    },
 }
 
 /// One laid-out row of a [`Item::DropdownMenu`].
@@ -386,6 +410,7 @@ pub struct Ui {
     buttons: HashMap<u32, Button>,
     selects: HashMap<u32, SelectState>,
     menus: HashMap<u32, MenuState>,
+    tabs: HashMap<u32, Tabs>,
     /// How open each item of a Button Group is (0 to 1), and where it was last laid out.
     opens: HashMap<u32, f32>,
     places: HashMap<u32, ([f32; 4], Open)>,
@@ -412,6 +437,7 @@ impl Ui {
             buttons: HashMap::new(),
             selects: HashMap::new(),
             menus: HashMap::new(),
+            tabs: HashMap::new(),
         }
     }
 
@@ -507,6 +533,16 @@ impl Ui {
                 let label_w = self.fonts.shape(label, &Style::new(15.0, 600)).width;
                 // px-6 (24 either side) + 1 px clear border either side + gap-2 (8) + 16 px chevron.
                 [label_w + 2.0 * (24.0 + 1.0) + 8.0 + 16.0, SELECT_TRIGGER_H]
+            }
+            Node::Tabs { options, size, .. } => {
+                let (h, pad_x, font) = tabs_metrics(*size);
+                let total_w: f32 = options
+                    .iter()
+                    .map(|o| self.fonts.shape(o, &Style::new(font, 600)).width + 2.0 * pad_x)
+                    .sum::<f32>()
+                    + TABS_GAP * options.len().saturating_sub(1) as f32
+                    + 2.0 * TABS_PAD;
+                [total_w, h + 2.0 * TABS_PAD]
             }
         }
     }
@@ -761,6 +797,35 @@ impl Ui {
                     hovered,
                     dark,
                     text_colour,
+                });
+            }
+            Node::Tabs {
+                id,
+                options,
+                initial,
+                size: sz,
+            } => {
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                let (h, pad_x, font) = tabs_metrics(*sz);
+                let state = self
+                    .tabs
+                    .entry(*id)
+                    .or_insert_with(|| Tabs::new(*initial, options.len()));
+                let selected = state.selected.min(options.len().saturating_sub(1));
+                let mut pen_x = at[0] + TABS_PAD;
+                let mut laid = Vec::with_capacity(options.len());
+                for label in options {
+                    let run = self.fonts.shape(label, &Style::new(font, 600));
+                    let w = run.width + 2.0 * pad_x;
+                    laid.push((run, [pen_x, at[1] + TABS_PAD, w, h]));
+                    pen_x += w + TABS_GAP;
+                }
+                out.push(Item::Tabs {
+                    id: *id,
+                    track: [at[0], at[1], size[0], size[1]],
+                    options: laid,
+                    selected,
+                    dark,
                 });
             }
             Node::Icon {
@@ -1050,6 +1115,21 @@ impl Ui {
                     .popup
                     .step(*control, *panel, SELECT_PANEL_RADIUS, rows.len(), dt);
             }
+            if let Item::Tabs {
+                id,
+                track,
+                options,
+                selected,
+                ..
+            } = item
+            {
+                let rects: Vec<[f32; 4]> = options.iter().map(|(_, r)| *r).collect();
+                let state = self
+                    .tabs
+                    .entry(*id)
+                    .or_insert_with(|| Tabs::new(*selected, options.len()));
+                moving |= state.step(*track, &rects, pointer, dt);
+            }
         }
         moving |= self.step_parts(pointer, dt);
         moving
@@ -1099,6 +1179,13 @@ impl Ui {
                         out.push((*id, lens));
                     }
                 }
+                Item::Tabs { id, track, .. } => {
+                    if let Some(state) = self.tabs.get(id)
+                        && let Some(lens) = state.lens(*track, surface)
+                    {
+                        out.push((*id, lens));
+                    }
+                }
                 _ => {}
             }
         }
@@ -1113,7 +1200,8 @@ impl Ui {
                 Item::Glass { id, .. }
                 | Item::Badge { id, .. }
                 | Item::Select { id, .. }
-                | Item::DropdownMenu { id, .. } => Some(*id),
+                | Item::DropdownMenu { id, .. }
+                | Item::Tabs { id, .. } => Some(*id),
                 _ => None,
             })
             .collect()
@@ -1194,6 +1282,85 @@ impl Ui {
     /// row) at `scale`.
     pub fn paint(&mut self, items: &[Item], scale: f32, layer: &mut [[f32; 4]], width: usize) {
         self.paint_shifted(items, [0.0, 0.0], scale, layer, width);
+    }
+
+    /// Draws the front layer that lies above `over: true` glass (a Tabs lens's crisp selected
+    /// label as the lens frosts back into its resting pill). Returns `true` if anything was drawn.
+    pub fn paint_front(
+        &mut self,
+        items: &[Item],
+        scale: f32,
+        layer: &mut [[f32; 4]],
+        width: usize,
+    ) -> bool {
+        let mut drew = false;
+        let height = layer.len() / width.max(1);
+        for item in items {
+            let Item::Tabs {
+                id,
+                track,
+                options,
+                dark,
+                ..
+            } = item
+            else {
+                continue;
+            };
+            let Some((frost, pill)) = self.tabs.get(id).and_then(|t| t.front_layer(*track)) else {
+                continue;
+            };
+            let selected_col = Colour::TEXT.pick(*dark);
+            let mut tmp = vec![[0.0f32; 4]; layer.len()];
+            for (run, rect) in options {
+                let tx = rect[0] + (rect[2] - run.width) / 2.0;
+                let baseline = rect[1] + (rect[3] - run.height()) / 2.0 + run.ascent;
+                self.fonts.paint(
+                    run,
+                    tx,
+                    baseline,
+                    scale,
+                    selected_col,
+                    frost,
+                    &mut tmp,
+                    width,
+                );
+            }
+            let [px, py, pw, ph] = pill;
+            let r = (ph / 2.0).min(pw / 2.0);
+            let x0 = (px * scale).floor().max(0.0) as usize;
+            let y0 = (py * scale).floor().max(0.0) as usize;
+            let x1 = (((px + pw) * scale).ceil().max(0.0) as usize).min(width);
+            let y1 = (((py + ph) * scale).ceil().max(0.0) as usize).min(height);
+            for yy in y0..y1 {
+                let ly = (yy as f32 + 0.5) / scale;
+                let qy = (ly - (py + ph / 2.0)).abs() - (ph / 2.0 - r);
+                for xx in x0..x1 {
+                    let s = tmp[yy * width + xx];
+                    if s[3] <= 0.0 {
+                        continue;
+                    }
+                    let lx = (xx as f32 + 0.5) / scale;
+                    let qx = (lx - (px + pw / 2.0)).abs() - (pw / 2.0 - r);
+                    let d = if qx > 0.0 && qy > 0.0 {
+                        (qx * qx + qy * qy).sqrt() - r
+                    } else {
+                        qx.max(qy) - r
+                    } * scale;
+                    let cover = (0.5 - d).clamp(0.0, 1.0);
+                    if cover <= 0.0 {
+                        continue;
+                    }
+                    let p = &mut layer[yy * width + xx];
+                    let sa = s[3] * cover;
+                    for c in 0..3 {
+                        p[c] = s[c] * cover + p[c] * (1.0 - sa);
+                    }
+                    p[3] = sa + p[3] * (1.0 - sa);
+                    drew = true;
+                }
+            }
+        }
+        drew
     }
 
     fn paint_shifted(
@@ -1662,6 +1829,69 @@ impl Ui {
                         }
                     }
                 }
+                Item::Tabs {
+                    id,
+                    track,
+                    options,
+                    selected,
+                    dark,
+                } => {
+                    let tr = [track[0] - shift[0], track[1] - shift[1], track[2], track[3]];
+                    let (track_col, track_a) = if *dark > 0.5 {
+                        ([1.0; 3], 0.08)
+                    } else {
+                        ([0.0; 3], 0.05)
+                    };
+                    fill_alpha(tr, tr[3] / 2.0, track_col, track_a, scale, layer, width);
+                    let (hl_op, traveling, hovers) = match self.tabs.get(id) {
+                        Some(st) => (
+                            st.highlight_opacity(),
+                            st.is_traveling(),
+                            (0..options.len())
+                                .map(|idx| st.hover_amount(idx))
+                                .collect::<Vec<_>>(),
+                        ),
+                        None => (1.0, false, vec![0.0; options.len()]),
+                    };
+                    if hl_op > 0.004
+                        && let Some((_, rect)) = options.get(*selected)
+                    {
+                        let hl_col = if *dark > 0.5 {
+                            [64.0 / 255.0; 3]
+                        } else {
+                            [1.0; 3]
+                        };
+                        fill_alpha(
+                            [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
+                            rect[3] / 2.0,
+                            hl_col,
+                            hl_op,
+                            scale,
+                            layer,
+                            width,
+                        );
+                    }
+                    let active_col = Colour::TEXT.pick(*dark);
+                    let muted_col = Colour::OnGlass {
+                        light: [115.0 / 255.0; 3],
+                        dark: [163.0 / 255.0; 3],
+                    }
+                    .pick(*dark);
+                    for (idx, (run, rect)) in options.iter().enumerate() {
+                        let mix_t = if idx == *selected && !traveling {
+                            1.0
+                        } else {
+                            hovers[idx]
+                        };
+                        let col = [0, 1, 2]
+                            .map(|c| muted_col[c] + (active_col[c] - muted_col[c]) * mix_t);
+                        let tx = rect[0] - shift[0] + (rect[2] - run.width) / 2.0;
+                        let baseline =
+                            rect[1] - shift[1] + (rect[3] - run.height()) / 2.0 + run.ascent;
+                        self.fonts
+                            .paint(run, tx, baseline, scale, col, 1.0, layer, width);
+                    }
+                }
             }
             i += 1;
         }
@@ -1682,6 +1912,16 @@ const SELECT_OPTION_RADIUS: f32 = 16.0;
 const SELECT_OPTION_PAD_X: f32 = 14.0;
 const MENU_MIN_W: f32 = 176.0;
 const MENU_SEP_H: f32 = 9.0;
+const TABS_PAD: f32 = 4.0;
+const TABS_GAP: f32 = 4.0;
+
+fn tabs_metrics(size: Size) -> (f32, f32, f32) {
+    match size {
+        Size::Small => (28.0, 12.0, 12.0),
+        Size::Medium => (32.0, 14.0, 13.0),
+        Size::Large | Size::ExtraLarge => (40.0, 16.0, 14.0),
+    }
+}
 
 fn select_option_rects(panel: [f32; 4], count: usize) -> Vec<[f32; 4]> {
     let w = (panel[2] - 2.0 * SELECT_PANEL_PAD).max(0.0);
@@ -2849,5 +3089,49 @@ mod tests {
         ui.step(&open_items, del_pt, 1.0 / 144.0);
         assert_eq!(ui.menus[&70].last_action, Some(2));
         assert!(!ui.menus[&70].popup.goal);
+    }
+
+    #[test]
+    fn tabs_slides_its_lens_and_paints_front_layer_as_it_frosts() {
+        let mut ui = ui();
+        let node = tabs(80, vec!["Day", "Week", "Month", "Year"], 1, Size::Large);
+        let items = ui.layout(&node, [40.0, 40.0], 0.0);
+        let Item::Tabs { options, .. } = &items[0] else {
+            panic!("expected Tabs");
+        };
+        assert_eq!(options.len(), 4);
+        assert!(
+            ui.lenses(&items, [1.0; 3]).is_empty(),
+            "rests with flat highlight"
+        );
+        // Click Month (index 2).
+        let r2 = options[2].1;
+        let pt = Pointer {
+            at: Some([r2[0] + r2[2] / 2.0, r2[1] + r2[3] / 2.0]),
+            down: true,
+        };
+        ui.step(&items, pt, 1.0 / 144.0);
+        ui.step(&items, Pointer { down: false, ..pt }, 1.0 / 144.0);
+        let mut saw_lens = false;
+        let mut saw_front = false;
+        let (w, h) = (400usize, 140usize);
+        let mut front = vec![[0.0; 4]; w * h];
+        for _ in 0..300 {
+            let moving = ui.step(&items, Pointer::default(), 1.0 / 144.0);
+            let cur = ui.layout(&node, [40.0, 40.0], 0.0);
+            if !ui.lenses(&cur, [1.0; 3]).is_empty() {
+                saw_lens = true;
+            }
+            front.fill([0.0; 4]);
+            if ui.paint_front(&cur, 1.0, &mut front, w) {
+                saw_front = true;
+            }
+            if !moving {
+                break;
+            }
+        }
+        assert!(saw_lens, "emitted sliding over-lens");
+        assert!(saw_front, "painted front layer as lens frosted");
+        assert_eq!(ui.tabs[&80].selected, 2);
     }
 }

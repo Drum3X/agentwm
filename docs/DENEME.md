@@ -862,3 +862,8 @@ Beğenmediğin her şeyi (renk, boyut, hız, his) yazman yeterli.
   - Ajan testleri gösterdi: menünün tetikleyici altında ortalanması, ayrılan yüzeyin kontrol tonunu devralması (`tone_of`), ayırıcıya tıklamanın menüyü kapatmaması, `Delete` eyleminin çalışıp menüyü kapatması, tüm ikonların çizilmesi ve tam workspace gate (`ALL-CHECKS-PASSED`).
   - Elle denemen gereken (compositor değişmedi, oturumu kapatman gerekmiyor):
     1. `agentwm-shell --gallery menu 400,200`: `Actions` düğmesine tıklayıp aç — menü ortalı şişip kopuyor mu, simgeler, ayırıcı ve kırmızı `Delete` satırı net ve düzgün görünüyor mu?
+- L5 Grup 2 (Tabs): Kitin `GlassTabs` ve kayan cam merceği (`GlassLens`) eklendi (`agentwm-gfx::liquid::Tabs`, compositor'da `over` cam ile üst `wl_subsurface` ön katmanı sıralaması, `agentwm-ui::tabs` + `paint_front`, `agentwm-shell` ön katman alt yüzeyi + ilk kare `dt` gecikme düzeltmesi ve `agentwm-shell --gallery tabs X,Y`).
+  - Ajan testleri gösterdi: tıklayınca merceğin berraklaşarak kayması, konarken kısa ışık (`GLOW_BRIEF`) yakıp buzlanarak ön katman yazısına geçmesi, basılı tutup sürüklemede imleci izleyip bırakılan sekmeyi seçmesi, başka sekmede 100 ms basılı tutunca camın orada belirip dışarı bırakınca sönmesi ve tam workspace gate (`ALL-CHECKS-PASSED`).
+  - Elle denemen gereken (compositor değişti, oturumu yeniden açtıktan sonra):
+    1. `agentwm-shell --gallery tabs 400,200`: Sekmelere tıkla — mercek kayarken geçtiği yazıları büküp konarken kısa parlayarak düz beyaz/koyu hapa oturuyor mu?
+    2. Seçili sekmeden tutup sağa sola hızlıca sürükle ve bırak (ayrıca başka bir sekmede 100 ms basılı tutup dışarıda bırak) — sürükleme akıcı ve imleci gecikmeden izliyor mu?

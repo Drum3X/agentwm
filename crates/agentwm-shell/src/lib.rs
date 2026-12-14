@@ -2,7 +2,11 @@
 //! glass agentwm draws under them (agentwm-glass-v1). So far one island, the clock, at the top
 //! of each screen's middle.
 
-use std::{io::Write, os::fd::AsRawFd, time::Duration};
+use std::{
+    io::Write,
+    os::fd::AsRawFd,
+    time::{Duration, Instant},
+};
 
 use agentwm_gfx::liquid::{Pointer, controls::Layer as Canvas};
 use agentwm_protocols::client::{
@@ -18,7 +22,10 @@ use smithay_client_toolkit::{
     reexports::client::{
         Connection, QueueHandle, WEnum,
         globals::registry_queue_init,
-        protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+        protocol::{
+            wl_output, wl_pointer, wl_region, wl_seat, wl_shm, wl_subcompositor, wl_subsurface,
+            wl_surface,
+        },
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -59,6 +66,8 @@ struct Shell {
     shm: Shm,
     pool: SlotPool,
     layer: LayerSurface,
+    front: Option<(wl_surface::WlSurface, wl_subsurface::WlSubsurface)>,
+    front_shown: bool,
     glass: Option<AgentwmGlassV1>,
     ui: Ui,
     pointer: Pointer,
@@ -76,6 +85,7 @@ struct Shell {
     configured: bool,
     waiting: bool,
     last: Option<u32>,
+    last_draw: Option<Instant>,
     shown: String,
     log: Option<std::fs::File>,
 }
@@ -97,6 +107,19 @@ pub fn run(options: Options) {
         }
     }
     let surface = compositor.create_surface(&qh);
+    let front = globals
+        .bind::<wl_subcompositor::WlSubcompositor, _, _>(&qh, 1..=1, Quiet)
+        .ok()
+        .map(|sub| {
+            let child = compositor.create_surface(&qh);
+            let empty: wl_region::WlRegion = compositor.wl_compositor().create_region(&qh, Quiet);
+            child.set_input_region(Some(&empty));
+            empty.destroy();
+            let ss = sub.get_subsurface(&child, &surface, &qh, Quiet);
+            ss.set_position(0, 0);
+            ss.place_above(&surface);
+            (child, ss)
+        });
     let glass = globals
         .bind::<AgentwmGlassManagerV1, _, _>(&qh, 1..=1, Quiet)
         .ok()
@@ -147,6 +170,8 @@ pub fn run(options: Options) {
         pool,
         plain: glass.is_none(),
         layer,
+        front,
+        front_shown: false,
         glass,
         ui,
         pointer: Pointer::default(),
@@ -159,6 +184,7 @@ pub fn run(options: Options) {
         configured: false,
         waiting: false,
         last: None,
+        last_draw: None,
         shown: String::new(),
         log: options.log.map(|p| std::fs::File::create(p).expect("log")),
     };
@@ -272,11 +298,16 @@ impl Shell {
             return;
         }
         self.dirty = false;
+        let now_inst = Instant::now();
         let dt = match (self.last, time) {
             (Some(a), Some(b)) => (b.wrapping_sub(a) as f32 / 1000.0).clamp(0.0, 1.0 / 30.0),
-            _ => 0.0,
+            _ => self
+                .last_draw
+                .map_or(0.0, |t| now_inst.duration_since(t).as_secs_f32())
+                .clamp(0.0, 1.0 / 30.0),
         };
         self.last = time.or(self.last);
+        self.last_draw = Some(now_inst);
         self.shown = clock();
         let (node, at) = match &self.gallery {
             Some((name, at)) => (gallery(name), *at),
@@ -353,11 +384,40 @@ impl Shell {
         }
         surface.set_buffer_scale(scale);
         surface.damage_buffer(0, 0, w, h);
+        if let Some((front_surface, _)) = &self.front {
+            let mut front_canvas = Canvas::new(w as usize, h as usize, scale as f32);
+            let drew_front = !self.plain
+                && self
+                    .ui
+                    .paint_front(&items, scale as f32, &mut front_canvas.pixels, w as usize);
+            if drew_front {
+                if let Ok((fbuf, fbytes)) =
+                    self.pool
+                        .create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
+                {
+                    for (out, p) in fbytes.chunks_exact_mut(4).zip(&front_canvas.pixels) {
+                        let [r, g, b, a] = p.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+                        out.copy_from_slice(&[b, g, r, a]);
+                    }
+                    if fbuf.attach_to(front_surface).is_ok() {
+                        front_surface.set_buffer_scale(scale);
+                        front_surface.damage_buffer(0, 0, w, h);
+                        front_surface.commit();
+                        self.front_shown = true;
+                    }
+                }
+            } else if self.front_shown {
+                front_surface.attach(None, 0, 0);
+                front_surface.commit();
+                self.front_shown = false;
+            }
+        }
         self.waiting = moving;
         if moving {
             surface.frame(qh, FrameCallbackData(surface.clone()));
         } else {
             self.last = None;
+            self.last_draw = None;
         }
         self.layer.commit();
         let shown = self.shown.clone();
@@ -521,6 +581,42 @@ impl Dispatch2<wl_seat::WlSeat, Shell> for Quiet {
         {
             seat.get_pointer(qh, Quiet);
         }
+    }
+}
+
+impl Dispatch2<wl_subcompositor::WlSubcompositor, Shell> for Quiet {
+    fn event(
+        &self,
+        _: &mut Shell,
+        _: &wl_subcompositor::WlSubcompositor,
+        _: wl_subcompositor::Event,
+        _: &Connection,
+        _: &QueueHandle<Shell>,
+    ) {
+    }
+}
+
+impl Dispatch2<wl_subsurface::WlSubsurface, Shell> for Quiet {
+    fn event(
+        &self,
+        _: &mut Shell,
+        _: &wl_subsurface::WlSubsurface,
+        _: wl_subsurface::Event,
+        _: &Connection,
+        _: &QueueHandle<Shell>,
+    ) {
+    }
+}
+
+impl Dispatch2<wl_region::WlRegion, Shell> for Quiet {
+    fn event(
+        &self,
+        _: &mut Shell,
+        _: &wl_region::WlRegion,
+        _: wl_region::Event,
+        _: &Connection,
+        _: &QueueHandle<Shell>,
+    ) {
     }
 }
 
@@ -727,6 +823,7 @@ fn gallery(name: &str) -> Node {
                 ],
             )
         }
+        "tabs" => agentwm_ui::tabs(80, vec!["Day", "Week", "Month", "Year"], 1, Size::Large),
         _ => Node::Space { size: [0.0, 0.0] },
     }
 }

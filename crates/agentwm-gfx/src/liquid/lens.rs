@@ -90,6 +90,10 @@ pub struct Lens {
     /// hairline border (black 8% on light, white 79% on dark) in sync with its tone.
     #[serde(default)]
     pub popup_surface: bool,
+    /// True for a Tabs sliding lens: `on_page_eased` blends between neutral-700 (dark) and white
+    /// (light) rather than black and white.
+    #[serde(default)]
+    pub tabs_lens: bool,
 }
 
 fn default_one() -> f32 {
@@ -344,6 +348,7 @@ impl Lens {
             over: false,
             tone_of: None,
             popup_surface: false,
+            tabs_lens: false,
         }
     }
 
@@ -399,7 +404,11 @@ impl Lens {
         match self.kind {
             Kind::Button => self.color = [t; 3],
             Kind::Surface => {
-                self.color = [t; 3];
+                self.color = if self.tabs_lens {
+                    [mix(64.0 / 255.0, 1.0); 3]
+                } else {
+                    [t; 3]
+                };
                 if self.popup_surface {
                     self.border = Some([1.0 - t; 3]);
                     self.border_alpha = mix(0.79, 0.08);
