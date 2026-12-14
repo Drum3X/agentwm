@@ -698,24 +698,52 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for Quiet {
                 };
                 let code = Keycode::new(key + 8);
                 let sym = st.key_get_one_sym(code);
-                let mapped = match sym {
-                    Keysym::BackSpace => Some(Key::Backspace),
-                    Keysym::Return | Keysym::KP_Enter => Some(Key::Enter),
-                    Keysym::Escape => Some(Key::Escape),
-                    Keysym::Tab => Some(Key::Tab),
-                    Keysym::Up => Some(Key::Up),
-                    Keysym::Down => Some(Key::Down),
-                    _ => st
-                        .key_get_utf8(code)
-                        .chars()
-                        .find(|c| !c.is_control())
-                        .map(Key::Char),
+                let ctrl = st.mod_name_is_active(xkb::MOD_NAME_CTRL, xkb::STATE_MODS_EFFECTIVE);
+                let mapped = if ctrl {
+                    match sym {
+                        Keysym::a | Keysym::A => Some(Key::SelectAll),
+                        Keysym::BackSpace => Some(Key::DeleteWord),
+                        Keysym::Left => Some(Key::WordLeft),
+                        Keysym::Right => Some(Key::WordRight),
+                        _ => None,
+                    }
+                } else {
+                    match sym {
+                        Keysym::BackSpace => Some(Key::Backspace),
+                        Keysym::Delete => Some(Key::Delete),
+                        Keysym::Left => Some(Key::Left),
+                        Keysym::Right => Some(Key::Right),
+                        Keysym::Home => Some(Key::Home),
+                        Keysym::End => Some(Key::End),
+                        Keysym::Return | Keysym::KP_Enter => Some(Key::Enter),
+                        Keysym::Escape => Some(Key::Escape),
+                        Keysym::Tab => Some(Key::Tab),
+                        Keysym::Up => Some(Key::Up),
+                        Keysym::Down => Some(Key::Down),
+                        _ => st
+                            .key_get_utf8(code)
+                            .chars()
+                            .find(|c| !c.is_control())
+                            .map(Key::Char),
+                    }
                 };
                 if let Some(k) = mapped {
                     shell.pending_keys.push(k);
                     shell.dirty = true;
                     if shell.repeat_rate > 0
-                        && matches!(k, Key::Char(_) | Key::Backspace | Key::Up | Key::Down)
+                        && matches!(
+                            k,
+                            Key::Char(_)
+                                | Key::Backspace
+                                | Key::Delete
+                                | Key::DeleteWord
+                                | Key::Left
+                                | Key::Right
+                                | Key::WordLeft
+                                | Key::WordRight
+                                | Key::Up
+                                | Key::Down
+                        )
                     {
                         let delay = Duration::from_millis(shell.repeat_delay as u64);
                         shell.held_key = Some((key, k, Instant::now() + delay));

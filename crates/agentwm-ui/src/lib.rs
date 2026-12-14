@@ -22,6 +22,15 @@ pub type Rgb = [f32; 3];
 pub enum Key {
     Char(char),
     Backspace,
+    Delete,
+    DeleteWord,
+    SelectAll,
+    Left,
+    Right,
+    WordLeft,
+    WordRight,
+    Home,
+    End,
     Enter,
     Escape,
     Tab,
@@ -698,10 +707,199 @@ impl ControlState {
     }
 }
 
+/// Editable single-line text buffer with char-indexed cursor and select-all (`Ctrl+A`).
+#[derive(Default)]
+struct TextBuf {
+    text: String,
+    /// Character index of the caret (`0..=text.chars().count()`).
+    cursor: usize,
+    selected_all: bool,
+}
+
+impl TextBuf {
+    fn byte_idx(&self, char_idx: usize) -> usize {
+        self.text
+            .char_indices()
+            .nth(char_idx)
+            .map_or(self.text.len(), |(b, _)| b)
+    }
+
+    fn len_chars(&self) -> usize {
+        self.text.chars().count()
+    }
+
+    fn clear(&mut self) {
+        self.text.clear();
+        self.cursor = 0;
+        self.selected_all = false;
+    }
+
+    fn set(&mut self, s: String) {
+        self.cursor = s.chars().count();
+        self.text = s;
+        self.selected_all = false;
+    }
+
+    fn prefix(&self) -> &str {
+        let b = self.byte_idx(self.cursor.min(self.len_chars()));
+        &self.text[..b]
+    }
+
+    fn handle(&mut self, key: Key) -> bool {
+        let len = self.len_chars();
+        self.cursor = self.cursor.min(len);
+        match key {
+            Key::Char(c) if !c.is_control() => {
+                if self.selected_all {
+                    self.clear();
+                }
+                let b = self.byte_idx(self.cursor);
+                self.text.insert(b, c);
+                self.cursor += 1;
+                true
+            }
+            Key::SelectAll => {
+                if self.text.is_empty() {
+                    return false;
+                }
+                self.selected_all = true;
+                self.cursor = len;
+                true
+            }
+            Key::Backspace => {
+                if self.selected_all {
+                    self.clear();
+                    return true;
+                }
+                if self.cursor == 0 {
+                    return false;
+                }
+                let start = self.byte_idx(self.cursor - 1);
+                let end = self.byte_idx(self.cursor);
+                self.text.replace_range(start..end, "");
+                self.cursor -= 1;
+                true
+            }
+            Key::Delete => {
+                if self.selected_all {
+                    self.clear();
+                    return true;
+                }
+                if self.cursor >= len {
+                    return false;
+                }
+                let start = self.byte_idx(self.cursor);
+                let end = self.byte_idx(self.cursor + 1);
+                self.text.replace_range(start..end, "");
+                true
+            }
+            Key::DeleteWord => {
+                if self.selected_all {
+                    self.clear();
+                    return true;
+                }
+                if self.cursor == 0 {
+                    return false;
+                }
+                let chars: Vec<char> = self.text.chars().collect();
+                let mut i = self.cursor;
+                while i > 0 && chars[i - 1].is_whitespace() {
+                    i -= 1;
+                }
+                while i > 0 && !chars[i - 1].is_whitespace() {
+                    i -= 1;
+                }
+                let start = self.byte_idx(i);
+                let end = self.byte_idx(self.cursor);
+                self.text.replace_range(start..end, "");
+                self.cursor = i;
+                true
+            }
+            Key::Left => {
+                if self.selected_all {
+                    self.selected_all = false;
+                    self.cursor = 0;
+                    return true;
+                }
+                if self.cursor > 0 {
+                    self.cursor -= 1;
+                    true
+                } else {
+                    false
+                }
+            }
+            Key::Right => {
+                if self.selected_all {
+                    self.selected_all = false;
+                    self.cursor = len;
+                    return true;
+                }
+                if self.cursor < len {
+                    self.cursor += 1;
+                    true
+                } else {
+                    false
+                }
+            }
+            Key::WordLeft => {
+                self.selected_all = false;
+                if self.cursor == 0 {
+                    return false;
+                }
+                let chars: Vec<char> = self.text.chars().collect();
+                let mut i = self.cursor;
+                while i > 0 && chars[i - 1].is_whitespace() {
+                    i -= 1;
+                }
+                while i > 0 && !chars[i - 1].is_whitespace() {
+                    i -= 1;
+                }
+                self.cursor = i;
+                true
+            }
+            Key::WordRight => {
+                self.selected_all = false;
+                if self.cursor >= len {
+                    return false;
+                }
+                let chars: Vec<char> = self.text.chars().collect();
+                let mut i = self.cursor;
+                while i < len && chars[i].is_whitespace() {
+                    i += 1;
+                }
+                while i < len && !chars[i].is_whitespace() {
+                    i += 1;
+                }
+                self.cursor = i;
+                true
+            }
+            Key::Home => {
+                self.selected_all = false;
+                if self.cursor != 0 {
+                    self.cursor = 0;
+                    true
+                } else {
+                    false
+                }
+            }
+            Key::End => {
+                self.selected_all = false;
+                if self.cursor != len {
+                    self.cursor = len;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
 /// State of one [`Node::Input`] across frames.
 struct InputState {
     field: Field,
-    value: String,
+    buf: TextBuf,
     blink: f32,
 }
 
@@ -709,7 +907,7 @@ impl InputState {
     fn new(height: f32) -> InputState {
         InputState {
             field: Field::input(height),
-            value: String::new(),
+            buf: TextBuf::default(),
             blink: 0.0,
         }
     }
@@ -718,7 +916,7 @@ impl InputState {
 /// State of one [`Node::Search`] across frames.
 struct SearchState {
     field: Field,
-    query: String,
+    buf: TextBuf,
     active_layer: Option<usize>,
     wait_timer: f32,
     melt_timer: f32,
@@ -732,7 +930,7 @@ impl SearchState {
     fn new(layer_count: usize) -> SearchState {
         SearchState {
             field: Field::search(layer_count),
-            query: String::new(),
+            buf: TextBuf::default(),
             active_layer: None,
             wait_timer: 0.0,
             melt_timer: 0.0,
@@ -1904,15 +2102,17 @@ impl Ui {
                     .is_some_and(|[px, py]| px >= x && py >= y && px <= x + body_w && py <= y + h);
                 if began {
                     if over_clear {
-                        st.value.clear();
+                        st.buf.clear();
                         self.focused = Some(*id);
                         st.blink = 0.0;
                         moving = true;
                     } else if over_body {
+                        st.buf.selected_all = false;
                         self.focused = Some(*id);
                         st.blink = 0.0;
                         moving = true;
                     } else if self.focused == Some(*id) {
+                        st.buf.selected_all = false;
                         self.focused = None;
                         moving = true;
                     }
@@ -1928,7 +2128,7 @@ impl Ui {
                 if self.focused == Some(*id) {
                     st.blink = (st.blink + dt) % 1.1;
                 }
-                let apart = *clearable && !st.value.is_empty();
+                let apart = *clearable && !st.buf.text.is_empty();
                 moving |= st.field.step(apart, h, dt);
             }
             if let Item::Search {
@@ -1953,8 +2153,8 @@ impl Ui {
                 let over_row = pointer.at.is_some_and(|[px, py]| {
                     px >= x && py >= y && px <= x + body_w && py <= y + row_h
                 });
-                let results = search_results(layers, &st.query, st.active_layer, *limit);
-                let show_list = !st.query.is_empty() || st.active_layer.is_some();
+                let results = search_results(layers, &st.buf.text, st.active_layer, *limit);
+                let show_list = !st.buf.text.is_empty() || st.active_layer.is_some();
                 let list_y0 = y + row_h + 6.0;
                 let hit_row = if show_list && cur_h > row_h + 20.0 {
                     pointer.at.and_then(|[px, py]| {
@@ -1983,17 +2183,19 @@ impl Ui {
                     } else if let Some(r_idx) = hit_row {
                         if let Some((item_ref, _)) = results.get(r_idx) {
                             st.last_opened = Some(item_ref.label.clone());
-                            st.query.clear();
+                            st.buf.clear();
                             st.active_layer = None;
                             st.highlighted = 0;
                             st.wait_timer = 0.0;
                             moving = true;
                         }
                     } else if over_row {
+                        st.buf.selected_all = false;
                         self.focused = Some(*id);
                         st.blink = 0.0;
                         moving = true;
                     } else if self.focused == Some(*id) {
+                        st.buf.selected_all = false;
                         self.focused = None;
                         moving = true;
                     }
@@ -2051,22 +2253,15 @@ impl Ui {
                 && let Some(st) = self.inputs.get_mut(id)
             {
                 st.blink = 0.0;
-                match key {
-                    Key::Char(c) if !c.is_control() => {
-                        st.value.push(c);
+                if key == Key::Escape {
+                    if !st.buf.text.is_empty() {
+                        st.buf.clear();
                         return true;
                     }
-                    Key::Backspace => return st.value.pop().is_some(),
-                    Key::Escape => {
-                        if !st.value.is_empty() {
-                            st.value.clear();
-                            return true;
-                        }
-                        self.focused = None;
-                        return true;
-                    }
-                    _ => return false,
+                    self.focused = None;
+                    return true;
                 }
+                return st.buf.handle(key);
             }
             if let Item::Search {
                 id, layers, limit, ..
@@ -2075,29 +2270,11 @@ impl Ui {
                 && let Some(st) = self.searches.get_mut(id)
             {
                 st.blink = 0.0;
-                let results = search_results(layers, &st.query, st.active_layer, *limit);
+                let results = search_results(layers, &st.buf.text, st.active_layer, *limit);
                 match key {
-                    Key::Char(c) if !c.is_control() => {
-                        st.query.push(c);
-                        st.highlighted = 0;
-                        st.wait_timer = 0.0;
-                        return true;
-                    }
-                    Key::Char(_) => return false,
-                    Key::Backspace => {
-                        if st.query.pop().is_some() {
-                            st.highlighted = 0;
-                            return true;
-                        }
-                        if st.active_layer.take().is_some() {
-                            st.highlighted = 0;
-                            return true;
-                        }
-                        return false;
-                    }
                     Key::Escape => {
-                        if !st.query.is_empty() || st.active_layer.is_some() {
-                            st.query.clear();
+                        if !st.buf.text.is_empty() || st.active_layer.is_some() {
+                            st.buf.clear();
                             st.active_layer = None;
                             st.highlighted = 0;
                             st.wait_timer = 0.0;
@@ -2107,14 +2284,14 @@ impl Ui {
                         return true;
                     }
                     Key::Tab => {
-                        if !st.query.is_empty()
+                        if !st.buf.text.is_empty()
                             && let Some((first, _)) = results.first()
                             && first
                                 .label
                                 .to_lowercase()
-                                .starts_with(&st.query.to_lowercase())
+                                .starts_with(&st.buf.text.to_lowercase())
                         {
-                            st.query = first.label.clone();
+                            st.buf.set(first.label.clone());
                             return true;
                         }
                         return false;
@@ -2136,13 +2313,28 @@ impl Ui {
                     Key::Enter => {
                         if let Some((picked, _)) = results.get(st.highlighted) {
                             st.last_opened = Some(picked.label.clone());
-                            st.query.clear();
+                            st.buf.clear();
                             st.active_layer = None;
                             st.highlighted = 0;
                             st.wait_timer = 0.0;
                             return true;
                         }
                         return false;
+                    }
+                    Key::Backspace if st.buf.text.is_empty() => {
+                        if st.active_layer.take().is_some() {
+                            st.highlighted = 0;
+                            return true;
+                        }
+                        return false;
+                    }
+                    other => {
+                        let changed = st.buf.handle(other);
+                        if changed {
+                            st.highlighted = 0;
+                            st.wait_timer = 0.0;
+                        }
+                        return changed;
                     }
                 }
             }
@@ -2152,7 +2344,7 @@ impl Ui {
 
     /// Current text of a [`Node::Input`] by `id`.
     pub fn input_value(&self, id: u32) -> Option<&str> {
-        self.inputs.get(&id).map(|s| s.value.as_str())
+        self.inputs.get(&id).map(|s| s.buf.text.as_str())
     }
 
     /// Last item opened from a [`Node::Search`] by `id`.
@@ -3472,15 +3664,18 @@ impl Ui {
                     let [x, y, w, _] = *rect;
                     let sx = x - shift[0];
                     let sy = y - shift[1];
-                    let (value, droplets, body_w, show_caret) = match self.inputs.get(id) {
-                        Some(st) => (
-                            st.value.clone(),
-                            st.field.droplet_placements(*rect, h),
-                            st.field.body_width(w, h),
-                            self.focused == Some(*id) && st.blink < 0.55,
-                        ),
-                        None => (String::new(), Vec::new(), w, false),
-                    };
+                    let (value, prefix, selected_all, droplets, body_w, show_caret) =
+                        match self.inputs.get(id) {
+                            Some(st) => (
+                                st.buf.text.clone(),
+                                st.buf.prefix().to_string(),
+                                st.buf.selected_all,
+                                st.field.droplet_placements(*rect, h),
+                                st.field.body_width(w, h),
+                                self.focused == Some(*id) && st.blink < 0.55,
+                            ),
+                            None => (String::new(), String::new(), false, Vec::new(), w, false),
+                        };
                     let mut tx = sx + pad;
                     if let Some(ic) = start_icon {
                         self.icons.paint_alpha(
@@ -3506,6 +3701,23 @@ impl Ui {
                     let run = self.fonts.shape(text_str, &Style::new(font, 400));
                     let baseline = sy + (h - run.height()) / 2.0 + run.ascent;
                     let max_text_x = sx + body_w - pad;
+                    if selected_all && !value.is_empty() {
+                        let sel_w = run.width.min((max_text_x - tx).max(0.0));
+                        fill_alpha(
+                            [
+                                tx - 2.0,
+                                sy + (h - font * 1.25) / 2.0,
+                                sel_w + 4.0,
+                                font * 1.25,
+                            ],
+                            4.0,
+                            [10.0 / 255.0, 132.0 / 255.0, 1.0],
+                            0.28,
+                            scale,
+                            layer,
+                            width,
+                        );
+                    }
                     if tx < max_text_x {
                         self.fonts.paint(
                             &run,
@@ -3518,12 +3730,13 @@ impl Ui {
                             width,
                         );
                     }
-                    if show_caret {
-                        let cx = if value.is_empty() {
-                            tx
+                    if show_caret && !selected_all {
+                        let caret_w = if prefix.is_empty() {
+                            0.0
                         } else {
-                            (tx + run.width + 1.0).min(max_text_x)
+                            self.fonts.shape(&prefix, &Style::new(font, 400)).width
                         };
+                        let cx = (tx + caret_w + 1.0).min(max_text_x);
                         fill_alpha(
                             [cx, sy + (h - font * 1.15) / 2.0, 1.5, font * 1.15],
                             0.75,
@@ -3567,6 +3780,8 @@ impl Ui {
                     let sy = y - shift[1];
                     let (
                         query,
+                        prefix,
+                        selected_all,
                         active_layer,
                         droplets,
                         cur_h,
@@ -3575,7 +3790,9 @@ impl Ui {
                         show_caret,
                     ) = match self.searches.get(id) {
                         Some(st) => (
-                            st.query.clone(),
+                            st.buf.text.clone(),
+                            st.buf.prefix().to_string(),
+                            st.buf.selected_all,
                             st.active_layer,
                             st.field.droplet_placements(*rect, row_h),
                             st.field.current_height(),
@@ -3583,7 +3800,17 @@ impl Ui {
                             st.last_opened.clone(),
                             self.focused == Some(*id) && st.blink < 0.55,
                         ),
-                        None => (String::new(), None, Vec::new(), row_h, 0, None, false),
+                        None => (
+                            String::new(),
+                            String::new(),
+                            false,
+                            None,
+                            Vec::new(),
+                            row_h,
+                            0,
+                            None,
+                            false,
+                        ),
                     };
                     // Magnifying glass icon.
                     let mut tx = sx + 16.0;
@@ -3676,6 +3903,22 @@ impl Ui {
                     } else {
                         let qrun = self.fonts.shape(&query, &Style::new(font, 400));
                         let baseline = sy + (row_h - qrun.height()) / 2.0 + qrun.ascent;
+                        if selected_all {
+                            fill_alpha(
+                                [
+                                    tx - 2.0,
+                                    sy + (row_h - font * 1.25) / 2.0,
+                                    qrun.width + 4.0,
+                                    font * 1.25,
+                                ],
+                                4.0,
+                                [10.0 / 255.0, 132.0 / 255.0, 1.0],
+                                0.28,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
                         self.fonts.paint(
                             &qrun,
                             tx,
@@ -3686,9 +3929,14 @@ impl Ui {
                             layer,
                             width,
                         );
-                        if show_caret {
+                        if show_caret && !selected_all {
+                            let caret_w = if prefix.is_empty() {
+                                0.0
+                            } else {
+                                self.fonts.shape(&prefix, &Style::new(font, 400)).width
+                            };
                             fill_alpha(
-                                [tx + qrun.width + 1.0, sy + (row_h - 18.0) / 2.0, 1.5, 18.0],
+                                [tx + caret_w + 1.0, sy + (row_h - 18.0) / 2.0, 1.5, 18.0],
                                 0.75,
                                 *text_colour,
                                 0.85,
@@ -5495,6 +5743,15 @@ mod tests {
             1.0 / 144.0,
         );
         assert_eq!(ui.input_value(110), Some(""));
+        // Ctrl+Backspace deletes the last word; Ctrl+A + typing replaces everything.
+        for c in "hello world".chars() {
+            ui.key(&items, Key::Char(c));
+        }
+        assert!(ui.key(&items, Key::DeleteWord));
+        assert_eq!(ui.input_value(110), Some("hello "));
+        assert!(ui.key(&items, Key::SelectAll));
+        assert!(ui.key(&items, Key::Char('x')));
+        assert_eq!(ui.input_value(110), Some("x"));
     }
 
     #[test]
