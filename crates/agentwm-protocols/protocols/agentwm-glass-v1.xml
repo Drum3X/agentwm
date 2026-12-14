@@ -72,6 +72,16 @@
       <arg name="lens" type="array"/>
     </request>
 
+    <request name="add_control">
+      <description summary="one more control">
+        One Switch, Checkbox or Slider control, as agentwm_gfx::liquid::ControlSnapshot holds it,
+        written as JSON in UTF-8. Its place is in the surface's coordinates, logical pixels.
+        Double-buffered with reset and wl_surface.commit; drawn over the surface with the
+        controls' shader.
+      </description>
+      <arg name="control" type="array"/>
+    </request>
+
     <enum name="state">
       <entry name="plain" value="0" summary="glass is off: draw a plain surface"/>
       <entry name="glass" value="1" summary="glass is drawn under the surface"/>

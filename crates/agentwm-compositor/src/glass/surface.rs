@@ -8,12 +8,13 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use agentwm_gfx::liquid::Lens;
+use agentwm_gfx::liquid::{ControlSnapshot, Lens};
 use agentwm_protocols::server::{
     agentwm_glass_manager_v1::{self, AgentwmGlassManagerV1},
     agentwm_glass_v1::{self, AgentwmGlassV1},
 };
 use smithay::{
+    backend::renderer::{element::Id, utils::CommitCounter},
     reexports::wayland_server::{
         Client, DataInit, DisplayHandle, New, Resource, Weak, protocol::wl_surface::WlSurface,
     },
@@ -51,6 +52,32 @@ impl Cacheable for Lenses {
     }
 }
 
+/// A surface's controls (Switch, Checkbox, Slider), double-buffered alongside its lenses.
+#[derive(Debug, Default, Clone)]
+pub struct SurfaceControls(Option<Vec<ControlSnapshot>>);
+
+impl Cacheable for SurfaceControls {
+    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
+        SurfaceControls(self.0.take())
+    }
+
+    fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
+        if let Some(controls) = self.0 {
+            into.0 = Some(controls);
+        }
+    }
+}
+
+type ControlKey = (ControlSnapshot, [i32; 2], Option<[i32; 2]>, i32);
+
+/// Cached GPU slot for one control on a surface.
+pub struct ControlSlot {
+    pub id: Id,
+    pub commit: CommitCounter,
+    pub last: Option<ControlKey>,
+    pub view: Option<super::ControlView>,
+}
+
 /// A surface's glass object while it has one: the first of the slots its lenses copy into,
 /// the object, and the tone it was last told.
 struct Taken(Mutex<Option<Held>>);
@@ -61,6 +88,8 @@ struct Held {
     tone: Option<bool>,
     /// The lightness last told for each lens.
     lights: Vec<Option<f32>>,
+    /// Stable render-element slots for this surface's controls.
+    controls: Vec<ControlSlot>,
 }
 
 static NEXT_SLOT: AtomicUsize = AtomicUsize::new(1 << 16);
@@ -83,6 +112,69 @@ pub fn lenses_of(surface: &WlSurface) -> Option<(Vec<Lens>, usize)> {
             .slot;
         let lenses = states.cached_state.get::<Lenses>().current().0.clone()?;
         (!lenses.is_empty()).then_some((lenses, slot))
+    })
+}
+
+/// Builds or reuses the `ControlView`s for `surface`'s controls at `at` (logical screen corner).
+pub fn control_views_of(
+    surface: &WlSurface,
+    at: [f32; 2],
+    pointer: Option<[f32; 2]>,
+    scale: f32,
+) -> Vec<super::ControlView> {
+    with_states(surface, |states| {
+        let Some(snaps) = states
+            .cached_state
+            .get::<SurfaceControls>()
+            .current()
+            .0
+            .clone()
+        else {
+            return Vec::new();
+        };
+        if snaps.is_empty() {
+            return Vec::new();
+        }
+        let Some(taken) = states.data_map.get::<Taken>() else {
+            return Vec::new();
+        };
+        let Ok(mut taken) = taken.0.lock() else {
+            return Vec::new();
+        };
+        let Some(held) = taken.as_mut() else {
+            return Vec::new();
+        };
+        let at_key = [at[0].round() as i32, at[1].round() as i32];
+        let ptr_key = pointer.map(|p| [p[0].round() as i32, p[1].round() as i32]);
+        let scale_key = (scale * 100.0).round() as i32;
+        while held.controls.len() < snaps.len() {
+            held.controls.push(ControlSlot {
+                id: Id::new(),
+                commit: CommitCounter::default(),
+                last: None,
+                view: None,
+            });
+        }
+        let mut out = Vec::with_capacity(snaps.len());
+        for (slot, snap) in held.controls.iter_mut().zip(snaps) {
+            let key = (snap.clone(), at_key, ptr_key, scale_key);
+            if slot.last.as_ref() != Some(&key) || slot.view.is_none() {
+                slot.commit.increment();
+                slot.view = Some(super::controls::view_for_snapshot(
+                    slot.id.clone(),
+                    slot.commit,
+                    &snap,
+                    at,
+                    pointer,
+                    scale,
+                ));
+                slot.last = Some(key);
+            }
+            if let Some(v) = &slot.view {
+                out.push(v.clone());
+            }
+        }
+        out
     })
 }
 
@@ -211,6 +303,7 @@ impl Dispatch2<AgentwmGlassManagerV1, State> for ManagerData {
                         glass: None,
                         tone: None,
                         lights: Vec::new(),
+                        controls: Vec::new(),
                     });
                     false
                 });
@@ -263,6 +356,7 @@ impl Dispatch2<AgentwmGlassV1, State> for GlassData {
         match request {
             agentwm_glass_v1::Request::Reset => with_states(&surface, |states| {
                 states.cached_state.get::<Lenses>().pending().0 = Some(Vec::new());
+                states.cached_state.get::<SurfaceControls>().pending().0 = Some(Vec::new());
             }),
             agentwm_glass_v1::Request::AddLens { lens } => {
                 let Ok(lens) = serde_json::from_slice::<Lens>(&lens) else {
@@ -283,11 +377,36 @@ impl Dispatch2<AgentwmGlassV1, State> for GlassData {
                     glass.post_error(agentwm_glass_v1::Error::TooMany, "more than 16 lenses");
                 }
             }
+            agentwm_glass_v1::Request::AddControl { control } => {
+                let Ok(snap) = serde_json::from_slice::<ControlSnapshot>(&control) else {
+                    glass.post_error(
+                        agentwm_glass_v1::Error::BadLens,
+                        "a control could not be read",
+                    );
+                    return;
+                };
+                let full = with_states(&surface, |states| {
+                    let mut cache = states.cached_state.get::<SurfaceControls>();
+                    let current = cache.current().0.clone().unwrap_or_default();
+                    let pending = cache.pending().0.get_or_insert(current);
+                    if pending.len() >= MOST {
+                        return true;
+                    }
+                    pending.push(snap);
+                    false
+                });
+                if full {
+                    glass.post_error(agentwm_glass_v1::Error::TooMany, "more than 16 controls");
+                }
+            }
             agentwm_glass_v1::Request::Destroy => {
                 with_states(&surface, |states| {
                     let mut cache = states.cached_state.get::<Lenses>();
                     cache.pending().0 = None;
                     cache.current().0 = None;
+                    let mut ccache = states.cached_state.get::<SurfaceControls>();
+                    ccache.pending().0 = None;
+                    ccache.current().0 = None;
                     if let Some(taken) = states.data_map.get::<Taken>() {
                         *taken.0.lock().unwrap() = None;
                     }

@@ -7,7 +7,10 @@ use std::collections::HashMap;
 
 mod icons;
 
-use agentwm_gfx::liquid::{Button, Lens, Opening, Pointer, Popup, Tabs};
+use agentwm_gfx::liquid::{
+    Button, ControlSnapshot, Lens, Motion, Opening, Pointer, Popup, Spring, Tabs,
+    controls::{Checkbox, Control, Slider, Switch, Touch},
+};
 pub use agentwm_text::{Fonts, Run, Style};
 pub use icons::{Icon, Icons};
 
@@ -176,9 +179,64 @@ pub enum Node {
         icon: Icon,
         entries: Vec<MenuEntry>,
     },
+    /// The kit's liquid glass Switch control.
+    Switch {
+        id: u32,
+        initial: bool,
+        size: Size,
+        color: Option<Rgb>,
+    },
+    /// The kit's liquid glass Checkbox control (rounded square or circle).
+    Checkbox {
+        id: u32,
+        initial: bool,
+        size: Size,
+        circle: bool,
+        color: Option<Rgb>,
+    },
+    /// The kit's liquid glass RangeSlider control (`initial` in 0..=1).
+    Slider {
+        id: u32,
+        initial: f32,
+        width: f32,
+        size: Size,
+        color: Option<Rgb>,
+    },
     Space {
         size: [f32; 2],
     },
+}
+
+/// Convenience constructor for the kit's liquid glass Switch.
+pub fn switch(id: u32, initial: bool, size: Size, color: Option<Rgb>) -> Node {
+    Node::Switch {
+        id,
+        initial,
+        size,
+        color,
+    }
+}
+
+/// Convenience constructor for the kit's liquid glass Checkbox.
+pub fn checkbox(id: u32, initial: bool, size: Size, circle: bool, color: Option<Rgb>) -> Node {
+    Node::Checkbox {
+        id,
+        initial,
+        size,
+        circle,
+        color,
+    }
+}
+
+/// Convenience constructor for the kit's liquid glass RangeSlider.
+pub fn slider(id: u32, initial: f32, width: f32, size: Size, color: Option<Rgb>) -> Node {
+    Node::Slider {
+        id,
+        initial,
+        width,
+        size,
+        color,
+    }
 }
 
 /// One action pill inside a [`Node::Popover`].
@@ -426,6 +484,11 @@ pub enum Item {
         dark: f32,
         text_colour: Rgb,
     },
+    Control {
+        id: u32,
+        rect: [f32; 4],
+        dark: f32,
+    },
 }
 
 /// One laid-out row of a [`Item::DropdownMenu`].
@@ -510,6 +573,25 @@ impl Default for GrowMenuState {
     }
 }
 
+/// State of one [`Node::Switch`], [`Node::Checkbox`], or [`Node::Slider`] across frames.
+struct ControlState {
+    control: Control,
+    glow: Spring,
+    glow_at: [f32; 2],
+    lit: bool,
+}
+
+impl ControlState {
+    fn new(control: Control) -> ControlState {
+        ControlState {
+            control,
+            glow: Spring::default(),
+            glow_at: [0.0; 2],
+            lit: false,
+        }
+    }
+}
+
 /// Lays out trees, and keeps the glass's motion between frames.
 pub struct Ui {
     pub fonts: Fonts,
@@ -520,6 +602,10 @@ pub struct Ui {
     tabs: HashMap<u32, Tabs>,
     popovers: HashMap<u32, PopoverState>,
     grow_menus: HashMap<u32, GrowMenuState>,
+    controls: HashMap<u32, ControlState>,
+    /// Control id currently grabbed by a held pointer, and accumulated seconds for switch flicks.
+    grabbed_control: Option<u32>,
+    clock: f32,
     /// How open each item of a Button Group is (0 to 1), and where it was last laid out.
     opens: HashMap<u32, f32>,
     places: HashMap<u32, ([f32; 4], Open)>,
@@ -549,6 +635,9 @@ impl Ui {
             tabs: HashMap::new(),
             popovers: HashMap::new(),
             grow_menus: HashMap::new(),
+            controls: HashMap::new(),
+            grabbed_control: None,
+            clock: 0.0,
         }
     }
 
@@ -669,6 +758,15 @@ impl Ui {
                 [w + 2.0 * (20.0 + 1.0) + 16.0 + 8.0, SELECT_TRIGGER_H]
             }
             Node::Menu { .. } => [SELECT_TRIGGER_H, SELECT_TRIGGER_H],
+            Node::Switch { size, .. } => {
+                Control::Switch(Switch::new(false, switch_height(*size))).size()
+            }
+            Node::Checkbox { size, circle, .. } => {
+                Control::Checkbox(Checkbox::new(false, checkbox_size(*size), *circle)).size()
+            }
+            Node::Slider { width, size, .. } => {
+                Control::Slider(Slider::new(0.0, *width, slider_track(*size))).size()
+            }
         }
     }
 
@@ -1082,6 +1180,65 @@ impl Ui {
                     text_colour,
                 });
             }
+            Node::Switch {
+                id,
+                initial,
+                size: sz,
+                color,
+            } => {
+                let h = switch_height(*sz);
+                self.controls.entry(*id).or_insert_with(|| {
+                    let mut s = Switch::new(*initial, h);
+                    s.color = *color;
+                    ControlState::new(Control::Switch(s))
+                });
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                out.push(Item::Control {
+                    id: *id,
+                    rect: [at[0], at[1], size[0], size[1]],
+                    dark,
+                });
+            }
+            Node::Checkbox {
+                id,
+                initial,
+                size: sz,
+                circle,
+                color,
+            } => {
+                let b = checkbox_size(*sz);
+                self.controls.entry(*id).or_insert_with(|| {
+                    let mut c = Checkbox::new(*initial, b, *circle);
+                    c.color = *color;
+                    ControlState::new(Control::Checkbox(c))
+                });
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                out.push(Item::Control {
+                    id: *id,
+                    rect: [at[0], at[1], size[0], size[1]],
+                    dark,
+                });
+            }
+            Node::Slider {
+                id,
+                initial,
+                width: w,
+                size: sz,
+                color,
+            } => {
+                let th = slider_track(*sz);
+                self.controls.entry(*id).or_insert_with(|| {
+                    let mut s = Slider::new(*initial, *w, th);
+                    s.color = *color;
+                    ControlState::new(Control::Slider(s))
+                });
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                out.push(Item::Control {
+                    id: *id,
+                    rect: [at[0], at[1], size[0], size[1]],
+                    dark,
+                });
+            }
             Node::Icon {
                 icon,
                 size,
@@ -1253,6 +1410,7 @@ impl Ui {
 
     /// Moves the glass of `items` on by `dt` seconds under the pointer; true while any moves.
     pub fn step(&mut self, items: &[Item], pointer: Pointer, dt: f32) -> bool {
+        self.clock += dt;
         let mut moving = false;
         for item in items {
             if let Item::Glass {
@@ -1461,8 +1619,82 @@ impl Ui {
                     .step(*control, *panel, SELECT_PANEL_RADIUS, rows.len(), dt);
             }
         }
+        // Step Switch, Checkbox and Slider controls with pointer grab isolation.
+        if !pointer.down {
+            self.grabbed_control = None;
+        } else if !self.was_down && self.grabbed_control.is_none() {
+            if let Some([px, py]) = pointer.at {
+                for item in items {
+                    if let Item::Control { id, rect, .. } = item
+                        && px >= rect[0]
+                        && py >= rect[1]
+                        && px <= rect[0] + rect[2]
+                        && py <= rect[1] + rect[3]
+                    {
+                        self.grabbed_control = Some(*id);
+                        break;
+                    }
+                }
+            }
+        }
+        for item in items {
+            if let Item::Control { id, rect, .. } = item
+                && let Some(st) = self.controls.get_mut(id)
+            {
+                let down = pointer.down && self.grabbed_control == Some(*id);
+                let local = pointer.at.map(|[px, py]| [px - rect[0], py - rect[1]]);
+                let touch = Touch { at: local, down };
+                let moved = st.control.step(touch, self.clock, dt);
+                if down && !st.lit {
+                    if let Some([lx, ly]) = local {
+                        let [cx, cy, hx, hy] = st.control.lens_box();
+                        if (lx - cx).abs() <= hx && (ly - cy).abs() <= hy {
+                            st.lit = true;
+                            st.glow_at = [lx - cx, ly - cy];
+                        }
+                    }
+                } else if !down {
+                    st.lit = false;
+                }
+                let motion = if st.lit {
+                    Motion {
+                        omega: 2.0 * std::f32::consts::PI / 0.24,
+                        zeta: 0.8,
+                    }
+                } else {
+                    Motion {
+                        omega: 2.0 * std::f32::consts::PI / 0.42,
+                        zeta: 1.0,
+                    }
+                };
+                let glowing = st.glow.step(st.lit as u8 as f32, motion, dt);
+                moving |= moved || glowing;
+            }
+        }
         moving |= self.step_parts(pointer, dt);
         moving
+    }
+
+    /// The GPU control snapshots of `items` (Switch, Checkbox, Slider), for `agentwm-glass-v1`.
+    pub fn controls(&self, items: &[Item]) -> Vec<ControlSnapshot> {
+        let mut out = Vec::new();
+        for item in items {
+            if let Item::Control { id, rect, dark } = item
+                && let Some(st) = self.controls.get(id)
+            {
+                let press_light = (st.glow.x > 0.004).then_some((st.glow_at, st.glow.x));
+                out.push(
+                    st.control
+                        .snapshot([rect[0], rect[1]], *dark > 0.5, press_light),
+                );
+            }
+        }
+        out
+    }
+
+    /// Current value of a Switch/Checkbox (0 or 1) or Slider (0..=1) by `id`.
+    pub fn control_value(&self, id: u32) -> Option<f32> {
+        self.controls.get(&id).map(|st| st.control.value())
     }
 
     /// The lenses of the glass of `items` as it is now, on a page of colour `surface`, paired
@@ -2730,6 +2962,7 @@ impl Ui {
                         }
                     }
                 }
+                Item::Control { .. } => {}
             }
             i += 1;
         }
@@ -2786,6 +3019,31 @@ fn tabs_metrics(size: Size) -> (f32, f32, f32) {
         Size::Small => (28.0, 12.0, 12.0),
         Size::Medium => (32.0, 14.0, 13.0),
         Size::Large | Size::ExtraLarge => (40.0, 16.0, 14.0),
+    }
+}
+
+fn switch_height(size: Size) -> f32 {
+    match size {
+        Size::Small => 22.0,
+        Size::Medium => 28.0,
+        Size::Large | Size::ExtraLarge => 36.0,
+    }
+}
+
+fn checkbox_size(size: Size) -> f32 {
+    match size {
+        Size::Small => 18.0,
+        Size::Medium => 22.0,
+        Size::Large | Size::ExtraLarge => 28.0,
+    }
+}
+
+fn slider_track(size: Size) -> f32 {
+    match size {
+        Size::Small => 8.0,
+        Size::Medium => 12.0,
+        Size::Large => 18.0,
+        Size::ExtraLarge => 26.0,
     }
 }
 
@@ -4180,5 +4438,78 @@ mod tests {
         ui.step(&open_items, del_pt, 1.0 / 144.0);
         assert_eq!(ui.grow_menus[&95].last_action, Some(3));
         assert!(!ui.grow_menus[&95].popup.goal);
+    }
+
+    #[test]
+    fn switch_checkbox_and_slider_respond_to_pointer_and_emit_snapshots() {
+        let mut ui = ui();
+        let tree = Node::Column {
+            children: vec![
+                switch(101, false, Size::Medium, None),
+                checkbox(102, false, Size::Medium, false, None),
+                slider(103, 0.25, 240.0, Size::Medium, None),
+            ],
+            gap: 16.0,
+            pad: [20.0; 4],
+            align: Align::Start,
+        };
+        let items = ui.layout(&tree, [0.0, 0.0], 0.0);
+        assert_eq!(ui.controls(&items).len(), 3);
+        let rects: Vec<[f32; 4]> = items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Control { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        // Click Switch (101) -> toggles on.
+        let s_pt = Pointer {
+            at: Some([rects[0][0] + 10.0, rects[0][1] + rects[0][3] / 2.0]),
+            down: true,
+        };
+        ui.step(&items, s_pt, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..s_pt
+            },
+            1.0 / 144.0,
+        );
+        assert_eq!(ui.control_value(101), Some(1.0));
+        // Click Checkbox (102) -> toggles on.
+        let c_pt = Pointer {
+            at: Some([rects[1][0] + 10.0, rects[1][1] + 10.0]),
+            down: true,
+        };
+        ui.step(&items, c_pt, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..c_pt
+            },
+            1.0 / 144.0,
+        );
+        assert_eq!(ui.control_value(102), Some(1.0));
+        // Click Slider (103) at 75% -> jumps to 0.75.
+        let sl_pt = Pointer {
+            at: Some([
+                rects[2][0] + rects[2][2] * 0.75,
+                rects[2][1] + rects[2][3] / 2.0,
+            ]),
+            down: true,
+        };
+        ui.step(&items, sl_pt, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..sl_pt
+            },
+            1.0 / 144.0,
+        );
+        let v = ui.control_value(103).expect("slider value");
+        assert!((v - 0.75).abs() < 0.02, "slider moved to {v}");
     }
 }

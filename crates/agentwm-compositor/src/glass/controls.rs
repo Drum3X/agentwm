@@ -95,6 +95,48 @@ fn picture(drawn: &Drawn, tokens: &Tokens, light: Light, dark: bool) -> Picture 
     }
 }
 
+/// Builds a [`View`] for one shell-surface [`ControlSnapshot`] at screen offset `origin`.
+pub(super) fn view_for_snapshot(
+    id: Id,
+    commit: CommitCounter,
+    snap: &controls::ControlSnapshot,
+    origin: [f32; 2],
+    pointer: Option<[f32; 2]>,
+    scale: f32,
+) -> View {
+    let (drawn, tokens) = snap.draw(scale);
+    let at = [origin[0] + snap.at[0], origin[1] + snap.at[1]];
+    let l = &drawn.lens;
+    let lens_cx = at[0] + drawn.canvas[0] + l.x * drawn.unit;
+    let lens_cy = at[1] + drawn.canvas[1] + l.y * drawn.unit;
+    let (aim, aim_mix) = match pointer {
+        Some(p) => {
+            let (dx, dy) = (p[0] - lens_cx, p[1] - lens_cy);
+            let a = (dy.atan2(dx) * (360.0 / std::f32::consts::PI)).round();
+            (a * std::f32::consts::PI / 360.0, 1.0)
+        }
+        None => (-std::f32::consts::FRAC_PI_2, 0.0),
+    };
+    let light = Light {
+        aim,
+        aim_mix,
+        press: snap.press_light,
+    };
+    let pic = picture(&drawn, &tokens, light, snap.dark);
+    let canvas = [
+        at[0] + drawn.canvas[0],
+        at[1] + drawn.canvas[1],
+        drawn.canvas[2],
+        drawn.canvas[3],
+    ];
+    View {
+        id,
+        commit,
+        canvas,
+        picture: Arc::new(pic),
+    }
+}
+
 /// The surface the set sits on, as the site's page around its demos: a panel with no lens.
 fn panel(size: [f32; 2], tokens: &Tokens, scale: f32) -> Drawn {
     let mut layer = Layer::new(

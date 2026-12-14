@@ -352,6 +352,7 @@ impl Shell {
         // glass on the very same commit rather than trailing by one frame.
         let items = self.ui.layout(&node, at, mix);
         let lenses = self.ui.lenses_with_ids(&items, PAGE);
+        let controls = self.ui.controls(&items);
         self.lens_ids = lenses.iter().map(|(id, _)| *id).collect();
         let scale = self.scale.max(1);
         let (w, h) = (self.size.0 as i32 * scale, self.size.1 as i32 * scale);
@@ -371,6 +372,9 @@ impl Shell {
             if !self.plain {
                 for (_, lens) in lenses {
                     glass.add_lens(serde_json::to_vec(&lens).expect("a lens is JSON"));
+                }
+                for control in controls {
+                    glass.add_control(serde_json::to_vec(&control).expect("a control is JSON"));
                 }
             }
         }
@@ -887,6 +891,62 @@ fn gallery(name: &str) -> Node {
                     },
                 ],
             )
+        }
+        "controls" => {
+            use agentwm_ui::{Material, checkbox, slider, switch};
+            let label = |text: &str| Node::Text {
+                text: text.into(),
+                style: Style::new(14.0, 500),
+                colour: Colour::TEXT,
+            };
+            Node::Glass {
+                id: 100,
+                child: Box::new(Node::Column {
+                    children: vec![
+                        Node::Apart {
+                            children: vec![
+                                label("Notifications"),
+                                switch(101, true, Size::Medium, None),
+                            ],
+                            length: 260.0,
+                            vertical: false,
+                            align: Align::Center,
+                        },
+                        Node::Apart {
+                            children: vec![
+                                label("Remember me"),
+                                Node::Row {
+                                    children: vec![
+                                        checkbox(102, true, Size::Medium, false, None),
+                                        checkbox(103, false, Size::Medium, true, None),
+                                    ],
+                                    gap: 14.0,
+                                    pad: [0.0; 4],
+                                    align: Align::Center,
+                                },
+                            ],
+                            length: 260.0,
+                            vertical: false,
+                            align: Align::Center,
+                        },
+                        Node::Column {
+                            children: vec![
+                                label("Volume"),
+                                slider(104, 0.5, 260.0, Size::Medium, None),
+                            ],
+                            gap: 8.0,
+                            pad: [0.0; 4],
+                            align: Align::Start,
+                        },
+                    ],
+                    gap: 20.0,
+                    pad: [22.0, 24.0, 22.0, 24.0],
+                    align: Align::Start,
+                }),
+                radius: Some(28.0),
+                min: [308.0, 0.0],
+                material: Material::Card,
+            }
         }
         _ => Node::Space { size: [0.0, 0.0] },
     }

@@ -1134,7 +1134,7 @@ where
             let wl = surface.wl_surface();
             // Glass the program asked for (agentwm-glass-v1): what lies over its content comes
             // first, what lies under it after.
-            let (over, under) = match glass {
+            let (over, under, surface_controls) = match glass {
                 Some((pointer, screen, turned)) => {
                     let corner = geo.loc.to_f64() + offset.to_f64().to_logical(output_scale);
                     crate::glass::surface_elements(
@@ -1147,7 +1147,7 @@ where
                         turned,
                     )
                 }
-                None => (Vec::new(), Vec::new()),
+                None => (Vec::new(), Vec::new(), Vec::new()),
             };
             // A program's subsurfaces above its surface lie in front of the glass it lays over its
             // content (the shell draws there what a lens carries on its frost); the rest of its
@@ -1167,6 +1167,7 @@ where
                 .unwrap_or(0);
             let mut tree = tree.into_iter();
             out.extend(tree.by_ref().take(split).map(OutputElement::Surface));
+            out.extend(surface_controls.into_iter().map(OutputElement::Control));
             out.extend(over.into_iter().map(OutputElement::Liquid));
             for (popup, offset) in PopupManager::popups_for_surface(wl) {
                 let offset = (offset - popup.geometry().loc).to_physical_precise_round(scale);

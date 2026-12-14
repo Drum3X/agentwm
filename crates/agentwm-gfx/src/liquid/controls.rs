@@ -5,6 +5,8 @@
 //! Lengths are design units of the control unless said otherwise; places on screen are logical
 //! pixels.
 
+use serde::{Deserialize, Serialize};
+
 use super::tokens::{Motion, Spring, springs};
 
 /// The controls' shader, as the kit has it.
@@ -443,6 +445,204 @@ impl Control {
             Control::Checkbox(c) => c.on as u8 as f32,
             Control::Slider(s) => s.value,
         }
+    }
+
+    /// The lens centre and half-size `[cx, cy, hx, hy]` in control-local logical pixels, for
+    /// placing press light where the pointer landed on the knob or cap.
+    pub fn lens_box(&self) -> [f32; 4] {
+        match self {
+            Control::Switch(s) => {
+                let u = s.unit();
+                let (kw, kh) = SWITCH_KNOB;
+                let pad = (SWITCH_TRACK.1 - kh) / 2.0;
+                let k = kh * s.lens_scale / 120.0;
+                let o = Optics {
+                    refraction: s.refraction,
+                    corner_radius: 999.0,
+                    ..SLIDER_OPTICS.scaled(k)
+                };
+                let l = pressed_lens(
+                    s.press.x,
+                    [kw, kh],
+                    [kw * s.lens_scale, kh * s.lens_scale],
+                    1.0,
+                    o,
+                );
+                [
+                    (pad + kw / 2.0 + s.pos.x * Switch::travel()) * u,
+                    (SWITCH_TRACK.1 / 2.0) * u,
+                    l.hx * u,
+                    l.hy * u,
+                ]
+            }
+            Control::Checkbox(c) => {
+                let b = c.box_size;
+                let u = b / BOX;
+                let scaled = SLIDER_OPTICS.scaled(BOX * CAP * c.swell / 120.0);
+                let l = pressed_lens(
+                    c.press.x,
+                    [BOX * CAP, BOX * CAP],
+                    [BOX * CAP * c.swell, BOX * CAP * c.swell],
+                    0.0,
+                    scaled,
+                );
+                [b / 2.0, b / 2.0, l.hx * u, l.hy * u]
+            }
+            Control::Slider(s) => {
+                let u = s.unit();
+                let area_h = REST.1 * u + 8.0;
+                let (l, gx) = s.glass();
+                [
+                    gx * u,
+                    area_h / 2.0,
+                    l.hx * (1.0 + s.stretch.abs()) * u,
+                    l.hy * (1.0 - s.stretch.abs() * 0.45) * u,
+                ]
+            }
+        }
+    }
+
+    /// Serializable visual snapshot for sending over `agentwm-glass-v1`.
+    pub fn snapshot(
+        &self,
+        at: [f32; 2],
+        dark: bool,
+        press_light: Option<([f32; 2], f32)>,
+    ) -> ControlSnapshot {
+        let kind = match self {
+            Control::Switch(s) => SnapshotKind::Switch {
+                height: s.height,
+                color: s.color,
+                pos: s.pos.x,
+                press: s.press.x,
+                lens_scale: s.lens_scale,
+                refraction: s.refraction,
+            },
+            Control::Checkbox(c) => SnapshotKind::Checkbox {
+                box_size: c.box_size,
+                circle: c.circle,
+                color: c.color,
+                swell: c.swell,
+                fill: c.fill.x,
+                press: c.press.x,
+            },
+            Control::Slider(s) => SnapshotKind::Slider {
+                width: s.width,
+                track_height: s.track_height,
+                color: s.color,
+                rest_frost: s.rest_frost,
+                shown: s.shown.x,
+                press: s.press.x,
+                stretch: s.stretch,
+            },
+        };
+        ControlSnapshot {
+            at,
+            dark,
+            press_light,
+            kind,
+        }
+    }
+}
+
+/// Visual state of one control on a shell surface, sent as JSON over `agentwm-glass-v1`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ControlSnapshot {
+    pub at: [f32; 2],
+    pub dark: bool,
+    pub press_light: Option<([f32; 2], f32)>,
+    pub kind: SnapshotKind,
+}
+
+/// Which control a [`ControlSnapshot`] describes and its current spring positions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SnapshotKind {
+    Switch {
+        height: f32,
+        color: Option<Rgb>,
+        pos: f32,
+        press: f32,
+        lens_scale: f32,
+        refraction: f32,
+    },
+    Checkbox {
+        box_size: f32,
+        circle: bool,
+        color: Option<Rgb>,
+        swell: f32,
+        fill: f32,
+        press: f32,
+    },
+    Slider {
+        width: f32,
+        track_height: f32,
+        color: Option<Rgb>,
+        rest_frost: f32,
+        shown: f32,
+        press: f32,
+        stretch: f32,
+    },
+}
+
+impl ControlSnapshot {
+    /// Renders this snapshot's track/box layer and lens parameters at `scale`.
+    pub fn draw(&self, scale: f32) -> (Drawn, Tokens) {
+        let tokens = if self.dark {
+            Tokens::dark()
+        } else {
+            Tokens::light()
+        };
+        let drawn = match self.kind {
+            SnapshotKind::Switch {
+                height,
+                color,
+                pos,
+                press,
+                lens_scale,
+                refraction,
+            } => {
+                let mut s = Switch::new(pos > 0.5, height);
+                s.color = color;
+                s.pos = Spring::at(pos);
+                s.press = Spring::at(press);
+                s.lens_scale = lens_scale;
+                s.refraction = refraction;
+                s.draw(&tokens, scale)
+            }
+            SnapshotKind::Checkbox {
+                box_size,
+                circle,
+                color,
+                swell,
+                fill,
+                press,
+            } => {
+                let mut c = Checkbox::new(fill > 0.5, box_size, circle);
+                c.color = color;
+                c.swell = swell;
+                c.fill = Spring::at(fill);
+                c.press = Spring::at(press);
+                c.draw(&tokens, scale)
+            }
+            SnapshotKind::Slider {
+                width,
+                track_height,
+                color,
+                rest_frost,
+                shown,
+                press,
+                stretch,
+            } => {
+                let mut s = Slider::new(shown, width, track_height);
+                s.color = color;
+                s.rest_frost = rest_frost;
+                s.shown = Spring::at(shown);
+                s.press = Spring::at(press);
+                s.stretch = stretch;
+                s.draw(&tokens, scale)
+            }
+        };
+        (drawn, tokens)
     }
 }
 
@@ -1165,5 +1365,24 @@ mod tests {
             1.0,
             "let go, a white thumb again"
         );
+    }
+
+    #[test]
+    fn control_snapshot_round_trips_through_json_and_draws_identically() {
+        let cases = [
+            Control::Switch(Switch::new(true, 28.0)),
+            Control::Checkbox(Checkbox::new(true, 22.0, true)),
+            Control::Slider(Slider::new(0.65, 240.0, 12.0)),
+        ];
+        for c in cases {
+            let snap = c.snapshot([12.5, 34.0], true, Some(([1.0, -2.0], 0.5)));
+            let json = serde_json::to_vec(&snap).expect("serialize");
+            let back: ControlSnapshot = serde_json::from_slice(&json).expect("deserialize");
+            assert_eq!(back, snap);
+            let direct = c.draw(&Tokens::dark(), 1.0);
+            let (from_snap, _) = back.draw(1.0);
+            assert_eq!(from_snap.canvas, direct.canvas);
+            assert_eq!(from_snap.lens, direct.lens);
+        }
     }
 }

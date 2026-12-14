@@ -1186,9 +1186,8 @@ fn aim_at(pointer: Option<[f32; 2]>, lens: &agentwm_gfx::liquid::Lens) -> [f32; 
     [a * std::f32::consts::PI / 360.0, 1.0]
 }
 
-/// The glass a program put under `surface` (agentwm-glass-v1), with the surface's corner at
-/// `at` (logical, from the screen's corner). First the glass that lies over its content,
-/// then the glass under it.
+/// The glass and controls a program put on `surface` (agentwm-glass-v1), with the surface's
+/// corner at `at` (logical, from the screen's corner): `(over_lenses, under_lenses, controls)`.
 pub fn surface_elements<R: AsGles>(
     renderer: &mut R,
     surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -1197,9 +1196,15 @@ pub fn surface_elements<R: AsGles>(
     scale: f64,
     screen: Size<i32, Physical>,
     turned: bool,
-) -> (Vec<LiquidElement>, Vec<LiquidElement>) {
+) -> (Vec<LiquidElement>, Vec<LiquidElement>, Vec<ControlElement>) {
+    let control_views = surface::control_views_of(surface, at, pointer, scale as f32);
+    let controls = if control_views.is_empty() {
+        Vec::new()
+    } else {
+        ControlElement::of(renderer, &control_views, scale, screen)
+    };
     let Some((lenses, first)) = surface::lenses_of(surface) else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), controls);
     };
     let logical = screen.to_f64().to_logical(scale);
     let frames: Vec<_> = lenses
@@ -1222,7 +1227,8 @@ pub fn surface_elements<R: AsGles>(
     }
     let lights: Vec<(usize, f32)> = out.iter().filter_map(LiquidElement::light).collect();
     surface::tell_lights(surface, &lights);
-    out.into_iter().partition(LiquidElement::over)
+    let (over, under) = out.into_iter().partition(LiquidElement::over);
+    (over, under, controls)
 }
 
 #[cfg(test)]

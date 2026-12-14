@@ -15,6 +15,7 @@ pub mod tabs;
 pub mod tokens;
 
 pub use button::{Button, Pointer};
+pub use controls::ControlSnapshot;
 pub use lens::{Blob, BlobMaterial, Frame, Kind, Lens, Refraction, Rgb, Tune, Value, cohere};
 pub use popup::{ContentView, Opening, Popup};
 pub use tabs::Tabs;
