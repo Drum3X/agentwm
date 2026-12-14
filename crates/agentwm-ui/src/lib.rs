@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 mod icons;
 
-use agentwm_gfx::liquid::{Button, Lens, Pointer};
+use agentwm_gfx::liquid::{Button, Lens, Pointer, Popup};
 pub use agentwm_text::{Fonts, Run, Style};
 pub use icons::{Icon, Icons};
 
@@ -136,9 +136,35 @@ pub enum Node {
         vertical: bool,
         align: Align,
     },
+    /// The kit's GlassSelect: a pill trigger and a gooey list that swells out of it.
+    Select {
+        id: u32,
+        label: String,
+        placeholder: String,
+        options: Vec<SelectOption>,
+        width: f32,
+    },
     Space {
         size: [f32; 2],
     },
+}
+
+/// One option inside a [`Node::Select`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectOption {
+    pub label: String,
+    pub disabled: bool,
+}
+
+/// Convenience constructor for the kit's GlassSelect (256 px wide by default).
+pub fn select(id: u32, label: &str, placeholder: &str, options: Vec<SelectOption>) -> Node {
+    Node::Select {
+        id,
+        label: label.into(),
+        placeholder: placeholder.into(),
+        options,
+        width: 256.0,
+    }
 }
 
 /// What glass is made of (the kit's `material`).
@@ -252,6 +278,19 @@ pub enum Item {
         ink: Rgb,
         offset: f32,
     },
+    Select {
+        id: u32,
+        label_run: Option<Run>,
+        label_at: [f32; 2],
+        control: [f32; 4],
+        panel: [f32; 4],
+        value_run: Run,
+        options: Vec<(Run, bool)>,
+        selected: Option<usize>,
+        hovered: Option<usize>,
+        dark: f32,
+        text_colour: Rgb,
+    },
 }
 
 /// When an item of a Button Group shows its word.
@@ -262,11 +301,29 @@ pub enum Open {
     Never,
 }
 
+/// State of one [`Node::Select`] across frames.
+struct SelectState {
+    popup: Popup,
+    selected: Option<usize>,
+    hovered: Option<usize>,
+}
+
+impl Default for SelectState {
+    fn default() -> SelectState {
+        SelectState {
+            popup: Popup::new(),
+            selected: None,
+            hovered: None,
+        }
+    }
+}
+
 /// Lays out trees, and keeps the glass's motion between frames.
 pub struct Ui {
     pub fonts: Fonts,
     icons: Icons,
     buttons: HashMap<u32, Button>,
+    selects: HashMap<u32, SelectState>,
     /// How open each item of a Button Group is (0 to 1), and where it was last laid out.
     opens: HashMap<u32, f32>,
     places: HashMap<u32, ([f32; 4], Open)>,
@@ -291,6 +348,7 @@ impl Ui {
             was_down: false,
             darks: HashMap::new(),
             buttons: HashMap::new(),
+            selects: HashMap::new(),
         }
     }
 
@@ -374,6 +432,14 @@ impl Ui {
                 ]
             }
             Node::Badge { .. } => [BADGE.0, BADGE.1],
+            Node::Select { label, width, .. } => {
+                let label_h = if label.is_empty() {
+                    0.0
+                } else {
+                    self.fonts.shape(label, &Style::new(14.0, 500)).height() + 8.0
+                };
+                [*width, label_h + SELECT_TRIGGER_H]
+            }
         }
     }
 
@@ -510,6 +576,62 @@ impl Ui {
                     fill: *fill,
                     ink: *ink,
                     offset,
+                });
+            }
+            Node::Select {
+                id,
+                label,
+                placeholder,
+                options,
+                width,
+            } => {
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                let text_colour = Colour::TEXT.pick(dark);
+                let (label_run, trigger_y) = if label.is_empty() {
+                    (None, at[1])
+                } else {
+                    let run = self.fonts.shape(label, &Style::new(14.0, 500));
+                    let h = run.height();
+                    (Some(run), at[1] + h + 8.0)
+                };
+                let state = self.selects.entry(*id).or_default();
+                let selected = state.selected;
+                let hovered = state.hovered;
+                let shown = selected
+                    .and_then(|i| options.get(i))
+                    .map_or(placeholder.as_str(), |o| o.label.as_str());
+                let value_run = self.fonts.shape(shown, &Style::new(15.0, 500));
+                let opt_runs: Vec<(Run, bool)> = options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, o)| {
+                        let weight = if selected == Some(i) { 600 } else { 500 };
+                        (
+                            self.fonts.shape(&o.label, &Style::new(15.0, weight)),
+                            o.disabled,
+                        )
+                    })
+                    .collect();
+                let control = [at[0], trigger_y, *width, SELECT_TRIGGER_H];
+                let panel_h = 2.0 * SELECT_PANEL_PAD + options.len() as f32 * SELECT_OPTION_H;
+                let panel = [
+                    at[0],
+                    trigger_y + SELECT_TRIGGER_H + SELECT_GAP,
+                    *width,
+                    panel_h,
+                ];
+                out.push(Item::Select {
+                    id: *id,
+                    label_run,
+                    label_at: [at[0], at[1]],
+                    control,
+                    panel,
+                    value_run,
+                    options: opt_runs,
+                    selected,
+                    hovered,
+                    dark,
+                    text_colour,
                 });
             }
             Node::Icon {
@@ -712,17 +834,99 @@ impl Ui {
                 speed.1 += (target - speed.1) * (dt * BADGE_ACCEL).min(1.0);
             }
         }
+        for item in items {
+            if let Item::Select {
+                id,
+                control,
+                panel,
+                options,
+                ..
+            } = item
+            {
+                let opt_hits: Vec<([f32; 4], bool)> = select_option_rects(*panel, options.len())
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, r)| (r, options.get(i).is_some_and(|o| o.1)))
+                    .collect();
+                let state = self.selects.entry(*id).or_default();
+                let was_hovered = state.hovered;
+                state.hovered = if state.popup.goal {
+                    pointer.at.and_then(|[px, py]| {
+                        opt_hits.iter().enumerate().find_map(|(i, (r, disabled))| {
+                            (!*disabled
+                                && px >= r[0]
+                                && py >= r[1]
+                                && px < r[0] + r[2]
+                                && py < r[1] + r[3])
+                                .then_some(i)
+                        })
+                    })
+                } else {
+                    None
+                };
+                if state.hovered != was_hovered {
+                    moving = true;
+                }
+                if let Some(chosen) = state
+                    .popup
+                    .handle_pointer(*control, *panel, &opt_hits, pointer)
+                {
+                    state.selected = Some(chosen);
+                    moving = true;
+                }
+                moving |=
+                    state
+                        .popup
+                        .step(*control, *panel, SELECT_PANEL_RADIUS, options.len(), dt);
+            }
+        }
         moving |= self.step_parts(pointer, dt);
         moving
     }
 
-    /// The lenses of the glass of `items` as it is now, on a page of colour `surface`.
+    /// The lenses of the glass of `items` as it is now, on a page of colour `surface`, paired
+    /// with the node id each lens belongs to (a parted Select emits two lenses for one id).
+    pub fn lenses_with_ids(&mut self, items: &[Item], surface: Rgb) -> Vec<(u32, Lens)> {
+        let mut out = Vec::new();
+        for item in items {
+            match item {
+                Item::Glass {
+                    id,
+                    body,
+                    radius,
+                    material,
+                    ..
+                } => out.push((*id, self.lens(*id, *body, *radius, *material, surface))),
+                Item::Badge { id, body, .. } => out.push((*id, self.badge_lens(*body, surface))),
+                Item::Select {
+                    id, control, panel, ..
+                } => {
+                    let control_index = out.len();
+                    let state = self.selects.entry(*id).or_default();
+                    for lens in state.popup.lenses(
+                        *control,
+                        *panel,
+                        SELECT_PANEL_RADIUS,
+                        surface,
+                        control_index,
+                    ) {
+                        out.push((*id, lens));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
     /// The glass ids of `items`, in the order `lenses` gives their lenses.
     pub fn lens_ids(items: &[Item]) -> Vec<u32> {
         items
             .iter()
             .filter_map(|item| match item {
-                Item::Glass { id, .. } | Item::Badge { id, .. } => Some(*id),
+                Item::Glass { id, .. } | Item::Badge { id, .. } | Item::Select { id, .. } => {
+                    Some(*id)
+                }
                 _ => None,
             })
             .collect()
@@ -738,19 +942,9 @@ impl Ui {
     }
 
     pub fn lenses(&mut self, items: &[Item], surface: Rgb) -> Vec<Lens> {
-        items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Glass {
-                    id,
-                    body,
-                    radius,
-                    material,
-                    ..
-                } => Some(self.lens(*id, *body, *radius, *material, surface)),
-                Item::Badge { body, .. } => Some(self.badge_lens(*body, surface)),
-                _ => None,
-            })
+        self.lenses_with_ids(items, surface)
+            .into_iter()
+            .map(|(_, l)| l)
             .collect()
     }
 
@@ -938,6 +1132,160 @@ impl Ui {
                     }
                 }
                 Item::Glass { .. } => {}
+                Item::Select {
+                    id,
+                    label_run,
+                    label_at,
+                    control,
+                    panel,
+                    value_run,
+                    options,
+                    hovered,
+                    dark,
+                    text_colour,
+                    ..
+                } => {
+                    if let Some(run) = label_run {
+                        self.fonts.paint(
+                            run,
+                            label_at[0] - shift[0],
+                            label_at[1] - shift[1] + run.ascent,
+                            scale,
+                            *text_colour,
+                            1.0,
+                            layer,
+                            width,
+                        );
+                    }
+                    let (ctrl_off, ctrl_scale, shadow, ride_y, opt_states) = {
+                        let state = self.selects.entry(*id).or_default();
+                        let (off, sc) =
+                            state
+                                .popup
+                                .control_transform(*control, *panel, SELECT_PANEL_RADIUS);
+                        let shadow =
+                            state
+                                .popup
+                                .panel_shadow(*control, *panel, SELECT_PANEL_RADIUS);
+                        let ride_y = state
+                            .popup
+                            .list_ride_y(*control, *panel, SELECT_PANEL_RADIUS);
+                        let opt_states: Vec<(f32, f32)> = (0..options.len())
+                            .map(|idx| state.popup.option_state(idx))
+                            .collect();
+                        (off, sc, shadow, ride_y, opt_states)
+                    };
+                    // Paint the popup's soft card drop shadow under the emerging/detached list.
+                    if let Some((rect, radius, alpha)) = shadow {
+                        popup_shadow(
+                            [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
+                            radius,
+                            alpha,
+                            *dark,
+                            scale,
+                            layer,
+                            width,
+                        );
+                    }
+                    // Paint the control's label and chevron, moving and scaling with the glass.
+                    let ctrl_moving = ctrl_off[0].abs() > 0.01
+                        || ctrl_off[1].abs() > 0.01
+                        || (ctrl_scale[0] - 1.0).abs() > 1e-4
+                        || (ctrl_scale[1] - 1.0).abs() > 1e-4;
+                    let paint_ctrl =
+                        |fonts: &mut Fonts, c: [f32; 4], dst: &mut [[f32; 4]], w: usize| {
+                            let baseline =
+                                c[1] + (c[3] - value_run.height()) / 2.0 + value_run.ascent;
+                            fonts.paint(
+                                value_run,
+                                c[0] + SELECT_PAD_LEFT,
+                                baseline,
+                                scale,
+                                *text_colour,
+                                1.0,
+                                dst,
+                                w,
+                            );
+                            let chev_x = c[0] + c[2] - SELECT_PAD_RIGHT - 16.0;
+                            let chev_y = c[1] + (c[3] - 16.0) / 2.0;
+                            paint_chevron(chev_x, chev_y, 16.0, *text_colour, 0.6, scale, dst, w);
+                        };
+                    if ctrl_moving {
+                        let pad = 2.0;
+                        let lw = ((control[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                        let lh = ((control[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                        let mut local = vec![[0.0f32; 4]; lw * lh];
+                        paint_ctrl(
+                            &mut self.fonts,
+                            [pad, pad, control[2], control[3]],
+                            &mut local,
+                            lw,
+                        );
+                        let dst_body = [
+                            control[0] - shift[0],
+                            control[1] - shift[1],
+                            control[2],
+                            control[3],
+                        ];
+                        blit_transformed(
+                            &local, lw, lh, pad, dst_body, ctrl_off, ctrl_scale, scale, layer,
+                            width,
+                        );
+                    } else {
+                        paint_ctrl(
+                            &mut self.fonts,
+                            [
+                                control[0] - shift[0],
+                                control[1] - shift[1],
+                                control[2],
+                                control[3],
+                            ],
+                            layer,
+                            width,
+                        );
+                    }
+                    // Paint visible options with stagger opacity, 6 px rise, and hover pill.
+                    let opt_rects = select_option_rects(*panel, options.len());
+                    for ((idx, (run, disabled)), rect) in options.iter().enumerate().zip(opt_rects)
+                    {
+                        let (op, dy) = opt_states[idx];
+                        if op <= 0.004 {
+                            continue;
+                        }
+                        let alpha = if *disabled { op * 0.4 } else { op };
+                        let oy = dy + ride_y;
+                        if *hovered == Some(idx) && !*disabled {
+                            let bg = if *dark > 0.5 { [1.0; 3] } else { [0.0; 3] };
+                            let bg_a = if *dark > 0.5 { 0.12 } else { 0.08 } * op;
+                            fill_alpha(
+                                [
+                                    rect[0] - shift[0],
+                                    rect[1] - shift[1] + oy,
+                                    rect[2],
+                                    rect[3],
+                                ],
+                                SELECT_OPTION_RADIUS,
+                                bg,
+                                bg_a,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                        let baseline =
+                            rect[1] - shift[1] + oy + (rect[3] - run.height()) / 2.0 + run.ascent;
+                        self.fonts.paint(
+                            run,
+                            rect[0] - shift[0] + SELECT_OPTION_PAD_X,
+                            baseline,
+                            scale,
+                            *text_colour,
+                            alpha,
+                            layer,
+                            width,
+                        );
+                    }
+                }
             }
             i += 1;
         }
@@ -946,6 +1294,30 @@ impl Ui {
 
 /// The kit's badge: 64 by 22.
 const BADGE: (f32, f32) = (64.0, 22.0);
+/// The kit's GlassSelect metrics (`glass-select.tsx`).
+const SELECT_TRIGGER_H: f32 = 48.0;
+const SELECT_PAD_LEFT: f32 = 20.0;
+const SELECT_PAD_RIGHT: f32 = 16.0;
+const SELECT_GAP: f32 = 12.0;
+const SELECT_PANEL_PAD: f32 = 6.0;
+const SELECT_PANEL_RADIUS: f32 = 24.0;
+const SELECT_OPTION_H: f32 = 40.0;
+const SELECT_OPTION_RADIUS: f32 = 16.0;
+const SELECT_OPTION_PAD_X: f32 = 14.0;
+
+fn select_option_rects(panel: [f32; 4], count: usize) -> Vec<[f32; 4]> {
+    let w = (panel[2] - 2.0 * SELECT_PANEL_PAD).max(0.0);
+    (0..count)
+        .map(|i| {
+            [
+                panel[0] + SELECT_PANEL_PAD,
+                panel[1] + SELECT_PANEL_PAD + i as f32 * SELECT_OPTION_H,
+                w,
+                SELECT_OPTION_H,
+            ]
+        })
+        .collect()
+}
 /// GlassBadge: its glass's design height, its word's speed (words a second) and how it speeds
 /// up under the pointer.
 const BADGE_UNITS: f32 = 80.0;
@@ -1209,15 +1581,19 @@ pub fn badge(id: u32, word: &str, fill: Rgb, ink: Rgb) -> Node {
     }
 }
 
-/// A box of `colour` with corners of `radius`, smoothed at its edge, painted over `layer`.
-fn fill(
+/// A box of `colour` at `opacity` with corners of `radius`, smoothed at its edge, painted over `layer`.
+fn fill_alpha(
     rect: [f32; 4],
     radius: f32,
     colour: Rgb,
+    opacity: f32,
     scale: f32,
     layer: &mut [[f32; 4]],
     width: usize,
 ) {
+    if opacity <= 0.0 {
+        return;
+    }
     let [x, y, w, h] = rect;
     let r = radius.min(w / 2.0).min(h / 2.0);
     let height = layer.len() / width.max(1);
@@ -1233,7 +1609,7 @@ fn fill(
             let qx = (lx - (x + w / 2.0)).abs() - (w / 2.0 - r);
             let qy = (ly - (y + h / 2.0)).abs() - (h / 2.0 - r);
             let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r) * scale;
-            let a = (0.5 - d).clamp(0.0, 1.0);
+            let a = (0.5 - d).clamp(0.0, 1.0) * opacity;
             if a <= 0.0 {
                 continue;
             }
@@ -1244,6 +1620,155 @@ fn fill(
             p[3] = a + p[3] * (1.0 - a);
         }
     }
+}
+
+/// Paints the kit's chevron-down (`M6 9 l6 6 6 -6`, strokeWidth 2 in a 24×24 viewBox) with AA.
+#[allow(clippy::too_many_arguments)]
+fn paint_chevron(
+    x: f32,
+    y: f32,
+    size: f32,
+    colour: Rgb,
+    opacity: f32,
+    scale: f32,
+    layer: &mut [[f32; 4]],
+    width: usize,
+) {
+    let height = layer.len() / width.max(1);
+    let k = size / 24.0;
+    let half_w = 1.0 * k;
+    let p0 = [x + 6.0 * k, y + 9.0 * k];
+    let p1 = [x + 12.0 * k, y + 15.0 * k];
+    let p2 = [x + 18.0 * k, y + 9.0 * k];
+    let seg_dist = |p: [f32; 2], a: [f32; 2], b: [f32; 2]| -> f32 {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len2 = (dx * dx + dy * dy).max(1e-6);
+        let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0);
+        (p[0] - (a[0] + dx * t)).hypot(p[1] - (a[1] + dy * t))
+    };
+    let x0 = ((x - 1.0) * scale).floor().max(0.0) as usize;
+    let y0 = ((y - 1.0) * scale).floor().max(0.0) as usize;
+    let x1 = (((x + size + 1.0) * scale).ceil().max(0.0) as usize).min(width);
+    let y1 = (((y + size + 1.0) * scale).ceil().max(0.0) as usize).min(height);
+    for py in y0..y1 {
+        let ly = (py as f32 + 0.5) / scale;
+        for px in x0..x1 {
+            let lx = (px as f32 + 0.5) / scale;
+            let d = (seg_dist([lx, ly], p0, p1).min(seg_dist([lx, ly], p1, p2)) - half_w) * scale;
+            let a = (0.5 - d).clamp(0.0, 1.0) * opacity;
+            if a <= 0.0 {
+                continue;
+            }
+            let p = &mut layer[py * width + px];
+            for c in 0..3 {
+                p[c] = colour[c] * a + p[c] * (1.0 - a);
+            }
+            p[3] = a + p[3] * (1.0 - a);
+        }
+    }
+}
+
+/// The kit's popup card shadow (`glass-popup.tsx` `[data-glass-card-shadow]`): precomputed 1D
+/// Gaussian tables per row/column so a 144 Hz frame stays well under 1 ms on the CPU.
+fn popup_shadow(
+    body: [f32; 4],
+    radius: f32,
+    opacity: f32,
+    dark: f32,
+    scale: f32,
+    layer: &mut [[f32; 4]],
+    width: usize,
+) {
+    if opacity <= 0.001 {
+        return;
+    }
+    let layers: [(f32, f32, f32); 2] = if dark > 0.5 {
+        [(22.0, 55.0, 0.34 * opacity), (0.0, 1.0, 0.0)]
+    } else {
+        [(20.0, 48.0, 0.105 * opacity), (3.0, 10.0, 0.045 * opacity)]
+    };
+    let [x, y, w, h] = body;
+    let height = layer.len() / width.max(1);
+    let reach = 3.0 * 55.0 / 2.0 + 22.0;
+    let x0 = ((x - reach) * scale).floor().max(0.0) as usize;
+    let y0 = ((y - reach) * scale).floor().max(0.0) as usize;
+    let x1 = (((x + w + reach) * scale).ceil().max(0.0) as usize).min(width);
+    let y1 = (((y + h + reach) * scale).ceil().max(0.0) as usize).min(height);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let r = radius.min(w / 2.0).min(h / 2.0);
+    let span = |t: f32, a: f32, b: f32, sigma: f32| {
+        let k = std::f32::consts::FRAC_1_SQRT_2 / sigma;
+        0.5 * (erf((b - t) * k) - erf((a - t) * k))
+    };
+    let xs: [Vec<f32>; 2] = std::array::from_fn(|l| {
+        if layers[l].2 <= 0.0 {
+            return Vec::new();
+        }
+        let sigma = layers[l].1 / 2.0;
+        (x0..x1)
+            .map(|px| span((px as f32 + 0.5) / scale, x, x + w, sigma))
+            .collect()
+    });
+    let ys: [Vec<f32>; 2] = std::array::from_fn(|l| {
+        let (dy, blur, alpha) = layers[l];
+        if alpha <= 0.0 {
+            return Vec::new();
+        }
+        let sigma = blur / 2.0;
+        (y0..y1)
+            .map(|py| alpha * span((py as f32 + 0.5) / scale, y + dy, y + dy + h, sigma))
+            .collect()
+    });
+    let has1 = !xs[1].is_empty();
+    let half_w = w / 2.0;
+    let half_h = h / 2.0;
+    let cx = x + half_w;
+    let cy = y + half_h;
+    let inner_x = half_w - r;
+    let inner_y = half_h - r;
+    for (yi, py) in (y0..y1).enumerate() {
+        let ly = (py as f32 + 0.5) / scale;
+        let qy = (ly - cy).abs() - inner_y;
+        let y0v = ys[0][yi];
+        let y1v = if has1 { ys[1][yi] } else { 0.0 };
+        for (xi, px) in (x0..x1).enumerate() {
+            let lx = (px as f32 + 0.5) / scale;
+            let qx = (lx - cx).abs() - inner_x;
+            let d = if qx > 0.0 && qy > 0.0 {
+                (qx * qx + qy * qy).sqrt() - r
+            } else {
+                qx.max(qy) - r
+            } * scale;
+            let outside = (0.5 + d).clamp(0.0, 1.0);
+            if outside <= 0.0 {
+                continue;
+            }
+            let raw = y0v * xs[0][xi] + if has1 { y1v * xs[1][xi] } else { 0.0 };
+            let a = (raw * outside).min(1.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let p = &mut layer[py * width + px];
+            for c in p.iter_mut().take(3) {
+                *c *= 1.0 - a;
+            }
+            p[3] = a + p[3] * (1.0 - a);
+        }
+    }
+}
+
+/// A box of `colour` with corners of `radius`, smoothed at its edge, painted over `layer`.
+fn fill(
+    rect: [f32; 4],
+    radius: f32,
+    colour: Rgb,
+    scale: f32,
+    layer: &mut [[f32; 4]],
+    width: usize,
+) {
+    fill_alpha(rect, radius, colour, 1.0, scale, layer, width);
 }
 
 /// Composites a button's local content buffer onto `layer`, translated by `offset` and scaled by
@@ -1766,5 +2291,99 @@ mod tests {
         let items = ui.layout(&badge(1, "New", [0.2, 0.5, 1.0], [1.0; 3]), [0.0, 0.0], 0.0);
         let lenses = ui.lenses(&items, [1.0; 3]);
         assert_eq!(lenses[0].kind, agentwm_gfx::liquid::Kind::Surface);
+    }
+
+    #[test]
+    fn select_opens_picks_an_option_and_paints_within_144hz_budget() {
+        let mut ui = ui();
+        let node = select(
+            60,
+            "Delivery",
+            "Choose a speed",
+            vec![
+                SelectOption {
+                    label: "Standard".into(),
+                    disabled: false,
+                },
+                SelectOption {
+                    label: "Express".into(),
+                    disabled: false,
+                },
+                SelectOption {
+                    label: "Same day".into(),
+                    disabled: false,
+                },
+                SelectOption {
+                    label: "Pickup (closed today)".into(),
+                    disabled: true,
+                },
+            ],
+        );
+        let items = ui.layout(&node, [40.0, 40.0], 0.0);
+        let Item::Select { control, panel, .. } = &items[0] else {
+            panic!("expected Select");
+        };
+        assert_eq!(control[2], 256.0);
+        assert_eq!(control[3], 48.0);
+        // Click and release on control to open.
+        let click = Pointer {
+            at: Some([control[0] + 60.0, control[1] + 24.0]),
+            down: true,
+        };
+        ui.step(&items, click, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..click
+            },
+            1.0 / 144.0,
+        );
+        for _ in 0..200 {
+            ui.step(&items, Pointer::default(), 1.0 / 144.0);
+        }
+        let open_items = ui.layout(&node, [40.0, 40.0], 0.0);
+        let lenses = ui.lenses_with_ids(&open_items, [1.0; 3]);
+        assert_eq!(lenses.len(), 2, "parted select emits control + surface");
+        assert_eq!(lenses[0].0, 60);
+        assert_eq!(lenses[1].0, 60);
+        assert_eq!(lenses[1].1.tone_of, Some(0));
+
+        // Warm up glyph cache once, then measure steady-state CPU paint time on a 420x420 canvas.
+        let (w, h) = (420usize, 420usize);
+        let mut layer = vec![[0.0; 4]; w * h];
+        ui.paint(&open_items, 1.0, &mut layer, w);
+        layer.fill([0.0; 4]);
+        let t0 = std::time::Instant::now();
+        ui.paint(&open_items, 1.0, &mut layer, w);
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let budget_ms = if cfg!(debug_assertions) { 25.0 } else { 2.5 };
+        assert!(
+            elapsed_ms < budget_ms,
+            "select paint took {elapsed_ms:.2} ms (budget {budget_ms:.1} ms)"
+        );
+
+        // Clicking disabled option 3 does not select it; clicking option 1 selects "Express".
+        let disabled_pt = Pointer {
+            at: Some([panel[0] + 60.0, panel[1] + 6.0 + 3.0 * 40.0 + 20.0]),
+            down: true,
+        };
+        ui.step(&open_items, disabled_pt, 1.0 / 144.0);
+        ui.step(
+            &open_items,
+            Pointer {
+                down: false,
+                ..disabled_pt
+            },
+            1.0 / 144.0,
+        );
+        assert_eq!(ui.selects[&60].selected, None);
+
+        let express_pt = Pointer {
+            at: Some([panel[0] + 60.0, panel[1] + 6.0 + 40.0 + 20.0]),
+            down: true,
+        };
+        ui.step(&open_items, express_pt, 1.0 / 144.0);
+        assert_eq!(ui.selects[&60].selected, Some(1));
     }
 }

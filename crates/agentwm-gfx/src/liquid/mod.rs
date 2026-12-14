@@ -10,10 +10,12 @@
 pub mod button;
 pub mod controls;
 pub mod lens;
+pub mod popup;
 pub mod tokens;
 
 pub use button::{Button, Pointer};
-pub use lens::{Frame, Kind, Lens, Refraction, Rgb, Tune, Value, cohere};
+pub use lens::{Blob, BlobMaterial, Frame, Kind, Lens, Refraction, Rgb, Tune, Value, cohere};
+pub use popup::Popup;
 pub use tokens::{Motion, Spring};
 
 /// The kit's fragment shader, untouched.

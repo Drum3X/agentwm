@@ -112,10 +112,11 @@ pub fn run(options: Options) {
             (at[0] - 40.0).max(0.0).floor(),
             (at[1] - 40.0).max(0.0).floor(),
         ];
-        // (Below, room for a card's shadow.)
+        // (Below, room for a card's shadow, or a Select's open list and shadow.)
+        let extra_h = if name == "select" { 320.0 } else { 120.0 };
         size = (
             (w + 240.0 + at[0] - corner[0]).ceil() as u32,
-            (h + 120.0 + at[1] - corner[1]).ceil() as u32,
+            (h + extra_h + at[1] - corner[1]).ceil() as u32,
         );
         layer.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer.set_margin(corner[1] as i32, 0, 0, corner[0] as i32);
@@ -308,7 +309,8 @@ impl Shell {
         // Re-lay out after stepping so revealed items, badges and resting frames match the
         // glass on the very same commit rather than trailing by one frame.
         let items = self.ui.layout(&node, at, mix);
-        self.lens_ids = Ui::lens_ids(&items);
+        let lenses = self.ui.lenses_with_ids(&items, PAGE);
+        self.lens_ids = lenses.iter().map(|(id, _)| *id).collect();
         let scale = self.scale.max(1);
         let (w, h) = (self.size.0 as i32 * scale, self.size.1 as i32 * scale);
         let mut canvas = Canvas::new(w as usize, h as usize, scale as f32);
@@ -325,7 +327,7 @@ impl Shell {
         if let Some(glass) = &self.glass {
             glass.reset();
             if !self.plain {
-                for lens in self.ui.lenses(&items, PAGE) {
+                for (_, lens) in lenses {
                     glass.add_lens(serde_json::to_vec(&lens).expect("a lens is JSON"));
                 }
             }
@@ -663,6 +665,29 @@ fn gallery(name: &str) -> Node {
         }
         "badge" => agentwm_ui::badge(40, "New", rgb(245, 73, 0), [1.0; 3]),
         "cards" => cards(),
+        "select" => agentwm_ui::select(
+            60,
+            "Delivery",
+            "Choose a speed",
+            vec![
+                agentwm_ui::SelectOption {
+                    label: "Standard".into(),
+                    disabled: false,
+                },
+                agentwm_ui::SelectOption {
+                    label: "Express".into(),
+                    disabled: false,
+                },
+                agentwm_ui::SelectOption {
+                    label: "Same day".into(),
+                    disabled: false,
+                },
+                agentwm_ui::SelectOption {
+                    label: "Pickup (closed today)".into(),
+                    disabled: true,
+                },
+            ],
+        ),
         _ => Node::Space { size: [0.0, 0.0] },
     }
 }

@@ -853,3 +853,8 @@ Beğenmediğin her şeyi (renk, boyut, hız, his) yazman yeterli.
   - Elle denemen gereken (oturumu yeniden açtıktan sonra):
     1. `agentwm-shell --gallery buttons 400,200`: bir düğmeye basılı tutup sağa/sola çek — içindeki yazı ve simge de camla birlikte sürüklenip büyüyor mu, gölge kenarı sıçramıyor mu?
     2. `agentwm-shell --gallery group 400,300`: saat/geri simgelerinin üstüne gel — kelime açılışı daha yumuşak ve camla tam eşzamanlı mı?
+- L5 Grup 2 (Select): Kitin `GlassSelect` ve yapışkan `GlassPopup` bileşeni baştan yazıldı (`agentwm-gfx::liquid::Popup`, `agentwm-compositor`'da `tone_of` ile kontrol tonunu devralma, `agentwm-ui::select` ve `agentwm-shell --gallery select`).
+  - Ajan testleri gösterdi: 60/120/144/165 Hz ve 6–7 ms değişken kare adımlarında açılma, boyun kopması, ayrılan listenin `Kind::Surface` olarak kontrol tonunu devralması (`strength = 0`, `cursor_light = false`), kapanışta kayıtlı açılışın tersten temiz oynatılması, hızlı aç-kapada seçeneklerin camdan önce gelmemesi, devre dışı seçeneğe tıklamanın listeyi kapatmaması, release çizim süresinin 2,5 ms altında olması ve tüm workspace/headless testleri (`ALL-CHECKS-PASSED`).
+  - Elle denemen gereken (oturumu yeniden açtıktan sonra):
+    1. `agentwm-shell --gallery select 400,200`: Düğmeye basılı tut (çekme ve şişme) ve üstünde bırak — liste akıcı biçimde şişip koparak açılıyor mu, açıldıktan sonra 1 px kayma ya da ton/bulanıklık değişimi oluyor mu?
+    2. Seçenekler arasında gez ve birine tıkla (ve devre dışı "Pickup" seçeneğine tıkla), ayrıca hızlıca arka arkaya aç-kapa yap — yazılar camdan önce geliyor mu, kapanınca altta parça kalıyor mu?

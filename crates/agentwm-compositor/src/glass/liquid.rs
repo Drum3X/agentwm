@@ -237,6 +237,7 @@ impl LiquidElement {
         let commit = CommitCounter::from(FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let whole = Rectangle::from_size(screen);
         let mut out = Vec::new();
+        let mut tones: Vec<Option<([f32; 3], f32)>> = vec![None; lenses.len()];
         for (i, (lens, frame)) in lenses.iter().enumerate() {
             let canvas = Rectangle::new(
                 Point::<f64, Physical>::from((
@@ -271,25 +272,19 @@ impl LiquidElement {
             let s = scale as f32;
             snap_to_canvas(&mut lens, canvas.loc, s);
             let mut light = None;
-            let probe = Some(super::probe_for(renderer.gles(), first + i));
+            let probe = lens
+                .tone_of
+                .is_none()
+                .then(|| super::probe_for(renderer.gles(), first + i));
             if let Some((seen, shade)) = probe.as_ref().and_then(|p| {
                 let mut p = p.borrow_mut();
                 let seen = p.update(renderer.gles())?;
                 Some((seen, p.light().unwrap_or(1.0)))
             }) {
-                let frost = lens.refraction.map(|r| r.frost);
-                lens.on_page_eased(seen[0], shade);
+                tones[i] = Some((seen[0], shade));
+                apply_tone(&mut lens, seen[0], shade);
                 if lens.kind != agentwm_gfx::liquid::Kind::Tinted {
                     light = Some(shade);
-                }
-                // A tint given for the glass stays as it was given.
-                if let (
-                    Some(f),
-                    Some(r),
-                    agentwm_gfx::liquid::Kind::Button | agentwm_gfx::liquid::Kind::Surface,
-                ) = (frost, lens.refraction.as_mut(), lens.kind)
-                {
-                    r.frost = f;
                 }
             }
             let body = Rectangle::new(
@@ -323,6 +318,18 @@ impl LiquidElement {
                 index: i,
                 light,
             });
+        }
+        // Lenses that inherit another lens's tone (e.g. a detached popup surface taking its
+        // control's tone) copy it immediately without probing their own backdrop.
+        for e in &mut out {
+            if let Some(owner) = e.lens.tone_of
+                && let Some((seen, shade)) = tones.get(owner).copied().flatten()
+            {
+                apply_tone(&mut e.lens, seen, shade);
+                if e.lens.kind != agentwm_gfx::liquid::Kind::Tinted {
+                    e.light = Some(shade);
+                }
+            }
         }
         // The glass of one program turns between light and dark together: when one turns, the
         // others already past the middle turn with it.
@@ -615,6 +622,20 @@ impl<R: AsGles> RenderElement<R> for LiquidElement {
 
     fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
         None
+    }
+}
+
+/// Applies a probed page colour and eased lightness to `lens`, keeping custom button/surface frost.
+fn apply_tone(lens: &mut Lens, seen: [f32; 3], shade: f32) {
+    let frost = lens.refraction.map(|r| r.frost);
+    lens.on_page_eased(seen, shade);
+    if let (
+        Some(f),
+        Some(r),
+        agentwm_gfx::liquid::Kind::Button | agentwm_gfx::liquid::Kind::Surface,
+    ) = (frost, lens.refraction.as_mut(), lens.kind)
+    {
+        r.frost = f;
     }
 }
 

@@ -36,8 +36,8 @@ pub struct Lens {
     /// Up to four more, each melted into the shape before it: x, y, radius, softness.
     pub droplets: Vec<[f32; 4]>,
     /// A second rounded box melted into the body: centre from the body's, half size, radius,
-    /// softness.
-    pub blob: Option<[f32; 6]>,
+    /// softness, optional neck/fade, and optional card material of its own.
+    pub blob: Option<Blob>,
     /// Bevel width, design units.
     pub bevel: f32,
     pub band: Option<f32>,
@@ -70,11 +70,65 @@ pub struct Lens {
     /// The flash of a press (GLOW) and the light of a press (LIGHT): centre from the lens centre,
     /// radius (logical px) and amount.
     pub glow: Option<[f32; 4]>,
+    /// Light spilling past the glass's edge (`uGlowHalo`): `[mode, amount]` where `mode` is 1
+    /// around the body or 2 around the blob.
+    #[serde(default)]
+    pub glow_halo: Option<[f32; 2]>,
+    /// How much of `glow` reaches the melted blob (0–1, default 1).
+    #[serde(default = "default_one")]
+    pub glow_blob: f32,
     pub light: Option<[f32; 4]>,
     /// Drawn over the content of the surface it belongs to, bending it (the kit's Badge draws
     /// its words under its glass), rather than under it.
     #[serde(default)]
     pub over: bool,
+    /// Index of another lens on the same surface whose probed tone (light/dark) this lens
+    /// inherits instead of probing its own backdrop.
+    #[serde(default)]
+    pub tone_of: Option<usize>,
+    /// True for a detached popup surface (GlassPopup's CARD + LINE): `on_page_eased` keeps its
+    /// hairline border (black 8% on light, white 79% on dark) in sync with its tone.
+    #[serde(default)]
+    pub popup_surface: bool,
+}
+
+fn default_one() -> f32 {
+    1.0
+}
+
+/// A second rounded box melted into a lens's body (`GlassLens.blob`).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Blob {
+    pub x: f32,
+    pub y: f32,
+    pub hx: f32,
+    pub hy: f32,
+    pub r: f32,
+    pub k: f32,
+    #[serde(default)]
+    pub neck: Option<[f32; 2]>,
+    #[serde(default)]
+    pub fade: Option<[f32; 2]>,
+    #[serde(default)]
+    pub material: Option<BlobMaterial>,
+}
+
+/// The blob's own glass (`GlassLens.blob.material`), when it wears Card's glass while melted
+/// into a clear control.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BlobMaterial {
+    pub frost: f32,
+    pub blur: f32,
+    pub bend_curve: f32,
+    pub bend_depth: f32,
+    pub border_alpha: f32,
+    pub border_width: f32,
+    #[serde(default)]
+    pub color: Option<Rgb>,
+    #[serde(default)]
+    pub saturation: Option<f32>,
+    #[serde(default = "default_one")]
+    pub border_shade: f32,
 }
 
 /// How many numbers the shader takes for one glass a lens melts into.
@@ -284,8 +338,12 @@ impl Lens {
             kind: Kind::Button,
             near: Vec::new(),
             glow: None,
+            glow_halo: None,
+            glow_blob: 1.0,
             light: None,
             over: false,
+            tone_of: None,
+            popup_surface: false,
         }
     }
 
@@ -339,7 +397,15 @@ impl Lens {
         let t = light.clamp(0.0, 1.0);
         let mix = |a: f32, b: f32| a + (b - a) * t;
         match self.kind {
-            Kind::Button | Kind::Surface => self.color = [t; 3],
+            Kind::Button => self.color = [t; 3],
+            Kind::Surface => {
+                self.color = [t; 3];
+                if self.popup_surface {
+                    self.border = Some([1.0 - t; 3]);
+                    self.border_alpha = mix(0.79, 0.08);
+                    self.border_width = 0.3;
+                }
+            }
             Kind::Tinted => {}
             Kind::Card => {
                 self.color = [mix(40.0 / 255.0, 1.0); 3];
@@ -356,6 +422,13 @@ impl Lens {
                     self.outline = Some(([0.0; 3], 0.17 * (1.0 - t), 0.1));
                 }
             }
+        }
+        if let Some(mat) = self.blob.as_mut().and_then(|b| b.material.as_mut())
+            && self.kind != Kind::Tinted
+        {
+            mat.color = Some([t; 3]);
+            mat.border_shade = 1.0 - t;
+            mat.border_alpha = mix(0.79, 0.08);
         }
     }
 }
@@ -505,22 +578,78 @@ impl Lens {
             const NAMES: [&str; 4] = ["uDrops[0]", "uDrops[1]", "uDrops[2]", "uDrops[3]"];
             u.push((NAMES[i], F4(d.map(|v| v / unit))));
         }
-        let [bx, by, bhx, bhy, br, bk] = self.blob.unwrap_or([0.0; 6]);
-        u.push(("uBlob", F4([bx / unit, by / unit, bhx / unit, bhy / unit])));
-        u.push(("uBlobShape", F2([br / unit, bk / unit])));
-        u.push(("uBlobNeck", F2([0.0, 0.0])));
-        u.push(("uBlobFade", F2([0.0, 0.5])));
-        u.push(("uBlobMat", F4([0.0, 0.0, 1.6, 0.35])));
-        u.push(("uBlobLine", F4([0.0, 0.0, 0.0, 1.0])));
-        u.push((
-            "uBlobLook",
-            F4([
-                self.color[0],
-                self.color[1],
-                self.color[2],
-                k.saturation.max(0.0),
-            ]),
-        ));
+        match self.blob {
+            Some(b) => {
+                u.push((
+                    "uBlob",
+                    F4([b.x / unit, b.y / unit, b.hx / unit, b.hy / unit]),
+                ));
+                u.push(("uBlobShape", F2([b.r / unit, b.k / unit])));
+                let [nx, nw] = b.neck.unwrap_or([0.0, 0.0]);
+                u.push(("uBlobNeck", F2([nx / unit, nw / unit])));
+                let [fa, fr] = b.fade.unwrap_or([0.0, 0.5]);
+                u.push(("uBlobFade", F2([fa, fr])));
+                if let Some(m) = b.material {
+                    u.push((
+                        "uBlobMat",
+                        F4([
+                            clamp01(m.frost),
+                            m.blur.max(0.0) / unit,
+                            m.bend_curve.max(0.05),
+                            0.35 * m.bend_depth.max(0.05),
+                        ]),
+                    ));
+                    u.push((
+                        "uBlobLine",
+                        F4([
+                            m.border_width.max(0.0) / unit,
+                            clamp01(m.border_alpha),
+                            1.0,
+                            clamp01(m.border_shade),
+                        ]),
+                    ));
+                    let look = m.color.unwrap_or(self.color);
+                    u.push((
+                        "uBlobLook",
+                        F4([
+                            look[0],
+                            look[1],
+                            look[2],
+                            m.saturation.unwrap_or(k.saturation).max(0.0),
+                        ]),
+                    ));
+                } else {
+                    u.push(("uBlobMat", F4([0.0, 0.0, 1.6, 0.35])));
+                    u.push(("uBlobLine", F4([0.0, 0.0, 0.0, 1.0])));
+                    u.push((
+                        "uBlobLook",
+                        F4([
+                            self.color[0],
+                            self.color[1],
+                            self.color[2],
+                            k.saturation.max(0.0),
+                        ]),
+                    ));
+                }
+            }
+            None => {
+                u.push(("uBlob", F4([0.0; 4])));
+                u.push(("uBlobShape", F2([0.0, 0.0])));
+                u.push(("uBlobNeck", F2([0.0, 0.0])));
+                u.push(("uBlobFade", F2([0.0, 0.5])));
+                u.push(("uBlobMat", F4([0.0, 0.0, 1.6, 0.35])));
+                u.push(("uBlobLine", F4([0.0, 0.0, 0.0, 1.0])));
+                u.push((
+                    "uBlobLook",
+                    F4([
+                        self.color[0],
+                        self.color[1],
+                        self.color[2],
+                        k.saturation.max(0.0),
+                    ]),
+                ));
+            }
+        }
         u.push(("uBevel", F1(self.bevel.max(2.0))));
         let s = self.strength;
         u.push(("uRim", F1(0.55 * s * k.rim)));
@@ -633,8 +762,19 @@ impl Lens {
                 glow[3].max(0.0),
             ]),
         ));
-        u.push(("uGlowHalo", F2([0.0, 0.0])));
-        u.push(("uGlowBlob", F1(1.0)));
+        let halo = match self.glow_halo {
+            Some([mode, amount]) if amount > 0.0 => {
+                let m = if mode >= 1.5 && self.blob.is_some() {
+                    2.0
+                } else {
+                    1.0
+                };
+                [m, clamp01(amount)]
+            }
+            _ => [0.0, 0.0],
+        };
+        u.push(("uGlowHalo", F2(halo)));
+        u.push(("uGlowBlob", F1(clamp01(self.glow_blob))));
         match self.light {
             Some([x, y, radius, amount]) => {
                 u.push(("uLight", F4([x / unit, y / unit, radius / unit, amount])));
