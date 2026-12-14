@@ -73,6 +73,9 @@ struct Shell {
     pointer: Pointer,
     xkb: Option<xkbcommon::xkb::State>,
     pending_keys: Vec<Key>,
+    repeat_rate: i32,
+    repeat_delay: i32,
+    held_key: Option<(u32, Key, Instant)>,
     dark: bool,
     /// How dark the text is now, fading toward `dark`.
     dark_mix: Option<f32>,
@@ -192,6 +195,9 @@ pub fn run(options: Options) {
         pointer: Pointer::default(),
         xkb: None,
         pending_keys: Vec::new(),
+        repeat_rate: 25,
+        repeat_delay: 400,
+        held_key: None,
         dark: false,
         dark_mix: None,
         lights: Vec::new(),
@@ -210,6 +216,17 @@ pub fn run(options: Options) {
         if queue.dispatch_pending(&mut shell).is_err() {
             return;
         }
+        if let Some((_, key, next_at)) = shell.held_key.as_mut()
+            && shell.repeat_rate > 0
+        {
+            let now = Instant::now();
+            if now >= *next_at {
+                let step = Duration::from_secs_f64(1.0 / shell.repeat_rate as f64);
+                shell.pending_keys.push(*key);
+                *next_at = (*next_at + step).max(now + step / 2);
+                shell.dirty = true;
+            }
+        }
         // Whatever came in is drawn once, not once for each event: agentwm tells each lens's
         // light every frame while glass fades, and a mouse moves many times a frame.
         if shell.dirty && !shell.waiting {
@@ -226,7 +243,13 @@ pub fn run(options: Options) {
             events: libc::POLLIN,
             revents: 0,
         };
-        let wait = until_next_minute().as_millis().min(60_000) as i32 + 5;
+        let mut wait = until_next_minute().as_millis().min(60_000) as i32 + 5;
+        if let Some((_, _, next_at)) = shell.held_key {
+            let rem = next_at
+                .saturating_duration_since(Instant::now())
+                .as_millis() as i32;
+            wait = wait.min(rem.max(1));
+        }
         // SAFETY: one valid pollfd for the duration of the call.
         let ready = unsafe { libc::poll(&mut fd, 1, wait) };
         if ready > 0 {
@@ -653,7 +676,20 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for Quiet {
                     st.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
                 }
             }
+            wl_keyboard::Event::RepeatInfo { rate, delay } => {
+                shell.repeat_rate = rate;
+                shell.repeat_delay = delay.max(0);
+            }
+            wl_keyboard::Event::Leave { .. } => {
+                shell.held_key = None;
+            }
             wl_keyboard::Event::Key { key, state, .. } => {
+                if state == WEnum::Value(wl_keyboard::KeyState::Released) {
+                    if shell.held_key.is_some_and(|(k, _, _)| k == key) {
+                        shell.held_key = None;
+                    }
+                    return;
+                }
                 if state != WEnum::Value(wl_keyboard::KeyState::Pressed) {
                     return;
                 }
@@ -669,17 +705,22 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for Quiet {
                     Keysym::Tab => Some(Key::Tab),
                     Keysym::Up => Some(Key::Up),
                     Keysym::Down => Some(Key::Down),
-                    _ => None,
+                    _ => st
+                        .key_get_utf8(code)
+                        .chars()
+                        .find(|c| !c.is_control())
+                        .map(Key::Char),
                 };
                 if let Some(k) = mapped {
                     shell.pending_keys.push(k);
                     shell.dirty = true;
-                } else {
-                    for c in st.key_get_utf8(code).chars() {
-                        if !c.is_control() {
-                            shell.pending_keys.push(Key::Char(c));
-                            shell.dirty = true;
-                        }
+                    if shell.repeat_rate > 0
+                        && matches!(k, Key::Char(_) | Key::Backspace | Key::Up | Key::Down)
+                    {
+                        let delay = Duration::from_millis(shell.repeat_delay as u64);
+                        shell.held_key = Some((key, k, Instant::now() + delay));
+                    } else {
+                        shell.held_key = None;
                     }
                 }
             }
