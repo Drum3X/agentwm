@@ -160,7 +160,8 @@ pub fn run(options: Options) {
             _ => 120.0,
         };
         size = match name.as_str() {
-            "dialog" | "toast" => (700, 460),
+            "dialog" => (700, 460),
+            "toast" => (760, 480),
             _ => (
                 (w + 240.0 + at[0] - corner[0]).ceil() as u32,
                 (h + extra_h + at[1] - corner[1]).ceil() as u32,
@@ -1260,7 +1261,7 @@ fn gallery(name: &str) -> Node {
                         action: Some("View".into()),
                     },
                 ],
-                [700.0, 460.0],
+                [760.0, 480.0],
             )
         }
         _ => Node::Space { size: [0.0, 0.0] },

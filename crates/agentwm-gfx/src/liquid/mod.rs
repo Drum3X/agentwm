@@ -20,7 +20,9 @@ pub use button::{Button, Pointer};
 pub use controls::ControlSnapshot;
 pub use field::{BudPlacement, Field};
 pub use lens::{Blob, BlobMaterial, Frame, Kind, Lens, Refraction, Rgb, Tune, Value, cohere};
-pub use overlay::{AccordionMotion, AccordionTile, DialogMotion, ToastFrame, ToasterMotion};
+pub use overlay::{
+    AccordionMotion, AccordionTile, DialogMotion, SwipeDir, SwipeOutcome, ToastFrame, ToasterMotion,
+};
 pub use popup::{ContentView, Opening, Popup};
 pub use tabs::Tabs;
 pub use tokens::{Motion, Spring};

@@ -9,7 +9,7 @@ mod icons;
 
 use agentwm_gfx::liquid::{
     AccordionMotion, Button, ControlSnapshot, DialogMotion, Field, Lens, Motion, Opening, Pointer,
-    Popup, Spring, Tabs, ToasterMotion,
+    Popup, Spring, SwipeOutcome, Tabs, ToasterMotion,
     controls::{Checkbox, Control, Slider, Switch, Touch},
     field::search_tune,
     overlay::{accordion as accordion_tune, dialog as dialog_tune, toast as toast_tune},
@@ -1183,16 +1183,19 @@ impl AccordionState {
     }
 }
 
-/// State of one [`Node::Toaster`] across frames.
+/// State of one [`Node::Toaster`] across frames (`glass-toast.tsx`).
 struct ToasterState {
     trigger: Button,
+    less_btn: Button,
+    clear_btn: Button,
     motion: ToasterMotion,
     next_id: u64,
     next_preset: usize,
     items: HashMap<u64, ToastSpec>,
+    hovered_toast: Option<u64>,
+    corner_alpha: HashMap<u64, f32>,
     hovered_close: Option<u64>,
     hovered_action: Option<u64>,
-    hovered_header_btn: Option<u8>,
     last_action: Option<String>,
 }
 
@@ -1200,13 +1203,16 @@ impl ToasterState {
     fn new() -> Self {
         Self {
             trigger: Button::new(),
+            less_btn: Button::new(),
+            clear_btn: Button::new(),
             motion: ToasterMotion::new(),
             next_id: 1,
             next_preset: 0,
             items: HashMap::new(),
+            hovered_toast: None,
+            corner_alpha: HashMap::new(),
             hovered_close: None,
             hovered_action: None,
-            hovered_header_btn: None,
             last_action: None,
         }
     }
@@ -2760,6 +2766,7 @@ impl Ui {
                 && let Some(st) = self.toasters.get_mut(id)
             {
                 let just_pressed = pointer.down && !self.was_down;
+                let just_released = !pointer.down && self.was_down;
                 moving |= st
                     .trigger
                     .step(*trigger_rect, trigger_rect[3] / 2.0, pointer, dt);
@@ -2776,81 +2783,142 @@ impl Ui {
                 let stack_y = TOAST_TOP;
                 let frames = st.motion.frames(stack_y);
                 let mut any_hover = false;
+                let mut hov_toast = None;
                 let mut hov_close = None;
                 let mut hov_action = None;
-                let mut hov_hdr = None;
                 let expanded = st.motion.is_expanded() && st.motion.active_count() > 1;
-                if expanded {
-                    let (less_r, clear_r) = toaster_header_rects(stack_x, stack_y);
-                    let hdr_band = [stack_x, stack_y, TOAST_W, TOAST_HEADER_H];
-                    if point_in(pointer.at, hdr_band) {
+                let head_op = st.motion.header_opacity();
+                let clearing_p = st.motion.clearing_progress();
+
+                // Header (`ToastHead`): two real GlassButtons (`Show less` <-> `^`, `×` <-> `Clear`).
+                if expanded || head_op > 0.01 {
+                    let (less_r, clear_r) = toaster_header_rects(stack_x, stack_y, clearing_p);
+                    let hdr_band = [stack_x, stack_y, TOAST_W, toast_tune::HEADER_ROW];
+                    if expanded && point_in(pointer.at, hdr_band) {
                         any_hover = true;
                     }
-                    if point_in(pointer.at, less_r) {
-                        hov_hdr = Some(0);
-                        if just_pressed {
-                            st.motion.set_expanded(false);
-                            moving = true;
-                        }
-                    } else if point_in(pointer.at, clear_r) {
-                        hov_hdr = Some(1);
-                        if just_pressed {
-                            st.motion.clear();
-                            moving = true;
-                        }
-                    }
-                }
-                // Hit-test front-to-back so the top toast catches clicks first.
-                for f in frames.iter().rev() {
-                    if f.leaving {
-                        continue;
-                    }
-                    let card = toast_card_rect(stack_x, f.y, f.scale);
-                    if !point_in(pointer.at, card) {
-                        continue;
-                    }
-                    any_hover = true;
-                    let close_r = toast_close_rect(card);
-                    let has_action = st
-                        .items
-                        .get(&f.id)
-                        .and_then(|s| s.action.as_ref())
-                        .is_some();
-                    let action_r = has_action.then(|| toast_action_rect(card));
-                    if point_in(pointer.at, close_r) {
-                        hov_close = Some(f.id);
-                        if just_pressed {
-                            st.motion.dismiss(f.id);
-                            moving = true;
-                        }
-                    } else if let Some(ar) = action_r
-                        && point_in(pointer.at, ar)
-                    {
-                        hov_action = Some(f.id);
-                        if just_pressed {
-                            if let Some(act) = st.items.get(&f.id).and_then(|s| s.action.clone()) {
-                                st.last_action = Some(act);
-                            }
-                            st.motion.dismiss(f.id);
-                            moving = true;
-                        }
-                    } else if just_pressed && !expanded && st.motion.active_count() > 1 {
-                        st.motion.set_expanded(true);
+                    let over_clear = expanded && point_in(pointer.at, clear_r);
+                    let over_less = expanded && point_in(pointer.at, less_r);
+                    st.motion.set_clearing(over_clear);
+                    let hdr_ptr = if expanded {
+                        pointer
+                    } else {
+                        Pointer::default()
+                    };
+                    moving |= st.less_btn.step(less_r, less_r[3] / 2.0, hdr_ptr, dt);
+                    moving |= st.clear_btn.step(clear_r, clear_r[3] / 2.0, hdr_ptr, dt);
+                    if just_pressed && over_less {
+                        st.motion.set_expanded(false);
+                        moving = true;
+                    } else if just_pressed && over_clear {
+                        st.motion.clear();
                         moving = true;
                     }
-                    break;
+                } else {
+                    st.motion.set_clearing(false);
                 }
+
+                // Active swipe drag/release tracking.
+                if st.motion.swiping_id().is_some() {
+                    any_hover = true;
+                    if pointer.down {
+                        if let Some(pt) = pointer.at {
+                            st.motion.update_swipe(pt);
+                            moving = true;
+                        }
+                    } else if just_released {
+                        if st.motion.end_swipe() == SwipeOutcome::Click
+                            && !expanded
+                            && st.motion.active_count() > 1
+                        {
+                            st.motion.set_expanded(true);
+                        }
+                        moving = true;
+                    }
+                } else {
+                    // Hit-test front-to-back so the top toast catches hover & press first.
+                    for f in frames.iter().rev() {
+                        if f.leaving {
+                            continue;
+                        }
+                        let card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
+                        let can_close = expanded || f.front;
+                        let close_r = toast_close_rect(card);
+                        let over_close = can_close && point_in(pointer.at, close_r);
+                        let over_card = point_in(pointer.at, card);
+                        if !over_card && !over_close {
+                            continue;
+                        }
+                        any_hover = true;
+                        hov_toast = Some(f.id);
+                        let has_action = st
+                            .items
+                            .get(&f.id)
+                            .and_then(|s| s.action.as_ref())
+                            .is_some();
+                        let action_r = has_action.then(|| toast_action_rect(card));
+                        if over_close {
+                            hov_close = Some(f.id);
+                            if just_pressed {
+                                st.motion.dismiss(f.id);
+                                moving = true;
+                            }
+                        } else if let Some(ar) = action_r
+                            && point_in(pointer.at, ar)
+                        {
+                            hov_action = Some(f.id);
+                            if just_pressed {
+                                if let Some(act) =
+                                    st.items.get(&f.id).and_then(|s| s.action.clone())
+                                {
+                                    st.last_action = Some(act);
+                                }
+                                st.motion.dismiss(f.id);
+                                moving = true;
+                            }
+                        } else if just_pressed && let Some(pt) = pointer.at {
+                            st.motion.begin_swipe(f.id, pt);
+                            moving = true;
+                        }
+                        break;
+                    }
+                }
+
+                // Fade each toast's top-left corner close circle in/out over 0.15 s on hover.
+                for f in &frames {
+                    let target = if !f.leaving
+                        && (expanded || f.front)
+                        && (hov_toast == Some(f.id) || hov_close == Some(f.id))
+                        && st.motion.swiping_id().is_none()
+                    {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    let a = st.corner_alpha.entry(f.id).or_insert(0.0);
+                    if (*a - target).abs() > 1e-4 {
+                        let step = dt / 0.15;
+                        *a = if *a < target {
+                            (*a + step).min(target)
+                        } else {
+                            (*a - step).max(target)
+                        };
+                        moving = true;
+                    }
+                }
+
+                st.hovered_toast = hov_toast;
                 st.hovered_close = hov_close;
                 st.hovered_action = hov_action;
-                st.hovered_header_btn = hov_hdr;
                 st.motion.set_hovered(any_hover);
-                moving |= st.motion.step(dt, TOAST_H, TOAST_HEADER_H);
-                // Prune specs of removed toasts.
+                moving |= st.motion.step(dt, TOAST_H, toast_tune::HEADER_HEAD);
                 let alive: Vec<u64> = st.motion.frames(0.0).iter().map(|f| f.id).collect();
                 if st.motion.is_empty() {
                     st.items.clear();
+                    st.corner_alpha.clear();
                 } else if st.items.len() > alive.len() + 4 {
                     st.items.retain(|k, _| alive.contains(k));
+                    st.corner_alpha.retain(|k, _| alive.contains(k));
                 }
             }
         }
@@ -3215,10 +3283,25 @@ impl Ui {
                     if let Some(st) = self.toasters.get(id) {
                         out.push((*id, st.trigger.lens(*trigger_rect, None, surface)));
                         let stack_x = toaster_x(*trigger_rect, *canvas);
+                        // Header GlassButtons (`size="sm" tint={1}`) when the list is open.
+                        if st.motion.header_opacity() > 0.05 {
+                            let (less_r, clear_r) = toaster_header_rects(
+                                stack_x,
+                                TOAST_TOP,
+                                st.motion.clearing_progress(),
+                            );
+                            for (btn, r) in [(&st.less_btn, less_r), (&st.clear_btn, clear_r)] {
+                                let mut l = btn.lens(r, None, surface);
+                                if let Some(ref mut rf) = l.refraction {
+                                    rf.frost = 1.0;
+                                }
+                                out.push((*id, l));
+                            }
+                        }
                         // Smithay renders elements front-to-back, so emit newest toast first
                         // so its opaque frosted glass cleanly covers the stacked cards behind it.
                         for f in st.motion.frames(TOAST_TOP).into_iter().rev() {
-                            let card = toast_card_rect(stack_x, f.y, f.scale);
+                            let card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
                             out.push((
                                 *id,
                                 Lens::surface_pane(
@@ -5328,60 +5411,99 @@ impl Ui {
                         width,
                     );
 
-                    // Stack header + toasts.
-                    let (frames, expanded, hov_close, hov_action, hov_hdr, specs) =
+                    // Stack header (`ToastHead`) + toasts (`GlassToast` + `ToastCorner`).
+                    let (frames, head_op, clearing_p, hov_close, hov_action, corner_alphas, specs) =
                         match self.toasters.get(id) {
                             Some(st) => (
                                 st.motion.frames(TOAST_TOP),
-                                st.motion.is_expanded() && st.motion.active_count() > 1,
+                                st.motion.header_opacity(),
+                                st.motion.clearing_progress(),
                                 st.hovered_close,
                                 st.hovered_action,
-                                st.hovered_header_btn,
+                                st.corner_alpha.clone(),
                                 st.items.clone(),
                             ),
-                            None => (Vec::new(), false, None, None, None, HashMap::new()),
+                            None => (
+                                Vec::new(),
+                                0.0,
+                                0.0,
+                                None,
+                                None,
+                                HashMap::new(),
+                                HashMap::new(),
+                            ),
                         };
                     let stack_x = toaster_x(*trigger_rect, *canvas);
-                    if expanded {
+                    if head_op > 0.01 {
                         let hx = stack_x - shift[0];
-                        let hy = TOAST_TOP - shift[1];
-                        let hrun = self.fonts.shape(title, &Style::new(13.0, 600));
+                        let hy = TOAST_TOP - shift[1] + (1.0 - head_op) * 8.0;
+                        let hrun = self.fonts.shape(title, &Style::new(15.0, 600));
                         self.fonts.paint(
                             &hrun,
-                            hx + 6.0,
-                            hy + (TOAST_HEADER_H - hrun.height()) / 2.0 + hrun.ascent,
+                            hx + 16.0,
+                            hy + (toast_tune::HEADER_ROW - hrun.height()) / 2.0 + hrun.ascent,
                             scale,
                             *text_colour,
-                            0.75,
+                            head_op,
                             layer,
                             width,
                         );
-                        let (less_r, clear_r) = toaster_header_rects(hx, hy);
-                        for (btn_idx, (r, lbl)) in [(less_r, "Show less"), (clear_r, "Clear")]
-                            .into_iter()
-                            .enumerate()
-                        {
-                            fill_alpha(
-                                r,
-                                r[3] / 2.0,
+                        let (less_r, clear_r) = toaster_header_rects(hx, hy, clearing_p);
+                        // Left button: `Show less` at rest -> `^` up-chevron when hovering Clear.
+                        let show_less_a = (1.0 - clearing_p) * head_op;
+                        if show_less_a > 0.05 {
+                            let lrun = self.fonts.shape("Show less", &Style::new(13.0, 600));
+                            self.fonts.paint(
+                                &lrun,
+                                less_r[0] + (less_r[2] - lrun.width) / 2.0,
+                                less_r[1] + (less_r[3] - lrun.height()) / 2.0 + lrun.ascent,
+                                scale,
                                 *text_colour,
-                                if hov_hdr == Some(btn_idx as u8) {
-                                    0.18
-                                } else {
-                                    0.11
-                                },
+                                show_less_a,
+                                layer,
+                                width,
+                            );
+                        }
+                        let chev_a = clearing_p * head_op;
+                        if chev_a > 0.05 {
+                            paint_rotated_chevron(
+                                less_r[0] + less_r[2] / 2.0,
+                                less_r[1] + less_r[3] / 2.0,
+                                4.5,
+                                std::f32::consts::PI,
+                                *text_colour,
+                                chev_a,
                                 scale,
                                 layer,
                                 width,
                             );
-                            let brun = self.fonts.shape(lbl, &Style::new(12.0, 500));
+                        }
+                        // Right button: `×` icon at rest -> `Clear` word when hovered.
+                        let cross_a = (1.0 - clearing_p) * head_op;
+                        if cross_a > 0.05 {
+                            self.icons.paint_alpha(
+                                Icon::Close,
+                                clear_r[0] + (clear_r[2] - 12.0) / 2.0,
+                                clear_r[1] + (clear_r[3] - 12.0) / 2.0,
+                                12.0,
+                                *text_colour,
+                                cross_a,
+                                false,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                        let clear_word_a = clearing_p * head_op;
+                        if clear_word_a > 0.05 {
+                            let crun = self.fonts.shape("Clear", &Style::new(13.0, 600));
                             self.fonts.paint(
-                                &brun,
-                                r[0] + (r[2] - brun.width) / 2.0,
-                                r[1] + (r[3] - brun.height()) / 2.0 + brun.ascent,
+                                &crun,
+                                clear_r[0] + (clear_r[2] - crun.width) / 2.0,
+                                clear_r[1] + (clear_r[3] - crun.height()) / 2.0 + crun.ascent,
                                 scale,
                                 *text_colour,
-                                0.9,
+                                clear_word_a,
                                 layer,
                                 width,
                             );
@@ -5392,7 +5514,7 @@ impl Ui {
                         let Some(spec) = specs.get(&f.id) else {
                             continue;
                         };
-                        let raw_card = toast_card_rect(stack_x, f.y, f.scale);
+                        let raw_card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
                         let card = [
                             raw_card[0] - shift[0],
                             raw_card[1] - shift[1],
@@ -5406,7 +5528,7 @@ impl Ui {
                         popup_shadow(
                             card,
                             toast_tune::RADIUS * f.scale,
-                            co * 0.75,
+                            co * 0.65,
                             *dark,
                             scale,
                             layer,
@@ -5414,8 +5536,8 @@ impl Ui {
                         );
                         let pad_x = 16.0 * f.scale;
                         let trun = self.fonts.shape(&spec.title, &Style::new(14.0, 600));
-                        let drun = self.fonts.shape(&spec.description, &Style::new(13.0, 400));
-                        let block_h = trun.height() + 4.0 + drun.height();
+                        let drun = self.fonts.shape(&spec.description, &Style::new(14.0, 400));
+                        let block_h = trun.height() + 2.0 + drun.height();
                         let top_text = card[1] + (card[3] - block_h) / 2.0;
                         self.fonts.paint(
                             &trun,
@@ -5430,10 +5552,10 @@ impl Ui {
                         self.fonts.paint(
                             &drun,
                             card[0] + pad_x,
-                            top_text + trun.height() + 4.0 + drun.ascent,
+                            top_text + trun.height() + 2.0 + drun.ascent,
                             scale,
                             *text_colour,
-                            0.68 * co,
+                            0.70 * co,
                             layer,
                             width,
                         );
@@ -5443,12 +5565,12 @@ impl Ui {
                                 ar,
                                 ar[3] / 2.0,
                                 *text_colour,
-                                (if hov_action == Some(f.id) { 0.18 } else { 0.10 }) * co,
+                                (if hov_action == Some(f.id) { 0.15 } else { 0.10 }) * co,
                                 scale,
                                 layer,
                                 width,
                             );
-                            let arun = self.fonts.shape(act, &Style::new(12.0, 500));
+                            let arun = self.fonts.shape(act, &Style::new(13.0, 600));
                             self.fonts.paint(
                                 &arun,
                                 ar[0] + (ar[2] - arun.width) / 2.0,
@@ -5460,30 +5582,50 @@ impl Ui {
                                 width,
                             );
                         }
-                        let cr = toast_close_rect(card);
-                        if hov_close == Some(f.id) {
+                        // Top-left floating corner close circle (`ToastCorner`: `-top-1.5 -left-1.5 size-5.5`),
+                        // shown only while hovering this toast and gone immediately when leaving.
+                        let ca = corner_alphas.get(&f.id).copied().unwrap_or(0.0) * co;
+                        if ca > 0.01 && !f.leaving {
+                            let cr = toast_close_rect(card);
+                            let is_dark = *dark > 0.5;
+                            let ring_col = if is_dark { [1.0; 3] } else { [0.0; 3] };
+                            let ring_a = if is_dark { 0.22 } else { 0.14 };
+                            let bg_col = if is_dark { [38.0 / 255.0; 3] } else { [1.0; 3] };
+                            let icon_col = if is_dark {
+                                if hov_close == Some(f.id) {
+                                    [1.0; 3]
+                                } else {
+                                    [212.0 / 255.0; 3]
+                                }
+                            } else if hov_close == Some(f.id) {
+                                [23.0 / 255.0; 3]
+                            } else {
+                                [82.0 / 255.0; 3]
+                            };
+                            // Outer hairline ring + solid badge fill.
                             fill_alpha(
-                                cr,
-                                cr[3] / 2.0,
-                                *text_colour,
-                                0.12 * co,
+                                [cr[0] - 0.5, cr[1] - 0.5, cr[2] + 1.0, cr[3] + 1.0],
+                                (cr[3] + 1.0) / 2.0,
+                                ring_col,
+                                ring_a * ca,
+                                scale,
+                                layer,
+                                width,
+                            );
+                            fill_alpha(cr, cr[3] / 2.0, bg_col, ca, scale, layer, width);
+                            self.icons.paint_alpha(
+                                Icon::Close,
+                                cr[0] + (cr[2] - 10.0) / 2.0,
+                                cr[1] + (cr[3] - 10.0) / 2.0,
+                                10.0,
+                                icon_col,
+                                ca,
+                                false,
                                 scale,
                                 layer,
                                 width,
                             );
                         }
-                        self.icons.paint_alpha(
-                            Icon::Close,
-                            cr[0] + (cr[2] - 12.0) / 2.0,
-                            cr[1] + (cr[3] - 12.0) / 2.0,
-                            12.0,
-                            *text_colour,
-                            0.55 * co,
-                            false,
-                            scale,
-                            layer,
-                            width,
-                        );
                     }
                 }
             }
@@ -5523,7 +5665,6 @@ const ACCORDION_HEADER_H: f32 = 54.0;
 const TOAST_W: f32 = 360.0;
 const TOAST_H: f32 = 72.0;
 const TOAST_TOP: f32 = 20.0;
-const TOAST_HEADER_H: f32 = 36.0;
 
 fn point_in(pt: Option<[f32; 2]>, r: [f32; 4]) -> bool {
     pt.is_some_and(|[x, y]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3])
@@ -5571,33 +5712,33 @@ fn toaster_x(trigger: [f32; 4], canvas: [f32; 2]) -> f32 {
     }
 }
 
-fn toaster_header_rects(x: f32, y: f32) -> ([f32; 4], [f32; 4]) {
-    let bh = 26.0;
-    let by = y + (TOAST_HEADER_H - bh) / 2.0;
-    let clear_w = 56.0;
-    let less_w = 82.0;
-    let clear_r = [x + TOAST_W - clear_w, by, clear_w, bh];
+fn toaster_header_rects(x: f32, y: f32, clearing: f32) -> ([f32; 4], [f32; 4]) {
+    let bh = 36.0;
+    let by = y + (toast_tune::HEADER_ROW - bh) / 2.0;
+    let clear_w = 36.0 + (62.0 - 36.0) * clearing;
+    let less_w = 94.0 + (36.0 - 94.0) * clearing;
+    let clear_r = [x + TOAST_W - 6.0 - clear_w, by, clear_w, bh];
     let less_r = [clear_r[0] - 8.0 - less_w, by, less_w, bh];
     (less_r, clear_r)
 }
 
-fn toast_card_rect(stack_x: f32, y: f32, scale: f32) -> [f32; 4] {
+fn toast_card_rect(stack_x: f32, x_offset: f32, y: f32, scale: f32) -> [f32; 4] {
     let w = TOAST_W * scale;
     let h = TOAST_H * scale;
-    let cx = stack_x + TOAST_W / 2.0;
+    let cx = stack_x + TOAST_W / 2.0 + x_offset;
     let bottom = y + TOAST_H;
     [cx - w / 2.0, bottom - h, w, h]
 }
 
 fn toast_close_rect(card: [f32; 4]) -> [f32; 4] {
-    [card[0] + card[2] - 28.0, card[1] + 8.0, 20.0, 20.0]
+    [card[0] - 6.0, card[1] - 6.0, 22.0, 22.0]
 }
 
 fn toast_action_rect(card: [f32; 4]) -> [f32; 4] {
-    let aw = 58.0;
-    let ah = 28.0;
+    let aw = 62.0;
+    let ah = 32.0;
     [
-        card[0] + card[2] - 34.0 - aw,
+        card[0] + card[2] - 12.0 - aw,
         card[1] + (card[3] - ah) / 2.0,
         aw,
         ah,

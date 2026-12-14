@@ -48,21 +48,25 @@ pub mod toast {
 
     /// Toast corner radius (`rounded-[22px]`).
     pub const RADIUS: f32 = 22.0;
-    /// Arrive spring (`omega = 16, zeta = 0.6`, `scale 0.8 -> 1.0`).
+    /// Arrive spring (`mass = 1, stiffness = 256, damping = 19.2` -> `omega = 16, zeta = 0.6`).
     pub const ARRIVE_SPRING: Motion = Motion {
         omega: 16.0,
         zeta: 0.6,
     };
-    /// Layout spring for shifting stacked/expanded toasts.
+    /// Enter opacity fade duration (s).
+    pub const ARRIVE_FADE: f32 = 0.2;
+    /// Layout spring matching `0.45s cubic-bezier(0.22, 1, 0.36, 1)` for smooth stack open/close.
     pub const LAYOUT_SPRING: Motion = Motion {
-        omega: 17.320_508,
-        zeta: 0.72,
+        omega: 13.5,
+        zeta: 0.92,
     };
-    /// Initial arrive scale.
+    /// Initial arrive scale (`ARRIVE.from = 0.8`).
     pub const ARRIVE_SCALE: f32 = 0.8;
-    /// Leave duration (s) (`opacity 1 -> 0`, `scale 1.0 -> 1.03`).
+    /// Leave duration (s) (`LEAVE.time = 0.15`, `opacity 1 -> 0`, `scale 1.0 -> 1.03`).
     pub const LEAVE_TIME: f32 = 0.15;
-    /// Final leave scale.
+    /// Swipe-dismiss fly-out duration (s) (`0.3s cubic-bezier(0.32, 0.72, 0, 1)`).
+    pub const SWIPE_LEAVE_TIME: f32 = 0.3;
+    /// Final leave scale (`LEAVE.scale = 1.03`).
     pub const LEAVE_SCALE: f32 = 1.03;
     /// Auto-dismiss lifetime when collapsed and not hovered (s).
     pub const AUTO_DISMISS: f32 = 5.0;
@@ -70,10 +74,35 @@ pub mod toast {
     pub const PEEK: f32 = 10.0;
     /// Scale shrink per step back in the collapsed pile.
     pub const SCALE_STEP: f32 = 0.05;
-    /// Gap between toasts when expanded (logical px).
+    /// Gap between toasts when expanded (`GAP = 10`).
     pub const EXPANDED_GAP: f32 = 10.0;
+    /// Expanded header row height (`ROW = 44`) and total headroom (`HEAD = ROW + 10 = 54`).
+    pub const HEADER_ROW: f32 = 44.0;
+    pub const HEADER_HEAD: f32 = 54.0;
+    /// Header button reveal transition duration (s) (`GLASS_REVEAL`: 320 ms).
+    pub const REVEAL_TIME: f32 = 0.32;
     /// Maximum visible toasts in the collapsed pile.
     pub const MAX_VISIBLE: usize = 3;
+}
+
+/// Direction a toast was swiped away in (`data-swipe-direction`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwipeDir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Result of releasing a pointer press on a toast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwipeOutcome {
+    /// Pointer moved <= 6 px: treat as a click (expands a collapsed pile).
+    Click,
+    /// Pointer crossed the swipe threshold: toast is now flying off-screen.
+    Dismissed,
+    /// Drag was too short: toast is springing back to rest.
+    Cancelled,
 }
 
 fn ease_out_cubic(t: f32) -> f32 {
@@ -345,20 +374,35 @@ impl AccordionMotion {
 struct ToastEntry {
     id: u64,
     age: f32,
+    arrive_t: f32,
     leaving: bool,
     leave_t: f32,
+    swipe_dir: Option<SwipeDir>,
+    leave_from_swipe: [f32; 2],
     arrive: Spring,
     y: Spring,
     scale: Spring,
     opacity: Spring,
     content_opacity: Spring,
+    swipe_x: Spring,
+    swipe_y: Spring,
     positioned: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ActiveSwipe {
+    id: u64,
+    start: [f32; 2],
+    last: [f32; 2],
+    moved: bool,
 }
 
 /// Geometry of one toast card on the current frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ToastFrame {
     pub id: u64,
+    /// Horizontal translation from swipe drag or swipe-out (logical px).
+    pub x_offset: f32,
     pub y: f32,
     pub scale: f32,
     pub opacity: f32,
@@ -366,14 +410,20 @@ pub struct ToastFrame {
     /// glass edge peeks out behind the front toast; 1 when frontmost or expanded).
     pub content_opacity: f32,
     pub leaving: bool,
+    /// True for the newest active toast (`data-front`).
+    pub front: bool,
 }
 
-/// Stack and arrive/leave motion for `GlassToaster`.
+/// Stack, swipe, header-reveal, and arrive/leave motion for `GlassToaster`.
 #[derive(Debug, Clone, Default)]
 pub struct ToasterMotion {
     entries: Vec<ToastEntry>,
     expanded: bool,
     hovered: bool,
+    clearing: bool,
+    clearing_t: f32,
+    header_t: f32,
+    swipe: Option<ActiveSwipe>,
 }
 
 impl ToasterMotion {
@@ -387,13 +437,18 @@ impl ToasterMotion {
             ToastEntry {
                 id,
                 age: 0.0,
+                arrive_t: 0.0,
                 leaving: false,
                 leave_t: 0.0,
+                swipe_dir: None,
+                leave_from_swipe: [0.0, 0.0],
                 arrive: Spring::at(0.0),
                 y: Spring::at(0.0),
                 scale: Spring::at(1.0),
                 opacity: Spring::at(1.0),
                 content_opacity: Spring::at(1.0),
+                swipe_x: Spring::at(0.0),
+                swipe_y: Spring::at(0.0),
                 positioned: false,
             },
         );
@@ -403,9 +458,15 @@ impl ToasterMotion {
         if let Some(e) = self.entries.iter_mut().find(|e| e.id == id && !e.leaving) {
             e.leaving = true;
             e.leave_t = 0.0;
+            e.swipe_dir = None;
+            e.leave_from_swipe = [e.swipe_x.x, e.swipe_y.x];
+        }
+        if self.swipe.is_some_and(|s| s.id == id) {
+            self.swipe = None;
         }
         if self.active_count() <= 1 {
             self.expanded = false;
+            self.clearing = false;
         }
     }
 
@@ -414,21 +475,129 @@ impl ToasterMotion {
             if !e.leaving {
                 e.leaving = true;
                 e.leave_t = 0.0;
+                e.swipe_dir = None;
+                e.leave_from_swipe = [e.swipe_x.x, e.swipe_y.x];
             }
         }
+        self.swipe = None;
         self.expanded = false;
+        self.clearing = false;
     }
 
     pub fn set_expanded(&mut self, expanded: bool) {
         self.expanded = expanded && self.active_count() > 1;
+        if !self.expanded {
+            self.clearing = false;
+        }
     }
 
     pub fn is_expanded(&self) -> bool {
         self.expanded
     }
 
+    pub fn set_clearing(&mut self, clearing: bool) {
+        self.clearing = clearing && self.expanded && self.active_count() > 1;
+    }
+
+    /// 0 at rest (`Show less` + `×`), 1 while hovering Clear (`^` + `Clear`), eased with
+    /// `cubic-bezier(0.4, 0, 0.6, 1)`.
+    pub fn clearing_progress(&self) -> f32 {
+        let t = self.clearing_t.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Header visibility opacity (0..1), fading over 0.3 s.
+    pub fn header_opacity(&self) -> f32 {
+        ease_out_cubic(self.header_t)
+    }
+
     pub fn set_hovered(&mut self, hovered: bool) {
         self.hovered = hovered;
+    }
+
+    pub fn swiping_id(&self) -> Option<u64> {
+        self.swipe.map(|s| s.id)
+    }
+
+    pub fn begin_swipe(&mut self, id: u64, pos: [f32; 2]) {
+        if self.entries.iter().any(|e| e.id == id && !e.leaving) {
+            self.swipe = Some(ActiveSwipe {
+                id,
+                start: pos,
+                last: pos,
+                moved: false,
+            });
+        }
+    }
+
+    pub fn update_swipe(&mut self, pos: [f32; 2]) {
+        let Some(sw) = self.swipe.as_mut() else {
+            return;
+        };
+        sw.last = pos;
+        let dx = pos[0] - sw.start[0];
+        let dy = pos[1] - sw.start[1];
+        if dx.hypot(dy) > 6.0 {
+            sw.moved = true;
+        }
+        if let Some(e) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == sw.id && !e.leaving)
+        {
+            if dx.abs() >= dy.abs() {
+                e.swipe_x = Spring::at(dx);
+                e.swipe_y = Spring::at(dy * 0.15);
+            } else {
+                e.swipe_x = Spring::at(dx * 0.15);
+                e.swipe_y = Spring::at(dy);
+            }
+        }
+    }
+
+    pub fn end_swipe(&mut self) -> SwipeOutcome {
+        let Some(sw) = self.swipe.take() else {
+            return SwipeOutcome::Cancelled;
+        };
+        let dx = sw.last[0] - sw.start[0];
+        let dy = sw.last[1] - sw.start[1];
+        if !sw.moved && dx.hypot(dy) <= 6.0 {
+            return SwipeOutcome::Click;
+        }
+        let dir = if dx.abs() >= dy.abs() && dx.abs() > 64.0 {
+            Some(if dx > 0.0 {
+                SwipeDir::Right
+            } else {
+                SwipeDir::Left
+            })
+        } else if dy.abs() > dx.abs() && dy.abs() > 42.0 {
+            Some(if dy > 0.0 {
+                SwipeDir::Down
+            } else {
+                SwipeDir::Up
+            })
+        } else {
+            None
+        };
+        if let Some(d) = dir {
+            if let Some(e) = self
+                .entries
+                .iter_mut()
+                .find(|e| e.id == sw.id && !e.leaving)
+            {
+                e.leaving = true;
+                e.leave_t = 0.0;
+                e.swipe_dir = Some(d);
+                e.leave_from_swipe = [e.swipe_x.x, e.swipe_y.x];
+            }
+            if self.active_count() <= 1 {
+                self.expanded = false;
+                self.clearing = false;
+            }
+            SwipeOutcome::Dismissed
+        } else {
+            SwipeOutcome::Cancelled
+        }
     }
 
     pub fn active_count(&self) -> usize {
@@ -443,12 +612,34 @@ impl ToasterMotion {
         self.entries.is_empty()
     }
 
-    /// Advances all toast springs and auto-dismiss timers. `card_h` is the standard height of one
-    /// toast card; `header_h` is the height of the expanded header above the list.
+    /// Advances all toast springs, header reveal, and auto-dismiss timers.
     pub fn step(&mut self, dt: f32, card_h: f32, header_h: f32) -> bool {
         let dt = dt.clamp(0.0, 0.05);
         let mut moving = false;
 
+        let show_head = self.expanded && self.active_count() > 1;
+        let head_target = if show_head { 1.0 } else { 0.0 };
+        if (self.header_t - head_target).abs() > 1e-4 {
+            let step = dt / 0.3;
+            self.header_t = if self.header_t < head_target {
+                (self.header_t + step).min(head_target)
+            } else {
+                (self.header_t - step).max(head_target)
+            };
+            moving = true;
+        }
+        let clear_target = if self.clearing && show_head { 1.0 } else { 0.0 };
+        if (self.clearing_t - clear_target).abs() > 1e-4 {
+            let step = dt / toast::REVEAL_TIME;
+            self.clearing_t = if self.clearing_t < clear_target {
+                (self.clearing_t + step).min(clear_target)
+            } else {
+                (self.clearing_t - step).max(clear_target)
+            };
+            moving = true;
+        }
+
+        let swiping_id = self.swipe.map(|s| s.id);
         let mut active_idx = 0usize;
         for entry in &mut self.entries {
             if entry.leaving {
@@ -456,11 +647,13 @@ impl ToasterMotion {
                 moving = true;
                 continue;
             }
-            if !self.expanded && !self.hovered {
+            if !self.expanded && !self.hovered && swiping_id.is_none() {
                 entry.age += dt;
                 if entry.age >= toast::AUTO_DISMISS {
                     entry.leaving = true;
                     entry.leave_t = 0.0;
+                    entry.swipe_dir = None;
+                    entry.leave_from_swipe = [entry.swipe_x.x, entry.swipe_y.x];
                     moving = true;
                     continue;
                 }
@@ -487,6 +680,10 @@ impl ToasterMotion {
                 entry.positioned = true;
             }
 
+            if entry.arrive_t < toast::ARRIVE_FADE {
+                entry.arrive_t = (entry.arrive_t + dt).min(toast::ARRIVE_FADE);
+                moving = true;
+            }
             moving |= entry.arrive.step(1.0, toast::ARRIVE_SPRING, dt);
             moving |= entry.y.step(target_y, toast::LAYOUT_SPRING, dt);
             moving |= entry.scale.step(target_scale, toast::LAYOUT_SPRING, dt);
@@ -494,36 +691,70 @@ impl ToasterMotion {
             moving |= entry
                 .content_opacity
                 .step(target_content, toast::LAYOUT_SPRING, dt);
+            if swiping_id != Some(entry.id) {
+                moving |= entry.swipe_x.step(0.0, toast::LAYOUT_SPRING, dt);
+                moving |= entry.swipe_y.step(0.0, toast::LAYOUT_SPRING, dt);
+            }
             active_idx += 1;
         }
 
-        self.entries
-            .retain(|e| !e.leaving || e.leave_t < toast::LEAVE_TIME);
+        self.entries.retain(|e| {
+            let max_t = if e.swipe_dir.is_some() {
+                toast::SWIPE_LEAVE_TIME
+            } else {
+                toast::LEAVE_TIME
+            };
+            !e.leaving || e.leave_t < max_t
+        });
         if self.active_count() <= 1 {
             self.expanded = false;
+            self.clearing = false;
         }
 
-        // Keep ticking while auto-dismiss timers are counting down.
-        moving || (!self.expanded && !self.hovered && self.active_count() > 0)
+        moving
+            || (!self.expanded && !self.hovered && swiping_id.is_none() && self.active_count() > 0)
     }
 
     /// Returns toast frames ordered back-to-front so callers can paint older toasts underneath
     /// the newest one.
     pub fn frames(&self, base_y: f32) -> Vec<ToastFrame> {
+        let front_id = self.entries.iter().find(|e| !e.leaving).map(|e| e.id);
         self.entries
             .iter()
             .rev()
             .filter_map(|e| {
-                let (scale, opacity, content_opacity) = if e.leaving {
-                    let p = ease_out_cubic(e.leave_t / toast::LEAVE_TIME);
-                    let s = lerp(e.scale.x, toast::LEAVE_SCALE, p);
-                    let o = e.opacity.x * (1.0 - p);
-                    (s, o, e.content_opacity.x.clamp(0.0, 1.0) * o)
+                let (x_off, y_off, scale, opacity, content_opacity) = if e.leaving {
+                    let p_fade = ease_out_cubic(e.leave_t / toast::LEAVE_TIME);
+                    let s = lerp(e.scale.x, e.scale.x * toast::LEAVE_SCALE, p_fade);
+                    let (sx, sy, o) = match e.swipe_dir {
+                        Some(dir) => {
+                            let p_move = ease_out_cubic(e.leave_t / toast::SWIPE_LEAVE_TIME);
+                            let (tx, ty) = match dir {
+                                SwipeDir::Left => (-396.0, 0.0),
+                                SwipeDir::Right => (396.0, 0.0),
+                                SwipeDir::Up => (0.0, -96.0),
+                                SwipeDir::Down => (0.0, 96.0),
+                            };
+                            (
+                                lerp(e.leave_from_swipe[0], tx, p_move),
+                                lerp(e.leave_from_swipe[1], ty, p_move),
+                                e.opacity.x * (1.0 - p_move),
+                            )
+                        }
+                        None => (
+                            e.leave_from_swipe[0],
+                            e.leave_from_swipe[1],
+                            e.opacity.x * (1.0 - p_fade),
+                        ),
+                    };
+                    (sx, sy, s, o, e.content_opacity.x.clamp(0.0, 1.0) * o)
                 } else {
                     let arrive_scale = lerp(toast::ARRIVE_SCALE, 1.0, e.arrive.x);
-                    let arrive_opacity = e.arrive.x.clamp(0.0, 1.0);
+                    let arrive_opacity = ease_out_cubic(e.arrive_t / toast::ARRIVE_FADE);
                     let o = e.opacity.x * arrive_opacity;
                     (
+                        e.swipe_x.x,
+                        e.swipe_y.x,
                         e.scale.x * arrive_scale,
                         o,
                         e.content_opacity.x.clamp(0.0, 1.0) * o,
@@ -534,11 +765,13 @@ impl ToasterMotion {
                 }
                 Some(ToastFrame {
                     id: e.id,
-                    y: base_y + e.y.x,
+                    x_offset: x_off,
+                    y: base_y + e.y.x + y_off,
                     scale,
                     opacity,
                     content_opacity,
                     leaving: e.leaving,
+                    front: front_id == Some(e.id),
                 })
             })
             .collect()
