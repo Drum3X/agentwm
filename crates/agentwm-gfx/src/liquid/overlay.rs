@@ -2,7 +2,58 @@
 //! Accordion (`glass-accordion.tsx`, `tiles` variant), and Toaster (`glass-toast.tsx`) of
 //! github.com/bilalgursen/liquid-glass at ce60ac1, MIT. Lengths are logical pixels.
 
-use super::tokens::{Motion, Spring};
+use super::{
+    lens::Lens,
+    tokens::{Motion, Spring, light},
+};
+
+/// `LIGHT` for a glass surface (`engine.ts` lines 490–516 & 2972–2982):
+/// soft white light inside the glass at the exact point where the press landed, held there for
+/// as long as the press lasts (it never follows the pointer), then sinking back on release.
+#[derive(Debug, Clone, Default)]
+pub struct SurfaceLight {
+    shine: Spring,
+    pressed: bool,
+    local_at: [f32; 2],
+}
+
+impl SurfaceLight {
+    /// Updates press state. `down_at` is `Some([px, py])` while this surface is actively pressed.
+    /// `card` is `[x, y, w, h]` of the surface on screen.
+    pub fn step(&mut self, card: [f32; 4], down_at: Option<[f32; 2]>, dt: f32) -> bool {
+        let dt = dt.clamp(0.0, 0.05);
+        let now_pressed = down_at.is_some();
+        if now_pressed && !self.pressed {
+            if let Some([px, py]) = down_at {
+                let cx = card[0] + card[2] / 2.0;
+                let cy = card[1] + card[3] / 2.0;
+                self.local_at = [px - cx, py - cy];
+            }
+        }
+        self.pressed = now_pressed;
+        let motion = if now_pressed {
+            Motion {
+                omega: 2.0 * std::f32::consts::PI / light::RISE,
+                zeta: (1.0 - light::RISE_BOUNCE).clamp(0.05, 1.0),
+            }
+        } else {
+            Motion {
+                omega: 2.0 * std::f32::consts::PI / light::FADE,
+                zeta: 1.0,
+            }
+        };
+        self.shine
+            .step(if now_pressed { 1.0 } else { 0.0 }, motion, dt)
+    }
+
+    /// Computes `[x, y, span, amount]` for `lens.light` if currently lit (`shine > 0`).
+    pub fn apply(&self, lens: &mut Lens) {
+        let amount = self.shine.x.clamp(0.0, 1.0);
+        if amount > 1e-4 {
+            lens.light = Some(lens.press_light(self.local_at[0], self.local_at[1], amount));
+        }
+    }
+}
 
 /// Dialog backdrop and enter/exit timing (`glass-dialog.tsx`).
 pub mod dialog {

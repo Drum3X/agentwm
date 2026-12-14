@@ -9,7 +9,7 @@ mod icons;
 
 use agentwm_gfx::liquid::{
     AccordionMotion, Button, ControlSnapshot, DialogMotion, Field, Lens, Motion, Opening, Pointer,
-    Popup, Spring, SwipeOutcome, Tabs, ToasterMotion,
+    Popup, Spring, SurfaceLight, SwipeOutcome, Tabs, ToasterMotion,
     controls::{Checkbox, Control, Slider, Switch, Touch},
     field::search_tune,
     overlay::{accordion as accordion_tune, dialog as dialog_tune, toast as toast_tune},
@@ -1192,7 +1192,7 @@ struct ToasterState {
     next_id: u64,
     next_preset: usize,
     items: HashMap<u64, ToastSpec>,
-    toast_lights: HashMap<u64, Button>,
+    toast_lights: HashMap<u64, SurfaceLight>,
     hovered_toast: Option<u64>,
     corner_alpha: HashMap<u64, f32>,
     hovered_close: Option<u64>,
@@ -2909,26 +2909,26 @@ impl Ui {
                     }
                 }
 
-                // Step each toast's GlassLayer press light & glow (`uLight` + `uGlow`) so grabbing
-                // and swiping a toast produces the kit's white press glow under the pointer.
+                // Step each toast's surface `LIGHT` (`engine.ts` lines 490–516): pinned to where
+                // the press landed on the glass for as long as held, then sinking back over 0.42 s.
                 let swiping_id = st.motion.swiping_id();
                 for f in &frames {
                     let card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
-                    let active_ptr = if swiping_id == Some(f.id)
-                        || (swiping_id.is_none()
-                            && hov_toast == Some(f.id)
-                            && hov_close != Some(f.id))
+                    let down_at = if pointer.down
+                        && (swiping_id == Some(f.id)
+                            || (swiping_id.is_none()
+                                && hov_toast == Some(f.id)
+                                && hov_close != Some(f.id)))
                     {
-                        pointer
+                        pointer.at
                     } else {
-                        Pointer::default()
+                        None
                     };
-                    moving |= st.toast_lights.entry(f.id).or_default().step(
-                        card,
-                        toast_tune::RADIUS * f.scale,
-                        active_ptr,
-                        dt,
-                    );
+                    moving |= st
+                        .toast_lights
+                        .entry(f.id)
+                        .or_default()
+                        .step(card, down_at, dt);
                 }
 
                 st.hovered_toast = hov_toast;
@@ -3253,6 +3253,7 @@ impl Ui {
                     has_input,
                     pane_width,
                     canvas,
+                    dark,
                     ..
                 } => {
                     if let Some(st) = self.dialogs.get(id) {
@@ -3263,7 +3264,9 @@ impl Ui {
                             let pane =
                                 dialog_pane_rect(*trigger_rect, *pane_width, *has_input, *canvas);
                             let sc = st.motion.scale();
+                            let op = st.motion.opacity();
                             let scaled = scale_rect_center(pane, sc);
+                            let tone_surface = [1.0 - *dark; 3];
                             out.push((
                                 *id,
                                 Lens::surface_pane(
@@ -3272,8 +3275,9 @@ impl Ui {
                                     scaled[2],
                                     scaled[3],
                                     dialog_tune::RADIUS * sc,
-                                    surface,
-                                ),
+                                    tone_surface,
+                                )
+                                .with_opacity(op),
                             ));
                         }
                     }
@@ -3304,11 +3308,13 @@ impl Ui {
                     id,
                     trigger_rect,
                     canvas,
+                    dark,
                     ..
                 } => {
                     if let Some(st) = self.toasters.get(id) {
                         out.push((*id, st.trigger.lens(*trigger_rect, None, surface)));
                         let stack_x = toaster_x(*trigger_rect, *canvas);
+                        let tone_surface = [1.0 - *dark; 3];
                         // Header GlassButtons (`size="sm" tint={1}`) when the list is open.
                         if st.motion.header_opacity() > 0.05 {
                             let (less_r, clear_r) = toaster_header_rects(
@@ -3317,7 +3323,7 @@ impl Ui {
                                 st.motion.clearing_progress(),
                             );
                             for (btn, r) in [(&st.less_btn, less_r), (&st.clear_btn, clear_r)] {
-                                let mut l = btn.lens(r, None, surface);
+                                let mut l = btn.lens(r, None, tone_surface);
                                 if let Some(ref mut rf) = l.refraction {
                                     rf.frost = 1.0;
                                 }
@@ -3329,15 +3335,18 @@ impl Ui {
                         for f in st.motion.frames(TOAST_TOP).into_iter().rev() {
                             let card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
                             let r = toast_tune::RADIUS * f.scale;
-                            let mut lens =
-                                Lens::surface_pane(card[0], card[1], card[2], card[3], r, surface);
-                            if let Some(btn) = st.toast_lights.get(&f.id) {
-                                // `engine.ts`: a surface (`swell = false`) is lit by `LIGHT`
-                                // alone — never a button's `GLOW` flash.
-                                let lit = btn.lens(card, Some(r), surface);
-                                lens.light = lit.light;
+                            let mut lens = Lens::surface_pane(
+                                card[0],
+                                card[1],
+                                card[2],
+                                card[3],
+                                r,
+                                tone_surface,
+                            );
+                            if let Some(sl) = st.toast_lights.get(&f.id) {
+                                sl.apply(&mut lens);
                             }
-                            out.push((*id, lens));
+                            out.push((*id, lens.with_opacity(f.opacity)));
                         }
                     }
                 }

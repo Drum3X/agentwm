@@ -121,6 +121,9 @@ pub mod light {
     pub const SIZE: f32 = 0.9;
     pub const SIZE_MIN: f32 = 36.0;
     pub const SIZE_MAX: f32 = 180.0;
+    pub const RISE: f32 = 0.24;
+    pub const RISE_BOUNCE: f32 = 0.2;
+    pub const FADE: f32 = 0.42;
 }
 
 /// The height the shading is designed for, in design units (`DESIGN_HEIGHT`).

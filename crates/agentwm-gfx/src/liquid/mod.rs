@@ -21,7 +21,8 @@ pub use controls::ControlSnapshot;
 pub use field::{BudPlacement, Field};
 pub use lens::{Blob, BlobMaterial, Frame, Kind, Lens, Refraction, Rgb, Tune, Value, cohere};
 pub use overlay::{
-    AccordionMotion, AccordionTile, DialogMotion, SwipeDir, SwipeOutcome, ToastFrame, ToasterMotion,
+    AccordionMotion, AccordionTile, DialogMotion, SurfaceLight, SwipeDir, SwipeOutcome, ToastFrame,
+    ToasterMotion,
 };
 pub use popup::{ContentView, Opening, Popup};
 pub use tabs::Tabs;

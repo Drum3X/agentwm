@@ -389,12 +389,12 @@ impl Lens {
     }
 
     /// A frosted glass surface pane (`CARD` + `LINE` in `glass-popup.tsx`, `glass-dialog.tsx`,
-    /// `glass-accordion.tsx`, and `glass-toast.tsx`): detached surface glass with hairline
-    /// border and no button specular light.
+    /// `glass-accordion.tsx`, and `glass-toast.tsx`): detached surface glass with `bendMode: 'radial'`,
+    /// hairline border, and no button specular light (`light: 0`).
     pub fn surface_pane(x: f32, y: f32, w: f32, h: f32, corner: f32, surface: Rgb) -> Lens {
         let mut lens = Lens::button(x, y, w, h, Some(corner), surface);
         let pad = 12.0;
-        let unit = h.min(w).clamp(36.0, 64.0) / DESIGN_HEIGHT;
+        let unit = h.max(24.0) / DESIGN_HEIGHT;
         lens.kind = Kind::Surface;
         lens.popup_surface = true;
         lens.left = x - pad;
@@ -407,9 +407,9 @@ impl Lens {
         lens.hy = h / 2.0;
         lens.radius = corner;
         lens.unit = unit;
-        lens.bevel = DESIGN_HEIGHT * 0.42;
-        lens.band = None;
-        lens.strength = 0.0;
+        lens.bevel = (DESIGN_HEIGHT * 0.42).min(corner / unit * 1.2);
+        lens.band = Some(lens.bevel.max(DESIGN_HEIGHT * 0.42) * 0.35 * 0.7);
+        lens.strength = 1e-4;
         lens.shadow = 0.0;
         lens.cursor_light = false;
         lens.reflection = None;
@@ -418,7 +418,6 @@ impl Lens {
             bend_depth: 0.7,
             saturation: 1.5,
             frost_edge: 1.15,
-            fresnel: 0.0,
             ..Tune::default()
         };
         lens.refraction = Some(Refraction {
@@ -430,10 +429,31 @@ impl Lens {
             frost: 0.6,
             blur: 10.25,
             blur_mix: 0.89,
-            radial: 0.0,
+            radial: 0.065,
         });
         lens.on_page(surface);
         lens
+    }
+
+    /// Fades a surface pane's frost, blur, rim bend, and hairline border by `opacity` (0..=1)
+    /// so arriving and leaving surfaces (Dialog, Toast) dissolve smoothly into the page.
+    pub fn with_opacity(mut self, opacity: f32) -> Lens {
+        let a = opacity.clamp(0.0, 1.0);
+        if a >= 0.999 {
+            return self;
+        }
+        self.border_alpha *= a;
+        self.strength *= a;
+        if let Some(r) = self.refraction.as_mut() {
+            r.frost *= a;
+            r.blur *= a;
+            r.radial *= a;
+            r.refract *= a;
+        }
+        if let Some(l) = self.light.as_mut() {
+            l[3] *= a;
+        }
+        self
     }
 
     /// Takes the colours the kit gives it on a page of colour `surface`: white glass on a light
@@ -446,6 +466,13 @@ impl Lens {
     /// As `on_page`, part of the way from the dark page's look (`light` 0) to the light page's
     /// (1), so the glass can fade from one to the other as what is behind it changes.
     pub fn on_page_eased(&mut self, surface: Rgb, light: f32) {
+        let old_strength = light_strength_for(self.surface);
+        let new_strength = light_strength_for(surface);
+        if let Some(l) = self.light.as_mut()
+            && old_strength > 1e-4
+        {
+            l[3] *= new_strength / old_strength;
+        }
         self.surface = surface;
         let t = light.clamp(0.0, 1.0);
         let mix = |a: f32, b: f32| a + (b - a) * t;
@@ -860,18 +887,17 @@ impl Lens {
     /// The light of a press at (`x`, `y`) from the lens centre, `amount` of it (0 to 1), as
     /// `shineOf` works it out.
     pub fn press_light(&self, x: f32, y: f32, amount: f32) -> [f32; 4] {
-        let page = luminance(self.surface);
         let side = self.hx.max(self.hy);
         let span = (light::SIZE * 2.0 * side).clamp(light::SIZE_MIN, light::SIZE_MAX);
-        let t = ((page - 0.25) / (0.6 - 0.25)).clamp(0.0, 1.0);
-        let smooth = t * t * (3.0 - 2.0 * t);
-        [
-            x,
-            y,
-            span,
-            amount * lerp(light::STRENGTH_DARK, light::STRENGTH, smooth),
-        ]
+        [x, y, span, amount * light_strength_for(self.surface)]
     }
+}
+
+fn light_strength_for(surface: Rgb) -> f32 {
+    let page = luminance(surface);
+    let t = ((page - 0.25) / (0.6 - 0.25)).clamp(0.0, 1.0);
+    let smooth = t * t * (3.0 - 2.0 * t);
+    lerp(light::STRENGTH_DARK, light::STRENGTH, smooth)
 }
 
 /// How much a lens mirrors of its surroundings (`mirrorOf`).
