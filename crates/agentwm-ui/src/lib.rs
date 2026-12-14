@@ -2281,9 +2281,12 @@ impl Ui {
                             state
                                 .popup
                                 .panel_shadow(*control, *panel, POPOVER_PANEL_RADIUS);
-                        let cv = state
-                            .popup
-                            .content_view(*control, *panel, POPOVER_PANEL_RADIUS);
+                        let cv = state.popup.content_view(
+                            *control,
+                            *panel,
+                            POPOVER_PANEL_RADIUS,
+                            POPOVER_PAD,
+                        );
                         (off, sc, label_op, shadow, cv)
                     };
                     if let Some((rect, radius, alpha)) = shadow {
@@ -2530,9 +2533,10 @@ impl Ui {
                             state
                                 .popup
                                 .panel_shadow(*control, *panel, SELECT_PANEL_RADIUS);
-                        let cv = state
-                            .popup
-                            .content_view(*control, *panel, SELECT_PANEL_RADIUS);
+                        let cv =
+                            state
+                                .popup
+                                .content_view(*control, *panel, SELECT_PANEL_RADIUS, 0.0);
                         (off, sc, label_op, shadow, cv)
                     };
                     if let Some((rect, radius, alpha)) = shadow {

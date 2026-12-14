@@ -1589,11 +1589,15 @@ impl Popup {
     }
 
     /// Opacity, transform and rounded clip for the panel content on the current frame.
+    /// `content_inset` is the inner padding between the glass panel edge and its content box
+    /// (for example `16.0` px for Popover's `p-4`), so `fit_in` checks the content box rather
+    /// than the outer rounded corners of the card.
     pub fn content_view(
         &self,
         control: [f32; 4],
         panel: [f32; 4],
         panel_radius: f32,
+        content_inset: f32,
     ) -> ContentView {
         let m = self.measure(control, panel, panel_radius, [1.0; 3]);
         let [px, py, pw, ph] = panel;
@@ -1625,14 +1629,16 @@ impl Popup {
                         clip: None,
                     };
                 }
+                let inner_hx = (pw / 2.0 - content_inset).max(1.0);
+                let inner_hy = (ph / 2.0 - content_inset).max(1.0);
                 let fit = fit_in(
                     ms.hx,
                     ms.hy,
                     ms.r,
                     0.0,
                     0.0,
-                    (pw / 2.0) * ms.zoom_x,
-                    (ph / 2.0) * ms.zoom_y,
+                    inner_hx * ms.zoom_x,
+                    inner_hy * ms.zoom_y,
                 );
                 let kx = ms.zoom_x * fit;
                 let ky = ms.zoom_y * fit;
@@ -2370,6 +2376,8 @@ mod tests {
 
         let mut saw_thrown_up = false;
         let mut saw_zoomed = false;
+        let mut prev_scale = [1.0f32; 2];
+        let mut max_step_jump = 0.0f32;
         for _ in 0..360 {
             let moving = p.step(ctrl, panel, 26.0, 0, dt);
             let lenses = p.lenses(ctrl, panel, 26.0, [1.0; 3], 0);
@@ -2379,17 +2387,27 @@ mod tests {
             if p.recoil.x > 0.01 {
                 saw_thrown_up = true;
             }
-            let cv = p.content_view(ctrl, panel, 26.0);
+            let cv = p.content_view(ctrl, panel, 26.0, 16.0);
             if cv.opacity > 0.1 && cv.scale[0] < 0.95 {
                 saw_zoomed = true;
             }
+            if cv.opacity > 0.95 {
+                max_step_jump = max_step_jump
+                    .max((cv.scale[0] - prev_scale[0]).abs())
+                    .max((cv.scale[1] - prev_scale[1]).abs());
+            }
+            prev_scale = cv.scale;
             if !moving {
                 break;
             }
         }
         assert!(saw_thrown_up, "control should be thrown before morphing");
         assert!(saw_zoomed, "content should zoom in with the morphing glass");
-        let cv = p.content_view(ctrl, panel, 26.0);
+        assert!(
+            max_step_jump < 0.02,
+            "content scale must settle smoothly without jumping (max jump {max_step_jump:.4})"
+        );
+        let cv = p.content_view(ctrl, panel, 26.0, 16.0);
         assert!((cv.opacity - 1.0).abs() < 0.01);
         assert!(cv.clip.is_none(), "settled popover needs no clip");
         assert!(p.label_opacity(ctrl, panel, 26.0) < 0.01);
@@ -2453,7 +2471,7 @@ mod tests {
                 "grow uses a single shape, no blob"
             );
             assert!(lenses[0].glow_halo.is_none(), "grow has no halo");
-            let cv = p.content_view(ctrl, panel, 24.0);
+            let cv = p.content_view(ctrl, panel, 24.0, 0.0);
             if cv.opacity > 0.1 && cv.scale[0] > 1.01 {
                 saw_content_zoom = true;
             }
@@ -2465,7 +2483,7 @@ mod tests {
             saw_content_zoom,
             "grow content starts slightly larger and settles"
         );
-        let cv = p.content_view(ctrl, panel, 24.0);
+        let cv = p.content_view(ctrl, panel, 24.0, 0.0);
         assert!((cv.opacity - 1.0).abs() < 0.01);
         assert!((cv.scale[0] - 1.0).abs() < 0.01);
         assert!(p.label_opacity(ctrl, panel, 24.0) < 0.01);
