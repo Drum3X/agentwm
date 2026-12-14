@@ -1094,6 +1094,7 @@ impl SearchState {
 /// State of one [`Node::Dialog`] across frames.
 struct DialogState {
     trigger: Button,
+    pane_light: SurfaceLight,
     motion: DialogMotion,
     saved_value: String,
     buf: TextBuf,
@@ -1109,6 +1110,7 @@ impl DialogState {
         buf.set(s.clone());
         Self {
             trigger: Button::new(),
+            pane_light: SurfaceLight::default(),
             motion: DialogMotion::new(),
             saved_value: s,
             buf,
@@ -1132,6 +1134,7 @@ struct AccordionCache {
 /// State of one [`Node::Accordion`] across frames.
 struct AccordionState {
     motion: AccordionMotion,
+    tile_lights: Vec<SurfaceLight>,
     hovered: Option<usize>,
     cache: Option<AccordionCache>,
 }
@@ -1140,6 +1143,7 @@ impl AccordionState {
     fn new(count: usize, initial_open: Option<usize>) -> Self {
         Self {
             motion: AccordionMotion::new(count, initial_open),
+            tile_lights: vec![SurfaceLight::default(); count],
             hovered: None,
             cache: None,
         }
@@ -1156,7 +1160,8 @@ impl AccordionState {
             .as_ref()
             .is_some_and(|c| (c.width - width).abs() < 0.5 && c.questions.len() == items.len());
         if !valid {
-            let text_w = (width - 40.0).max(80.0);
+            // `glass-accordion.tsx` line 176: `px-6` (24 px padding each side).
+            let text_w = (width - 48.0).max(80.0);
             let qstyle = Style::new(15.0, 500);
             let astyle = Style::new(14.0, 400);
             let mut questions = Vec::with_capacity(items.len());
@@ -2678,6 +2683,12 @@ impl Ui {
                         moving = true;
                     }
                     let pane = dialog_pane_rect(*trigger_rect, *pane_width, *has_input, *canvas);
+                    let down_on_pane = if pointer.down && point_in(pointer.at, pane) {
+                        pointer.at
+                    } else {
+                        None
+                    };
+                    moving |= st.pane_light.step(pane, down_on_pane, dt);
                     let (cancel_r, confirm_r) = dialog_button_rects(pane);
                     let over_cancel = point_in(pointer.at, cancel_r);
                     let over_confirm = point_in(pointer.at, confirm_r);
@@ -2740,16 +2751,25 @@ impl Ui {
             {
                 let just_pressed = pointer.down && !self.was_down;
                 let tiles = st.motion.layout(rect[1], ACCORDION_HEADER_H, body_heights);
+                if st.tile_lights.len() < tiles.len() {
+                    st.tile_lights.resize(tiles.len(), SurfaceLight::default());
+                }
                 let mut hovered = None;
                 for (i, t) in tiles.iter().enumerate() {
                     let hdr = [rect[0], t.y, rect[2], ACCORDION_HEADER_H];
+                    let tile_rect = [rect[0], t.y, rect[2], t.height];
+                    let down_on_tile = if pointer.down && point_in(pointer.at, tile_rect) {
+                        pointer.at
+                    } else {
+                        None
+                    };
+                    moving |= st.tile_lights[i].step(tile_rect, down_on_tile, dt);
                     if point_in(pointer.at, hdr) {
                         hovered = Some(i);
                         if just_pressed {
                             st.motion.toggle(i);
                             moving = true;
                         }
-                        break;
                     }
                 }
                 if st.hovered != hovered {
@@ -3260,18 +3280,16 @@ impl Ui {
                             let op = st.motion.opacity();
                             let scaled = scale_rect_center(pane, sc);
                             let tone_surface = [1.0 - *dark; 3];
-                            out.push((
-                                *id,
-                                Lens::surface_pane(
-                                    scaled[0],
-                                    scaled[1],
-                                    scaled[2],
-                                    scaled[3],
-                                    dialog_tune::RADIUS * sc,
-                                    tone_surface,
-                                )
-                                .with_opacity(op),
-                            ));
+                            let mut lens = Lens::surface_pane(
+                                scaled[0],
+                                scaled[1],
+                                scaled[2],
+                                scaled[3],
+                                dialog_tune::RADIUS * sc,
+                                tone_surface,
+                            );
+                            st.pane_light.apply(&mut lens);
+                            out.push((*id, lens.with_opacity(op)));
                         }
                     }
                 }
@@ -3279,20 +3297,25 @@ impl Ui {
                     id,
                     rect,
                     body_heights,
+                    dark,
                     ..
                 } => {
                     if let Some(st) = self.accordions.get(id) {
                         let tiles = st.motion.layout(rect[1], ACCORDION_HEADER_H, body_heights);
-                        for t in tiles {
+                        let tone_surface = [1.0 - *dark; 3];
+                        for (idx, t) in tiles.iter().enumerate() {
                             let mut lens = Lens::surface_pane(
                                 rect[0],
                                 t.y,
                                 rect[2],
                                 t.height,
                                 accordion_tune::CORNER,
-                                surface,
+                                tone_surface,
                             );
                             lens.corners = Some(t.corners);
+                            if let Some(sl) = st.tile_lights.get(idx) {
+                                sl.apply(&mut lens);
+                            }
                             out.push((*id, lens));
                         }
                     }
@@ -5120,9 +5143,9 @@ impl Ui {
                             layer,
                             width,
                         );
-                        cur_y += trun.height() + 8.0 * sc;
+                        cur_y += trun.height() + 6.0 * sc;
 
-                        let dstyle = Style::new(14.0, 400);
+                        let dstyle = Style::new(15.0, 400);
                         let dlines = wrap_lines(&mut self.fonts, description, &dstyle, inner_w);
                         for line in &dlines {
                             self.fonts.paint(
@@ -5131,7 +5154,7 @@ impl Ui {
                                 cur_y + line.ascent,
                                 scale,
                                 *text_colour,
-                                0.68 * op,
+                                0.70 * op,
                                 layer,
                                 width,
                             );
@@ -5216,7 +5239,7 @@ impl Ui {
                             layer,
                             width,
                         );
-                        let crun = self.fonts.shape(cancel_label, &Style::new(15.0, 500));
+                        let crun = self.fonts.shape(cancel_label, &Style::new(15.0, 600));
                         self.fonts.paint(
                             &crun,
                             cancel_r[0] + (cancel_r[2] - crun.width) / 2.0,
@@ -5291,30 +5314,13 @@ impl Ui {
                     };
                     let sx = rect[0] - shift[0];
                     let w = rect[2];
-                    let text_w = (w - 40.0).max(80.0);
+                    let text_w = (w - 48.0).max(80.0);
                     for (idx, (tile, it)) in tiles.iter().zip(items.iter()).enumerate() {
                         let ty = tile.y - shift[1];
-                        // Hairline divider between closed touching tiles.
-                        if idx > 0 {
-                            let prev = &tiles[idx - 1];
-                            let gap = (tile.y - (prev.y + prev.height)).max(0.0);
-                            let div_a = (1.0 - gap / 4.0).clamp(0.0, 1.0) * 0.08;
-                            if div_a > 0.004 {
-                                fill_alpha(
-                                    [sx + 16.0, ty, (w - 32.0).max(0.0), 1.0],
-                                    0.0,
-                                    *text_colour,
-                                    div_a,
-                                    scale,
-                                    layer,
-                                    width,
-                                );
-                            }
-                        }
                         // Subtle hover highlight on header.
                         if hovered == Some(idx) {
                             fill_alpha(
-                                [sx + 6.0, ty + 6.0, w - 12.0, ACCORDION_HEADER_H - 12.0],
+                                [sx + 8.0, ty + 6.0, w - 16.0, ACCORDION_HEADER_H - 12.0],
                                 12.0,
                                 *text_colour,
                                 0.05,
@@ -5323,7 +5329,7 @@ impl Ui {
                                 width,
                             );
                         }
-                        // Question header (cached shaped Run).
+                        // Question header (`px-6` = 24 px inset, cached shaped Run).
                         let qrun_owned;
                         let qrun = match cache.as_ref().and_then(|c| c.questions.get(idx)) {
                             Some(r) => r,
@@ -5335,7 +5341,7 @@ impl Ui {
                         let qbase = ty + (ACCORDION_HEADER_H - qrun.height()) / 2.0 + qrun.ascent;
                         self.fonts.paint(
                             qrun,
-                            sx + 20.0,
+                            sx + 24.0,
                             qbase,
                             scale,
                             *text_colour,
@@ -5343,10 +5349,10 @@ impl Ui {
                             layer,
                             width,
                         );
-                        // Rotating chevron on right.
+                        // Rotating chevron on right (`px-6` = 24 px inset).
                         let angle = tile.open.clamp(0.0, 1.15) * std::f32::consts::PI;
                         paint_rotated_chevron(
-                            sx + w - 26.0,
+                            sx + w - 28.0,
                             ty + ACCORDION_HEADER_H / 2.0,
                             4.5,
                             angle,
@@ -5379,7 +5385,7 @@ impl Ui {
                                 }
                                 self.fonts.paint(
                                     line,
-                                    sx + 20.0,
+                                    sx + 24.0,
                                     ay + line.ascent,
                                     scale,
                                     *text_colour,
@@ -5721,7 +5727,9 @@ fn dialog_pane_rect(
 }
 
 fn dialog_button_rects(pane: [f32; 4]) -> ([f32; 4], [f32; 4]) {
-    let pad_x = DIALOG_PAD_X;
+    // `glass-dialog.tsx` lines 109–113 & 259 (`-mx-2` inside `px-[22px]` = 14 px from pane edge):
+    // 14 px inset + 24 px capsule radius = 38 px concentric pane corner radius.
+    let pad_x = 14.0;
     let inner_w = (pane[2] - 2.0 * pad_x).max(40.0);
     let bw = (inner_w - DIALOG_BTN_GAP) / 2.0;
     let by = pane[1] + pane[3] - DIALOG_PAD_BOTTOM - DIALOG_BTN_H;

@@ -507,7 +507,13 @@ impl AccordionMotion {
         let mut y = top_y;
         let mut out = Vec::with_capacity(self.items.len());
         for (i, item) in self.items.iter().enumerate() {
-            y += item.gap_before.x.max(0.0);
+            // `glass-accordion.tsx` line 176 (`[[data-closed]+&]:data-[closed]:-mt-px`):
+            // two closed touching tiles overlap by 1 px so their hairline borders do not double.
+            if i > 0 {
+                let gap = item.gap_before.x.max(0.0);
+                let overlap = (1.0 - (gap / accordion::GAP).clamp(0.0, 1.0)) * 1.0;
+                y += gap - overlap;
+            }
             let body_h = body_heights.get(i).copied().unwrap_or(0.0);
             let open = item.open.x.max(0.0);
             let h = (header_h + body_h * open).max(header_h);
