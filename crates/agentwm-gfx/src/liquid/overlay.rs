@@ -42,32 +42,40 @@ pub mod accordion {
     };
 }
 
-/// Toast stack spacing, scale step, and timing (`glass-toast.tsx`).
+/// Toast stack spacing, scale step, and timing (`glass-toast.tsx` + `@ui-sdk/core` `swipe.ts`).
 pub mod toast {
     use super::Motion;
 
     /// Toast corner radius (`rounded-[22px]`).
     pub const RADIUS: f32 = 22.0;
+    /// Gather lead + half gather-in wait before a newly pushed toast pops in:
+    /// `LEAD (48 ms) + GATHER.in (360 ms) * ARRIVE.wait (0.5) = 228 ms`.
+    /// During this window, older toasts already begin shrinking and sliding back.
+    pub const ARRIVE_WAIT: f32 = 0.228;
     /// Arrive spring (`mass = 1, stiffness = 256, damping = 19.2` -> `omega = 16, zeta = 0.6`).
     pub const ARRIVE_SPRING: Motion = Motion {
         omega: 16.0,
         zeta: 0.6,
     };
-    /// Enter opacity fade duration (s).
+    /// Enter opacity fade duration (s) (`opacity .2s ease-out`).
     pub const ARRIVE_FADE: f32 = 0.2;
-    /// Layout spring matching `0.45s cubic-bezier(0.22, 1, 0.36, 1)` for smooth stack open/close.
-    pub const LAYOUT_SPRING: Motion = Motion {
-        omega: 13.5,
-        zeta: 0.92,
-    };
+    /// Stack position & scale transition duration (`0.45s cubic-bezier(.22, 1, .36, 1)`).
+    pub const STACK_TIME: f32 = 0.45;
+    /// Stack transition bezier (`cubic-bezier(.22, 1, .36, 1)`).
+    pub const STACK_BEZIER: [f32; 4] = [0.22, 1.0, 0.36, 1.0];
     /// Initial arrive scale (`ARRIVE.from = 0.8`).
     pub const ARRIVE_SCALE: f32 = 0.8;
-    /// Leave duration (s) (`LEAVE.time = 0.15`, `opacity 1 -> 0`, `scale 1.0 -> 1.03`).
+    /// Leave duration (s) (`LEAVE.time = 0.15`, `opacity 1 -> 0`, `scale -> cur * 1.03`).
     pub const LEAVE_TIME: f32 = 0.15;
-    /// Swipe-dismiss fly-out duration (s) (`0.3s cubic-bezier(0.32, 0.72, 0, 1)`).
+    /// Swipe-dismiss fly-out duration (s) (`0.3s cubic-bezier(.32, .72, 0, 1)`).
     pub const SWIPE_LEAVE_TIME: f32 = 0.3;
+    /// Swipe-dismiss fly-out bezier (`cubic-bezier(.32, .72, 0, 1)`).
+    pub const SWIPE_LEAVE_BEZIER: [f32; 4] = [0.32, 0.72, 0.0, 1.0];
     /// Final leave scale (`LEAVE.scale = 1.03`).
     pub const LEAVE_SCALE: f32 = 1.03;
+    /// Content fade duration (`duration-200`) and delay when moving behind the front toast (`300ms`).
+    pub const CONTENT_FADE: f32 = 0.2;
+    pub const CONTENT_HIDE_DELAY: f32 = 0.3;
     /// Auto-dismiss lifetime when collapsed and not hovered (s).
     pub const AUTO_DISMISS: f32 = 5.0;
     /// Vertical peek per stacked toast behind the newest (logical px).
@@ -81,8 +89,105 @@ pub mod toast {
     pub const HEADER_HEAD: f32 = 54.0;
     /// Header button reveal transition duration (s) (`GLASS_REVEAL`: 320 ms).
     pub const REVEAL_TIME: f32 = 0.32;
-    /// Maximum visible toasts in the collapsed pile.
+    /// Maximum visible toasts in the stack (`maxVisible = 3`).
     pub const MAX_VISIBLE: usize = 3;
+    /// `@ui-sdk/core` `swipe.ts` constants.
+    pub const SWIPE_SLOP: f32 = 8.0;
+    pub const SWIPE_THRESHOLD: f32 = 40.0;
+    /// `flick = 0.3 px/ms` = `300 px/s`.
+    pub const SWIPE_FLICK_SPEED: f32 = 300.0;
+}
+
+/// Evaluates a CSS `cubic-bezier(x1, y1, x2, y2)` at normalized time `t` in `0..=1`.
+fn cubic_bezier(b: [f32; 4], t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let [x1, y1, x2, y2] = b;
+    let sample_x =
+        |u: f32| ((3.0 * x1 - 3.0 * x2 + 1.0) * u + (3.0 * x2 - 6.0 * x1)) * u * u + 3.0 * x1 * u;
+    let sample_dx =
+        |u: f32| ((9.0 * x1 - 9.0 * x2 + 3.0) * u + (6.0 * x2 - 12.0 * x1)) * u + 3.0 * x1;
+    let sample_y =
+        |u: f32| ((3.0 * y1 - 3.0 * y2 + 1.0) * u + (3.0 * y2 - 6.0 * y1)) * u * u + 3.0 * y1 * u;
+    let mut u = x;
+    for _ in 0..6 {
+        let err = sample_x(u) - x;
+        let dx = sample_dx(u);
+        if err.abs() < 1e-5 || dx.abs() < 1e-6 {
+            break;
+        }
+        u = (u - err / dx).clamp(0.0, 1.0);
+    }
+    sample_y(u)
+}
+
+/// A retargetable CSS transition tween (`from -> to` over `dur` with `bezier`).
+#[derive(Debug, Clone, Copy)]
+struct Tween {
+    from: f32,
+    to: f32,
+    t: f32,
+    dur: f32,
+    bezier: [f32; 4],
+}
+
+impl Tween {
+    fn at(v: f32, dur: f32, bezier: [f32; 4]) -> Self {
+        Self {
+            from: v,
+            to: v,
+            t: dur,
+            dur,
+            bezier,
+        }
+    }
+
+    fn value(&self) -> f32 {
+        if self.dur <= 0.0 || self.t >= self.dur {
+            self.to
+        } else {
+            let p = cubic_bezier(self.bezier, self.t / self.dur);
+            lerp(self.from, self.to, p)
+        }
+    }
+
+    fn retarget(&mut self, next: f32) {
+        if (self.to - next).abs() > 1e-4 {
+            self.from = self.value();
+            self.to = next;
+            self.t = 0.0;
+        }
+    }
+
+    fn snap(&mut self, v: f32) {
+        self.from = v;
+        self.to = v;
+        self.t = self.dur;
+    }
+
+    fn step(&mut self, dt: f32) -> bool {
+        if self.t < self.dur {
+            self.t = (self.t + dt).min(self.dur);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Logarithmic rubber-band resistance from `@ui-sdk/core` `swipe.ts`:
+/// `Math.sign(d) * 4 * Math.log1p(Math.abs(d) / 4)`.
+fn swipe_resist(distance: f32) -> f32 {
+    if distance == 0.0 {
+        0.0
+    } else {
+        distance.signum() * 4.0 * (distance.abs() / 4.0).ln_1p()
+    }
 }
 
 /// Direction a toast was swiped away in (`data-swipe-direction`).
@@ -370,22 +475,31 @@ impl AccordionMotion {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SwipeAxis {
+    X,
+    Y,
+}
+
 #[derive(Debug, Clone)]
 struct ToastEntry {
     id: u64,
     age: f32,
+    /// Countdown before arrival begins (`ARRIVE_WAIT = 0.228 s`, matching `LEAD + GATHER.in * ARRIVE.wait`).
+    arrive_wait: f32,
     arrive_t: f32,
     leaving: bool,
     leave_t: f32,
     swipe_dir: Option<SwipeDir>,
     leave_from_swipe: [f32; 2],
     arrive: Spring,
-    y: Spring,
-    scale: Spring,
-    opacity: Spring,
-    content_opacity: Spring,
-    swipe_x: Spring,
-    swipe_y: Spring,
+    y: Tween,
+    scale: Tween,
+    content_opacity: f32,
+    content_delay: f32,
+    content_target: f32,
+    swipe_x: Tween,
+    swipe_y: Tween,
     positioned: bool,
 }
 
@@ -393,8 +507,11 @@ struct ToastEntry {
 struct ActiveSwipe {
     id: u64,
     start: [f32; 2],
+    prev: [f32; 2],
     last: [f32; 2],
-    moved: bool,
+    prev_t: f32,
+    last_t: f32,
+    axis: Option<SwipeAxis>,
 }
 
 /// Geometry of one toast card on the current frame.
@@ -414,7 +531,8 @@ pub struct ToastFrame {
     pub front: bool,
 }
 
-/// Stack, swipe, header-reveal, and arrive/leave motion for `GlassToaster`.
+/// Stack, swipe, header-reveal, and arrive/leave motion for `GlassToaster` (`glass-toast.tsx` +
+/// `@ui-sdk/core` `toast-api.ts` / `swipe.ts`, default `side="top"`, `align="end"`).
 #[derive(Debug, Clone, Default)]
 pub struct ToasterMotion {
     entries: Vec<ToastEntry>,
@@ -423,6 +541,7 @@ pub struct ToasterMotion {
     clearing: bool,
     clearing_t: f32,
     header_t: f32,
+    clock: f32,
     swipe: Option<ActiveSwipe>,
 }
 
@@ -437,36 +556,46 @@ impl ToasterMotion {
             ToastEntry {
                 id,
                 age: 0.0,
+                arrive_wait: toast::ARRIVE_WAIT,
                 arrive_t: 0.0,
                 leaving: false,
                 leave_t: 0.0,
                 swipe_dir: None,
                 leave_from_swipe: [0.0, 0.0],
                 arrive: Spring::at(0.0),
-                y: Spring::at(0.0),
-                scale: Spring::at(1.0),
-                opacity: Spring::at(1.0),
-                content_opacity: Spring::at(1.0),
-                swipe_x: Spring::at(0.0),
-                swipe_y: Spring::at(0.0),
+                y: Tween::at(0.0, toast::STACK_TIME, toast::STACK_BEZIER),
+                scale: Tween::at(1.0, toast::STACK_TIME, toast::STACK_BEZIER),
+                content_opacity: 1.0,
+                content_delay: 0.0,
+                content_target: 1.0,
+                swipe_x: Tween::at(0.0, toast::STACK_TIME, toast::STACK_BEZIER),
+                swipe_y: Tween::at(0.0, toast::STACK_TIME, toast::STACK_BEZIER),
                 positioned: false,
             },
         );
+        // `@ui-sdk/core` `toast-api.ts` `refresh()`: only `maxVisible` (3) active toasts stay;
+        // anything pushed past index 2 begins leaving immediately.
+        let mut active = 0usize;
+        for e in &mut self.entries {
+            if e.leaving {
+                continue;
+            }
+            if active >= toast::MAX_VISIBLE {
+                e.leaving = true;
+                e_begin_leave(e);
+            } else {
+                active += 1;
+            }
+        }
     }
 
     pub fn dismiss(&mut self, id: u64) {
         if let Some(e) = self.entries.iter_mut().find(|e| e.id == id && !e.leaving) {
             e.leaving = true;
-            e.leave_t = 0.0;
-            e.swipe_dir = None;
-            e.leave_from_swipe = [e.swipe_x.x, e.swipe_y.x];
+            e_begin_leave(e);
         }
         if self.swipe.is_some_and(|s| s.id == id) {
             self.swipe = None;
-        }
-        if self.active_count() <= 1 {
-            self.expanded = false;
-            self.clearing = false;
         }
     }
 
@@ -474,13 +603,10 @@ impl ToasterMotion {
         for e in &mut self.entries {
             if !e.leaving {
                 e.leaving = true;
-                e.leave_t = 0.0;
-                e.swipe_dir = None;
-                e.leave_from_swipe = [e.swipe_x.x, e.swipe_y.x];
+                e_begin_leave(e);
             }
         }
         self.swipe = None;
-        self.expanded = false;
         self.clearing = false;
     }
 
@@ -502,8 +628,7 @@ impl ToasterMotion {
     /// 0 at rest (`Show less` + `×`), 1 while hovering Clear (`^` + `Clear`), eased with
     /// `cubic-bezier(0.4, 0, 0.6, 1)`.
     pub fn clearing_progress(&self) -> f32 {
-        let t = self.clearing_t.clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
+        cubic_bezier([0.4, 0.0, 0.6, 1.0], self.clearing_t)
     }
 
     /// Header visibility opacity (0..1), fading over 0.3 s.
@@ -524,8 +649,11 @@ impl ToasterMotion {
             self.swipe = Some(ActiveSwipe {
                 id,
                 start: pos,
+                prev: pos,
                 last: pos,
-                moved: false,
+                prev_t: self.clock,
+                last_t: self.clock,
+                axis: None,
             });
         }
     }
@@ -534,24 +662,42 @@ impl ToasterMotion {
         let Some(sw) = self.swipe.as_mut() else {
             return;
         };
+        if (self.clock - sw.last_t) >= 0.004 || sw.prev_t == sw.last_t {
+            sw.prev = sw.last;
+            sw.prev_t = sw.last_t;
+        }
         sw.last = pos;
+        sw.last_t = self.clock;
         let dx = pos[0] - sw.start[0];
         let dy = pos[1] - sw.start[1];
-        if dx.hypot(dy) > 6.0 {
-            sw.moved = true;
+        if sw.axis.is_none() {
+            if dx.hypot(dy) < toast::SWIPE_SLOP {
+                return;
+            }
+            sw.axis = Some(if dx.abs() > dy.abs() {
+                SwipeAxis::X
+            } else {
+                SwipeAxis::Y
+            });
         }
+        let (ox, oy) = match sw.axis {
+            Some(SwipeAxis::X) => {
+                let x = if dx > 0.0 { dx } else { swipe_resist(dx) };
+                (x, 0.0)
+            }
+            Some(SwipeAxis::Y) => {
+                let y = if dy < 0.0 { dy } else { swipe_resist(dy) };
+                (0.0, y)
+            }
+            None => (0.0, 0.0),
+        };
         if let Some(e) = self
             .entries
             .iter_mut()
             .find(|e| e.id == sw.id && !e.leaving)
         {
-            if dx.abs() >= dy.abs() {
-                e.swipe_x = Spring::at(dx);
-                e.swipe_y = Spring::at(dy * 0.15);
-            } else {
-                e.swipe_x = Spring::at(dx * 0.15);
-                e.swipe_y = Spring::at(dy);
-            }
+            e.swipe_x.snap(ox);
+            e.swipe_y.snap(oy);
         }
     }
 
@@ -561,23 +707,34 @@ impl ToasterMotion {
         };
         let dx = sw.last[0] - sw.start[0];
         let dy = sw.last[1] - sw.start[1];
-        if !sw.moved && dx.hypot(dy) <= 6.0 {
+        if sw.axis.is_none() && dx.hypot(dy) <= 6.0 {
             return SwipeOutcome::Click;
         }
-        let dir = if dx.abs() >= dy.abs() && dx.abs() > 64.0 {
-            Some(if dx > 0.0 {
-                SwipeDir::Right
-            } else {
-                SwipeDir::Left
-            })
-        } else if dy.abs() > dx.abs() && dy.abs() > 42.0 {
-            Some(if dy > 0.0 {
-                SwipeDir::Down
-            } else {
-                SwipeDir::Up
-            })
-        } else {
-            None
+        let elapsed = (sw.last_t - sw.prev_t).max(0.001);
+        let vx = (sw.last[0] - sw.prev[0]) / elapsed;
+        let vy = (sw.last[1] - sw.prev[1]) / elapsed;
+        let dir = match sw.axis {
+            Some(SwipeAxis::X) => {
+                if dx >= toast::SWIPE_THRESHOLD
+                    || (dx > toast::SWIPE_SLOP && vx >= toast::SWIPE_FLICK_SPEED)
+                {
+                    Some(SwipeDir::Right)
+                } else {
+                    None
+                }
+            }
+            Some(SwipeAxis::Y) => {
+                let up = -dy;
+                let up_v = -vy;
+                if up >= toast::SWIPE_THRESHOLD
+                    || (up > toast::SWIPE_SLOP && up_v >= toast::SWIPE_FLICK_SPEED)
+                {
+                    Some(SwipeDir::Up)
+                } else {
+                    None
+                }
+            }
+            None => None,
         };
         if let Some(d) = dir {
             if let Some(e) = self
@@ -588,14 +745,18 @@ impl ToasterMotion {
                 e.leaving = true;
                 e.leave_t = 0.0;
                 e.swipe_dir = Some(d);
-                e.leave_from_swipe = [e.swipe_x.x, e.swipe_y.x];
-            }
-            if self.active_count() <= 1 {
-                self.expanded = false;
-                self.clearing = false;
+                e.leave_from_swipe = [e.swipe_x.value(), e.swipe_y.value()];
             }
             SwipeOutcome::Dismissed
         } else {
+            if let Some(e) = self
+                .entries
+                .iter_mut()
+                .find(|e| e.id == sw.id && !e.leaving)
+            {
+                e.swipe_x.retarget(0.0);
+                e.swipe_y.retarget(0.0);
+            }
             SwipeOutcome::Cancelled
         }
     }
@@ -612,9 +773,10 @@ impl ToasterMotion {
         self.entries.is_empty()
     }
 
-    /// Advances all toast springs, header reveal, and auto-dismiss timers.
+    /// Advances all toast transitions, arrival wait, header reveal, and auto-dismiss timers.
     pub fn step(&mut self, dt: f32, card_h: f32, header_h: f32) -> bool {
         let dt = dt.clamp(0.0, 0.05);
+        self.clock += dt;
         let mut moving = false;
 
         let show_head = self.expanded && self.active_count() > 1;
@@ -651,49 +813,73 @@ impl ToasterMotion {
                 entry.age += dt;
                 if entry.age >= toast::AUTO_DISMISS {
                     entry.leaving = true;
-                    entry.leave_t = 0.0;
-                    entry.swipe_dir = None;
-                    entry.leave_from_swipe = [entry.swipe_x.x, entry.swipe_y.x];
+                    e_begin_leave(entry);
                     moving = true;
                     continue;
                 }
             }
 
-            let (target_y, target_scale, target_opacity, target_content) = if self.expanded {
+            let (target_y, target_scale, target_content) = if self.expanded {
                 let y = header_h + active_idx as f32 * (card_h + toast::EXPANDED_GAP);
-                (y, 1.0, 1.0, 1.0)
-            } else if active_idx < toast::MAX_VISIBLE {
-                let y = active_idx as f32 * toast::PEEK;
-                let s = 1.0 - active_idx as f32 * toast::SCALE_STEP;
-                let c = if active_idx == 0 { 1.0 } else { 0.0 };
-                (y, s, 1.0, c)
+                (y, 1.0, 1.0)
             } else {
-                let last = (toast::MAX_VISIBLE - 1) as f32;
-                (last * toast::PEEK, 1.0 - last * toast::SCALE_STEP, 0.0, 0.0)
+                let idx = active_idx.min(toast::MAX_VISIBLE - 1);
+                let y = idx as f32 * toast::PEEK;
+                let s = 1.0 - idx as f32 * toast::SCALE_STEP;
+                let c = if active_idx == 0 { 1.0 } else { 0.0 };
+                (y, s, c)
             };
 
             if !entry.positioned {
-                entry.y = Spring::at(target_y);
-                entry.scale = Spring::at(target_scale);
-                entry.opacity = Spring::at(target_opacity);
-                entry.content_opacity = Spring::at(target_content);
+                entry.y.snap(target_y);
+                entry.scale.snap(target_scale);
+                entry.content_opacity = target_content;
+                entry.content_target = target_content;
                 entry.positioned = true;
+            } else {
+                entry.y.retarget(target_y);
+                entry.scale.retarget(target_scale);
+                if (entry.content_target - target_content).abs() > 1e-4 {
+                    entry.content_target = target_content;
+                    entry.content_delay = if target_content < 0.5 && !self.expanded {
+                        toast::CONTENT_HIDE_DELAY
+                    } else {
+                        0.0
+                    };
+                }
             }
 
-            if entry.arrive_t < toast::ARRIVE_FADE {
-                entry.arrive_t = (entry.arrive_t + dt).min(toast::ARRIVE_FADE);
+            if entry.arrive_wait > 0.0 {
+                entry.arrive_wait = (entry.arrive_wait - dt).max(0.0);
+                moving = true;
+            } else {
+                if entry.arrive_t < toast::ARRIVE_FADE {
+                    entry.arrive_t = (entry.arrive_t + dt).min(toast::ARRIVE_FADE);
+                    moving = true;
+                }
+                moving |= entry.arrive.step(1.0, toast::ARRIVE_SPRING, dt);
+            }
+
+            moving |= entry.y.step(dt);
+            moving |= entry.scale.step(dt);
+
+            if (entry.content_opacity - entry.content_target).abs() > 1e-4 {
+                if entry.content_delay > 0.0 {
+                    entry.content_delay = (entry.content_delay - dt).max(0.0);
+                } else {
+                    let step = dt / toast::CONTENT_FADE;
+                    entry.content_opacity = if entry.content_opacity < entry.content_target {
+                        (entry.content_opacity + step).min(entry.content_target)
+                    } else {
+                        (entry.content_opacity - step).max(entry.content_target)
+                    };
+                }
                 moving = true;
             }
-            moving |= entry.arrive.step(1.0, toast::ARRIVE_SPRING, dt);
-            moving |= entry.y.step(target_y, toast::LAYOUT_SPRING, dt);
-            moving |= entry.scale.step(target_scale, toast::LAYOUT_SPRING, dt);
-            moving |= entry.opacity.step(target_opacity, toast::LAYOUT_SPRING, dt);
-            moving |= entry
-                .content_opacity
-                .step(target_content, toast::LAYOUT_SPRING, dt);
+
             if swiping_id != Some(entry.id) {
-                moving |= entry.swipe_x.step(0.0, toast::LAYOUT_SPRING, dt);
-                moving |= entry.swipe_y.step(0.0, toast::LAYOUT_SPRING, dt);
+                moving |= entry.swipe_x.step(dt);
+                moving |= entry.swipe_y.step(dt);
             }
             active_idx += 1;
         }
@@ -706,7 +892,7 @@ impl ToasterMotion {
             };
             !e.leaving || e.leave_t < max_t
         });
-        if self.active_count() <= 1 {
+        if self.entries.len() < 2 {
             self.expanded = false;
             self.clearing = false;
         }
@@ -723,12 +909,19 @@ impl ToasterMotion {
             .iter()
             .rev()
             .filter_map(|e| {
+                if !e.leaving && e.arrive_wait > 0.0 {
+                    return None;
+                }
+                let base_scale = e.scale.value();
                 let (x_off, y_off, scale, opacity, content_opacity) = if e.leaving {
                     let p_fade = ease_out_cubic(e.leave_t / toast::LEAVE_TIME);
-                    let s = lerp(e.scale.x, e.scale.x * toast::LEAVE_SCALE, p_fade);
+                    let s = lerp(base_scale, base_scale * toast::LEAVE_SCALE, p_fade);
                     let (sx, sy, o) = match e.swipe_dir {
                         Some(dir) => {
-                            let p_move = ease_out_cubic(e.leave_t / toast::SWIPE_LEAVE_TIME);
+                            let p_move = cubic_bezier(
+                                toast::SWIPE_LEAVE_BEZIER,
+                                e.leave_t / toast::SWIPE_LEAVE_TIME,
+                            );
                             let (tx, ty) = match dir {
                                 SwipeDir::Left => (-396.0, 0.0),
                                 SwipeDir::Right => (396.0, 0.0),
@@ -738,26 +931,21 @@ impl ToasterMotion {
                             (
                                 lerp(e.leave_from_swipe[0], tx, p_move),
                                 lerp(e.leave_from_swipe[1], ty, p_move),
-                                e.opacity.x * (1.0 - p_move),
+                                1.0 - p_fade,
                             )
                         }
-                        None => (
-                            e.leave_from_swipe[0],
-                            e.leave_from_swipe[1],
-                            e.opacity.x * (1.0 - p_fade),
-                        ),
+                        None => (e.leave_from_swipe[0], e.leave_from_swipe[1], 1.0 - p_fade),
                     };
-                    (sx, sy, s, o, e.content_opacity.x.clamp(0.0, 1.0) * o)
+                    (sx, sy, s, o, e.content_opacity.clamp(0.0, 1.0) * o)
                 } else {
                     let arrive_scale = lerp(toast::ARRIVE_SCALE, 1.0, e.arrive.x);
                     let arrive_opacity = ease_out_cubic(e.arrive_t / toast::ARRIVE_FADE);
-                    let o = e.opacity.x * arrive_opacity;
                     (
-                        e.swipe_x.x,
-                        e.swipe_y.x,
-                        e.scale.x * arrive_scale,
-                        o,
-                        e.content_opacity.x.clamp(0.0, 1.0) * o,
+                        e.swipe_x.value(),
+                        e.swipe_y.value(),
+                        base_scale * arrive_scale,
+                        arrive_opacity,
+                        e.content_opacity.clamp(0.0, 1.0) * arrive_opacity,
                     )
                 };
                 if opacity <= 0.01 {
@@ -766,7 +954,7 @@ impl ToasterMotion {
                 Some(ToastFrame {
                     id: e.id,
                     x_offset: x_off,
-                    y: base_y + e.y.x + y_off,
+                    y: base_y + e.y.value() + y_off,
                     scale,
                     opacity,
                     content_opacity,
@@ -776,6 +964,12 @@ impl ToasterMotion {
             })
             .collect()
     }
+}
+
+fn e_begin_leave(entry: &mut ToastEntry) {
+    entry.leave_t = 0.0;
+    entry.swipe_dir = None;
+    entry.leave_from_swipe = [entry.swipe_x.value(), entry.swipe_y.value()];
 }
 
 #[cfg(test)]
@@ -843,13 +1037,91 @@ mod tests {
     }
 
     #[test]
+    fn toaster_two_beat_arrival_older_shrinks_before_new_pops_in() {
+        let mut t = ToasterMotion::new();
+        t.push(1);
+        for _ in 0..160 {
+            t.step(DT, 72.0, toast::HEADER_HEAD);
+        }
+        assert_eq!(t.frames(20.0).len(), 1);
+        assert!((t.frames(20.0)[0].scale - 1.0).abs() < 0.02);
+
+        // Push toast 2: during the 228 ms wait, toast 1 immediately starts moving back & shrinking
+        // while toast 2 has not appeared yet.
+        t.push(2);
+        for _ in 0..18 {
+            t.step(DT, 72.0, toast::HEADER_HEAD);
+        }
+        let mid = t.frames(20.0);
+        assert_eq!(mid.len(), 1, "toast 2 waits 228 ms before appearing");
+        assert_eq!(mid[0].id, 1);
+        assert!(mid[0].y > 24.0, "toast 1 already sliding back");
+        assert!(mid[0].scale < 0.98, "toast 1 already shrinking");
+
+        let mut peak2 = 0.0f32;
+        for _ in 0..80 {
+            t.step(DT, 72.0, toast::HEADER_HEAD);
+            if let Some(f2) = t.frames(20.0).iter().find(|f| f.id == 2) {
+                peak2 = peak2.max(f2.scale);
+            }
+        }
+        assert!(peak2 > 1.015, "toast 2 springs past 1.0 (got {peak2})");
+    }
+
+    #[test]
+    fn toaster_swipe_matches_ui_sdk_directions_and_resistance() {
+        let mut t = ToasterMotion::new();
+        t.push(1);
+        for _ in 0..120 {
+            t.step(DT, 72.0, toast::HEADER_HEAD);
+        }
+        // Left drag is NOT in ["up", "right"]: logarithmic resistance, never dismisses.
+        t.begin_swipe(1, [400.0, 50.0]);
+        t.step(DT, 72.0, toast::HEADER_HEAD);
+        t.update_swipe([300.0, 50.0]);
+        let f = t.frames(20.0)[0];
+        assert!(
+            f.x_offset < 0.0 && f.x_offset > -16.0,
+            "left drag hits logarithmic resistance (got {})",
+            f.x_offset
+        );
+        assert_eq!(t.end_swipe(), SwipeOutcome::Cancelled);
+
+        // Down drag is NOT in ["up", "right"]: logarithmic resistance, never dismisses.
+        for _ in 0..80 {
+            t.step(DT, 72.0, toast::HEADER_HEAD);
+        }
+        t.begin_swipe(1, [400.0, 50.0]);
+        t.step(DT, 72.0, toast::HEADER_HEAD);
+        t.update_swipe([400.0, 150.0]);
+        let f = t.frames(20.0)[0];
+        assert!(
+            f.y > 20.0 && f.y < 36.0,
+            "down drag hits logarithmic resistance (got y={})",
+            f.y
+        );
+        assert_eq!(t.end_swipe(), SwipeOutcome::Cancelled);
+
+        // Right drag >= 40 px moves 1:1 and dismisses.
+        for _ in 0..80 {
+            t.step(DT, 72.0, toast::HEADER_HEAD);
+        }
+        t.begin_swipe(1, [400.0, 50.0]);
+        t.step(DT, 72.0, toast::HEADER_HEAD);
+        t.update_swipe([450.0, 50.0]);
+        let f = t.frames(20.0)[0];
+        assert!((f.x_offset - 50.0).abs() < 0.5, "right drag is 1:1");
+        assert_eq!(t.end_swipe(), SwipeOutcome::Dismissed);
+    }
+
+    #[test]
     fn toaster_stacks_expands_and_auto_dismisses() {
         let mut t = ToasterMotion::new();
         t.push(1);
         t.push(2);
         t.push(3);
-        for _ in 0..120 {
-            t.step(DT, 72.0, 40.0);
+        for _ in 0..200 {
+            t.step(DT, 72.0, toast::HEADER_HEAD);
         }
         let frames = t.frames(20.0);
         assert_eq!(frames.len(), 3);
@@ -867,18 +1139,20 @@ mod tests {
 
         t.set_expanded(true);
         for _ in 0..180 {
-            t.step(DT, 72.0, 40.0);
+            t.step(DT, 72.0, toast::HEADER_HEAD);
         }
         let frames = t.frames(20.0);
-        assert!((frames[2].y - 60.0).abs() < 1.0);
-        assert!((frames[1].y - (60.0 + 72.0 + toast::EXPANDED_GAP)).abs() < 1.5);
+        assert!((frames[2].y - (20.0 + toast::HEADER_HEAD)).abs() < 1.0);
+        assert!(
+            (frames[1].y - (20.0 + toast::HEADER_HEAD + 72.0 + toast::EXPANDED_GAP)).abs() < 1.5
+        );
         assert!((frames[0].scale - 1.0).abs() < 0.02);
         assert!(frames.iter().all(|f| f.content_opacity > 0.95));
 
         t.set_expanded(false);
         // Advance past AUTO_DISMISS + LEAVE_TIME.
         for _ in 0..900 {
-            t.step(DT, 72.0, 40.0);
+            t.step(DT, 72.0, toast::HEADER_HEAD);
         }
         assert!(t.is_empty());
     }

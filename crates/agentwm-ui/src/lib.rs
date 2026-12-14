@@ -7702,7 +7702,7 @@ mod tests {
                 },
                 1.0 / 144.0,
             );
-            for _ in 0..20 {
+            for _ in 0..80 {
                 ui.step(&items, Pointer::default(), 1.0 / 144.0);
             }
         }
