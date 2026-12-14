@@ -268,6 +268,8 @@ impl LiquidElement {
             // The kit takes the colour of the page under the glass: white glass on a light
             // one, black on a dark one. Here the page is what is really under it.
             let mut lens = lens.clone();
+            let s = scale as f32;
+            snap_to_canvas(&mut lens, canvas.loc, s);
             let mut light = None;
             let probe = Some(super::probe_for(renderer.gles(), first + i));
             if let Some((seen, shade)) = probe.as_ref().and_then(|p| {
@@ -281,13 +283,15 @@ impl LiquidElement {
                     light = Some(shade);
                 }
                 // A tint given for the glass stays as it was given.
-                if let (Some(f), Some(r), agentwm_gfx::liquid::Kind::Button) =
-                    (frost, lens.refraction.as_mut(), lens.kind)
+                if let (
+                    Some(f),
+                    Some(r),
+                    agentwm_gfx::liquid::Kind::Button | agentwm_gfx::liquid::Kind::Surface,
+                ) = (frost, lens.refraction.as_mut(), lens.kind)
                 {
                     r.frost = f;
                 }
             }
-            let s = scale as f32;
             let body = Rectangle::new(
                 Point::from((
                     (lens.left + lens.cx - lens.hx) as f64 * scale,
@@ -611,5 +615,32 @@ impl<R: AsGles> RenderElement<R> for LiquidElement {
 
     fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
         None
+    }
+}
+
+/// Aligns `lens` to its rounded physical canvas origin without moving the glass centre on screen.
+fn snap_to_canvas(lens: &mut Lens, loc: Point<i32, Physical>, scale: f32) {
+    let left = loc.x as f32 / scale;
+    let top = loc.y as f32 / scale;
+    lens.cx += lens.left - left;
+    lens.cy += lens.top - top;
+    lens.left = left;
+    lens.top = top;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapping_canvas_to_whole_pixels_keeps_glass_centre_still() {
+        let mut lens = Lens::button(100.4, 50.6, 160.0, 40.0, None, [1.0; 3]);
+        let before = (lens.left + lens.cx, lens.top + lens.cy);
+        let loc = Point::<i32, Physical>::from((lens.left.round() as i32, lens.top.round() as i32));
+        snap_to_canvas(&mut lens, loc, 1.0);
+        let after = (lens.left + lens.cx, lens.top + lens.cy);
+        assert!((after.0 - before.0).abs() < 1e-5, "{after:?} != {before:?}");
+        assert!((after.1 - before.1).abs() < 1e-5, "{after:?} != {before:?}");
+        assert_eq!((lens.left, lens.top), (loc.x as f32, loc.y as f32));
     }
 }

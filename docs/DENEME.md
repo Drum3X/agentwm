@@ -843,3 +843,13 @@ Oturumu kapatıp yeniden aç. Sonra:
 Beğenmediğin her şeyi (renk, boyut, hız, his) yazman yeterli.
 - Düzeltme (d204c10): Kontroller imleç yaklaşınca titriyordu (gerçek ekran yalnızca değişen yeri yeniden çizdiği için kenarları üst üste biniyordu); shell paketlenmiş hâliyle hiç açılmıyordu. Oturumu yeniden açıp yukarıdaki adımlara dön.
 - L5c (son parça): Card'ın içi. `agentwm-shell --gallery cards X,Y` sitedeki hava durumu ve takvim kartlarını gösteriyor. Elle denenecek bir şey yok: ajan sitedekiyle yan yana karşılaştırdı.
+- Liquid Glass uyum düzeltmeleri (kit `ce60ac1` ile karşılaştırma sonrası):
+  - Compositor cam tuvalini tam piksele yuvarlarken camın merkezini yerinde tutuyor (0,5–1 px zıplama giderildi).
+  - Çekme/şişme anında gölgenin büyümemesi için `uRoom` gönderiliyor.
+  - Birleşme (`cohere`) yalnızca düğmelere uygulanıyor; Card, Badge ve yüzeyler (`Kind::Surface`) erimiyor, iç içe düğmeler birbirine yapışmıyor.
+  - Düğme içeriği (yazı/simge) hover, basma ve çekme hareketiyle birlikte büyüyüp sürükleniyor.
+  - Button Group kelime açılış eğrisi kitteki 320 ms `cubic-bezier(0.4, 0, 0.6, 1)` oldu; shell artık adımdan sonra yerleşimi yenileyip aynı karede çiziyor; Card gölgesi satır/sütun tablosuyla hızlandı.
+  - Ajan testleri gösterdi: `uRoom` ölçeklenmesi, yüzeylerin ve iç içe düğmelerin erimemesi, tuval yuvarlamasında merkezin sabit kalması, 320 ms açılış eğrisi, çekilen düğmede yazının camla birlikte hareket etmesi ve tüm workspace/headless testleri (`ALL-CHECKS-PASSED`).
+  - Elle denemen gereken (oturumu yeniden açtıktan sonra):
+    1. `agentwm-shell --gallery buttons 400,200`: bir düğmeye basılı tutup sağa/sola çek — içindeki yazı ve simge de camla birlikte sürüklenip büyüyor mu, gölge kenarı sıçramıyor mu?
+    2. `agentwm-shell --gallery group 400,300`: saat/geri simgelerinin üstüne gel — kelime açılışı daha yumuşak ve camla tam eşzamanlı mı?

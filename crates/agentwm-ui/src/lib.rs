@@ -234,6 +234,8 @@ pub enum Item {
         body: [f32; 4],
         radius: Option<f32>,
         material: Material,
+        /// Number of immediately following items that lie inside this glass.
+        children: usize,
     },
     Icon {
         icon: Icon,
@@ -436,11 +438,13 @@ impl Ui {
                 material,
                 ..
             } => {
+                let start = out.len();
                 out.push(Item::Glass {
                     id: *id,
                     body: [at[0], at[1], size[0], size[1]],
                     radius: *radius,
                     material: *material,
+                    children: 0,
                 });
                 // Content on this glass takes its colour from how dark this glass turned out.
                 let dark = self.darks.get(id).copied().unwrap_or(dark);
@@ -450,6 +454,10 @@ impl Ui {
                     at[1] + (size[1] - s[1]) / 2.0,
                 ];
                 self.place(child, inside, dark, out);
+                let count = out.len() - start - 1;
+                if let Item::Glass { children, .. } = &mut out[start] {
+                    *children = count;
+                }
             }
             Node::Item {
                 id,
@@ -682,6 +690,7 @@ impl Ui {
                 body,
                 radius,
                 material,
+                ..
             } = item
                 && *material != Material::Card
             {
@@ -737,6 +746,7 @@ impl Ui {
                     body,
                     radius,
                     material,
+                    ..
                 } => Some(self.lens(*id, *body, *radius, *material, surface)),
                 Item::Badge { body, .. } => Some(self.badge_lens(*body, surface)),
                 _ => None,
@@ -802,17 +812,36 @@ impl Ui {
     /// Draws the text and icons of `items` into `layer` (premultiplied RGBA, `width` device pixels a
     /// row) at `scale`.
     pub fn paint(&mut self, items: &[Item], scale: f32, layer: &mut [[f32; 4]], width: usize) {
-        for item in items {
-            match item {
+        self.paint_shifted(items, [0.0, 0.0], scale, layer, width);
+    }
+
+    fn paint_shifted(
+        &mut self,
+        items: &[Item],
+        shift: [f32; 2],
+        scale: f32,
+        layer: &mut [[f32; 4]],
+        width: usize,
+    ) {
+        let mut i = 0;
+        while i < items.len() {
+            match &items[i] {
                 Item::Text {
                     run,
                     x,
                     baseline,
                     colour,
                     alpha,
-                } => self
-                    .fonts
-                    .paint(run, *x, *baseline, scale, *colour, *alpha, layer, width),
+                } => self.fonts.paint(
+                    run,
+                    *x - shift[0],
+                    *baseline - shift[1],
+                    scale,
+                    *colour,
+                    *alpha,
+                    layer,
+                    width,
+                ),
                 Item::Badge {
                     body,
                     run,
@@ -822,7 +851,7 @@ impl Ui {
                     ..
                 } => paint_badge(
                     &mut self.fonts,
-                    *body,
+                    [body[0] - shift[0], body[1] - shift[1], body[2], body[3]],
                     run,
                     *fill,
                     *ink,
@@ -838,27 +867,79 @@ impl Ui {
                     colour,
                     filled,
                 } => self.icons.paint(
-                    *icon, at[0], at[1], *size, *colour, *filled, scale, layer, width,
+                    *icon,
+                    at[0] - shift[0],
+                    at[1] - shift[1],
+                    *size,
+                    *colour,
+                    *filled,
+                    scale,
+                    layer,
+                    width,
                 ),
                 Item::Fill {
                     rect,
                     radius,
                     colour,
-                } => fill(*rect, *radius, *colour, scale, layer, width),
+                } => fill(
+                    [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
+                    *radius,
+                    *colour,
+                    scale,
+                    layer,
+                    width,
+                ),
                 Item::Glass {
                     body,
                     radius,
                     material: Material::Card,
                     ..
                 } => card_shadow(
-                    *body,
+                    [body[0] - shift[0], body[1] - shift[1], body[2], body[3]],
                     radius.unwrap_or(body[3].min(body[2]) / 2.0),
                     scale,
                     layer,
                     width,
                 ),
+                Item::Glass {
+                    id, body, children, ..
+                } if *children > 0 => {
+                    let ([ox, oy], [sx, sy]) = self
+                        .buttons
+                        .get(id)
+                        .map_or(([0.0; 2], [1.0; 2]), |b| b.transform(*body));
+                    let moving = ox.abs() > 0.01
+                        || oy.abs() > 0.01
+                        || (sx - 1.0).abs() > 1e-4
+                        || (sy - 1.0).abs() > 1e-4;
+                    if moving {
+                        let pad = 2.0;
+                        let origin = [body[0] - pad, body[1] - pad];
+                        let lw = ((body[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                        let lh = ((body[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                        let mut local = vec![[0.0f32; 4]; lw * lh];
+                        let end = (i + 1 + *children).min(items.len());
+                        self.paint_shifted(&items[i + 1..end], origin, scale, &mut local, lw);
+                        let dst_body = [body[0] - shift[0], body[1] - shift[1], body[2], body[3]];
+                        blit_transformed(
+                            &local,
+                            lw,
+                            lh,
+                            pad,
+                            dst_body,
+                            [ox, oy],
+                            [sx, sy],
+                            scale,
+                            layer,
+                            width,
+                        );
+                        i = end;
+                        continue;
+                    }
+                }
                 Item::Glass { .. } => {}
             }
+            i += 1;
         }
     }
 }
@@ -931,19 +1012,41 @@ pub fn group(id: u32, material: Material, size: Size, items: Vec<Node>) -> Node 
     }
 }
 
+/// How long a Button Group item takes to reveal or hide its word (GLASS_REVEAL: 320 ms).
+const REVEAL_DURATION: f32 = 0.32;
+
+/// CSS `cubic-bezier(0.4, 0, 0.6, 1)` (GLASS_REVEAL): starts as gently as it ends.
+fn reveal_ease(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if x <= 0.0 || x >= 1.0 {
+        return x;
+    }
+    // P1 = (0.4, 0), P2 = (0.6, 1): x(t) = 3(1-t)^2 t * 0.4 + 3(1-t) t^2 * 0.6 + t^3
+    // y(t) = 3(1-t) t^2 + t^3 = t^2 (3 - 2t).
+    let mut t = x;
+    for _ in 0..5 {
+        let u = 1.0 - t;
+        let bx = 1.2 * u * u * t + 1.8 * u * t * t + t * t * t;
+        let dx = 1.2 * u * u + 1.2 * u * t + 1.2 * t * t;
+        t = (t - (bx - x) / dx).clamp(0.0, 1.0);
+    }
+    t * t * (3.0 - 2.0 * t)
+}
+
 impl Ui {
     fn open_of(&mut self, id: u32, open: Open) -> f32 {
-        *self.opens.entry(id).or_insert(match open {
+        let p = *self.opens.entry(id).or_insert(match open {
             Open::Always => 1.0,
             _ => 0.0,
-        })
+        });
+        reveal_ease(p)
     }
 
     /// Opens and closes the items of Button Groups under the pointer, and runs the badges'
     /// words; true while any of it moves.
     fn step_parts(&mut self, pointer: Pointer, dt: f32) -> bool {
         let mut moving = false;
-        let ease = 1.0 - (-dt * 14.0).exp();
+        let step = dt / REVEAL_DURATION;
         let inside = |rect: &[f32; 4]| {
             pointer.at.is_some_and(|[x, y]| {
                 x >= rect[0] && y >= rect[1] && x < rect[0] + rect[2] && y < rect[1] + rect[3]
@@ -972,10 +1075,10 @@ impl Ui {
                 _ => 0.0,
             };
             let now = self.opens.entry(*id).or_insert(target);
-            *now += (target - *now) * ease;
-            if (*now - target).abs() < 0.002 {
+            if (*now - target).abs() <= step {
                 *now = target;
             } else {
+                *now = (*now + step * (target - *now).signum()).clamp(0.0, 1.0);
                 moving = true;
             }
         }
@@ -990,6 +1093,7 @@ impl Ui {
         let [x, y, w, h] = body;
         let optics = BADGE_UNITS * 1.35 / 120.0;
         let mut lens = Lens::button(x, y, w, h, None, surface);
+        lens.kind = agentwm_gfx::liquid::Kind::Surface;
         lens.unit = h / BADGE_UNITS;
         lens.bevel = BADGE_UNITS * 0.42;
         lens.band = None;
@@ -1142,6 +1246,81 @@ fn fill(
     }
 }
 
+/// Composites a button's local content buffer onto `layer`, translated by `offset` and scaled by
+/// `stretch` about `body`'s centre using bilinear sampling (premultiplied RGBA).
+#[allow(clippy::too_many_arguments)]
+fn blit_transformed(
+    src: &[[f32; 4]],
+    sw: usize,
+    sh: usize,
+    pad: f32,
+    body: [f32; 4],
+    offset: [f32; 2],
+    stretch: [f32; 2],
+    scale: f32,
+    layer: &mut [[f32; 4]],
+    width: usize,
+) {
+    let height = layer.len() / width.max(1);
+    let [bx, by, bw, bh] = body;
+    let (cx, cy) = (bx + bw / 2.0, by + bh / 2.0);
+    let (sx, sy) = (stretch[0].max(0.1), stretch[1].max(0.1));
+    let half_w = (bw / 2.0 + pad) * sx;
+    let half_h = (bh / 2.0 + pad) * sy;
+    let x0 = ((cx + offset[0] - half_w) * scale).floor().max(0.0) as usize;
+    let y0 = ((cy + offset[1] - half_h) * scale).floor().max(0.0) as usize;
+    let x1 = (((cx + offset[0] + half_w) * scale).ceil().max(0.0) as usize).min(width);
+    let y1 = (((cy + offset[1] + half_h) * scale).ceil().max(0.0) as usize).min(height);
+    let origin_x = bx - pad;
+    let origin_y = by - pad;
+    let sample = |ix: i32, iy: i32| -> [f32; 4] {
+        if ix < 0 || iy < 0 || ix >= sw as i32 || iy >= sh as i32 {
+            return [0.0; 4];
+        }
+        src[iy as usize * sw + ix as usize]
+    };
+    for py in y0..y1 {
+        let ly = (py as f32 + 0.5) / scale;
+        let src_ly = cy + (ly - cy - offset[1]) / sy;
+        let fy = (src_ly - origin_y) * scale - 0.5;
+        let iy = fy.floor() as i32;
+        let ty = fy - iy as f32;
+        if iy < -1 || iy >= sh as i32 {
+            continue;
+        }
+        for px in x0..x1 {
+            let lx = (px as f32 + 0.5) / scale;
+            let src_lx = cx + (lx - cx - offset[0]) / sx;
+            let fx = (src_lx - origin_x) * scale - 0.5;
+            let ix = fx.floor() as i32;
+            let tx = fx - ix as f32;
+            if ix < -1 || ix >= sw as i32 {
+                continue;
+            }
+            let c00 = sample(ix, iy);
+            let c10 = sample(ix + 1, iy);
+            let c01 = sample(ix, iy + 1);
+            let c11 = sample(ix + 1, iy + 1);
+            let mut s = [0.0f32; 4];
+            let w00 = (1.0 - tx) * (1.0 - ty);
+            let w10 = tx * (1.0 - ty);
+            let w01 = (1.0 - tx) * ty;
+            let w11 = tx * ty;
+            for c in 0..4 {
+                s[c] = c00[c] * w00 + c10[c] * w10 + c01[c] * w01 + c11[c] * w11;
+            }
+            if s[3] <= 0.0 {
+                continue;
+            }
+            let p = &mut layer[py * width + px];
+            let inv = 1.0 - s[3];
+            for c in 0..4 {
+                p[c] = s[c] + p[c] * inv;
+            }
+        }
+    }
+}
+
 /// The kit's card shadow (GlassCard's SHADOW, two soft layers of CSS box-shadow): drawn around
 /// the card only, as an outer box-shadow is, since the card's own glass lies over the inside.
 fn card_shadow(body: [f32; 4], radius: f32, scale: f32, layer: &mut [[f32; 4]], width: usize) {
@@ -1153,28 +1332,42 @@ fn card_shadow(body: [f32; 4], radius: f32, scale: f32, layer: &mut [[f32; 4]], 
     let y0 = ((y - reach) * scale).floor().max(0.0) as usize;
     let x1 = (((x + w + reach) * scale).ceil().max(0.0) as usize).min(width);
     let y1 = (((y + h + reach) * scale).ceil().max(0.0) as usize).min(height);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
     let r = radius.min(w / 2.0).min(h / 2.0);
-    // How much of a 1D span [a, b] a Gaussian of `sigma` at `t` covers.
+    // How much of a 1D span [a, b] a Gaussian of `sigma` at `t` covers (precomputed per row/col).
     let span = |t: f32, a: f32, b: f32, sigma: f32| {
         let k = std::f32::consts::FRAC_1_SQRT_2 / sigma;
         0.5 * (erf((b - t) * k) - erf((a - t) * k))
     };
-    for py in y0..y1 {
-        for px in x0..x1 {
-            let (lx, ly) = ((px as f32 + 0.5) / scale, (py as f32 + 0.5) / scale);
+    let xs: [Vec<f32>; 2] = std::array::from_fn(|l| {
+        let sigma = LAYERS[l].1 / 2.0;
+        (x0..x1)
+            .map(|px| span((px as f32 + 0.5) / scale, x, x + w, sigma))
+            .collect()
+    });
+    let ys: [Vec<f32>; 2] = std::array::from_fn(|l| {
+        let (dy, blur, alpha) = LAYERS[l];
+        let sigma = blur / 2.0;
+        (y0..y1)
+            .map(|py| alpha * span((py as f32 + 0.5) / scale, y + dy, y + dy + h, sigma))
+            .collect()
+    });
+    for (yi, py) in (y0..y1).enumerate() {
+        let ly = (py as f32 + 0.5) / scale;
+        let qy = (ly - (y + h / 2.0)).abs() - (h / 2.0 - r);
+        let y0v = ys[0][yi];
+        let y1v = ys[1][yi];
+        for (xi, px) in (x0..x1).enumerate() {
+            let lx = (px as f32 + 0.5) / scale;
             let qx = (lx - (x + w / 2.0)).abs() - (w / 2.0 - r);
-            let qy = (ly - (y + h / 2.0)).abs() - (h / 2.0 - r);
             let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r) * scale;
             let outside = (0.5 + d).clamp(0.0, 1.0);
             if outside <= 0.0 {
                 continue;
             }
-            let mut a = 0.0;
-            for (dy, blur, alpha) in LAYERS {
-                let sigma = blur / 2.0;
-                a += alpha * span(lx, x, x + w, sigma) * span(ly, y + dy, y + dy + h, sigma);
-            }
-            let a = (a * outside).min(1.0);
+            let a = ((y0v * xs[0][xi] + y1v * xs[1][xi]) * outside).min(1.0);
             let p = &mut layer[py * width + px];
             for c in p.iter_mut().take(3) {
                 *c *= 1.0 - a;
@@ -1260,7 +1453,8 @@ mod tests {
                 id: 7,
                 body: [0.0, 0.0, 120.0, 44.0],
                 radius: None,
-                material: Material::CLEAR
+                material: Material::CLEAR,
+                children: 1,
             }
         );
         let Item::Text { x, colour, .. } = &items[1] else {
@@ -1499,5 +1693,78 @@ mod tests {
         assert!(ui.lenses(&items, [1.0; 3])[0].hx > rest + 3.0);
         while ui.step(&items, Pointer::default(), 1.0 / 120.0) {}
         assert_eq!(ui.lenses(&items, [1.0; 3])[0].hx, rest);
+    }
+
+    #[test]
+    fn reveal_uses_symmetric_320ms_cubic_bezier() {
+        assert_eq!(reveal_ease(0.0), 0.0);
+        assert_eq!(reveal_ease(1.0), 1.0);
+        assert!((reveal_ease(0.5) - 0.5).abs() < 1e-4);
+        // At 120 ms (37.5% of 320 ms) cubic-bezier(0.4, 0, 0.6, 1) is gentle (~0.32),
+        // unlike an ease-out that is already 80% done.
+        let at_120ms = reveal_ease(0.12 / REVEAL_DURATION);
+        assert!((0.25..0.40).contains(&at_120ms), "at 120ms: {at_120ms}");
+    }
+
+    #[test]
+    fn button_content_moves_with_a_pulled_glass() {
+        let mut ui = ui();
+        let node = button(
+            1,
+            "Save",
+            Size::Large,
+            Material::CLEAR,
+            Colour::Fixed([0.0; 3]),
+            None,
+        );
+        let items = ui.layout(&node, [40.0, 40.0], 0.0);
+        let center_x = |layer: &[[f32; 4]], w: usize| -> f32 {
+            let (mut sum_x, mut sum_a) = (0.0f32, 0.0f32);
+            for (i, p) in layer.iter().enumerate() {
+                if p[3] > 0.01 {
+                    sum_x += (i % w) as f32 * p[3];
+                    sum_a += p[3];
+                }
+            }
+            sum_x / sum_a.max(1e-6)
+        };
+        let (w, h) = (200usize, 140usize);
+        let mut rest_layer = vec![[0.0; 4]; w * h];
+        ui.paint(&items, 1.0, &mut rest_layer, w);
+        let rest_cx = center_x(&rest_layer, w);
+        // Press and drag far to the right so the button pulls right.
+        ui.step(
+            &items,
+            Pointer {
+                at: Some([80.0, 64.0]),
+                down: true,
+            },
+            1.0 / 144.0,
+        );
+        for _ in 0..60 {
+            ui.step(
+                &items,
+                Pointer {
+                    at: Some([260.0, 64.0]),
+                    down: true,
+                },
+                1.0 / 144.0,
+            );
+        }
+        let mut pulled_layer = vec![[0.0; 4]; w * h];
+        ui.paint(&items, 1.0, &mut pulled_layer, w);
+        let pulled_cx = center_x(&pulled_layer, w);
+        assert!(
+            pulled_cx > rest_cx + 3.0,
+            "label should follow pull right: rest={rest_cx}, pulled={pulled_cx}"
+        );
+    }
+
+    #[test]
+    fn badge_lens_is_a_surface_not_a_button() {
+        let mut ui = ui();
+        let items = ui.layout(&badge(1, "New", [0.2, 0.5, 1.0], [1.0; 3]), [0.0, 0.0], 0.0);
+        let lenses = ui.lenses(&items, [1.0; 3]);
+        assert_eq!(lenses[0].kind, agentwm_gfx::liquid::Kind::Surface);
     }
 }

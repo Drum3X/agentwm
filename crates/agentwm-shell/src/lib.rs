@@ -303,9 +303,12 @@ impl Shell {
                 .filter(|_| !self.plain);
             self.ui.set_dark(*id, light.map(|l| 1.0 - l));
         }
+        let probed = self.ui.layout(&node, at, mix);
+        let moving = (!self.plain && self.ui.step(&probed, self.pointer, dt)) || mix != target;
+        // Re-lay out after stepping so revealed items, badges and resting frames match the
+        // glass on the very same commit rather than trailing by one frame.
         let items = self.ui.layout(&node, at, mix);
         self.lens_ids = Ui::lens_ids(&items);
-        let moving = (!self.plain && self.ui.step(&items, self.pointer, dt)) || mix != target;
         let scale = self.scale.max(1);
         let (w, h) = (self.size.0 as i32 * scale, self.size.1 as i32 * scale);
         let mut canvas = Canvas::new(w as usize, h as usize, scale as f32);

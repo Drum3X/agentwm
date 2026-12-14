@@ -6,7 +6,7 @@
 //! Lengths are logical pixels; places are on the screen unless said otherwise.
 
 use super::{
-    lens::{Lens, Rgb},
+    lens::{Lens, Rgb, cohesion_softness},
     tokens::{DESIGN_HEIGHT, Motion, Spring, springs},
 };
 
@@ -340,6 +340,15 @@ impl Button {
         )
     }
 
+    /// The content's translation (logical px) and scale (`[sx, sy]`) around the button's centre,
+    /// matching the host's CSS `translate` and `scale` in the kit.
+    pub fn transform(&self, body: [f32; 4]) -> ([f32; 2], [f32; 2]) {
+        let [_, _, w, h] = body;
+        let ([ox, oy], [sx, sy]) = self.pulled(w, h);
+        let grow = self.scale.x.max(0.5);
+        ([ox, oy], [grow * sx, grow * sy])
+    }
+
     /// The glass of this button with body `[x, y, w, h]` at rest, as it is now: swollen, pressed,
     /// pulled and lit. `corner`: None for a pill.
     pub fn lens(&self, body: [f32; 4], corner: Option<f32>, surface: Rgb) -> Lens {
@@ -351,20 +360,29 @@ impl Button {
         let grow = h * HOVER_GROW;
         let ([ox, oy], [sx, sy]) = self.pulled(w, h);
         let hy = (h / 2.0) * k + grow * self.grow_y.x;
-        let hx = ((w / 2.0) * k + grow * self.grow_x.x) * sx;
+        let base_hx = (w / 2.0) * k + grow * self.grow_x.x;
+        let hx = base_hx * sx;
         // The host is scaled as the glass swells, and the shading with it.
         let s = self.scale.x.max(0.5);
         let pc = self.press.x.clamp(0.0, 1.0);
         let unit = h / DESIGN_HEIGHT * s;
         let bevel = lerp(DESIGN_HEIGHT * 0.42, 62.0, pc);
         let radius = corner.map_or(999.0, |c| c * hy / (h / 2.0));
-        // Room on the canvas for the swell and the pull.
-        let ex = (hx - w / 2.0).max(0.0).ceil() + ox.abs().ceil() + 2.0;
-        let ey = (hy * sy - h / 2.0).max(0.0).ceil() + oy.abs().ceil() + 2.0;
+        // Room on the canvas for the swell and the pull, matching GlassLayer's besideFor / aboveFor.
+        let melt = (cohesion_softness(h) / 4.0).ceil() + 3.0;
+        let rest_x = 8.0f32.max(melt);
+        let rest_y = 10.0f32.max(melt);
+        let need_x = rest_x.max((hx - w / 2.0 + ox.abs() + 2.0).ceil());
+        let need_y = rest_y.max((hy * sy - h / 2.0 + oy.abs() + 2.0).ceil());
+        let no_pull_x = rest_x.max((base_hx - w / 2.0 + 2.0).ceil());
+        let no_pull_y = rest_y.max((hy - h / 2.0 + 2.0).ceil());
+        let ex = (need_x - rest_x).max(0.0);
+        let ey = (need_y - rest_y).max(0.0);
         lens.left -= ex;
         lens.top -= ey;
         lens.width += 2.0 * ex;
         lens.height += 2.0 * ey;
+        lens.room = [(need_x - no_pull_x).max(0.0), (need_y - no_pull_y).max(0.0)];
         lens.cx += ex + ox;
         lens.cy += ey + oy;
         lens.hx = hx;
@@ -528,6 +546,14 @@ mod tests {
         );
         let back = b.lens(BODY, None, [1.0; 3]);
         assert!((back.left + back.cx - 180.0).abs() < 0.01);
+        assert_eq!(back.room, [0.0, 0.0], "no extra pull room at rest");
+        assert!(
+            pulled.room[0] > 0.0,
+            "pull reserves room without growing shadow: {:?}",
+            pulled.room
+        );
+        let ([ox, _], [sx, sy]) = b.transform(BODY);
+        assert!(ox.abs() < 0.01 && (sx - 1.0).abs() < 0.01 && (sy - 1.0).abs() < 0.01);
         assert!(rubber_band(1000.0, 10.0, 0.55) < 10.0);
     }
 }

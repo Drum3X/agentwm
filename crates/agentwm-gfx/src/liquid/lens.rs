@@ -16,6 +16,10 @@ pub struct Lens {
     pub top: f32,
     pub width: f32,
     pub height: f32,
+    /// Room in the canvas for the glass alone (each side and top, logical px), not for its
+    /// shadow: a pull that enlarges the canvas does not enlarge its drop shadow.
+    #[serde(default)]
+    pub room: [f32; 2],
     /// Logical pixels per design unit (the shading is designed for a 120-unit-tall lens).
     pub unit: f32,
     /// The body's centre in the canvas, and its half size.
@@ -136,6 +140,9 @@ pub enum Kind {
     /// Glass painted in a colour of its own (the kit's `tinted` material): the page only
     /// tells it what it stands on.
     Tinted,
+    /// A non-button glass surface (a badge, an open list/menu, a lens): never melts into
+    /// neighbours via COHESION.
+    Surface,
 }
 
 /// How the glass bends and frosts what is behind it.
@@ -231,6 +238,7 @@ impl Lens {
             top: y - above,
             width: w + 2.0 * pad_x,
             height: h + above + pad_bottom,
+            room: [0.0, 0.0],
             unit,
             cx: pad_x + w / 2.0,
             cy: above + h / 2.0,
@@ -331,7 +339,7 @@ impl Lens {
         let t = light.clamp(0.0, 1.0);
         let mix = |a: f32, b: f32| a + (b - a) * t;
         match self.kind {
-            Kind::Button => self.color = [t; 3],
+            Kind::Button | Kind::Surface => self.color = [t; 3],
             Kind::Tinted => {}
             Kind::Card => {
                 self.color = [mix(40.0 / 255.0, 1.0); 3];
@@ -461,7 +469,10 @@ impl Lens {
         u.push(("uBezelShine", F1(0.0)));
         u.push(("uCssPx", F1(1.0 / unit)));
         u.push(("uSize", F2([dev_w, dev_h])));
-        u.push(("uRoom", F2([0.0, 0.0])));
+        u.push((
+            "uRoom",
+            F2([self.room[0].max(0.0) * dpr, self.room[1].max(0.0) * dpr]),
+        ));
         u.push(("uUnit", F1(unit * dpr)));
         u.push(("uDevicePx", F1(1.0 / (unit * dpr))));
         u.push(("uCenter", F2([self.cx / unit, self.cy / unit])));
@@ -693,11 +704,13 @@ fn mirror_shape_of(m: &Lens) -> [f32; 3] {
     [deep, reach, mirror::SOFT.max(0.0) * reached]
 }
 
-/// Buttons near each other melt into one body (`cohere`, COHESION): each lens takes the ones
-/// within reach, nearest first, four at most, a later one drawn over an earlier one. `aims` is
-/// each lens's pointer light angle.
+/// Buttons near each other melt into one body (`cohere`, COHESION): each button takes the ones
+/// within reach, nearest first, four at most, a later one drawn over an earlier one. Surfaces
+/// (cards, badges, open lists/menus) never melt, and a button never melts into glass it sits
+/// inside. `aims` is each lens's pointer light angle.
 pub fn cohere(lenses: &mut [Lens], aims: &[f32]) {
     struct Melt {
+        index: usize,
         sx: f32,
         sy: f32,
         x: f32,
@@ -711,7 +724,9 @@ pub fn cohere(lenses: &mut [Lens], aims: &[f32]) {
     }
     let pool: Vec<Melt> = lenses
         .iter()
-        .map(|m| {
+        .enumerate()
+        .filter(|(_, m)| matches!(m.kind, Kind::Button | Kind::Tinted))
+        .map(|(index, m)| {
             let radius = m.radius.min(m.hx - 0.5).min(m.hy - 0.5).max(0.0);
             let band = if m.refraction.is_some() {
                 m.band.unwrap_or(0.0) * m.unit
@@ -720,6 +735,7 @@ pub fn cohere(lenses: &mut [Lens], aims: &[f32]) {
             };
             let (sx, sy) = (m.left + m.cx, m.top + m.cy);
             Melt {
+                index,
                 sx,
                 sy,
                 x: sx + m.body_x,
@@ -737,11 +753,17 @@ pub fn cohere(lenses: &mut [Lens], aims: &[f32]) {
         let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
-    let mut found_all = Vec::with_capacity(lenses.len());
-    for (ia, a) in pool.iter().enumerate() {
+    let contains = |outer: &Melt, inner: &Melt| {
+        outer.x - outer.hx <= inner.x - inner.hx
+            && outer.x + outer.hx >= inner.x + inner.hx
+            && outer.y - outer.hy <= inner.y - inner.hy
+            && outer.y + outer.hy >= inner.y + inner.hy
+    };
+    let mut found_all = Vec::with_capacity(pool.len());
+    for (pa, a) in pool.iter().enumerate() {
         let mut found: Vec<(usize, f32, f32, f32)> = Vec::new();
-        for (ib, b) in pool.iter().enumerate() {
-            if ia == ib {
+        for (pb, b) in pool.iter().enumerate() {
+            if pa == pb || contains(a, b) || contains(b, a) {
                 continue;
             }
             let soft = cohesion_softness(a.rest.min(b.rest));
@@ -749,83 +771,80 @@ pub fn cohere(lenses: &mut [Lens], aims: &[f32]) {
             let k = soft * (1.0 - smooth(0.5, 1.0, gap / soft));
             if k > 0.05 {
                 let join = (1.0 - smooth(soft / 4.0, soft / 2.0, gap)) * 0.07;
-                found.push((ib, gap, k, join));
+                found.push((pb, gap, k, join));
             }
         }
         found.sort_by(|p, q| p.1.total_cmp(&q.1));
         found.truncate(4);
         found_all.push(found);
     }
-    let values: Vec<Vec<[f32; NEAR_VALUES]>> = found_all
-        .iter()
-        .enumerate()
-        .map(|(ia, found)| {
-            let a = &pool[ia];
-            let to = 1.0 / a.du;
-            found
-                .iter()
-                .map(|&(ib, _, k, join)| {
-                    let b = &pool[ib];
-                    let m = &lenses[ib];
-                    let r = m.refraction;
-                    let width = if m.border.is_some() {
-                        m.border_width.max(0.0)
+    let mut values: Vec<Vec<[f32; NEAR_VALUES]>> = vec![Vec::new(); lenses.len()];
+    for (pa, found) in found_all.iter().enumerate() {
+        let a = &pool[pa];
+        let to = 1.0 / a.du;
+        let mine = mirror_of(&lenses[a.index]);
+        values[a.index] = found
+            .iter()
+            .map(|&(pb, _, k, join)| {
+                let b = &pool[pb];
+                let m = &lenses[b.index];
+                let r = m.refraction;
+                let width = if m.border.is_some() {
+                    m.border_width.max(0.0)
+                } else {
+                    0.0
+                };
+                let line = m.border.unwrap_or(m.color);
+                let [deep, reach, soft] = mirror_shape_of(m);
+                [
+                    (b.x - a.sx) * to,
+                    (b.y - a.sy) * to,
+                    b.hx * to,
+                    b.hy * to,
+                    b.r * to,
+                    b.fr * to,
+                    (k * to).max(1e-3),
+                    m.bevel.max(2.0) * b.du * to,
+                    m.color[0],
+                    m.color[1],
+                    m.color[2],
+                    r.map_or(0.0, |r| clamp01(r.frost)),
+                    line[0],
+                    line[1],
+                    line[2],
+                    if width > 0.0 {
+                        clamp01(m.border_alpha)
                     } else {
                         0.0
-                    };
-                    let line = m.border.unwrap_or(m.color);
-                    let [deep, reach, soft] = mirror_shape_of(m);
-                    let mine = mirror_of(&lenses[ia]);
-                    [
-                        (b.x - a.sx) * to,
-                        (b.y - a.sy) * to,
-                        b.hx * to,
-                        b.hy * to,
-                        b.r * to,
-                        b.fr * to,
-                        (k * to).max(1e-3),
-                        m.bevel.max(2.0) * b.du * to,
-                        m.color[0],
-                        m.color[1],
-                        m.color[2],
-                        r.map_or(0.0, |r| clamp01(r.frost)),
-                        line[0],
-                        line[1],
-                        line[2],
-                        if width > 0.0 {
-                            clamp01(m.border_alpha)
-                        } else {
-                            0.0
-                        },
-                        r.map_or(0.0, |r| r.refract) * b.du * to,
-                        if r.is_some() { 1.0 } else { 0.0 },
-                        width * to,
-                        aims.get(ib)
-                            .copied()
-                            .unwrap_or(-std::f32::consts::FRAC_PI_2),
-                        m.shadow * m.strength,
-                        m.shadow_softness * b.du * to,
-                        m.shadow_offset * b.du * to,
-                        b.du * to,
-                        deep * to,
-                        reach * to,
-                        soft * to,
-                        if mine > 0.0 { mirror_of(m) / mine } else { 0.0 },
-                        m.glow.map_or(0.0, |g| (b.sx + g[0] - a.sx) * to),
-                        m.glow.map_or(0.0, |g| (b.sy + g[1] - a.sy) * to),
-                        m.glow.map_or(1.0, |g| g[2] * to),
-                        m.glow.map_or(0.0, |g| g[3].max(0.0)),
-                        m.light.map_or(0.0, |g| (b.sx + g[0] - a.sx) * to),
-                        m.light.map_or(0.0, |g| (b.sy + g[1] - a.sy) * to),
-                        m.light.map_or(1.0, |g| g[2] * to),
-                        m.light.map_or(0.0, |g| g[3]),
-                        if ib > ia { 1.0 } else { 0.0 },
-                        join,
-                    ]
-                })
-                .collect()
-        })
-        .collect();
+                    },
+                    r.map_or(0.0, |r| r.refract) * b.du * to,
+                    if r.is_some() { 1.0 } else { 0.0 },
+                    width * to,
+                    aims.get(b.index)
+                        .copied()
+                        .unwrap_or(-std::f32::consts::FRAC_PI_2),
+                    m.shadow * m.strength,
+                    m.shadow_softness * b.du * to,
+                    m.shadow_offset * b.du * to,
+                    b.du * to,
+                    deep * to,
+                    reach * to,
+                    soft * to,
+                    if mine > 0.0 { mirror_of(m) / mine } else { 0.0 },
+                    m.glow.map_or(0.0, |g| (b.sx + g[0] - a.sx) * to),
+                    m.glow.map_or(0.0, |g| (b.sy + g[1] - a.sy) * to),
+                    m.glow.map_or(1.0, |g| g[2] * to),
+                    m.glow.map_or(0.0, |g| g[3].max(0.0)),
+                    m.light.map_or(0.0, |g| (b.sx + g[0] - a.sx) * to),
+                    m.light.map_or(0.0, |g| (b.sy + g[1] - a.sy) * to),
+                    m.light.map_or(1.0, |g| g[2] * to),
+                    m.light.map_or(0.0, |g| g[3]),
+                    if b.index > a.index { 1.0 } else { 0.0 },
+                    join,
+                ]
+            })
+            .collect();
+    }
     for (lens, near) in lenses.iter_mut().zip(values) {
         lens.near = near;
     }
@@ -941,5 +960,27 @@ mod tests {
         let u = dark.uniforms(&Frame::new(1.0, [1280.0, 720.0]));
         assert_eq!(get(&u, "uBorderAlpha"), Value::F1(0.45));
         assert_eq!(get(&u, "uFrost"), Value::F1(0.62));
+    }
+
+    #[test]
+    fn surfaces_and_contained_buttons_never_melt_together() {
+        let card = Lens::card(0.0, 0.0, 200.0, 120.0, 28.0, [1.0; 3]);
+        let mut badge = Lens::button(202.0, 0.0, 64.0, 22.0, None, [1.0; 3]);
+        badge.kind = Kind::Surface;
+        let btn_a = Lens::button(202.0, 30.0, 100.0, 40.0, None, [1.0; 3]);
+        let btn_inside = Lens::button(210.0, 35.0, 40.0, 20.0, None, [1.0; 3]);
+        let mut lenses = vec![card, badge, btn_a, btn_inside];
+        cohere(&mut lenses, &[]);
+        for (i, l) in lenses.iter().enumerate() {
+            assert!(l.near.is_empty(), "lens {i} should not melt: {:?}", l.near);
+        }
+    }
+
+    #[test]
+    fn room_uniform_scales_with_device_pixel_ratio() {
+        let mut lens = Lens::button(0.0, 0.0, 100.0, 40.0, None, [1.0; 3]);
+        lens.room = [5.0, 3.0];
+        let u = lens.uniforms(&Frame::new(2.0, [1280.0, 720.0]));
+        assert_eq!(get(&u, "uRoom"), Value::F2([10.0, 6.0]));
     }
 }
