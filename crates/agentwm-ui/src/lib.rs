@@ -1192,6 +1192,7 @@ struct ToasterState {
     next_id: u64,
     next_preset: usize,
     items: HashMap<u64, ToastSpec>,
+    toast_lights: HashMap<u64, Button>,
     hovered_toast: Option<u64>,
     corner_alpha: HashMap<u64, f32>,
     hovered_close: Option<u64>,
@@ -1209,6 +1210,7 @@ impl ToasterState {
             next_id: 1,
             next_preset: 0,
             items: HashMap::new(),
+            toast_lights: HashMap::new(),
             hovered_toast: None,
             corner_alpha: HashMap::new(),
             hovered_close: None,
@@ -2907,6 +2909,28 @@ impl Ui {
                     }
                 }
 
+                // Step each toast's GlassLayer press light & glow (`uLight` + `uGlow`) so grabbing
+                // and swiping a toast produces the kit's white press glow under the pointer.
+                let swiping_id = st.motion.swiping_id();
+                for f in &frames {
+                    let card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
+                    let active_ptr = if swiping_id == Some(f.id)
+                        || (swiping_id.is_none()
+                            && hov_toast == Some(f.id)
+                            && hov_close != Some(f.id))
+                    {
+                        pointer
+                    } else {
+                        Pointer::default()
+                    };
+                    moving |= st.toast_lights.entry(f.id).or_default().step(
+                        card,
+                        toast_tune::RADIUS * f.scale,
+                        active_ptr,
+                        dt,
+                    );
+                }
+
                 st.hovered_toast = hov_toast;
                 st.hovered_close = hov_close;
                 st.hovered_action = hov_action;
@@ -2916,9 +2940,11 @@ impl Ui {
                 if st.motion.is_empty() {
                     st.items.clear();
                     st.corner_alpha.clear();
+                    st.toast_lights.clear();
                 } else if st.items.len() > alive.len() + 4 {
                     st.items.retain(|k, _| alive.contains(k));
                     st.corner_alpha.retain(|k, _| alive.contains(k));
+                    st.toast_lights.retain(|k, _| alive.contains(k));
                 }
             }
         }
@@ -3302,17 +3328,15 @@ impl Ui {
                         // so its opaque frosted glass cleanly covers the stacked cards behind it.
                         for f in st.motion.frames(TOAST_TOP).into_iter().rev() {
                             let card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
-                            out.push((
-                                *id,
-                                Lens::surface_pane(
-                                    card[0],
-                                    card[1],
-                                    card[2],
-                                    card[3],
-                                    toast_tune::RADIUS * f.scale,
-                                    surface,
-                                ),
-                            ));
+                            let r = toast_tune::RADIUS * f.scale;
+                            let mut lens =
+                                Lens::surface_pane(card[0], card[1], card[2], card[3], r, surface);
+                            if let Some(btn) = st.toast_lights.get(&f.id) {
+                                let lit = btn.lens(card, Some(r), surface);
+                                lens.light = lit.light;
+                                lens.glow = lit.glow;
+                            }
+                            out.push((*id, lens));
                         }
                     }
                 }

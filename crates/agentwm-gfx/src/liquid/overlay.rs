@@ -73,9 +73,10 @@ pub mod toast {
     pub const SWIPE_LEAVE_BEZIER: [f32; 4] = [0.32, 0.72, 0.0, 1.0];
     /// Final leave scale (`LEAVE.scale = 1.03`).
     pub const LEAVE_SCALE: f32 = 1.03;
-    /// Content fade duration (`duration-200`) and delay when moving behind the front toast (`300ms`).
-    pub const CONTENT_FADE: f32 = 0.2;
-    pub const CONTENT_HIDE_DELAY: f32 = 0.3;
+    /// Content fade duration (`0.14 s` so old toast text is fully gone before the new toast
+    /// pops in at `ARRIVE_WAIT = 0.228 s`, preventing text overlap on the shared front layer).
+    pub const CONTENT_FADE: f32 = 0.14;
+    pub const CONTENT_HIDE_DELAY: f32 = 0.0;
     /// Auto-dismiss lifetime when collapsed and not hovered (s).
     pub const AUTO_DISMISS: f32 = 5.0;
     /// Vertical peek per stacked toast behind the newest (logical px).
