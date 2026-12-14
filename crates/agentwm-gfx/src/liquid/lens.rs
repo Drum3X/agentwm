@@ -388,6 +388,54 @@ impl Lens {
         lens
     }
 
+    /// A frosted glass surface pane (`CARD` + `LINE` in `glass-popup.tsx`, `glass-dialog.tsx`,
+    /// `glass-accordion.tsx`, and `glass-toast.tsx`): detached surface glass with hairline
+    /// border and no button specular light.
+    pub fn surface_pane(x: f32, y: f32, w: f32, h: f32, corner: f32, surface: Rgb) -> Lens {
+        let mut lens = Lens::button(x, y, w, h, Some(corner), surface);
+        let pad = 12.0;
+        let unit = h.min(w).clamp(36.0, 64.0) / DESIGN_HEIGHT;
+        lens.kind = Kind::Surface;
+        lens.popup_surface = true;
+        lens.left = x - pad;
+        lens.top = y - pad;
+        lens.width = w + 2.0 * pad;
+        lens.height = h + 2.0 * pad;
+        lens.cx = pad + w / 2.0;
+        lens.cy = pad + h / 2.0;
+        lens.hx = w / 2.0;
+        lens.hy = h / 2.0;
+        lens.radius = corner;
+        lens.unit = unit;
+        lens.bevel = DESIGN_HEIGHT * 0.42;
+        lens.band = None;
+        lens.strength = 0.0;
+        lens.shadow = 0.0;
+        lens.cursor_light = false;
+        lens.reflection = None;
+        lens.tune = Tune {
+            bend_curve: 12.0,
+            bend_depth: 0.7,
+            saturation: 1.5,
+            frost_edge: 1.15,
+            fresnel: 0.0,
+            ..Tune::default()
+        };
+        lens.refraction = Some(Refraction {
+            refract: 44.0,
+            magnify: 0.0,
+            dispersion: 0.0,
+            blur_center: 0.35,
+            blur_edge: 2.2,
+            frost: 0.6,
+            blur: 10.25,
+            blur_mix: 0.89,
+            radial: 0.0,
+        });
+        lens.on_page(surface);
+        lens
+    }
+
     /// Takes the colours the kit gives it on a page of colour `surface`: white glass on a light
     /// page, and on a dark one black (a button) or dark grey with a line inside its rim (a card).
     pub fn on_page(&mut self, surface: Rgb) {

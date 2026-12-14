@@ -8,9 +8,11 @@ use std::collections::HashMap;
 mod icons;
 
 use agentwm_gfx::liquid::{
-    Button, ControlSnapshot, Field, Lens, Motion, Opening, Pointer, Popup, Spring, Tabs,
+    AccordionMotion, Button, ControlSnapshot, DialogMotion, Field, Lens, Motion, Opening, Pointer,
+    Popup, Spring, Tabs, ToasterMotion,
     controls::{Checkbox, Control, Slider, Switch, Touch},
     field::search_tune,
+    overlay::{accordion as accordion_tune, dialog as dialog_tune, toast as toast_tune},
 };
 pub use agentwm_text::{Fonts, Run, Style};
 pub use icons::{Icon, Icons};
@@ -52,6 +54,21 @@ pub struct SearchLayer {
     pub label: String,
     pub icon: Icon,
     pub items: Vec<SearchItem>,
+}
+
+/// One question/answer tile inside a [`Node::Accordion`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccordionItem {
+    pub question: String,
+    pub answer: String,
+}
+
+/// One notification preset triggered by a [`Node::Toaster`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToastSpec {
+    pub title: String,
+    pub description: String,
+    pub action: Option<String>,
 }
 
 /// Where children lie across a row or a column.
@@ -260,9 +277,106 @@ pub enum Node {
         limit: usize,
         layers_after: f32,
     },
+    /// The kit's GlassDialog: pill trigger that opens a centred frosted modal dialog over a dimmed
+    /// backdrop (`DIM = 0.3`), with optional inline text input and capsule action buttons.
+    Dialog {
+        id: u32,
+        trigger_icon: Option<Icon>,
+        trigger_label: String,
+        title: String,
+        description: String,
+        initial_value: Option<String>,
+        cancel_label: String,
+        confirm_label: String,
+        destructive: bool,
+        pane_width: f32,
+        canvas: [f32; 2],
+    },
+    /// The kit's GlassAccordion (`tiles` variant): stacked glass tiles that part by 10 px and
+    /// round their free corners to 18 px as one opens.
+    Accordion {
+        id: u32,
+        items: Vec<AccordionItem>,
+        initial_open: Option<usize>,
+        width: f32,
+    },
+    /// The kit's GlassToaster: pill trigger that pushes frosted 22 px-rounded toasts into a
+    /// top-right stack that expands on click and auto-dismisses after 5 s.
+    Toaster {
+        id: u32,
+        trigger_icon: Option<Icon>,
+        trigger_label: String,
+        title: String,
+        presets: Vec<ToastSpec>,
+        canvas: [f32; 2],
+    },
     Space {
         size: [f32; 2],
     },
+}
+
+/// Convenience constructor for the kit's GlassDialog.
+#[allow(clippy::too_many_arguments)]
+pub fn dialog(
+    id: u32,
+    trigger_icon: Option<Icon>,
+    trigger_label: &str,
+    title: &str,
+    description: &str,
+    initial_value: Option<&str>,
+    cancel_label: &str,
+    confirm_label: &str,
+    destructive: bool,
+    pane_width: f32,
+    canvas: [f32; 2],
+) -> Node {
+    Node::Dialog {
+        id,
+        trigger_icon,
+        trigger_label: trigger_label.into(),
+        title: title.into(),
+        description: description.into(),
+        initial_value: initial_value.map(Into::into),
+        cancel_label: cancel_label.into(),
+        confirm_label: confirm_label.into(),
+        destructive,
+        pane_width,
+        canvas,
+    }
+}
+
+/// Convenience constructor for the kit's GlassAccordion (`tiles` variant).
+pub fn accordion(
+    id: u32,
+    items: Vec<AccordionItem>,
+    initial_open: Option<usize>,
+    width: f32,
+) -> Node {
+    Node::Accordion {
+        id,
+        items,
+        initial_open,
+        width,
+    }
+}
+
+/// Convenience constructor for the kit's GlassToaster.
+pub fn toaster(
+    id: u32,
+    trigger_icon: Option<Icon>,
+    trigger_label: &str,
+    title: &str,
+    presets: Vec<ToastSpec>,
+    canvas: [f32; 2],
+) -> Node {
+    Node::Toaster {
+        id,
+        trigger_icon,
+        trigger_label: trigger_label.into(),
+        title: title.into(),
+        presets,
+        canvas,
+    }
 }
 
 /// Convenience constructor for the kit's GlassInput.
@@ -604,6 +718,41 @@ pub enum Item {
         dark: f32,
         text_colour: Rgb,
     },
+    Dialog {
+        id: u32,
+        trigger_rect: [f32; 4],
+        trigger_icon: Option<Icon>,
+        trigger_label: String,
+        title: String,
+        description: String,
+        has_input: bool,
+        cancel_label: String,
+        confirm_label: String,
+        destructive: bool,
+        pane_width: f32,
+        canvas: [f32; 2],
+        dark: f32,
+        text_colour: Rgb,
+    },
+    Accordion {
+        id: u32,
+        rect: [f32; 4],
+        items: Vec<AccordionItem>,
+        body_heights: Vec<f32>,
+        dark: f32,
+        text_colour: Rgb,
+    },
+    Toaster {
+        id: u32,
+        trigger_rect: [f32; 4],
+        trigger_icon: Option<Icon>,
+        trigger_label: String,
+        title: String,
+        presets: Vec<ToastSpec>,
+        canvas: [f32; 2],
+        dark: f32,
+        text_colour: Rgb,
+    },
 }
 
 /// One laid-out row of a [`Item::DropdownMenu`].
@@ -942,6 +1091,78 @@ impl SearchState {
     }
 }
 
+/// State of one [`Node::Dialog`] across frames.
+struct DialogState {
+    trigger: Button,
+    motion: DialogMotion,
+    saved_value: String,
+    buf: TextBuf,
+    blink: f32,
+    hovered_btn: Option<u8>,
+    confirmed_count: u32,
+}
+
+impl DialogState {
+    fn new(initial: Option<&str>) -> Self {
+        let s = initial.unwrap_or("").to_string();
+        let mut buf = TextBuf::default();
+        buf.set(s.clone());
+        Self {
+            trigger: Button::new(),
+            motion: DialogMotion::new(),
+            saved_value: s,
+            buf,
+            blink: 0.0,
+            hovered_btn: None,
+            confirmed_count: 0,
+        }
+    }
+}
+
+/// State of one [`Node::Accordion`] across frames.
+struct AccordionState {
+    motion: AccordionMotion,
+    hovered: Option<usize>,
+}
+
+impl AccordionState {
+    fn new(count: usize, initial_open: Option<usize>) -> Self {
+        Self {
+            motion: AccordionMotion::new(count, initial_open),
+            hovered: None,
+        }
+    }
+}
+
+/// State of one [`Node::Toaster`] across frames.
+struct ToasterState {
+    trigger: Button,
+    motion: ToasterMotion,
+    next_id: u64,
+    next_preset: usize,
+    items: HashMap<u64, ToastSpec>,
+    hovered_close: Option<u64>,
+    hovered_action: Option<u64>,
+    hovered_header_btn: Option<u8>,
+    last_action: Option<String>,
+}
+
+impl ToasterState {
+    fn new() -> Self {
+        Self {
+            trigger: Button::new(),
+            motion: ToasterMotion::new(),
+            next_id: 1,
+            next_preset: 0,
+            items: HashMap::new(),
+            hovered_close: None,
+            hovered_action: None,
+            hovered_header_btn: None,
+            last_action: None,
+        }
+    }
+}
+
 /// Lays out trees, and keeps the glass's motion between frames.
 pub struct Ui {
     pub fonts: Fonts,
@@ -955,6 +1176,9 @@ pub struct Ui {
     controls: HashMap<u32, ControlState>,
     inputs: HashMap<u32, InputState>,
     searches: HashMap<u32, SearchState>,
+    dialogs: HashMap<u32, DialogState>,
+    accordions: HashMap<u32, AccordionState>,
+    toasters: HashMap<u32, ToasterState>,
     /// Currently focused Input or Search id.
     focused: Option<u32>,
     /// Control id currently grabbed by a held pointer, and accumulated seconds for switch flicks.
@@ -992,6 +1216,9 @@ impl Ui {
             controls: HashMap::new(),
             inputs: HashMap::new(),
             searches: HashMap::new(),
+            dialogs: HashMap::new(),
+            accordions: HashMap::new(),
+            toasters: HashMap::new(),
             focused: None,
             grabbed_control: None,
             clock: 0.0,
@@ -1126,6 +1353,53 @@ impl Ui {
             }
             Node::Input { size, width, .. } => [*width, input_metrics(*size).0],
             Node::Search { width, .. } => [*width, search_tune::HEIGHT],
+            Node::Dialog {
+                id,
+                trigger_icon,
+                trigger_label,
+                initial_value,
+                ..
+            } => {
+                let label = self
+                    .dialogs
+                    .get(id)
+                    .filter(|st| initial_value.is_some() && !st.saved_value.is_empty())
+                    .map(|st| st.saved_value.as_str())
+                    .unwrap_or(trigger_label.as_str());
+                let run = self.fonts.shape(label, &Style::new(15.0, 500));
+                let icon_w = if trigger_icon.is_some() {
+                    18.0 + 8.0
+                } else {
+                    0.0
+                };
+                [(icon_w + run.width + 44.0).max(112.0), 48.0]
+            }
+            Node::Accordion { items, width, .. } => {
+                let text_w = (*width - 40.0).max(80.0);
+                let style = Style::new(14.0, 400);
+                let mut max_body = 0.0f32;
+                for it in items {
+                    let lines = wrap_lines(&mut self.fonts, &it.answer, &style, text_w);
+                    let bh = lines.len().max(1) as f32 * 21.0 + 18.0;
+                    max_body = max_body.max(bh);
+                }
+                let h =
+                    items.len() as f32 * ACCORDION_HEADER_H + max_body + 2.0 * accordion_tune::GAP;
+                [*width, h.max(ACCORDION_HEADER_H)]
+            }
+            Node::Toaster {
+                trigger_icon,
+                trigger_label,
+                ..
+            } => {
+                let run = self.fonts.shape(trigger_label, &Style::new(15.0, 500));
+                let icon_w = if trigger_icon.is_some() {
+                    18.0 + 8.0
+                } else {
+                    0.0
+                };
+                [(icon_w + run.width + 44.0).max(112.0), 48.0]
+            }
         }
     }
 
@@ -1641,6 +1915,93 @@ impl Ui {
                     layers: layers.clone(),
                     limit: *limit,
                     layers_after: *layers_after,
+                    dark,
+                    text_colour,
+                });
+            }
+            Node::Dialog {
+                id,
+                trigger_icon,
+                trigger_label,
+                title,
+                description,
+                initial_value,
+                cancel_label,
+                confirm_label,
+                destructive,
+                pane_width,
+                canvas,
+            } => {
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                let text_colour = Colour::TEXT.pick(dark);
+                self.dialogs
+                    .entry(*id)
+                    .or_insert_with(|| DialogState::new(initial_value.as_deref()));
+                out.push(Item::Dialog {
+                    id: *id,
+                    trigger_rect: [at[0], at[1], size[0], size[1]],
+                    trigger_icon: *trigger_icon,
+                    trigger_label: trigger_label.clone(),
+                    title: title.clone(),
+                    description: description.clone(),
+                    has_input: initial_value.is_some(),
+                    cancel_label: cancel_label.clone(),
+                    confirm_label: confirm_label.clone(),
+                    destructive: *destructive,
+                    pane_width: *pane_width,
+                    canvas: *canvas,
+                    dark,
+                    text_colour,
+                });
+            }
+            Node::Accordion {
+                id,
+                items,
+                initial_open,
+                width,
+            } => {
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                let text_colour = Colour::TEXT.pick(dark);
+                let text_w = (*width - 40.0).max(80.0);
+                let style = Style::new(14.0, 400);
+                let body_heights: Vec<f32> = items
+                    .iter()
+                    .map(|it| {
+                        let lines = wrap_lines(&mut self.fonts, &it.answer, &style, text_w);
+                        lines.len().max(1) as f32 * 21.0 + 18.0
+                    })
+                    .collect();
+                self.accordions
+                    .entry(*id)
+                    .or_insert_with(|| AccordionState::new(items.len(), *initial_open));
+                out.push(Item::Accordion {
+                    id: *id,
+                    rect: [at[0], at[1], size[0], size[1]],
+                    items: items.clone(),
+                    body_heights,
+                    dark,
+                    text_colour,
+                });
+            }
+            Node::Toaster {
+                id,
+                trigger_icon,
+                trigger_label,
+                title,
+                presets,
+                canvas,
+            } => {
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                let text_colour = Colour::TEXT.pick(dark);
+                self.toasters.entry(*id).or_insert_with(ToasterState::new);
+                out.push(Item::Toaster {
+                    id: *id,
+                    trigger_rect: [at[0], at[1], size[0], size[1]],
+                    trigger_icon: *trigger_icon,
+                    trigger_label: trigger_label.clone(),
+                    title: title.clone(),
+                    presets: presets.clone(),
+                    canvas: *canvas,
                     dark,
                     text_colour,
                 });
@@ -2236,14 +2597,254 @@ impl Ui {
                 };
                 moving |= st.field.step(apart, target_h, dt);
             }
+            if let Item::Dialog {
+                id,
+                trigger_rect,
+                has_input,
+                pane_width,
+                canvas,
+                ..
+            } = item
+                && let Some(st) = self.dialogs.get_mut(id)
+            {
+                let just_pressed = pointer.down && !self.was_down;
+                let modal_open = st.motion.is_open();
+                let trig_ptr = if modal_open {
+                    Pointer::default()
+                } else {
+                    pointer
+                };
+                moving |= st
+                    .trigger
+                    .step(*trigger_rect, trigger_rect[3] / 2.0, trig_ptr, dt);
+                if modal_open {
+                    if *has_input {
+                        st.blink = (st.blink + dt) % 1.06;
+                        moving = true;
+                    }
+                    let pane = dialog_pane_rect(*trigger_rect, *pane_width, *has_input, *canvas);
+                    let (cancel_r, confirm_r) = dialog_button_rects(pane);
+                    let over_cancel = point_in(pointer.at, cancel_r);
+                    let over_confirm = point_in(pointer.at, confirm_r);
+                    st.hovered_btn = if over_cancel {
+                        Some(0)
+                    } else if over_confirm {
+                        Some(1)
+                    } else {
+                        None
+                    };
+                    if just_pressed {
+                        if over_cancel {
+                            st.motion.close();
+                            if self.focused == Some(*id) {
+                                self.focused = None;
+                            }
+                            moving = true;
+                        } else if over_confirm {
+                            if *has_input {
+                                st.saved_value = st.buf.text.clone();
+                            }
+                            st.confirmed_count += 1;
+                            st.motion.close();
+                            if self.focused == Some(*id) {
+                                self.focused = None;
+                            }
+                            moving = true;
+                        } else if !point_in(pointer.at, pane) {
+                            st.motion.close();
+                            if self.focused == Some(*id) {
+                                self.focused = None;
+                            }
+                            moving = true;
+                        } else if *has_input {
+                            self.focused = Some(*id);
+                            st.blink = 0.0;
+                        }
+                    }
+                } else {
+                    st.hovered_btn = None;
+                    if just_pressed && point_in(pointer.at, *trigger_rect) {
+                        if *has_input {
+                            st.buf.set(st.saved_value.clone());
+                            st.blink = 0.0;
+                            self.focused = Some(*id);
+                        }
+                        st.motion.open();
+                        moving = true;
+                    }
+                }
+                moving |= st.motion.step(dt);
+            }
+            if let Item::Accordion {
+                id,
+                rect,
+                body_heights,
+                ..
+            } = item
+                && let Some(st) = self.accordions.get_mut(id)
+            {
+                let just_pressed = pointer.down && !self.was_down;
+                let tiles = st.motion.layout(rect[1], ACCORDION_HEADER_H, body_heights);
+                let mut hovered = None;
+                for (i, t) in tiles.iter().enumerate() {
+                    let hdr = [rect[0], t.y, rect[2], ACCORDION_HEADER_H];
+                    if point_in(pointer.at, hdr) {
+                        hovered = Some(i);
+                        if just_pressed {
+                            st.motion.toggle(i);
+                            moving = true;
+                        }
+                        break;
+                    }
+                }
+                if st.hovered != hovered {
+                    st.hovered = hovered;
+                    moving = true;
+                }
+                moving |= st.motion.step(dt);
+            }
+            if let Item::Toaster {
+                id,
+                trigger_rect,
+                presets,
+                canvas,
+                ..
+            } = item
+                && let Some(st) = self.toasters.get_mut(id)
+            {
+                let just_pressed = pointer.down && !self.was_down;
+                moving |= st
+                    .trigger
+                    .step(*trigger_rect, trigger_rect[3] / 2.0, pointer, dt);
+                if just_pressed && point_in(pointer.at, *trigger_rect) && !presets.is_empty() {
+                    let spec = presets[st.next_preset % presets.len()].clone();
+                    st.next_preset += 1;
+                    let tid = st.next_id;
+                    st.next_id += 1;
+                    st.items.insert(tid, spec);
+                    st.motion.push(tid);
+                    moving = true;
+                }
+                let stack_x = toaster_x(*trigger_rect, *canvas);
+                let stack_y = TOAST_TOP;
+                let frames = st.motion.frames(stack_y);
+                let mut any_hover = false;
+                let mut hov_close = None;
+                let mut hov_action = None;
+                let mut hov_hdr = None;
+                let expanded = st.motion.is_expanded() && st.motion.active_count() > 1;
+                if expanded {
+                    let (less_r, clear_r) = toaster_header_rects(stack_x, stack_y);
+                    let hdr_band = [stack_x, stack_y, TOAST_W, TOAST_HEADER_H];
+                    if point_in(pointer.at, hdr_band) {
+                        any_hover = true;
+                    }
+                    if point_in(pointer.at, less_r) {
+                        hov_hdr = Some(0);
+                        if just_pressed {
+                            st.motion.set_expanded(false);
+                            moving = true;
+                        }
+                    } else if point_in(pointer.at, clear_r) {
+                        hov_hdr = Some(1);
+                        if just_pressed {
+                            st.motion.clear();
+                            moving = true;
+                        }
+                    }
+                }
+                // Hit-test front-to-back so the top toast catches clicks first.
+                for f in frames.iter().rev() {
+                    if f.leaving {
+                        continue;
+                    }
+                    let card = toast_card_rect(stack_x, f.y, f.scale);
+                    if !point_in(pointer.at, card) {
+                        continue;
+                    }
+                    any_hover = true;
+                    let close_r = toast_close_rect(card);
+                    let has_action = st
+                        .items
+                        .get(&f.id)
+                        .and_then(|s| s.action.as_ref())
+                        .is_some();
+                    let action_r = has_action.then(|| toast_action_rect(card));
+                    if point_in(pointer.at, close_r) {
+                        hov_close = Some(f.id);
+                        if just_pressed {
+                            st.motion.dismiss(f.id);
+                            moving = true;
+                        }
+                    } else if let Some(ar) = action_r
+                        && point_in(pointer.at, ar)
+                    {
+                        hov_action = Some(f.id);
+                        if just_pressed {
+                            if let Some(act) = st.items.get(&f.id).and_then(|s| s.action.clone()) {
+                                st.last_action = Some(act);
+                            }
+                            st.motion.dismiss(f.id);
+                            moving = true;
+                        }
+                    } else if just_pressed && !expanded && st.motion.active_count() > 1 {
+                        st.motion.set_expanded(true);
+                        moving = true;
+                    }
+                    break;
+                }
+                st.hovered_close = hov_close;
+                st.hovered_action = hov_action;
+                st.hovered_header_btn = hov_hdr;
+                st.motion.set_hovered(any_hover);
+                moving |= st.motion.step(dt, TOAST_H, TOAST_HEADER_H);
+                // Prune specs of removed toasts.
+                let alive: Vec<u64> = st.motion.frames(0.0).iter().map(|f| f.id).collect();
+                if st.motion.is_empty() {
+                    st.items.clear();
+                } else if st.items.len() > alive.len() + 4 {
+                    st.items.retain(|k, _| alive.contains(k));
+                }
+            }
         }
         moving |= self.step_parts(pointer, dt);
         moving
     }
 
-    /// Delivers a keyboard event to the focused [`Node::Input`] or [`Node::Search`].
+    /// Delivers a keyboard event to the focused [`Node::Input`], [`Node::Search`], or open [`Node::Dialog`].
     /// Returns `true` if state changed and a redraw is needed.
     pub fn key(&mut self, items: &[Item], key: Key) -> bool {
+        // Open modal dialog intercepts Escape, Enter, and text input when it has a field.
+        for item in items {
+            if let Item::Dialog { id, has_input, .. } = item
+                && let Some(st) = self.dialogs.get_mut(id)
+                && st.motion.is_open()
+            {
+                st.blink = 0.0;
+                return match key {
+                    Key::Escape => {
+                        st.motion.close();
+                        if self.focused == Some(*id) {
+                            self.focused = None;
+                        }
+                        true
+                    }
+                    Key::Enter => {
+                        if *has_input {
+                            st.saved_value = st.buf.text.clone();
+                        }
+                        st.confirmed_count += 1;
+                        st.motion.close();
+                        if self.focused == Some(*id) {
+                            self.focused = None;
+                        }
+                        true
+                    }
+                    other if *has_input => st.buf.handle(other),
+                    _ => false,
+                };
+            }
+        }
         let Some(fid) = self.focused else {
             return false;
         };
@@ -2352,6 +2953,47 @@ impl Ui {
         self.searches
             .get(&id)
             .and_then(|s| s.last_opened.as_deref())
+    }
+
+    /// Whether a [`Node::Dialog`] is currently open.
+    pub fn dialog_open(&self, id: u32) -> bool {
+        self.dialogs.get(&id).is_some_and(|s| s.motion.is_open())
+    }
+
+    /// Current saved value of a [`Node::Dialog`] by `id`.
+    pub fn dialog_value(&self, id: u32) -> Option<&str> {
+        self.dialogs.get(&id).map(|s| s.saved_value.as_str())
+    }
+
+    /// Number of times a [`Node::Dialog`] was confirmed/saved.
+    pub fn dialog_confirmed_count(&self, id: u32) -> u32 {
+        self.dialogs.get(&id).map_or(0, |s| s.confirmed_count)
+    }
+
+    /// Active (open) tile index of a [`Node::Accordion`].
+    pub fn accordion_active(&self, id: u32) -> Option<usize> {
+        self.accordions.get(&id).and_then(|s| s.motion.active())
+    }
+
+    /// Number of active (non-leaving) toasts in a [`Node::Toaster`].
+    pub fn toaster_count(&self, id: u32) -> usize {
+        self.toasters
+            .get(&id)
+            .map_or(0, |s| s.motion.active_count())
+    }
+
+    /// Whether a [`Node::Toaster`] stack is currently expanded.
+    pub fn toaster_expanded(&self, id: u32) -> bool {
+        self.toasters
+            .get(&id)
+            .is_some_and(|s| s.motion.is_expanded())
+    }
+
+    /// Last toast action button clicked in a [`Node::Toaster`].
+    pub fn toaster_last_action(&self, id: u32) -> Option<&str> {
+        self.toasters
+            .get(&id)
+            .and_then(|s| s.last_action.as_deref())
     }
 
     /// The GPU control snapshots of `items` (Switch, Checkbox, Slider), for `agentwm-glass-v1`.
@@ -2464,6 +3106,82 @@ impl Ui {
                         out.push((*id, st.field.lens(*rect, surface)));
                     }
                 }
+                Item::Dialog {
+                    id,
+                    trigger_rect,
+                    has_input,
+                    pane_width,
+                    canvas,
+                    ..
+                } => {
+                    if let Some(st) = self.dialogs.get(id) {
+                        out.push((*id, st.trigger.lens(*trigger_rect, None, surface)));
+                        if st.motion.visible() {
+                            let pane =
+                                dialog_pane_rect(*trigger_rect, *pane_width, *has_input, *canvas);
+                            let sc = st.motion.scale();
+                            let scaled = scale_rect_center(pane, sc);
+                            out.push((
+                                *id,
+                                Lens::surface_pane(
+                                    scaled[0],
+                                    scaled[1],
+                                    scaled[2],
+                                    scaled[3],
+                                    dialog_tune::RADIUS * sc,
+                                    surface,
+                                ),
+                            ));
+                        }
+                    }
+                }
+                Item::Accordion {
+                    id,
+                    rect,
+                    body_heights,
+                    ..
+                } => {
+                    if let Some(st) = self.accordions.get(id) {
+                        let tiles = st.motion.layout(rect[1], ACCORDION_HEADER_H, body_heights);
+                        for t in tiles {
+                            let mut lens = Lens::surface_pane(
+                                rect[0],
+                                t.y,
+                                rect[2],
+                                t.height,
+                                accordion_tune::CORNER,
+                                surface,
+                            );
+                            lens.corners = Some(t.corners);
+                            out.push((*id, lens));
+                        }
+                    }
+                }
+                Item::Toaster {
+                    id,
+                    trigger_rect,
+                    canvas,
+                    ..
+                } => {
+                    if let Some(st) = self.toasters.get(id) {
+                        out.push((*id, st.trigger.lens(*trigger_rect, None, surface)));
+                        let stack_x = toaster_x(*trigger_rect, *canvas);
+                        for f in st.motion.frames(TOAST_TOP) {
+                            let card = toast_card_rect(stack_x, f.y, f.scale);
+                            out.push((
+                                *id,
+                                Lens::surface_pane(
+                                    card[0],
+                                    card[1],
+                                    card[2],
+                                    card[3],
+                                    toast_tune::RADIUS * f.scale,
+                                    surface,
+                                ),
+                            ));
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -2483,7 +3201,10 @@ impl Ui {
                 | Item::Popover { id, .. }
                 | Item::Menu { id, .. }
                 | Item::Input { id, .. }
-                | Item::Search { id, .. } => Some(*id),
+                | Item::Search { id, .. }
+                | Item::Dialog { id, .. }
+                | Item::Accordion { id, .. }
+                | Item::Toaster { id, .. } => Some(*id),
                 _ => None,
             })
             .collect()
@@ -4075,6 +4796,614 @@ impl Ui {
                         }
                     }
                 }
+                Item::Dialog {
+                    id,
+                    trigger_rect,
+                    trigger_icon,
+                    trigger_label,
+                    title,
+                    description,
+                    has_input,
+                    cancel_label,
+                    confirm_label,
+                    destructive,
+                    pane_width,
+                    canvas,
+                    dark,
+                    text_colour,
+                } => {
+                    let (
+                        visible,
+                        open,
+                        sc,
+                        op,
+                        backdrop,
+                        saved_val,
+                        cur_text,
+                        cur_prefix,
+                        selected_all,
+                        blink,
+                        hovered_btn,
+                    ) = match self.dialogs.get(id) {
+                        Some(st) => (
+                            st.motion.visible(),
+                            st.motion.is_open(),
+                            st.motion.scale(),
+                            st.motion.opacity(),
+                            st.motion.backdrop_alpha(),
+                            st.saved_value.clone(),
+                            st.buf.text.clone(),
+                            st.buf.prefix().to_string(),
+                            st.buf.selected_all,
+                            st.blink,
+                            st.hovered_btn,
+                        ),
+                        None => (
+                            false,
+                            false,
+                            1.0,
+                            0.0,
+                            0.0,
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            false,
+                            0.0,
+                            None,
+                        ),
+                    };
+                    // Trigger pill content.
+                    let label = if *has_input && !saved_val.is_empty() {
+                        saved_val.as_str()
+                    } else {
+                        trigger_label.as_str()
+                    };
+                    let lrun = self.fonts.shape(label, &Style::new(15.0, 500));
+                    let icon_w = if trigger_icon.is_some() {
+                        18.0 + 8.0
+                    } else {
+                        0.0
+                    };
+                    let total_w = icon_w + lrun.width;
+                    let tx0 = trigger_rect[0] - shift[0] + (trigger_rect[2] - total_w) / 2.0;
+                    let ty_mid = trigger_rect[1] - shift[1] + trigger_rect[3] / 2.0;
+                    if let Some(ic) = trigger_icon {
+                        self.icons.paint_alpha(
+                            *ic,
+                            tx0,
+                            ty_mid - 9.0,
+                            18.0,
+                            *text_colour,
+                            0.9,
+                            false,
+                            scale,
+                            layer,
+                            width,
+                        );
+                    }
+                    self.fonts.paint(
+                        &lrun,
+                        tx0 + icon_w,
+                        ty_mid - lrun.height() / 2.0 + lrun.ascent,
+                        scale,
+                        *text_colour,
+                        1.0,
+                        layer,
+                        width,
+                    );
+
+                    // Modal backdrop dim + dialog pane content.
+                    if visible && op > 0.01 {
+                        let pane =
+                            dialog_pane_rect(*trigger_rect, *pane_width, *has_input, *canvas);
+                        let scaled = scale_rect_center(pane, sc);
+                        let hole = [
+                            scaled[0] - shift[0],
+                            scaled[1] - shift[1],
+                            scaled[2],
+                            scaled[3],
+                        ];
+                        let canvas_w = if canvas[0] > 0.0 {
+                            canvas[0]
+                        } else {
+                            width as f32 / scale
+                        };
+                        let canvas_h = if canvas[1] > 0.0 {
+                            canvas[1]
+                        } else {
+                            (layer.len() / width.max(1)) as f32 / scale
+                        };
+                        fill_backdrop_outside(
+                            [canvas_w, canvas_h],
+                            hole,
+                            dialog_tune::RADIUS * sc,
+                            backdrop,
+                            scale,
+                            layer,
+                            width,
+                        );
+                        popup_shadow(
+                            hole,
+                            dialog_tune::RADIUS * sc,
+                            op,
+                            *dark,
+                            scale,
+                            layer,
+                            width,
+                        );
+
+                        // Inner content positioned relative to the scaled pane.
+                        let px = hole[0];
+                        let py = hole[1];
+                        let pw = hole[2];
+                        let pad_x = DIALOG_PAD_X * sc;
+                        let inner_w = (pw - 2.0 * pad_x).max(40.0);
+                        let mut cur_y = py + DIALOG_PAD_TOP * sc;
+
+                        let trun = self.fonts.shape(title, &Style::new(17.0, 600));
+                        self.fonts.paint(
+                            &trun,
+                            px + pad_x,
+                            cur_y + trun.ascent,
+                            scale,
+                            *text_colour,
+                            op,
+                            layer,
+                            width,
+                        );
+                        cur_y += trun.height() + 8.0 * sc;
+
+                        let dstyle = Style::new(14.0, 400);
+                        let dlines = wrap_lines(&mut self.fonts, description, &dstyle, inner_w);
+                        for line in &dlines {
+                            self.fonts.paint(
+                                line,
+                                px + pad_x,
+                                cur_y + line.ascent,
+                                scale,
+                                *text_colour,
+                                0.68 * op,
+                                layer,
+                                width,
+                            );
+                            cur_y += 20.0 * sc;
+                        }
+
+                        if *has_input {
+                            cur_y += 10.0 * sc;
+                            let inp_h = 44.0 * sc;
+                            let inp_r = [px + pad_x, cur_y, inner_w, inp_h];
+                            let is_focused = open && self.focused == Some(*id);
+                            fill_alpha(
+                                inp_r,
+                                inp_h / 2.0,
+                                *text_colour,
+                                (if is_focused { 0.11 } else { 0.08 }) * op,
+                                scale,
+                                layer,
+                                width,
+                            );
+                            let irun = self.fonts.shape(&cur_text, &Style::new(15.0, 400));
+                            let ix = inp_r[0] + 16.0 * sc;
+                            let ibase = inp_r[1] + (inp_h - irun.height()) / 2.0 + irun.ascent;
+                            if is_focused && selected_all && !cur_text.is_empty() {
+                                let hl_col = if *dark > 0.5 {
+                                    [0.0, 145.0 / 255.0, 1.0]
+                                } else {
+                                    [0.0, 136.0 / 255.0, 1.0]
+                                };
+                                fill_alpha(
+                                    [
+                                        ix - 2.0,
+                                        inp_r[1] + (inp_h - 20.0) / 2.0,
+                                        irun.width + 4.0,
+                                        20.0,
+                                    ],
+                                    4.0,
+                                    hl_col,
+                                    0.28 * op,
+                                    scale,
+                                    layer,
+                                    width,
+                                );
+                            }
+                            self.fonts.paint(
+                                &irun,
+                                ix,
+                                ibase,
+                                scale,
+                                *text_colour,
+                                op,
+                                layer,
+                                width,
+                            );
+                            if is_focused && !selected_all && blink < 0.53 {
+                                let cw = if cur_prefix.is_empty() {
+                                    0.0
+                                } else {
+                                    self.fonts.shape(&cur_prefix, &Style::new(15.0, 400)).width
+                                };
+                                fill_alpha(
+                                    [ix + cw + 1.0, inp_r[1] + (inp_h - 18.0) / 2.0, 1.5, 18.0],
+                                    0.75,
+                                    *text_colour,
+                                    0.85 * op,
+                                    scale,
+                                    layer,
+                                    width,
+                                );
+                            }
+                        }
+
+                        // Action capsule buttons at bottom of pane.
+                        let (cancel_r, confirm_r) = dialog_button_rects(hole);
+                        let cancel_bg_a = if hovered_btn == Some(0) { 0.16 } else { 0.10 };
+                        fill_alpha(
+                            cancel_r,
+                            cancel_r[3] / 2.0,
+                            *text_colour,
+                            cancel_bg_a * op,
+                            scale,
+                            layer,
+                            width,
+                        );
+                        let crun = self.fonts.shape(cancel_label, &Style::new(15.0, 500));
+                        self.fonts.paint(
+                            &crun,
+                            cancel_r[0] + (cancel_r[2] - crun.width) / 2.0,
+                            cancel_r[1] + (cancel_r[3] - crun.height()) / 2.0 + crun.ascent,
+                            scale,
+                            *text_colour,
+                            op,
+                            layer,
+                            width,
+                        );
+
+                        let (conf_bg, conf_bg_a, conf_ink) = if *destructive {
+                            let red = if *dark > 0.5 {
+                                [1.0, 66.0 / 255.0, 69.0 / 255.0]
+                            } else {
+                                [1.0, 56.0 / 255.0, 60.0 / 255.0]
+                            };
+                            (
+                                *text_colour,
+                                if hovered_btn == Some(1) { 0.16 } else { 0.10 },
+                                red,
+                            )
+                        } else {
+                            let blue = if *dark > 0.5 {
+                                [0.0, 145.0 / 255.0, 1.0]
+                            } else {
+                                [0.0, 136.0 / 255.0, 1.0]
+                            };
+                            (
+                                blue,
+                                if hovered_btn == Some(1) { 0.92 } else { 1.0 },
+                                [1.0, 1.0, 1.0],
+                            )
+                        };
+                        fill_alpha(
+                            confirm_r,
+                            confirm_r[3] / 2.0,
+                            conf_bg,
+                            conf_bg_a * op,
+                            scale,
+                            layer,
+                            width,
+                        );
+                        let srun = self.fonts.shape(confirm_label, &Style::new(15.0, 600));
+                        self.fonts.paint(
+                            &srun,
+                            confirm_r[0] + (confirm_r[2] - srun.width) / 2.0,
+                            confirm_r[1] + (confirm_r[3] - srun.height()) / 2.0 + srun.ascent,
+                            scale,
+                            conf_ink,
+                            op,
+                            layer,
+                            width,
+                        );
+                    }
+                }
+                Item::Accordion {
+                    id,
+                    rect,
+                    items,
+                    body_heights,
+                    text_colour,
+                    ..
+                } => {
+                    let (tiles, hovered) = match self.accordions.get(id) {
+                        Some(st) => (
+                            st.motion.layout(rect[1], ACCORDION_HEADER_H, body_heights),
+                            st.hovered,
+                        ),
+                        None => (Vec::new(), None),
+                    };
+                    let sx = rect[0] - shift[0];
+                    let w = rect[2];
+                    let text_w = (w - 40.0).max(80.0);
+                    for (idx, (tile, it)) in tiles.iter().zip(items.iter()).enumerate() {
+                        let ty = tile.y - shift[1];
+                        // Hairline divider between closed touching tiles.
+                        if idx > 0 {
+                            let prev = &tiles[idx - 1];
+                            let gap = (tile.y - (prev.y + prev.height)).max(0.0);
+                            let div_a = (1.0 - gap / 4.0).clamp(0.0, 1.0) * 0.08;
+                            if div_a > 0.004 {
+                                fill_alpha(
+                                    [sx + 16.0, ty, (w - 32.0).max(0.0), 1.0],
+                                    0.0,
+                                    *text_colour,
+                                    div_a,
+                                    scale,
+                                    layer,
+                                    width,
+                                );
+                            }
+                        }
+                        // Subtle hover highlight on header.
+                        if hovered == Some(idx) {
+                            fill_alpha(
+                                [sx + 6.0, ty + 6.0, w - 12.0, ACCORDION_HEADER_H - 12.0],
+                                12.0,
+                                *text_colour,
+                                0.05,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                        // Question header.
+                        let qrun = self.fonts.shape(&it.question, &Style::new(15.0, 500));
+                        let qbase = ty + (ACCORDION_HEADER_H - qrun.height()) / 2.0 + qrun.ascent;
+                        self.fonts.paint(
+                            &qrun,
+                            sx + 20.0,
+                            qbase,
+                            scale,
+                            *text_colour,
+                            0.95,
+                            layer,
+                            width,
+                        );
+                        // Rotating chevron on right.
+                        let angle = tile.open.clamp(0.0, 1.15) * std::f32::consts::PI;
+                        paint_rotated_chevron(
+                            sx + w - 26.0,
+                            ty + ACCORDION_HEADER_H / 2.0,
+                            4.5,
+                            angle,
+                            *text_colour,
+                            0.55,
+                            scale,
+                            layer,
+                            width,
+                        );
+                        // Answer body when opening / open.
+                        if tile.content_opacity > 0.01 && tile.height > ACCORDION_HEADER_H + 8.0 {
+                            let astyle = Style::new(14.0, 400);
+                            let alines = wrap_lines(&mut self.fonts, &it.answer, &astyle, text_w);
+                            let mut ay = ty + ACCORDION_HEADER_H + 2.0;
+                            let max_y = ty + tile.height - 8.0;
+                            for line in &alines {
+                                if ay + line.height() > max_y + 4.0 {
+                                    break;
+                                }
+                                self.fonts.paint(
+                                    line,
+                                    sx + 20.0,
+                                    ay + line.ascent,
+                                    scale,
+                                    *text_colour,
+                                    0.72 * tile.content_opacity,
+                                    layer,
+                                    width,
+                                );
+                                ay += 21.0;
+                            }
+                        }
+                    }
+                }
+                Item::Toaster {
+                    id,
+                    trigger_rect,
+                    trigger_icon,
+                    trigger_label,
+                    title,
+                    canvas,
+                    dark,
+                    text_colour,
+                    ..
+                } => {
+                    // Trigger pill content.
+                    let lrun = self.fonts.shape(trigger_label, &Style::new(15.0, 500));
+                    let icon_w = if trigger_icon.is_some() {
+                        18.0 + 8.0
+                    } else {
+                        0.0
+                    };
+                    let total_w = icon_w + lrun.width;
+                    let tx0 = trigger_rect[0] - shift[0] + (trigger_rect[2] - total_w) / 2.0;
+                    let ty_mid = trigger_rect[1] - shift[1] + trigger_rect[3] / 2.0;
+                    if let Some(ic) = trigger_icon {
+                        self.icons.paint_alpha(
+                            *ic,
+                            tx0,
+                            ty_mid - 9.0,
+                            18.0,
+                            *text_colour,
+                            0.9,
+                            false,
+                            scale,
+                            layer,
+                            width,
+                        );
+                    }
+                    self.fonts.paint(
+                        &lrun,
+                        tx0 + icon_w,
+                        ty_mid - lrun.height() / 2.0 + lrun.ascent,
+                        scale,
+                        *text_colour,
+                        1.0,
+                        layer,
+                        width,
+                    );
+
+                    // Stack header + toasts.
+                    let (frames, expanded, hov_close, hov_action, hov_hdr, specs) =
+                        match self.toasters.get(id) {
+                            Some(st) => (
+                                st.motion.frames(TOAST_TOP),
+                                st.motion.is_expanded() && st.motion.active_count() > 1,
+                                st.hovered_close,
+                                st.hovered_action,
+                                st.hovered_header_btn,
+                                st.items.clone(),
+                            ),
+                            None => (Vec::new(), false, None, None, None, HashMap::new()),
+                        };
+                    let stack_x = toaster_x(*trigger_rect, *canvas);
+                    if expanded {
+                        let hx = stack_x - shift[0];
+                        let hy = TOAST_TOP - shift[1];
+                        let hrun = self.fonts.shape(title, &Style::new(13.0, 600));
+                        self.fonts.paint(
+                            &hrun,
+                            hx + 6.0,
+                            hy + (TOAST_HEADER_H - hrun.height()) / 2.0 + hrun.ascent,
+                            scale,
+                            *text_colour,
+                            0.75,
+                            layer,
+                            width,
+                        );
+                        let (less_r, clear_r) = toaster_header_rects(hx, hy);
+                        for (btn_idx, (r, lbl)) in [(less_r, "Show less"), (clear_r, "Clear")]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            fill_alpha(
+                                r,
+                                r[3] / 2.0,
+                                *text_colour,
+                                if hov_hdr == Some(btn_idx as u8) {
+                                    0.18
+                                } else {
+                                    0.11
+                                },
+                                scale,
+                                layer,
+                                width,
+                            );
+                            let brun = self.fonts.shape(lbl, &Style::new(12.0, 500));
+                            self.fonts.paint(
+                                &brun,
+                                r[0] + (r[2] - brun.width) / 2.0,
+                                r[1] + (r[3] - brun.height()) / 2.0 + brun.ascent,
+                                scale,
+                                *text_colour,
+                                0.9,
+                                layer,
+                                width,
+                            );
+                        }
+                    }
+
+                    for f in &frames {
+                        let Some(spec) = specs.get(&f.id) else {
+                            continue;
+                        };
+                        let raw_card = toast_card_rect(stack_x, f.y, f.scale);
+                        let card = [
+                            raw_card[0] - shift[0],
+                            raw_card[1] - shift[1],
+                            raw_card[2],
+                            raw_card[3],
+                        ];
+                        popup_shadow(
+                            card,
+                            toast_tune::RADIUS * f.scale,
+                            f.opacity * 0.75,
+                            *dark,
+                            scale,
+                            layer,
+                            width,
+                        );
+                        let pad_x = 16.0 * f.scale;
+                        let trun = self.fonts.shape(&spec.title, &Style::new(14.0, 600));
+                        let drun = self.fonts.shape(&spec.description, &Style::new(13.0, 400));
+                        let block_h = trun.height() + 4.0 + drun.height();
+                        let top_text = card[1] + (card[3] - block_h) / 2.0;
+                        self.fonts.paint(
+                            &trun,
+                            card[0] + pad_x,
+                            top_text + trun.ascent,
+                            scale,
+                            *text_colour,
+                            f.opacity,
+                            layer,
+                            width,
+                        );
+                        self.fonts.paint(
+                            &drun,
+                            card[0] + pad_x,
+                            top_text + trun.height() + 4.0 + drun.ascent,
+                            scale,
+                            *text_colour,
+                            0.68 * f.opacity,
+                            layer,
+                            width,
+                        );
+                        if let Some(act) = &spec.action {
+                            let ar = toast_action_rect(card);
+                            fill_alpha(
+                                ar,
+                                ar[3] / 2.0,
+                                *text_colour,
+                                (if hov_action == Some(f.id) { 0.18 } else { 0.10 }) * f.opacity,
+                                scale,
+                                layer,
+                                width,
+                            );
+                            let arun = self.fonts.shape(act, &Style::new(12.0, 500));
+                            self.fonts.paint(
+                                &arun,
+                                ar[0] + (ar[2] - arun.width) / 2.0,
+                                ar[1] + (ar[3] - arun.height()) / 2.0 + arun.ascent,
+                                scale,
+                                *text_colour,
+                                f.opacity,
+                                layer,
+                                width,
+                            );
+                        }
+                        let cr = toast_close_rect(card);
+                        if hov_close == Some(f.id) {
+                            fill_alpha(
+                                cr,
+                                cr[3] / 2.0,
+                                *text_colour,
+                                0.12 * f.opacity,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                        self.icons.paint_alpha(
+                            Icon::Close,
+                            cr[0] + (cr[2] - 12.0) / 2.0,
+                            cr[1] + (cr[3] - 12.0) / 2.0,
+                            12.0,
+                            *text_colour,
+                            0.55 * f.opacity,
+                            false,
+                            scale,
+                            layer,
+                            width,
+                        );
+                    }
+                }
             }
             i += 1;
         }
@@ -4103,6 +5432,201 @@ const POPOVER_ACTION_H: f32 = 40.0;
 const POPOVER_ACTION_GAP: f32 = 6.0;
 const TABS_PAD: f32 = 4.0;
 const TABS_GAP: f32 = 4.0;
+const DIALOG_PAD_X: f32 = 22.0;
+const DIALOG_PAD_TOP: f32 = 23.0;
+const DIALOG_PAD_BOTTOM: f32 = 14.0;
+const DIALOG_BTN_H: f32 = 48.0;
+const DIALOG_BTN_GAP: f32 = 10.0;
+const ACCORDION_HEADER_H: f32 = 54.0;
+const TOAST_W: f32 = 360.0;
+const TOAST_H: f32 = 72.0;
+const TOAST_TOP: f32 = 20.0;
+const TOAST_HEADER_H: f32 = 36.0;
+
+fn point_in(pt: Option<[f32; 2]>, r: [f32; 4]) -> bool {
+    pt.is_some_and(|[x, y]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3])
+}
+
+fn scale_rect_center(r: [f32; 4], sc: f32) -> [f32; 4] {
+    let w = r[2] * sc;
+    let h = r[3] * sc;
+    let cx = r[0] + r[2] / 2.0;
+    let cy = r[1] + r[3] / 2.0;
+    [cx - w / 2.0, cy - h / 2.0, w, h]
+}
+
+fn dialog_pane_rect(
+    trigger: [f32; 4],
+    pane_width: f32,
+    has_input: bool,
+    canvas: [f32; 2],
+) -> [f32; 4] {
+    let h = if has_input { 222.0 } else { 164.0 };
+    let (cx, cy) = if canvas[0] > 0.0 && canvas[1] > 0.0 {
+        (canvas[0] / 2.0, canvas[1] / 2.0)
+    } else {
+        (trigger[0] + trigger[2] / 2.0, trigger[1] + trigger[3] / 2.0)
+    };
+    [cx - pane_width / 2.0, cy - h / 2.0, pane_width, h]
+}
+
+fn dialog_button_rects(pane: [f32; 4]) -> ([f32; 4], [f32; 4]) {
+    let pad_x = DIALOG_PAD_X;
+    let inner_w = (pane[2] - 2.0 * pad_x).max(40.0);
+    let bw = (inner_w - DIALOG_BTN_GAP) / 2.0;
+    let by = pane[1] + pane[3] - DIALOG_PAD_BOTTOM - DIALOG_BTN_H;
+    (
+        [pane[0] + pad_x, by, bw, DIALOG_BTN_H],
+        [pane[0] + pad_x + bw + DIALOG_BTN_GAP, by, bw, DIALOG_BTN_H],
+    )
+}
+
+fn toaster_x(trigger: [f32; 4], canvas: [f32; 2]) -> f32 {
+    if canvas[0] > 0.0 {
+        (canvas[0] - TOAST_W - 20.0).max(16.0)
+    } else {
+        (trigger[0] + trigger[2] / 2.0 - TOAST_W / 2.0).max(16.0)
+    }
+}
+
+fn toaster_header_rects(x: f32, y: f32) -> ([f32; 4], [f32; 4]) {
+    let bh = 26.0;
+    let by = y + (TOAST_HEADER_H - bh) / 2.0;
+    let clear_w = 56.0;
+    let less_w = 82.0;
+    let clear_r = [x + TOAST_W - clear_w, by, clear_w, bh];
+    let less_r = [clear_r[0] - 8.0 - less_w, by, less_w, bh];
+    (less_r, clear_r)
+}
+
+fn toast_card_rect(stack_x: f32, y: f32, scale: f32) -> [f32; 4] {
+    let w = TOAST_W * scale;
+    let h = TOAST_H * scale;
+    let cx = stack_x + TOAST_W / 2.0;
+    [cx - w / 2.0, y, w, h]
+}
+
+fn toast_close_rect(card: [f32; 4]) -> [f32; 4] {
+    [card[0] + card[2] - 28.0, card[1] + 8.0, 20.0, 20.0]
+}
+
+fn toast_action_rect(card: [f32; 4]) -> [f32; 4] {
+    let aw = 58.0;
+    let ah = 28.0;
+    [
+        card[0] + card[2] - 34.0 - aw,
+        card[1] + (card[3] - ah) / 2.0,
+        aw,
+        ah,
+    ]
+}
+
+/// Paints a black dim backdrop of opacity `alpha` over `canvas`, leaving a clean rounded hole
+/// where the dialog's live glass pane sits so the glass refracts undimmed.
+fn fill_backdrop_outside(
+    canvas: [f32; 2],
+    hole: [f32; 4],
+    hole_radius: f32,
+    alpha: f32,
+    scale: f32,
+    layer: &mut [[f32; 4]],
+    width: usize,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.0 || width == 0 {
+        return;
+    }
+    let height = layer.len() / width;
+    let x1 = ((canvas[0] * scale).ceil() as usize).min(width);
+    let y1 = ((canvas[1] * scale).ceil() as usize).min(height);
+    let hx = (hole[2] * scale) * 0.5;
+    let hy = (hole[3] * scale) * 0.5;
+    let cx = (hole[0] * scale) + hx;
+    let cy = (hole[1] * scale) + hy;
+    let r = (hole_radius * scale).min(hx).min(hy).max(0.0);
+    for py in 0..y1 {
+        let dy = ((py as f32 + 0.5) - cy).abs() - (hy - r);
+        for px in 0..x1 {
+            let dx = ((px as f32 + 0.5) - cx).abs() - (hx - r);
+            let sd = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r;
+            let outside = (sd + 0.5).clamp(0.0, 1.0);
+            let cov = a * outside;
+            if cov <= 0.0 {
+                continue;
+            }
+            let p = &mut layer[py * width + px];
+            let inv = 1.0 - cov;
+            p[0] *= inv;
+            p[1] *= inv;
+            p[2] *= inv;
+            p[3] = cov + p[3] * inv;
+        }
+    }
+}
+
+/// Paints an anti-aliased chevron centred at `(cx, cy)` rotated by `angle` radians (0 = pointing down).
+#[allow(clippy::too_many_arguments)]
+fn paint_rotated_chevron(
+    cx: f32,
+    cy: f32,
+    size: f32,
+    angle: f32,
+    colour: Rgb,
+    alpha: f32,
+    scale: f32,
+    layer: &mut [[f32; 4]],
+    width: usize,
+) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.0 || width == 0 {
+        return;
+    }
+    let height = layer.len() / width;
+    let (sin, cos) = angle.sin_cos();
+    let rot = |x: f32, y: f32| -> [f32; 2] {
+        [
+            (cx + x * cos - y * sin) * scale,
+            (cy + x * sin + y * cos) * scale,
+        ]
+    };
+    let a = rot(-size, -size * 0.45);
+    let b = rot(0.0, size * 0.55);
+    let c = rot(size, -size * 0.45);
+    let half_w = 0.85 * scale;
+    let pad = (size * scale + half_w + 2.0).ceil();
+    let x0 = ((cx * scale - pad).floor() as i64).max(0) as usize;
+    let y0 = ((cy * scale - pad).floor() as i64).max(0) as usize;
+    let x1 = ((cx * scale + pad).ceil() as i64).min(width as i64) as usize;
+    let y1 = ((cy * scale + pad).ceil() as i64).min(height as i64) as usize;
+    let seg_dist = |px: f32, py: f32, p0: [f32; 2], p1: [f32; 2]| -> f32 {
+        let vx = p1[0] - p0[0];
+        let vy = p1[1] - p0[1];
+        let l2 = vx * vx + vy * vy;
+        let t = if l2 > 1e-6 {
+            (((px - p0[0]) * vx + (py - p0[1]) * vy) / l2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (px - (p0[0] + vx * t)).hypot(py - (p0[1] + vy * t))
+    };
+    for py in y0..y1 {
+        let fy = py as f32 + 0.5;
+        for px in x0..x1 {
+            let fx = px as f32 + 0.5;
+            let d = seg_dist(fx, fy, a, b).min(seg_dist(fx, fy, b, c));
+            let cov = (half_w + 0.5 - d).clamp(0.0, 1.0) * alpha;
+            if cov <= 0.0 {
+                continue;
+            }
+            let p = &mut layer[py * width + px];
+            let inv = 1.0 - cov;
+            p[0] = colour[0] * cov + p[0] * inv;
+            p[1] = colour[1] * cov + p[1] * inv;
+            p[2] = colour[2] * cov + p[2] * inv;
+            p[3] = cov + p[3] * inv;
+        }
+    }
+}
 
 fn wrap_lines(fonts: &mut Fonts, text: &str, style: &Style, max_w: f32) -> Vec<Run> {
     let mut lines = Vec::new();
@@ -5816,5 +7340,166 @@ mod tests {
         // Enter opens "Notes" and clears query.
         assert!(ui.key(&items, Key::Enter));
         assert_eq!(ui.search_opened(120), Some("Notes"));
+    }
+
+    #[test]
+    fn dialog_opens_edits_saves_and_closes() {
+        let mut ui = ui();
+        let node = dialog(
+            130,
+            Some(Icon::Pencil),
+            "Spring launch",
+            "Rename Board",
+            "Everyone on the team will see the new name.",
+            Some("Spring launch"),
+            "Cancel",
+            "Save",
+            false,
+            448.0,
+            [640.0, 400.0],
+        );
+        let items = ui.layout(&node, [220.0, 176.0], 0.0);
+        assert!(!ui.dialog_open(130));
+        assert_eq!(ui.lenses(&items, [1.0; 3]).len(), 1);
+
+        // Click trigger to open dialog.
+        let click = Pointer {
+            at: Some([260.0, 200.0]),
+            down: true,
+        };
+        ui.step(&items, click, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..click
+            },
+            1.0 / 144.0,
+        );
+        assert!(ui.dialog_open(130));
+        for _ in 0..80 {
+            ui.step(&items, Pointer::default(), 1.0 / 144.0);
+        }
+        assert_eq!(ui.lenses(&items, [1.0; 3]).len(), 2);
+
+        // Select all, type new board name, press Enter to save.
+        assert!(ui.key(&items, Key::SelectAll));
+        for ch in "Autumn".chars() {
+            assert!(ui.key(&items, Key::Char(ch)));
+        }
+        assert!(ui.key(&items, Key::Enter));
+        assert!(!ui.dialog_open(130));
+        assert_eq!(ui.dialog_value(130), Some("Autumn"));
+        assert_eq!(ui.dialog_confirmed_count(130), 1);
+    }
+
+    #[test]
+    fn accordion_toggles_tiles_and_emits_parted_lenses() {
+        let mut ui = ui();
+        let node = accordion(
+            131,
+            vec![
+                AccordionItem {
+                    question: "When does the fast begin?".into(),
+                    answer: "At dawn, with the call to fajr.".into(),
+                },
+                AccordionItem {
+                    question: "Who may leave the fast?".into(),
+                    answer: "The sick and the traveller may make it up later.".into(),
+                },
+            ],
+            Some(0),
+            448.0,
+        );
+        let items = ui.layout(&node, [40.0, 40.0], 0.0);
+        assert_eq!(ui.accordion_active(131), Some(0));
+        let lenses = ui.lenses(&items, [1.0; 3]);
+        assert_eq!(lenses.len(), 2);
+        assert!(lenses[0].corners.is_some());
+
+        // Click second tile header (below tile 0 + 10 px gap).
+        let y2 = lenses[1].top + 12.0 + 20.0;
+        let click = Pointer {
+            at: Some([120.0, y2]),
+            down: true,
+        };
+        ui.step(&items, click, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..click
+            },
+            1.0 / 144.0,
+        );
+        assert_eq!(ui.accordion_active(131), Some(1));
+        for _ in 0..200 {
+            ui.step(&items, Pointer::default(), 1.0 / 144.0);
+        }
+        let lenses = ui.lenses(&items, [1.0; 3]);
+        assert!(lenses[1].hy > lenses[0].hy);
+    }
+
+    #[test]
+    fn toaster_pushes_expands_and_dismisses() {
+        let mut ui = ui();
+        let node = toaster(
+            132,
+            Some(Icon::Bell),
+            "Notify",
+            "Notifications",
+            vec![
+                ToastSpec {
+                    title: "Event created".into(),
+                    description: "Friday, June 12 at 10:00".into(),
+                    action: Some("Undo".into()),
+                },
+                ToastSpec {
+                    title: "Message sent".into(),
+                    description: "To the whole design team".into(),
+                    action: Some("Open".into()),
+                },
+            ],
+            [640.0, 400.0],
+        );
+        let items = ui.layout(&node, [260.0, 260.0], 0.0);
+        let click_trig = Pointer {
+            at: Some([300.0, 280.0]),
+            down: true,
+        };
+        // Push 2 toasts.
+        for _ in 0..2 {
+            ui.step(&items, click_trig, 1.0 / 144.0);
+            ui.step(
+                &items,
+                Pointer {
+                    down: false,
+                    ..click_trig
+                },
+                1.0 / 144.0,
+            );
+            for _ in 0..20 {
+                ui.step(&items, Pointer::default(), 1.0 / 144.0);
+            }
+        }
+        assert_eq!(ui.toaster_count(132), 2);
+        // Trigger + 2 toast lenses.
+        assert_eq!(ui.lenses(&items, [1.0; 3]).len(), 3);
+
+        // Click on top toast body (top-right stack) to expand.
+        let click_stack = Pointer {
+            at: Some([400.0, 50.0]),
+            down: true,
+        };
+        ui.step(&items, click_stack, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..click_stack
+            },
+            1.0 / 144.0,
+        );
+        assert!(ui.toaster_expanded(132));
     }
 }

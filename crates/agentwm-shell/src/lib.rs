@@ -140,9 +140,15 @@ pub fn run(options: Options) {
             "popover" => 140.0,
             "grow-menu" => 120.0,
             "menu" => 100.0,
+            "dialog" => 260.0,
+            "toast" => 100.0,
             _ => 40.0,
         };
-        let pad_top = if name == "popover" { 160.0 } else { 40.0 };
+        let pad_top = match name.as_str() {
+            "popover" => 160.0,
+            "dialog" | "toast" => 180.0,
+            _ => 40.0,
+        };
         let corner = [
             (at[0] - pad_left).max(0.0).floor(),
             (at[1] - pad_top).max(0.0).floor(),
@@ -150,13 +156,16 @@ pub fn run(options: Options) {
         // (Below, room for a card's shadow, or a Select/Menu/Popover's open surface and shadow.)
         let extra_h = match name.as_str() {
             "select" | "menu" | "grow-menu" | "search" => 320.0,
-            "popover" => 260.0,
+            "popover" | "dialog" | "toast" => 260.0,
             _ => 120.0,
         };
-        size = (
-            (w + 240.0 + at[0] - corner[0]).ceil() as u32,
-            (h + extra_h + at[1] - corner[1]).ceil() as u32,
-        );
+        size = match name.as_str() {
+            "dialog" | "toast" => (700, 460),
+            _ => (
+                (w + 240.0 + at[0] - corner[0]).ceil() as u32,
+                (h + extra_h + at[1] - corner[1]).ceil() as u32,
+            ),
+        };
         layer.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer.set_margin(corner[1] as i32, 0, 0, corner[0] as i32);
         layer.set_exclusive_zone(-1);
@@ -171,7 +180,7 @@ pub fn run(options: Options) {
     }
     let takes_keys = gallery
         .as_ref()
-        .is_some_and(|(name, _)| name == "input" || name == "search");
+        .is_some_and(|(name, _)| matches!(name.as_str(), "input" | "search" | "dialog"));
     layer.set_keyboard_interactivity(if takes_keys {
         KeyboardInteractivity::OnDemand
     } else {
@@ -1178,6 +1187,80 @@ fn gallery(name: &str) -> Node {
                 ],
                 448.0,
                 4,
+            )
+        }
+        "dialog" => {
+            use agentwm_ui::{Icon, dialog};
+            dialog(
+                130,
+                Some(Icon::Pencil),
+                "Spring launch",
+                "Rename Board",
+                "Everyone on the team will see the new name.",
+                Some("Spring launch"),
+                "Cancel",
+                "Save",
+                false,
+                448.0,
+                [700.0, 460.0],
+            )
+        }
+        "accordion" => {
+            use agentwm_ui::{AccordionItem, accordion};
+            accordion(
+                131,
+                vec![
+                    AccordionItem {
+                        question: "When does the fast begin and end?".into(),
+                        answer: "It begins at dawn, with the call to the fajr prayer, and ends at sunset, with the call to maghrib.".into(),
+                    },
+                    AccordionItem {
+                        question: "Who may leave the fast?".into(),
+                        answer: "The sick and the traveller may leave it and make up the days later. Those who cannot fast at all feed a person in need for each day.".into(),
+                    },
+                    AccordionItem {
+                        question: "What is zakat al-fitr?".into(),
+                        answer: "A small charity given for every member of the household before the Eid prayer, so that no one goes without on the day of Eid.".into(),
+                    },
+                    AccordionItem {
+                        question: "How is zakat worked out?".into(),
+                        answer: "One fortieth of the savings above the nisab that have been held for a lunar year.".into(),
+                    },
+                ],
+                Some(0),
+                448.0,
+            )
+        }
+        "toast" => {
+            use agentwm_ui::{Icon, ToastSpec, toaster};
+            toaster(
+                132,
+                Some(Icon::Bell),
+                "Notify",
+                "Notifications",
+                vec![
+                    ToastSpec {
+                        title: "Event created".into(),
+                        description: "Friday, June 12 at 10:00".into(),
+                        action: Some("Undo".into()),
+                    },
+                    ToastSpec {
+                        title: "Message sent".into(),
+                        description: "To the whole design team".into(),
+                        action: Some("Undo".into()),
+                    },
+                    ToastSpec {
+                        title: "Hollis joined the board".into(),
+                        description: "They can edit the launch plan".into(),
+                        action: Some("Open".into()),
+                    },
+                    ToastSpec {
+                        title: "Invoice sent".into(),
+                        description: "Ines Moreau · $240.00".into(),
+                        action: Some("View".into()),
+                    },
+                ],
+                [700.0, 460.0],
             )
         }
         _ => Node::Space { size: [0.0, 0.0] },
