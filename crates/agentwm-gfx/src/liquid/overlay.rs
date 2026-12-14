@@ -343,7 +343,7 @@ impl DialogMotion {
         if self.open {
             self.scale.x
         } else {
-            let p = ease_out_cubic(self.exit_t / dialog::EXIT_TIME);
+            let p = cubic_bezier([0.23, 1.0, 0.32, 1.0], self.exit_t / dialog::EXIT_TIME);
             lerp(self.exit_from_scale, dialog::EXIT_SCALE, p)
         }
     }
@@ -355,7 +355,7 @@ impl DialogMotion {
         if self.open {
             ease_out_cubic(self.enter_t / dialog::ENTER_FADE)
         } else {
-            let p = ease_out_cubic(self.exit_t / dialog::EXIT_TIME);
+            let p = cubic_bezier([0.23, 1.0, 0.32, 1.0], self.exit_t / dialog::EXIT_TIME);
             self.exit_from_opacity * (1.0 - p)
         }
     }
@@ -394,6 +394,8 @@ struct AccordionItemMotion {
     gap_before: Spring,
     top_r: Spring,
     bot_r: Spring,
+    chevron: Tween,
+    content_opacity: Tween,
 }
 
 /// Geometry of one accordion tile on the current frame.
@@ -405,7 +407,9 @@ pub struct AccordionTile {
     pub corners: [f32; 4],
     /// Open progress (0..1, may slightly overshoot with the spring).
     pub open: f32,
-    /// Content opacity (0..1).
+    /// Non-bouncy chevron rotation progress (`0..=1` over `200 ms`, `glass-accordion.tsx:788`).
+    pub chevron: f32,
+    /// Content opacity (`0..=1` over `300 ms cubic-bezier(0.22, 1, 0.36, 1)`, `glass-accordion.tsx:183`).
     pub content_opacity: f32,
 }
 
@@ -424,7 +428,7 @@ impl AccordionMotion {
                 let is_open = active == Some(i);
                 let prev_open = i > 0 && active == Some(i - 1);
                 let next_open = i + 1 < count && active == Some(i + 1);
-                let gap = if i > 0 && (is_open || prev_open) {
+                let gap = if is_open || prev_open {
                     accordion::GAP
                 } else {
                     0.0
@@ -439,11 +443,14 @@ impl AccordionMotion {
                 } else {
                     0.0
                 };
+                let v = if is_open { 1.0 } else { 0.0 };
                 AccordionItemMotion {
-                    open: Spring::at(if is_open { 1.0 } else { 0.0 }),
+                    open: Spring::at(v),
                     gap_before: Spring::at(gap),
                     top_r: Spring::at(top),
                     bot_r: Spring::at(bot),
+                    chevron: Tween::at(v, 0.2, [0.4, 0.0, 0.2, 1.0]),
+                    content_opacity: Tween::at(v, 0.3, [0.22, 1.0, 0.36, 1.0]),
                 }
             })
             .collect();
@@ -478,7 +485,7 @@ impl AccordionMotion {
             let prev_open = i > 0 && self.active == Some(i - 1);
             let next_open = i + 1 < count && self.active == Some(i + 1);
             let target_open = if is_open { 1.0 } else { 0.0 };
-            let target_gap = if i > 0 && (is_open || prev_open) {
+            let target_gap = if is_open || prev_open {
                 accordion::GAP
             } else {
                 0.0
@@ -497,6 +504,10 @@ impl AccordionMotion {
             moving |= item.gap_before.step(target_gap, accordion::SPRING, dt);
             moving |= item.top_r.step(target_top, accordion::SPRING, dt);
             moving |= item.bot_r.step(target_bot, accordion::SPRING, dt);
+            item.chevron.retarget(target_open);
+            item.content_opacity.retarget(target_open);
+            moving |= item.chevron.step(dt);
+            moving |= item.content_opacity.step(dt);
         }
         moving
     }
@@ -507,27 +518,31 @@ impl AccordionMotion {
         let mut y = top_y;
         let mut out = Vec::with_capacity(self.items.len());
         for (i, item) in self.items.iter().enumerate() {
-            // `glass-accordion.tsx` line 176 (`[[data-closed]+&]:data-[closed]:-mt-px`):
-            // two closed touching tiles overlap by 1 px so their hairline borders do not double.
+            // `glass-accordion.tsx` lines 176 & 555: tile 0 gets `GAP` top margin when open;
+            // closed touching tiles (`i > 0`) overlap by 1 px (`-mt-px`) so hairline borders do not double.
+            let gap = item.gap_before.x.max(0.0);
             if i > 0 {
-                let gap = item.gap_before.x.max(0.0);
                 let overlap = (1.0 - (gap / accordion::GAP).clamp(0.0, 1.0)) * 1.0;
                 y += gap - overlap;
+            } else {
+                y += gap;
             }
             let body_h = body_heights.get(i).copied().unwrap_or(0.0);
-            let open = item.open.x.max(0.0);
-            let h = (header_h + body_h * open).max(header_h);
+            let raw_body = body_h * item.open.x;
+            let h = (header_h + raw_body.max(0.0)).max(header_h);
+            // Close-bounce undershoot pulls following tiles up briefly (`glass-accordion.tsx:105-107`).
+            let margin_bottom = raw_body.min(0.0);
             let tr = item.top_r.x.clamp(0.0, accordion::CORNER);
             let br = item.bot_r.x.clamp(0.0, accordion::CORNER);
-            let content_opacity = ((item.open.x - 0.15) / 0.65).clamp(0.0, 1.0);
             out.push(AccordionTile {
                 y,
                 height: h,
                 corners: [tr, tr, br, br],
                 open: item.open.x,
-                content_opacity,
+                chevron: item.chevron.value().clamp(0.0, 1.0),
+                content_opacity: item.content_opacity.value().clamp(0.0, 1.0),
             });
-            y += h;
+            y += h + margin_bottom;
         }
         out
     }
@@ -1111,10 +1126,11 @@ mod tests {
     #[test]
     fn accordion_parts_neighbors_and_rounds_free_corners() {
         let mut acc = AccordionMotion::new(4, Some(0));
-        let tiles = acc.layout(0.0, 52.0, &[60.0, 60.0, 60.0, 60.0]);
-        assert!((tiles[0].height - 112.0).abs() < 0.5);
+        let tiles = acc.layout(0.0, 44.0, &[60.0, 60.0, 60.0, 60.0]);
+        assert!((tiles[0].y - accordion::GAP).abs() < 0.5);
+        assert!((tiles[0].height - 104.0).abs() < 0.5);
         assert_eq!(tiles[0].corners, [accordion::CORNER; 4]);
-        assert!((tiles[1].y - (112.0 + accordion::GAP)).abs() < 0.5);
+        assert!((tiles[1].y - (accordion::GAP + 104.0 + accordion::GAP)).abs() < 0.5);
         assert_eq!(
             tiles[1].corners,
             [accordion::CORNER, accordion::CORNER, 0.0, 0.0]
@@ -1129,9 +1145,9 @@ mod tests {
         for _ in 0..300 {
             acc.step(DT);
         }
-        let tiles = acc.layout(0.0, 52.0, &[60.0, 60.0, 60.0, 60.0]);
-        assert!((tiles[0].height - 52.0).abs() < 0.5);
-        assert!((tiles[2].height - 112.0).abs() < 0.5);
+        let tiles = acc.layout(0.0, 44.0, &[60.0, 60.0, 60.0, 60.0]);
+        assert!((tiles[0].height - 44.0).abs() < 0.5);
+        assert!((tiles[2].height - 104.0).abs() < 0.5);
         assert!(tiles[2].corners[0] > 17.5 && tiles[2].corners[2] > 17.5);
         assert!(tiles[1].corners[2] > 17.5);
         assert!(tiles[3].corners[0] > 17.5);

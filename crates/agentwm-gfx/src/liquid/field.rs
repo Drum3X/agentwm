@@ -163,9 +163,13 @@ impl Field {
     }
 
     /// Triggers press light at `at` (relative to the field's centre, logical px) while held.
+    /// Per `engine.ts` lines 490–516, `light_at` is pinned where the press landed and never
+    /// follows the pointer while held.
     pub fn set_press_light(&mut self, held_at: Option<[f32; 2]>) {
         if let Some(p) = held_at {
-            self.light_at = p;
+            if !self.lit {
+                self.light_at = p;
+            }
             self.lit = true;
         } else {
             self.lit = false;
@@ -242,10 +246,11 @@ impl Field {
         let r = row_h / 2.0;
         let gap = search_tune::GAP;
         let step = row_h + gap;
-        // How many droplets fit while leaving at least `BODY_MIN` for the field.
+        // How many droplets fit while leaving at least `BODY_MIN` for the field (`glass-search.tsx:370`:
+        // suppress droplets unless at least 2 fit).
         let max_fit = ((w - search_tune::BODY_MIN) / step).floor().max(0.0) as usize;
         let n = self.bud_count.min(max_fit);
-        if n == 0 {
+        if n < 2 {
             return (Vec::new(), 0.0);
         }
         // Nearest droplet first (left-to-right from the retracted field's right edge).
@@ -512,5 +517,31 @@ mod tests {
         let expanded = f.lens(rect, [1.0; 3]);
         assert!(expanded.droplets.is_empty(), "droplets melted back in");
         assert!((expanded.hy * 2.0 - 240.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn press_light_pins_on_first_touch_and_single_layer_does_not_bud() {
+        let dt = 1.0 / 144.0;
+        let rect = [40.0, 40.0, 320.0, 48.0];
+        let mut f = Field::search(1);
+        for _ in 0..200 {
+            f.step(true, 48.0, dt);
+        }
+        assert!(
+            f.droplet_placements(rect, 48.0).is_empty(),
+            "n < 2 layers should not bud droplets"
+        );
+        f.set_press_light(Some([-40.0, 4.0]));
+        f.set_press_light(Some([90.0, -10.0]));
+        for _ in 0..40 {
+            f.step(false, 48.0, dt);
+        }
+        let l = f.lens(rect, [1.0; 3]);
+        let light = l.light.expect("press light should be active");
+        assert!(
+            light[0] < 0.0,
+            "light should remain pinned to initial touch point, got {:?}",
+            light
+        );
     }
 }

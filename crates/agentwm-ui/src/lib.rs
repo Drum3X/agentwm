@@ -1050,6 +1050,7 @@ struct InputState {
     field: Field,
     buf: TextBuf,
     blink: f32,
+    pressed: bool,
 }
 
 impl InputState {
@@ -1058,6 +1059,7 @@ impl InputState {
             field: Field::input(height),
             buf: TextBuf::default(),
             blink: 0.0,
+            pressed: false,
         }
     }
 }
@@ -1073,6 +1075,7 @@ struct SearchState {
     hovered_row: Option<usize>,
     last_opened: Option<String>,
     blink: f32,
+    pressed: bool,
 }
 
 impl SearchState {
@@ -1087,6 +1090,7 @@ impl SearchState {
             hovered_row: None,
             last_opened: None,
             blink: 0.0,
+            pressed: false,
         }
     }
 }
@@ -1160,10 +1164,11 @@ impl AccordionState {
             .as_ref()
             .is_some_and(|c| (c.width - width).abs() < 0.5 && c.questions.len() == items.len());
         if !valid {
-            // `glass-accordion.tsx` line 176: `px-6` (24 px padding each side).
+            // `glass-accordion.tsx`: `px-6` (24 px padding each side), 16 px font-semibold question,
+            // 16 px leading-[26px] answer + 10 px bottom padding (`pb-2.5`).
             let text_w = (width - 48.0).max(80.0);
-            let qstyle = Style::new(15.0, 500);
-            let astyle = Style::new(14.0, 400);
+            let qstyle = Style::new(16.0, 600);
+            let astyle = Style::new(16.0, 400);
             let mut questions = Vec::with_capacity(items.len());
             let mut answers = Vec::with_capacity(items.len());
             let mut body_heights = Vec::with_capacity(items.len());
@@ -1171,7 +1176,7 @@ impl AccordionState {
             for it in items {
                 questions.push(fonts.shape(&it.question, &qstyle));
                 let lines = wrap_lines(fonts, &it.answer, &astyle, text_w);
-                let bh = lines.len().max(1) as f32 * 21.0 + 18.0;
+                let bh = lines.len().max(1) as f32 * 26.0 + 10.0;
                 max_body = max_body.max(bh);
                 answers.push(lines);
                 body_heights.push(bh);
@@ -2239,6 +2244,15 @@ impl Ui {
     pub fn step(&mut self, items: &[Item], pointer: Pointer, dt: f32) -> bool {
         self.clock += dt;
         let mut moving = false;
+        let modal_dialog_open = items.iter().any(|it| {
+            matches!(it, Item::Dialog { id, .. }
+                if self.dialogs.get(id).is_some_and(|s| s.motion.is_open()))
+        });
+        let bg_pointer = if modal_dialog_open {
+            Pointer::default()
+        } else {
+            pointer
+        };
         for item in items {
             if let Item::Glass {
                 id,
@@ -2254,12 +2268,12 @@ impl Ui {
                     .buttons
                     .entry(*id)
                     .or_insert_with(resting)
-                    .step(*body, r, pointer, dt);
+                    .step(*body, r, bg_pointer, dt);
             }
         }
         for item in items {
             if let Item::Badge { id, body, .. } = item {
-                let over = pointer.at.is_some_and(|[x, y]| {
+                let over = bg_pointer.at.is_some_and(|[x, y]| {
                     x >= body[0] && y >= body[1] && x < body[0] + body[2] && y < body[1] + body[3]
                 });
                 let speed = self.badges.entry(*id).or_insert((0.0, 1.0));
@@ -2284,7 +2298,7 @@ impl Ui {
                 let state = self.selects.entry(*id).or_default();
                 let was_hovered = state.hovered;
                 state.hovered = if state.popup.goal {
-                    pointer.at.and_then(|[px, py]| {
+                    bg_pointer.at.and_then(|[px, py]| {
                         opt_hits.iter().enumerate().find_map(|(i, (r, disabled))| {
                             (!*disabled
                                 && px >= r[0]
@@ -2302,7 +2316,7 @@ impl Ui {
                 }
                 if let Some(chosen) = state
                     .popup
-                    .handle_pointer(*control, *panel, &opt_hits, pointer)
+                    .handle_pointer(*control, *panel, &opt_hits, bg_pointer)
                 {
                     state.selected = Some(chosen);
                     moving = true;
@@ -2330,7 +2344,7 @@ impl Ui {
                 let state = self.menus.entry(*id).or_default();
                 let was_hovered = state.hovered;
                 state.hovered = if state.popup.goal {
-                    pointer.at.and_then(|[px, py]| {
+                    bg_pointer.at.and_then(|[px, py]| {
                         hits.iter().enumerate().find_map(|(i, (r, disabled))| {
                             (!*disabled
                                 && px >= r[0]
@@ -2346,7 +2360,10 @@ impl Ui {
                 if state.hovered != was_hovered {
                     moving = true;
                 }
-                if let Some(chosen) = state.popup.handle_pointer(*control, *panel, &hits, pointer) {
+                if let Some(chosen) = state
+                    .popup
+                    .handle_pointer(*control, *panel, &hits, bg_pointer)
+                {
                     state.last_action = Some(chosen);
                     moving = true;
                 }
@@ -2367,7 +2384,7 @@ impl Ui {
                     .tabs
                     .entry(*id)
                     .or_insert_with(|| Tabs::new(*selected, options.len()));
-                moving |= state.step(*track, &rects, pointer, dt);
+                moving |= state.step(*track, &rects, bg_pointer, dt);
             }
             if let Item::Popover {
                 id,
@@ -2382,7 +2399,7 @@ impl Ui {
                 let state = self.popovers.entry(*id).or_default();
                 let was_hovered = state.hovered;
                 state.hovered = if state.popup.goal {
-                    pointer.at.and_then(|[px, py]| {
+                    bg_pointer.at.and_then(|[px, py]| {
                         hits.iter().enumerate().find_map(|(i, (r, _))| {
                             (px >= r[0] && py >= r[1] && px < r[0] + r[2] && py < r[1] + r[3])
                                 .then_some(i)
@@ -2394,7 +2411,10 @@ impl Ui {
                 if state.hovered != was_hovered {
                     moving = true;
                 }
-                if let Some(chosen) = state.popup.handle_pointer(*control, *panel, &hits, pointer) {
+                if let Some(chosen) = state
+                    .popup
+                    .handle_pointer(*control, *panel, &hits, bg_pointer)
+                {
                     state.picked = Some(chosen);
                     moving = true;
                 }
@@ -2421,7 +2441,7 @@ impl Ui {
                 let state = self.grow_menus.entry(*id).or_default();
                 let was_hovered = state.hovered;
                 state.hovered = if state.popup.goal {
-                    pointer.at.and_then(|[px, py]| {
+                    bg_pointer.at.and_then(|[px, py]| {
                         hits.iter().enumerate().find_map(|(i, (r, disabled))| {
                             (!*disabled
                                 && px >= r[0]
@@ -2437,7 +2457,10 @@ impl Ui {
                 if state.hovered != was_hovered {
                     moving = true;
                 }
-                if let Some(chosen) = state.popup.handle_pointer(*control, *panel, &hits, pointer) {
+                if let Some(chosen) = state
+                    .popup
+                    .handle_pointer(*control, *panel, &hits, bg_pointer)
+                {
                     state.last_action = Some(chosen);
                     moving = true;
                 }
@@ -2447,10 +2470,10 @@ impl Ui {
             }
         }
         // Step Switch, Checkbox and Slider controls with pointer grab isolation.
-        if !pointer.down {
+        if !bg_pointer.down {
             self.grabbed_control = None;
         } else if !self.was_down && self.grabbed_control.is_none() {
-            if let Some([px, py]) = pointer.at {
+            if let Some([px, py]) = bg_pointer.at {
                 for item in items {
                     if let Item::Control { id, rect, .. } = item
                         && px >= rect[0]
@@ -2468,8 +2491,8 @@ impl Ui {
             if let Item::Control { id, rect, .. } = item
                 && let Some(st) = self.controls.get_mut(id)
             {
-                let down = pointer.down && self.grabbed_control == Some(*id);
-                let local = pointer.at.map(|[px, py]| [px - rect[0], py - rect[1]]);
+                let down = bg_pointer.down && self.grabbed_control == Some(*id);
+                let local = bg_pointer.at.map(|[px, py]| [px - rect[0], py - rect[1]]);
                 let touch = Touch { at: local, down };
                 let moved = st.control.step(touch, self.clock, dt);
                 if down && !st.lit {
@@ -2499,7 +2522,7 @@ impl Ui {
             }
         }
         // Step Input and Search fields (droplets, focus, wait timer, press light, height spring).
-        let began = pointer.down && !self.was_down;
+        let began = bg_pointer.down && !self.was_down;
         for item in items {
             if let Item::Input {
                 id,
@@ -2513,24 +2536,29 @@ impl Ui {
                 let droplets = st.field.droplet_placements(*rect, h);
                 let over_clear = *clearable
                     && droplets.first().is_some_and(|d| {
-                        pointer.at.is_some_and(|[px, py]| {
+                        bg_pointer.at.is_some_and(|[px, py]| {
                             (px - d.center[0]).hypot(py - d.center[1]) <= d.radius
                         })
                     });
                 let body_w = st.field.body_width(w, h);
-                let over_body = pointer
+                let over_body = bg_pointer
                     .at
                     .is_some_and(|[px, py]| px >= x && py >= y && px <= x + body_w && py <= y + h);
+                if !bg_pointer.down {
+                    st.pressed = false;
+                }
                 if began {
                     if over_clear {
                         st.buf.clear();
                         self.focused = Some(*id);
                         st.blink = 0.0;
+                        st.pressed = true;
                         moving = true;
                     } else if over_body {
                         st.buf.selected_all = false;
                         self.focused = Some(*id);
                         st.blink = 0.0;
+                        st.pressed = true;
                         moving = true;
                     } else if self.focused == Some(*id) {
                         st.buf.selected_all = false;
@@ -2538,8 +2566,8 @@ impl Ui {
                         moving = true;
                     }
                 }
-                if pointer.down && (over_body || over_clear) {
-                    if let Some([px, py]) = pointer.at {
+                if st.pressed {
+                    if let Some([px, py]) = bg_pointer.at {
                         st.field
                             .set_press_light(Some([px - (x + w / 2.0), py - (y + h / 2.0)]));
                     }
@@ -2548,6 +2576,7 @@ impl Ui {
                 }
                 if self.focused == Some(*id) {
                     st.blink = (st.blink + dt) % 1.1;
+                    moving = true;
                 }
                 let apart = *clearable && !st.buf.text.is_empty();
                 moving |= st.field.step(apart, h, dt);
@@ -2565,23 +2594,27 @@ impl Ui {
                 let [x, y, w, row_h] = *rect;
                 let cur_h = st.field.current_height();
                 let droplets = st.field.droplet_placements(*rect, row_h);
-                let hit_droplet = pointer.at.and_then(|[px, py]| {
+                let hit_droplet = bg_pointer.at.and_then(|[px, py]| {
                     droplets.iter().enumerate().find_map(|(i, d)| {
                         ((px - d.center[0]).hypot(py - d.center[1]) <= d.radius).then_some(i)
                     })
                 });
                 let body_w = st.field.body_width(w, row_h);
-                let over_row = pointer.at.is_some_and(|[px, py]| {
+                let over_row = bg_pointer.at.is_some_and(|[px, py]| {
                     px >= x && py >= y && px <= x + body_w && py <= y + row_h
                 });
                 let results = search_results(layers, &st.buf.text, st.active_layer, *limit);
                 let show_list = !st.buf.text.is_empty() || st.active_layer.is_some();
                 let list_y0 = y + row_h + 6.0;
                 let hit_row = if show_list && cur_h > row_h + 20.0 {
-                    pointer.at.and_then(|[px, py]| {
+                    bg_pointer.at.and_then(|[px, py]| {
                         (0..results.len()).find(|&idx| {
                             let ry = list_y0 + idx as f32 * SEARCH_ROW_H;
-                            px >= x + 6.0 && px <= x + w - 6.0 && py >= ry && py < ry + SEARCH_ROW_H
+                            ry + SEARCH_ROW_H <= y + cur_h - 4.0
+                                && px >= x + 6.0
+                                && px <= x + w - 6.0
+                                && py >= ry
+                                && py < ry + SEARCH_ROW_H
                         })
                     })
                 } else {
@@ -2594,12 +2627,16 @@ impl Ui {
                     }
                     moving = true;
                 }
+                if !bg_pointer.down {
+                    st.pressed = false;
+                }
                 if began {
                     if let Some(d_idx) = hit_droplet {
                         st.active_layer = Some(d_idx);
                         self.focused = Some(*id);
                         st.highlighted = 0;
                         st.wait_timer = 0.0;
+                        st.pressed = true;
                         moving = true;
                     } else if let Some(r_idx) = hit_row {
                         if let Some((item_ref, _)) = results.get(r_idx) {
@@ -2608,12 +2645,14 @@ impl Ui {
                             st.active_layer = None;
                             st.highlighted = 0;
                             st.wait_timer = 0.0;
+                            st.pressed = true;
                             moving = true;
                         }
                     } else if over_row {
                         st.buf.selected_all = false;
                         self.focused = Some(*id);
                         st.blink = 0.0;
+                        st.pressed = true;
                         moving = true;
                     } else if self.focused == Some(*id) {
                         st.buf.selected_all = false;
@@ -2621,8 +2660,8 @@ impl Ui {
                         moving = true;
                     }
                 }
-                if pointer.down && (over_row || hit_droplet.is_some() || hit_row.is_some()) {
-                    if let Some([px, py]) = pointer.at {
+                if st.pressed {
+                    if let Some([px, py]) = bg_pointer.at {
                         st.field
                             .set_press_light(Some([px - (x + w / 2.0), py - (y + cur_h / 2.0)]));
                     }
@@ -2632,6 +2671,7 @@ impl Ui {
                 let focused = self.focused == Some(*id);
                 if focused {
                     st.blink = (st.blink + dt) % 1.1;
+                    moving = true;
                 }
                 let waiting = !show_list && (focused || over_row || hit_droplet.is_some());
                 if waiting {
@@ -2669,7 +2709,7 @@ impl Ui {
             {
                 let just_pressed = pointer.down && !self.was_down;
                 let modal_open = st.motion.is_open();
-                let trig_ptr = if modal_open {
+                let trig_ptr = if modal_dialog_open {
                     Pointer::default()
                 } else {
                     pointer
@@ -2677,19 +2717,21 @@ impl Ui {
                 moving |= st
                     .trigger
                     .step(*trigger_rect, trigger_rect[3] / 2.0, trig_ptr, dt);
-                if modal_open {
-                    if *has_input {
-                        st.blink = (st.blink + dt) % 1.06;
-                        moving = true;
-                    }
-                    let pane = dialog_pane_rect(*trigger_rect, *pane_width, *has_input, *canvas);
-                    let down_on_pane = if pointer.down && point_in(pointer.at, pane) {
+                let pane = dialog_pane_rect(*trigger_rect, *pane_width, *has_input, *canvas);
+                if st.motion.visible() {
+                    let down_on_pane = if modal_open && pointer.down && point_in(pointer.at, pane) {
                         pointer.at
                     } else {
                         None
                     };
                     moving |= st.pane_light.step(pane, down_on_pane, dt);
-                    let (cancel_r, confirm_r) = dialog_button_rects(pane);
+                }
+                if modal_open {
+                    if *has_input {
+                        st.blink = (st.blink + dt) % 1.06;
+                        moving = true;
+                    }
+                    let (cancel_r, confirm_r) = dialog_button_rects(pane, 1.0);
                     let over_cancel = point_in(pointer.at, cancel_r);
                     let over_confirm = point_in(pointer.at, confirm_r);
                     st.hovered_btn = if over_cancel {
@@ -2729,7 +2771,7 @@ impl Ui {
                     }
                 } else {
                     st.hovered_btn = None;
-                    if just_pressed && point_in(pointer.at, *trigger_rect) {
+                    if began && point_in(bg_pointer.at, *trigger_rect) {
                         if *has_input {
                             st.buf.set(st.saved_value.clone());
                             st.blink = 0.0;
@@ -2749,7 +2791,6 @@ impl Ui {
             } = item
                 && let Some(st) = self.accordions.get_mut(id)
             {
-                let just_pressed = pointer.down && !self.was_down;
                 let tiles = st.motion.layout(rect[1], ACCORDION_HEADER_H, body_heights);
                 if st.tile_lights.len() < tiles.len() {
                     st.tile_lights.resize(tiles.len(), SurfaceLight::default());
@@ -2758,15 +2799,15 @@ impl Ui {
                 for (i, t) in tiles.iter().enumerate() {
                     let hdr = [rect[0], t.y, rect[2], ACCORDION_HEADER_H];
                     let tile_rect = [rect[0], t.y, rect[2], t.height];
-                    let down_on_tile = if pointer.down && point_in(pointer.at, tile_rect) {
-                        pointer.at
+                    let down_on_hdr = if bg_pointer.down && point_in(bg_pointer.at, hdr) {
+                        bg_pointer.at
                     } else {
                         None
                     };
-                    moving |= st.tile_lights[i].step(tile_rect, down_on_tile, dt);
-                    if point_in(pointer.at, hdr) {
+                    moving |= st.tile_lights[i].step(tile_rect, down_on_hdr, dt);
+                    if point_in(bg_pointer.at, hdr) {
                         hovered = Some(i);
-                        if just_pressed {
+                        if began {
                             st.motion.toggle(i);
                             moving = true;
                         }
@@ -2787,12 +2828,11 @@ impl Ui {
             } = item
                 && let Some(st) = self.toasters.get_mut(id)
             {
-                let just_pressed = pointer.down && !self.was_down;
-                let just_released = !pointer.down && self.was_down;
+                let just_released = !bg_pointer.down && self.was_down;
                 moving |= st
                     .trigger
-                    .step(*trigger_rect, trigger_rect[3] / 2.0, pointer, dt);
-                if just_pressed && point_in(pointer.at, *trigger_rect) && !presets.is_empty() {
+                    .step(*trigger_rect, trigger_rect[3] / 2.0, bg_pointer, dt);
+                if began && point_in(bg_pointer.at, *trigger_rect) && !presets.is_empty() {
                     let spec = presets[st.next_preset % presets.len()].clone();
                     st.next_preset += 1;
                     let tid = st.next_id;
@@ -2814,25 +2854,26 @@ impl Ui {
 
                 // Header (`ToastHead`): two real GlassButtons (`Show less` <-> `^`, `×` <-> `Clear`).
                 if expanded || head_op > 0.01 {
-                    let (less_r, clear_r) = toaster_header_rects(stack_x, stack_y, clearing_p);
-                    let hdr_band = [stack_x, stack_y, TOAST_W, toast_tune::HEADER_ROW];
-                    if expanded && point_in(pointer.at, hdr_band) {
+                    let hy = stack_y + (1.0 - head_op) * 8.0;
+                    let (less_r, clear_r) = toaster_header_rects(stack_x, hy, clearing_p);
+                    let hdr_band = [stack_x, hy, TOAST_W, toast_tune::HEADER_ROW];
+                    if expanded && point_in(bg_pointer.at, hdr_band) {
                         any_hover = true;
                     }
-                    let over_clear = expanded && point_in(pointer.at, clear_r);
-                    let over_less = expanded && point_in(pointer.at, less_r);
+                    let over_clear = expanded && point_in(bg_pointer.at, clear_r);
+                    let over_less = expanded && point_in(bg_pointer.at, less_r);
                     st.motion.set_clearing(over_clear);
                     let hdr_ptr = if expanded {
-                        pointer
+                        bg_pointer
                     } else {
                         Pointer::default()
                     };
                     moving |= st.less_btn.step(less_r, less_r[3] / 2.0, hdr_ptr, dt);
                     moving |= st.clear_btn.step(clear_r, clear_r[3] / 2.0, hdr_ptr, dt);
-                    if just_pressed && over_less {
+                    if began && over_less {
                         st.motion.set_expanded(false);
                         moving = true;
-                    } else if just_pressed && over_clear {
+                    } else if began && over_clear {
                         st.motion.clear();
                         moving = true;
                     }
@@ -2843,8 +2884,8 @@ impl Ui {
                 // Active swipe drag/release tracking.
                 if st.motion.swiping_id().is_some() {
                     any_hover = true;
-                    if pointer.down {
-                        if let Some(pt) = pointer.at {
+                    if bg_pointer.down {
+                        if let Some(pt) = bg_pointer.at {
                             st.motion.update_swipe(pt);
                             moving = true;
                         }
@@ -2866,30 +2907,32 @@ impl Ui {
                         let card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
                         let can_close = expanded || f.front;
                         let close_r = toast_close_rect(card);
-                        let over_close = can_close && point_in(pointer.at, close_r);
-                        let over_card = point_in(pointer.at, card);
+                        let over_close = can_close && point_in(bg_pointer.at, close_r);
+                        let over_card = point_in(bg_pointer.at, card);
                         if !over_card && !over_close {
                             continue;
                         }
                         any_hover = true;
                         hov_toast = Some(f.id);
-                        let has_action = st
-                            .items
-                            .get(&f.id)
-                            .and_then(|s| s.action.as_ref())
-                            .is_some();
-                        let action_r = has_action.then(|| toast_action_rect(card));
+                        let action_r =
+                            st.items
+                                .get(&f.id)
+                                .and_then(|s| s.action.as_deref())
+                                .map(|lbl| {
+                                    let aw = toast_action_width(&mut self.fonts, lbl);
+                                    toast_action_rect(card, aw)
+                                });
                         if over_close {
                             hov_close = Some(f.id);
-                            if just_pressed {
+                            if began {
                                 st.motion.dismiss(f.id);
                                 moving = true;
                             }
                         } else if let Some(ar) = action_r
-                            && point_in(pointer.at, ar)
+                            && point_in(bg_pointer.at, ar)
                         {
                             hov_action = Some(f.id);
-                            if just_pressed {
+                            if began {
                                 if let Some(act) =
                                     st.items.get(&f.id).and_then(|s| s.action.clone())
                                 {
@@ -2898,7 +2941,7 @@ impl Ui {
                                 st.motion.dismiss(f.id);
                                 moving = true;
                             }
-                        } else if just_pressed && let Some(pt) = pointer.at {
+                        } else if began && let Some(pt) = bg_pointer.at {
                             st.motion.begin_swipe(f.id, pt);
                             moving = true;
                         }
@@ -2934,13 +2977,13 @@ impl Ui {
                 let swiping_id = st.motion.swiping_id();
                 for f in &frames {
                     let card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
-                    let down_at = if pointer.down
+                    let down_at = if bg_pointer.down
                         && (swiping_id == Some(f.id)
                             || (swiping_id.is_none()
                                 && hov_toast == Some(f.id)
                                 && hov_close != Some(f.id)))
                     {
-                        pointer.at
+                        bg_pointer.at
                     } else {
                         None
                     };
@@ -2961,7 +3004,8 @@ impl Ui {
                 st.toast_lights.retain(|k, _| st.motion.contains(*k));
             }
         }
-        moving |= self.step_parts(pointer, dt);
+        moving |= self.step_parts(bg_pointer, dt);
+        self.was_down = pointer.down;
         moving
     }
 
@@ -3332,18 +3376,17 @@ impl Ui {
                         let stack_x = toaster_x(*trigger_rect, *canvas);
                         let tone_surface = [1.0 - *dark; 3];
                         // Header GlassButtons (`size="sm" tint={1}`) when the list is open.
-                        if st.motion.header_opacity() > 0.05 {
-                            let (less_r, clear_r) = toaster_header_rects(
-                                stack_x,
-                                TOAST_TOP,
-                                st.motion.clearing_progress(),
-                            );
+                        let head_op = st.motion.header_opacity();
+                        if head_op > 0.01 {
+                            let hy = TOAST_TOP + (1.0 - head_op) * 8.0;
+                            let (less_r, clear_r) =
+                                toaster_header_rects(stack_x, hy, st.motion.clearing_progress());
                             for (btn, r) in [(&st.less_btn, less_r), (&st.clear_btn, clear_r)] {
                                 let mut l = btn.lens(r, None, tone_surface);
                                 if let Some(ref mut rf) = l.refraction {
                                     rf.frost = 1.0;
                                 }
-                                out.push((*id, l));
+                                out.push((*id, l.with_opacity(head_op)));
                             }
                         }
                         // Smithay renders elements front-to-back, so emit newest toast first
@@ -4850,26 +4893,26 @@ impl Ui {
                                 width,
                             );
                         }
-                        // Inline ghost completion from the top match.
-                        if let Some((first, _)) = results.first()
-                            && first
-                                .label
-                                .to_lowercase()
-                                .starts_with(&query.to_lowercase())
-                            && first.label.len() > query.len()
-                        {
-                            let rest = &first.label[query.len()..];
-                            let rrun = self.fonts.shape(rest, &Style::new(font, 400));
-                            self.fonts.paint(
-                                &rrun,
-                                tx + qrun.width,
-                                baseline,
-                                scale,
-                                *text_colour,
-                                0.35,
-                                layer,
-                                width,
-                            );
+                        // Inline ghost completion from the top match (char-safe for multibyte UTF-8).
+                        if let Some((first, _)) = results.first() {
+                            let q_chars = query.chars().count();
+                            let prefix_match: String = first.label.chars().take(q_chars).collect();
+                            if prefix_match.to_lowercase() == query.to_lowercase() {
+                                let rest: String = first.label.chars().skip(q_chars).collect();
+                                if !rest.is_empty() {
+                                    let rrun = self.fonts.shape(&rest, &Style::new(font, 400));
+                                    self.fonts.paint(
+                                        &rrun,
+                                        tx + qrun.width,
+                                        baseline,
+                                        scale,
+                                        *text_colour,
+                                        0.35,
+                                        layer,
+                                        width,
+                                    );
+                                }
+                            }
                         }
                     }
                     // Budding layer droplets' icons.
@@ -5228,8 +5271,8 @@ impl Ui {
                         }
 
                         // Action capsule buttons at bottom of pane.
-                        let (cancel_r, confirm_r) = dialog_button_rects(hole);
-                        let cancel_bg_a = if hovered_btn == Some(0) { 0.16 } else { 0.10 };
+                        let (cancel_r, confirm_r) = dialog_button_rects(hole, sc);
+                        let cancel_bg_a = if hovered_btn == Some(0) { 0.15 } else { 0.10 };
                         fill_alpha(
                             cancel_r,
                             cancel_r[3] / 2.0,
@@ -5259,20 +5302,25 @@ impl Ui {
                             };
                             (
                                 *text_colour,
-                                if hovered_btn == Some(1) { 0.16 } else { 0.10 },
+                                if hovered_btn == Some(1) { 0.15 } else { 0.10 },
                                 red,
                             )
                         } else {
-                            let blue = if *dark > 0.5 {
+                            let blue: [f32; 3] = if *dark > 0.5 {
                                 [0.0, 145.0 / 255.0, 1.0]
                             } else {
                                 [0.0, 136.0 / 255.0, 1.0]
                             };
-                            (
-                                blue,
-                                if hovered_btn == Some(1) { 0.92 } else { 1.0 },
-                                [1.0, 1.0, 1.0],
-                            )
+                            let bg = if hovered_btn == Some(1) {
+                                if *dark > 0.5 {
+                                    blue.map(|c| (c * 1.10).min(1.0))
+                                } else {
+                                    blue.map(|c| c * 0.95)
+                                }
+                            } else {
+                                blue
+                            };
+                            (bg, 1.0, [1.0, 1.0, 1.0])
                         };
                         fill_alpha(
                             confirm_r,
@@ -5317,24 +5365,12 @@ impl Ui {
                     let text_w = (w - 48.0).max(80.0);
                     for (idx, (tile, it)) in tiles.iter().zip(items.iter()).enumerate() {
                         let ty = tile.y - shift[1];
-                        // Subtle hover highlight on header.
-                        if hovered == Some(idx) {
-                            fill_alpha(
-                                [sx + 8.0, ty + 6.0, w - 16.0, ACCORDION_HEADER_H - 12.0],
-                                12.0,
-                                *text_colour,
-                                0.05,
-                                scale,
-                                layer,
-                                width,
-                            );
-                        }
-                        // Question header (`px-6` = 24 px inset, cached shaped Run).
+                        // Question header (`px-6` = 24 px inset, 16 px semibold, cached shaped Run).
                         let qrun_owned;
                         let qrun = match cache.as_ref().and_then(|c| c.questions.get(idx)) {
                             Some(r) => r,
                             None => {
-                                qrun_owned = self.fonts.shape(&it.question, &Style::new(15.0, 500));
+                                qrun_owned = self.fonts.shape(&it.question, &Style::new(16.0, 600));
                                 &qrun_owned
                             }
                         };
@@ -5345,24 +5381,36 @@ impl Ui {
                             qbase,
                             scale,
                             *text_colour,
-                            0.95,
+                            1.0,
                             layer,
                             width,
                         );
-                        // Rotating chevron on right (`px-6` = 24 px inset).
-                        let angle = tile.open.clamp(0.0, 1.15) * std::f32::consts::PI;
+                        // Upstream `hover:underline` on the trigger question text.
+                        if hovered == Some(idx) {
+                            fill_alpha(
+                                [sx + 24.0, qbase + 2.0, qrun.width, 1.0],
+                                0.0,
+                                *text_colour,
+                                0.9,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                        // Non-bouncy 200 ms rotating chevron on right (`px-6` = 24 px inset).
+                        let angle = tile.chevron * std::f32::consts::PI;
                         paint_rotated_chevron(
                             sx + w - 28.0,
                             ty + ACCORDION_HEADER_H / 2.0,
                             4.5,
                             angle,
                             *text_colour,
-                            0.55,
+                            0.60,
                             scale,
                             layer,
                             width,
                         );
-                        // Answer body when opening / open (cached wrapped Runs).
+                        // Answer body when opening / open (cached wrapped Runs, 16 px leading-[26px]).
                         if tile.content_opacity > 0.01 && tile.height > ACCORDION_HEADER_H + 8.0 {
                             let alines_owned;
                             let alines = match cache.as_ref().and_then(|c| c.answers.get(idx)) {
@@ -5371,14 +5419,14 @@ impl Ui {
                                     alines_owned = wrap_lines(
                                         &mut self.fonts,
                                         &it.answer,
-                                        &Style::new(14.0, 400),
+                                        &Style::new(16.0, 400),
                                         text_w,
                                     );
                                     alines_owned.as_slice()
                                 }
                             };
-                            let mut ay = ty + ACCORDION_HEADER_H + 2.0;
-                            let max_y = ty + tile.height - 8.0;
+                            let mut ay = ty + ACCORDION_HEADER_H;
+                            let max_y = ty + tile.height - 6.0;
                             for line in alines {
                                 if ay + line.height() > max_y + 4.0 {
                                     break;
@@ -5389,11 +5437,11 @@ impl Ui {
                                     ay + line.ascent,
                                     scale,
                                     *text_colour,
-                                    0.72 * tile.content_opacity,
+                                    0.70 * tile.content_opacity,
                                     layer,
                                     width,
                                 );
-                                ay += 21.0;
+                                ay += 26.0;
                             }
                         }
                     }
@@ -5554,22 +5602,43 @@ impl Ui {
                             raw_card[2],
                             raw_card[3],
                         ];
+                        if f.opacity > 0.01 {
+                            popup_shadow(
+                                card,
+                                toast_tune::RADIUS * f.scale,
+                                f.opacity * 0.65,
+                                *dark,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
                         let co = f.content_opacity;
                         if co <= 0.01 {
                             continue;
                         }
-                        popup_shadow(
-                            card,
-                            toast_tune::RADIUS * f.scale,
-                            co * 0.65,
-                            *dark,
-                            scale,
-                            layer,
-                            width,
-                        );
                         let pad_x = 16.0 * f.scale;
-                        let trun = self.fonts.shape(&spec.title, &Style::new(14.0, 600));
-                        let drun = self.fonts.shape(&spec.description, &Style::new(14.0, 400));
+                        let action_w = spec
+                            .action
+                            .as_deref()
+                            .map(|lbl| toast_action_width(&mut self.fonts, lbl));
+                        let right_reserved = match action_w {
+                            Some(aw) => aw + 24.0,
+                            None => pad_x,
+                        };
+                        let max_text_w = (card[2] - pad_x - right_reserved).max(40.0);
+                        let trun = shape_truncated(
+                            &mut self.fonts,
+                            &spec.title,
+                            &Style::new(14.0, 600),
+                            max_text_w,
+                        );
+                        let drun = shape_truncated(
+                            &mut self.fonts,
+                            &spec.description,
+                            &Style::new(14.0, 400),
+                            max_text_w,
+                        );
                         let block_h = trun.height() + 2.0 + drun.height();
                         let top_text = card[1] + (card[3] - block_h) / 2.0;
                         self.fonts.paint(
@@ -5593,7 +5662,8 @@ impl Ui {
                             width,
                         );
                         if let Some(act) = &spec.action {
-                            let ar = toast_action_rect(card);
+                            let aw = action_w.unwrap_or(62.0);
+                            let ar = toast_action_rect(card, aw);
                             fill_alpha(
                                 ar,
                                 ar[3] / 2.0,
@@ -5694,10 +5764,10 @@ const DIALOG_PAD_TOP: f32 = 23.0;
 const DIALOG_PAD_BOTTOM: f32 = 14.0;
 const DIALOG_BTN_H: f32 = 48.0;
 const DIALOG_BTN_GAP: f32 = 10.0;
-const ACCORDION_HEADER_H: f32 = 54.0;
+const ACCORDION_HEADER_H: f32 = 44.0;
 const TOAST_W: f32 = 360.0;
 const TOAST_H: f32 = 72.0;
-const TOAST_TOP: f32 = 20.0;
+const TOAST_TOP: f32 = 16.0;
 
 fn point_in(pt: Option<[f32; 2]>, r: [f32; 4]) -> bool {
     pt.is_some_and(|[x, y]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3])
@@ -5726,22 +5796,25 @@ fn dialog_pane_rect(
     [cx - pane_width / 2.0, cy - h / 2.0, pane_width, h]
 }
 
-fn dialog_button_rects(pane: [f32; 4]) -> ([f32; 4], [f32; 4]) {
+fn dialog_button_rects(pane: [f32; 4], sc: f32) -> ([f32; 4], [f32; 4]) {
     // `glass-dialog.tsx` lines 109–113 & 259 (`-mx-2` inside `px-[22px]` = 14 px from pane edge):
     // 14 px inset + 24 px capsule radius = 38 px concentric pane corner radius.
-    let pad_x = 14.0;
+    let pad_x = 14.0 * sc;
+    let gap = DIALOG_BTN_GAP * sc;
+    let pad_bottom = DIALOG_PAD_BOTTOM * sc;
+    let btn_h = DIALOG_BTN_H * sc;
     let inner_w = (pane[2] - 2.0 * pad_x).max(40.0);
-    let bw = (inner_w - DIALOG_BTN_GAP) / 2.0;
-    let by = pane[1] + pane[3] - DIALOG_PAD_BOTTOM - DIALOG_BTN_H;
+    let bw = (inner_w - gap) / 2.0;
+    let by = pane[1] + pane[3] - pad_bottom - btn_h;
     (
-        [pane[0] + pad_x, by, bw, DIALOG_BTN_H],
-        [pane[0] + pad_x + bw + DIALOG_BTN_GAP, by, bw, DIALOG_BTN_H],
+        [pane[0] + pad_x, by, bw, btn_h],
+        [pane[0] + pad_x + bw + gap, by, bw, btn_h],
     )
 }
 
 fn toaster_x(trigger: [f32; 4], canvas: [f32; 2]) -> f32 {
     if canvas[0] > 0.0 {
-        (canvas[0] - TOAST_W - 20.0).max(16.0)
+        (canvas[0] - TOAST_W - 16.0).max(16.0)
     } else {
         (trigger[0] + trigger[2] / 2.0 - TOAST_W / 2.0).max(16.0)
     }
@@ -5769,8 +5842,11 @@ fn toast_close_rect(card: [f32; 4]) -> [f32; 4] {
     [card[0] - 6.0, card[1] - 6.0, 22.0, 22.0]
 }
 
-fn toast_action_rect(card: [f32; 4]) -> [f32; 4] {
-    let aw = 62.0;
+fn toast_action_width(fonts: &mut Fonts, label: &str) -> f32 {
+    (fonts.shape(label, &Style::new(13.0, 600)).width + 28.0).max(48.0)
+}
+
+fn toast_action_rect(card: [f32; 4], aw: f32) -> [f32; 4] {
     let ah = 32.0;
     [
         card[0] + card[2] - 12.0 - aw,
@@ -5778,6 +5854,29 @@ fn toast_action_rect(card: [f32; 4]) -> [f32; 4] {
         aw,
         ah,
     ]
+}
+
+fn shape_truncated(fonts: &mut Fonts, text: &str, style: &Style, max_w: f32) -> Run {
+    let full = fonts.shape(text, style);
+    if full.width <= max_w || max_w <= 12.0 {
+        return full;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let mut s: String = chars[..mid].iter().collect();
+        s.push('…');
+        if fonts.shape(&s, style).width <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut s: String = chars[..lo].iter().collect();
+    s.push('…');
+    fonts.shape(&s, style)
 }
 
 /// Paints a black dim backdrop of opacity `alpha` over `canvas`, leaving a clean rounded hole
@@ -7760,5 +7859,125 @@ mod tests {
             1.0 / 144.0,
         );
         assert!(ui.toaster_expanded(132));
+    }
+
+    #[test]
+    fn open_dialog_blocks_clicks_on_background_widgets() {
+        let mut ui = ui();
+        let node = Node::Column {
+            gap: 16.0,
+            pad: [0.0; 4],
+            align: Align::Start,
+            children: vec![
+                dialog(
+                    201,
+                    None,
+                    "Open",
+                    "Confirm",
+                    "Are you sure?",
+                    None,
+                    "Cancel",
+                    "OK",
+                    false,
+                    320.0,
+                    [640.0, 400.0],
+                ),
+                accordion(
+                    202,
+                    vec![
+                        AccordionItem {
+                            question: "Q1".into(),
+                            answer: "A1".into(),
+                        },
+                        AccordionItem {
+                            question: "Q2".into(),
+                            answer: "A2".into(),
+                        },
+                    ],
+                    Some(0),
+                    320.0,
+                ),
+            ],
+        };
+        let items = ui.layout(&node, [20.0, 20.0], 0.0);
+        // Open the dialog by clicking its trigger at (50, 40).
+        let open_click = Pointer {
+            at: Some([50.0, 40.0]),
+            down: true,
+        };
+        ui.step(&items, open_click, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..open_click
+            },
+            1.0 / 144.0,
+        );
+        assert!(ui.dialog_open(201));
+
+        // Find the second accordion tile header and click it while the dialog is open.
+        let acc_lenses = ui.lenses_with_ids(&items, [1.0; 3]);
+        let tile1 = acc_lenses
+            .iter()
+            .filter(|(id, _)| *id == 202)
+            .nth(1)
+            .map(|(_, l)| l.top + 10.0)
+            .expect("second accordion tile");
+        let bg_click = Pointer {
+            at: Some([80.0, tile1]),
+            down: true,
+        };
+        ui.step(&items, bg_click, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..bg_click
+            },
+            1.0 / 144.0,
+        );
+        // Clicking outside the dialog closes the dialog, and must NOT toggle the accordion behind it.
+        assert!(!ui.dialog_open(201));
+        assert_eq!(ui.accordion_active(202), Some(0));
+    }
+
+    #[test]
+    fn search_ghost_completion_handles_multibyte_turkish_i_without_panicking() {
+        let mut ui = ui();
+        let node = search(
+            203,
+            "Search",
+            vec![SearchLayer {
+                label: "Cities".into(),
+                icon: Icon::Search,
+                items: vec![SearchItem {
+                    label: "İstanbul".into(),
+                    description: Some("City".into()),
+                    keywords: vec![],
+                }],
+            }],
+            320.0,
+            5,
+        );
+        let items = ui.layout(&node, [20.0, 20.0], 0.0);
+        // Focus the search field and type uppercase Turkish 'İ' (2 UTF-8 bytes; lowercases to 3 bytes).
+        let click = Pointer {
+            at: Some([60.0, 40.0]),
+            down: true,
+        };
+        ui.step(&items, click, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..click
+            },
+            1.0 / 144.0,
+        );
+        assert!(ui.key(&items, Key::Char('İ')));
+        ui.step(&items, Pointer::default(), 1.0 / 144.0);
+        let mut layer = vec![[0.0f32; 4]; 400 * 200];
+        ui.paint_front(&items, 1.0, &mut layer, 400);
     }
 }

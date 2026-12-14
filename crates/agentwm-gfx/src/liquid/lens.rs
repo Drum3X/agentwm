@@ -94,6 +94,10 @@ pub struct Lens {
     /// (light) rather than black and white.
     #[serde(default)]
     pub tabs_lens: bool,
+    /// Opacity multiplier (0..=1, default 1) set by [`Lens::with_opacity`] so `on_page_eased`
+    /// preserves surface fade-in/fade-out on `border_alpha`.
+    #[serde(default = "default_one")]
+    pub surface_opacity: f32,
 }
 
 fn default_one() -> f32 {
@@ -349,6 +353,7 @@ impl Lens {
             tone_of: None,
             popup_surface: false,
             tabs_lens: false,
+            surface_opacity: 1.0,
         }
     }
 
@@ -439,6 +444,7 @@ impl Lens {
     /// so arriving and leaving surfaces (Dialog, Toast) dissolve smoothly into the page.
     pub fn with_opacity(mut self, opacity: f32) -> Lens {
         let a = opacity.clamp(0.0, 1.0);
+        self.surface_opacity *= a;
         if a >= 0.999 {
             return self;
         }
@@ -486,7 +492,7 @@ impl Lens {
                 };
                 if self.popup_surface {
                     self.border = Some([1.0 - t; 3]);
-                    self.border_alpha = mix(0.79, 0.08);
+                    self.border_alpha = mix(0.79, 0.08) * self.surface_opacity;
                     self.border_width = 0.3;
                 }
             }
@@ -1205,5 +1211,25 @@ mod tests {
         lens.room = [5.0, 3.0];
         let u = lens.uniforms(&Frame::new(2.0, [1280.0, 720.0]));
         assert_eq!(get(&u, "uRoom"), Value::F2([10.0, 6.0]));
+    }
+
+    #[test]
+    fn with_opacity_survives_compositor_on_page_eased() {
+        let mut lens = Lens::surface_pane(0.0, 0.0, 360.0, 72.0, 22.0, [1.0; 3]).with_opacity(0.0);
+        assert!(lens.border_alpha <= 1e-6);
+        lens.on_page_eased([0.25; 3], 0.25);
+        assert!(
+            lens.border_alpha <= 1e-6,
+            "on_page_eased must preserve surface_opacity=0 instead of resurrecting border_alpha={}",
+            lens.border_alpha
+        );
+        let mut half = Lens::surface_pane(0.0, 0.0, 360.0, 72.0, 22.0, [1.0; 3]).with_opacity(0.5);
+        let mut full = Lens::surface_pane(0.0, 0.0, 360.0, 72.0, 22.0, [1.0; 3]);
+        half.on_page_eased([0.4; 3], 0.4);
+        full.on_page_eased([0.4; 3], 0.4);
+        assert!(
+            (half.border_alpha - full.border_alpha * 0.5).abs() < 1e-4,
+            "border_alpha should scale proportionally with surface_opacity"
+        );
     }
 }
