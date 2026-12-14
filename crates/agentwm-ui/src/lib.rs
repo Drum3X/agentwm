@@ -2336,26 +2336,46 @@ impl Ui {
                         || ((expanded || f.front) && point_in(pointer.at, toast_close_rect(card)))
                 })
             });
-        let over_popup_overlay = !modal_dialog_open
-            && !over_toaster_overlay
-            && items.iter().any(|it| match it {
-                Item::Select { id, panel, .. } => {
-                    self.selects.get(id).is_some_and(|s| s.popup.goal)
-                        && point_in(pointer.at, *panel)
+        let active_popup_hit: Option<u32> = if modal_dialog_open || over_toaster_overlay {
+            None
+        } else {
+            items.iter().rev().find_map(|it| match it {
+                Item::Select { id, panel, .. }
+                    if self.selects.get(id).is_some_and(|s| s.popup.goal)
+                        && point_in(pointer.at, *panel) =>
+                {
+                    Some(*id)
                 }
-                Item::DropdownMenu { id, panel, .. } => {
-                    self.menus.get(id).is_some_and(|s| s.popup.goal) && point_in(pointer.at, *panel)
+                Item::DropdownMenu { id, panel, .. }
+                    if self.menus.get(id).is_some_and(|s| s.popup.goal)
+                        && point_in(pointer.at, *panel) =>
+                {
+                    Some(*id)
                 }
-                Item::Popover { id, panel, .. } => {
-                    self.popovers.get(id).is_some_and(|s| s.popup.goal)
-                        && point_in(pointer.at, *panel)
+                Item::Popover { id, panel, .. }
+                    if self.popovers.get(id).is_some_and(|s| s.popup.goal)
+                        && point_in(pointer.at, *panel) =>
+                {
+                    Some(*id)
                 }
-                Item::Menu { id, panel, .. } => {
-                    self.grow_menus.get(id).is_some_and(|s| s.popup.goal)
-                        && point_in(pointer.at, *panel)
+                Item::Menu { id, panel, .. }
+                    if self.grow_menus.get(id).is_some_and(|s| s.popup.goal)
+                        && point_in(pointer.at, *panel) =>
+                {
+                    Some(*id)
                 }
-                _ => false,
-            });
+                Item::Search { id, rect, .. }
+                    if self.searches.get(id).is_some_and(|s| {
+                        let cur_h = s.field.current_height();
+                        cur_h > rect[3] + 12.0
+                            && point_in(pointer.at, [rect[0], rect[1], rect[2], cur_h])
+                    }) =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+        };
         let toaster_pointer = if modal_dialog_open {
             Pointer::default()
         } else {
@@ -2366,7 +2386,8 @@ impl Ui {
         } else {
             pointer
         };
-        let bg_pointer = if modal_dialog_open || over_toaster_overlay || over_popup_overlay {
+        let bg_pointer = if modal_dialog_open || over_toaster_overlay || active_popup_hit.is_some()
+        {
             Pointer::default()
         } else {
             pointer
@@ -2413,10 +2434,15 @@ impl Ui {
                     .enumerate()
                     .map(|(i, r)| (r, options.get(i).is_some_and(|o| o.1)))
                     .collect();
+                let p_ptr = if active_popup_hit.is_none() || active_popup_hit == Some(*id) {
+                    popup_pointer
+                } else {
+                    Pointer::default()
+                };
                 let state = self.selects.entry(*id).or_default();
                 let was_hovered = state.hovered;
                 state.hovered = if state.popup.goal {
-                    popup_pointer.at.and_then(|[px, py]| {
+                    p_ptr.at.and_then(|[px, py]| {
                         opt_hits.iter().enumerate().find_map(|(i, (r, disabled))| {
                             (!*disabled
                                 && px >= r[0]
@@ -2432,10 +2458,9 @@ impl Ui {
                 if state.hovered != was_hovered {
                     moving = true;
                 }
-                if let Some(chosen) =
-                    state
-                        .popup
-                        .handle_pointer(*control, *panel, &opt_hits, popup_pointer)
+                if let Some(chosen) = state
+                    .popup
+                    .handle_pointer(*control, *panel, &opt_hits, p_ptr)
                 {
                     state.selected = Some(chosen);
                     moving = true;
@@ -2460,10 +2485,15 @@ impl Ui {
                         MenuRow::Separator { rect } => (*rect, true),
                     })
                     .collect();
+                let p_ptr = if active_popup_hit.is_none() || active_popup_hit == Some(*id) {
+                    popup_pointer
+                } else {
+                    Pointer::default()
+                };
                 let state = self.menus.entry(*id).or_default();
                 let was_hovered = state.hovered;
                 state.hovered = if state.popup.goal {
-                    popup_pointer.at.and_then(|[px, py]| {
+                    p_ptr.at.and_then(|[px, py]| {
                         hits.iter().enumerate().find_map(|(i, (r, disabled))| {
                             (!*disabled
                                 && px >= r[0]
@@ -2479,11 +2509,7 @@ impl Ui {
                 if state.hovered != was_hovered {
                     moving = true;
                 }
-                if let Some(chosen) =
-                    state
-                        .popup
-                        .handle_pointer(*control, *panel, &hits, popup_pointer)
-                {
+                if let Some(chosen) = state.popup.handle_pointer(*control, *panel, &hits, p_ptr) {
                     state.last_action = Some(chosen);
                     moving = true;
                 }
@@ -2516,10 +2542,15 @@ impl Ui {
             {
                 let hits: Vec<([f32; 4], bool)> =
                     actions.iter().map(|(_, _, r)| (*r, false)).collect();
+                let p_ptr = if active_popup_hit.is_none() || active_popup_hit == Some(*id) {
+                    popup_pointer
+                } else {
+                    Pointer::default()
+                };
                 let state = self.popovers.entry(*id).or_default();
                 let was_hovered = state.hovered;
                 state.hovered = if state.popup.goal {
-                    popup_pointer.at.and_then(|[px, py]| {
+                    p_ptr.at.and_then(|[px, py]| {
                         hits.iter().enumerate().find_map(|(i, (r, _))| {
                             (px >= r[0] && py >= r[1] && px < r[0] + r[2] && py < r[1] + r[3])
                                 .then_some(i)
@@ -2531,11 +2562,7 @@ impl Ui {
                 if state.hovered != was_hovered {
                     moving = true;
                 }
-                if let Some(chosen) =
-                    state
-                        .popup
-                        .handle_pointer(*control, *panel, &hits, popup_pointer)
-                {
+                if let Some(chosen) = state.popup.handle_pointer(*control, *panel, &hits, p_ptr) {
                     state.picked = Some(chosen);
                     moving = true;
                 }
@@ -2559,10 +2586,15 @@ impl Ui {
                         MenuRow::Separator { rect } => (*rect, true),
                     })
                     .collect();
+                let p_ptr = if active_popup_hit.is_none() || active_popup_hit == Some(*id) {
+                    popup_pointer
+                } else {
+                    Pointer::default()
+                };
                 let state = self.grow_menus.entry(*id).or_default();
                 let was_hovered = state.hovered;
                 state.hovered = if state.popup.goal {
-                    popup_pointer.at.and_then(|[px, py]| {
+                    p_ptr.at.and_then(|[px, py]| {
                         hits.iter().enumerate().find_map(|(i, (r, disabled))| {
                             (!*disabled
                                 && px >= r[0]
@@ -2578,11 +2610,7 @@ impl Ui {
                 if state.hovered != was_hovered {
                     moving = true;
                 }
-                if let Some(chosen) =
-                    state
-                        .popup
-                        .handle_pointer(*control, *panel, &hits, popup_pointer)
-                {
+                if let Some(chosen) = state.popup.handle_pointer(*control, *panel, &hits, p_ptr) {
                     state.last_action = Some(chosen);
                     moving = true;
                 }
@@ -2713,19 +2741,25 @@ impl Ui {
             } = item
                 && let Some(st) = self.searches.get_mut(id)
             {
+                let s_ptr = if active_popup_hit == Some(*id) {
+                    popup_pointer
+                } else {
+                    bg_pointer
+                };
+                let s_began = s_ptr.down && !self.was_down;
                 let [x, y, w, row_h] = *rect;
                 let cur_h = st.field.current_height();
                 let droplets = st.field.droplet_placements(*rect, row_h);
-                let hit_droplet = bg_pointer.at.and_then(|[px, py]| {
+                let hit_droplet = s_ptr.at.and_then(|[px, py]| {
                     droplets.iter().enumerate().find_map(|(i, d)| {
                         ((px - d.center[0]).hypot(py - d.center[1]) <= d.radius).then_some(i)
                     })
                 });
                 let body_w = st.field.body_width(w, row_h);
-                let over_row = bg_pointer.at.is_some_and(|[px, py]| {
+                let over_row = s_ptr.at.is_some_and(|[px, py]| {
                     px >= x && py >= y && px <= x + body_w && py <= y + row_h
                 });
-                let over_host = bg_pointer
+                let over_host = s_ptr
                     .at
                     .is_some_and(|[px, py]| px >= x && py >= y && px <= x + w && py <= y + row_h);
                 let results = search_results(layers, &st.buf.text, st.active_layer, *limit);
@@ -2747,10 +2781,10 @@ impl Ui {
                             + 10.0;
                         [x + 44.0, y + (row_h - 26.0) / 2.0, cw, 26.0]
                     });
-                let over_chip = chip_rect.is_some_and(|cr| point_in(bg_pointer.at, cr));
+                let over_chip = chip_rect.is_some_and(|cr| point_in(s_ptr.at, cr));
                 let list_y0 = y + row_h + 6.0;
                 let hit_row = if show_list && cur_h > row_h + 20.0 {
-                    bg_pointer.at.and_then(|[px, py]| {
+                    s_ptr.at.and_then(|[px, py]| {
                         (0..results.len()).find(|&idx| {
                             let ry = list_y0 + idx as f32 * SEARCH_ROW_H;
                             ry + SEARCH_ROW_H <= y + cur_h - 4.0
@@ -2770,10 +2804,10 @@ impl Ui {
                     }
                     moving = true;
                 }
-                if !bg_pointer.down {
+                if !s_ptr.down {
                     st.pressed = false;
                 }
-                if began {
+                if s_began {
                     if let Some(d_idx) = hit_droplet {
                         st.active_layer = Some(d_idx);
                         self.focused = Some(*id);
@@ -2811,7 +2845,7 @@ impl Ui {
                     }
                 }
                 if st.pressed {
-                    if let Some([px, py]) = bg_pointer.at {
+                    if let Some([px, py]) = s_ptr.at {
                         st.field
                             .set_press_light(Some([px - (x + w / 2.0), py - (y + cur_h / 2.0)]));
                     }
@@ -3010,7 +3044,6 @@ impl Ui {
                 && let Some(st) = self.toasters.get_mut(id)
             {
                 let toast_began = toaster_pointer.down && !self.was_down;
-                let just_released = !toaster_pointer.down && self.was_down;
                 moving |= st
                     .trigger
                     .step(*trigger_rect, trigger_rect[3] / 2.0, bg_pointer, dt);
@@ -3071,7 +3104,7 @@ impl Ui {
                             st.motion.update_swipe(pt);
                             moving = true;
                         }
-                    } else if just_released {
+                    } else {
                         if st.motion.end_swipe() == SwipeOutcome::Click
                             && !expanded
                             && st.motion.active_count() > 1
@@ -3483,7 +3516,7 @@ impl Ui {
                 } => {
                     let control_index = out.len();
                     let state = self.popovers.entry(*id).or_default();
-                    let open = state.popup.goal;
+                    let open = state.popup.goal || state.popup.visible();
                     let lenses = state.popup.lenses(
                         *control,
                         *panel,
@@ -3505,7 +3538,7 @@ impl Ui {
                 } => {
                     let control_index = out.len();
                     let state = self.grow_menus.entry(*id).or_default();
-                    let open = state.popup.goal;
+                    let open = state.popup.goal || state.popup.visible();
                     let lenses = state.popup.lenses(
                         *control,
                         *panel,
@@ -3529,7 +3562,12 @@ impl Ui {
                 }
                 Item::Search { id, rect, .. } => {
                     if let Some(st) = self.searches.get(id) {
-                        out.push((*id, st.field.lens(*rect, surface)));
+                        let lens = st.field.lens(*rect, surface);
+                        if st.field.current_height() > rect[3] + 1.0 {
+                            popup_overlays.push((*id, lens));
+                        } else {
+                            out.push((*id, lens));
+                        }
                     }
                 }
                 Item::Dialog {
@@ -3825,183 +3863,218 @@ impl Ui {
         layer: &mut [[f32; 4]],
         width: usize,
     ) {
-        let mut i = 0;
-        while i < items.len() {
-            match &items[i] {
-                Item::Text {
-                    run,
-                    x,
-                    baseline,
-                    colour,
-                    alpha,
-                } => self.fonts.paint(
-                    run,
-                    *x - shift[0],
-                    *baseline - shift[1],
-                    scale,
-                    *colour,
-                    *alpha,
-                    layer,
-                    width,
-                ),
-                Item::Badge {
-                    body,
-                    run,
-                    fill,
-                    ink,
-                    offset,
-                    ..
-                } => paint_badge(
-                    &mut self.fonts,
-                    [body[0] - shift[0], body[1] - shift[1], body[2], body[3]],
-                    run,
-                    *fill,
-                    *ink,
-                    *offset,
-                    scale,
-                    layer,
-                    width,
-                ),
-                Item::Icon {
-                    icon,
-                    at,
-                    size,
-                    colour,
-                    filled,
-                } => self.icons.paint(
-                    *icon,
-                    at[0] - shift[0],
-                    at[1] - shift[1],
-                    *size,
-                    *colour,
-                    *filled,
-                    scale,
-                    layer,
-                    width,
-                ),
-                Item::Fill {
-                    rect,
-                    radius,
-                    colour,
-                } => fill(
-                    [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
-                    *radius,
-                    *colour,
-                    scale,
-                    layer,
-                    width,
-                ),
-                Item::Glass {
-                    body,
-                    radius,
-                    material: Material::Card,
-                    ..
-                } => card_shadow(
-                    [body[0] - shift[0], body[1] - shift[1], body[2], body[3]],
-                    radius.unwrap_or(body[3].min(body[2]) / 2.0),
-                    scale,
-                    layer,
-                    width,
-                ),
-                Item::Glass {
-                    id, body, children, ..
-                } if *children > 0 => {
-                    let ([ox, oy], [sx, sy]) = self
-                        .buttons
+        // Pass 0 paints all base widgets; Pass 1 paints open popups & expanded Search above
+        // every base widget (and still below Toaster / Dialog overlays).
+        for pass in 0..2 {
+            let mut i = 0;
+            while i < items.len() {
+                let is_open_popup = match &items[i] {
+                    Item::Select { id, .. } => self
+                        .selects
                         .get(id)
-                        .map_or(([0.0; 2], [1.0; 2]), |b| b.transform(*body));
-                    let moving = ox.abs() > 0.01
-                        || oy.abs() > 0.01
-                        || (sx - 1.0).abs() > 1e-4
-                        || (sy - 1.0).abs() > 1e-4;
-                    if moving {
-                        let pad = 2.0;
-                        let origin = [body[0] - pad, body[1] - pad];
-                        let lw = ((body[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
-                        let lh = ((body[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
-                        let mut local = vec![[0.0f32; 4]; lw * lh];
-                        let end = (i + 1 + *children).min(items.len());
-                        self.paint_shifted(&items[i + 1..end], origin, scale, &mut local, lw);
-                        let dst_body = [body[0] - shift[0], body[1] - shift[1], body[2], body[3]];
-                        blit_transformed(
-                            &local,
-                            lw,
-                            lh,
-                            pad,
-                            dst_body,
-                            [ox, oy],
-                            [sx, sy],
-                            scale,
-                            layer,
-                            width,
-                        );
-                        i = end;
-                        continue;
-                    }
+                        .is_some_and(|s| s.popup.goal || s.popup.visible()),
+                    Item::DropdownMenu { id, .. } => self
+                        .menus
+                        .get(id)
+                        .is_some_and(|s| s.popup.goal || s.popup.visible()),
+                    Item::Popover { id, .. } => self
+                        .popovers
+                        .get(id)
+                        .is_some_and(|s| s.popup.goal || s.popup.visible()),
+                    Item::Menu { id, .. } => self
+                        .grow_menus
+                        .get(id)
+                        .is_some_and(|s| s.popup.goal || s.popup.visible()),
+                    Item::Search { id, rect, .. } => self
+                        .searches
+                        .get(id)
+                        .is_some_and(|s| s.field.current_height() > rect[3] + 1.0),
+                    _ => false,
+                };
+                if (pass == 0) == is_open_popup {
+                    i += 1;
+                    continue;
                 }
-                Item::Glass { .. } => {}
-                Item::Select {
-                    id,
-                    label_run,
-                    label_at,
-                    control,
-                    panel,
-                    value_run,
-                    options,
-                    hovered,
-                    dark,
-                    text_colour,
-                    ..
-                } => {
-                    if let Some(run) = label_run {
-                        self.fonts.paint(
-                            run,
-                            label_at[0] - shift[0],
-                            label_at[1] - shift[1] + run.ascent,
-                            scale,
-                            *text_colour,
-                            1.0,
-                            layer,
-                            width,
-                        );
+                match &items[i] {
+                    Item::Text {
+                        run,
+                        x,
+                        baseline,
+                        colour,
+                        alpha,
+                    } => self.fonts.paint(
+                        run,
+                        *x - shift[0],
+                        *baseline - shift[1],
+                        scale,
+                        *colour,
+                        *alpha,
+                        layer,
+                        width,
+                    ),
+                    Item::Badge {
+                        body,
+                        run,
+                        fill,
+                        ink,
+                        offset,
+                        ..
+                    } => paint_badge(
+                        &mut self.fonts,
+                        [body[0] - shift[0], body[1] - shift[1], body[2], body[3]],
+                        run,
+                        *fill,
+                        *ink,
+                        *offset,
+                        scale,
+                        layer,
+                        width,
+                    ),
+                    Item::Icon {
+                        icon,
+                        at,
+                        size,
+                        colour,
+                        filled,
+                    } => self.icons.paint(
+                        *icon,
+                        at[0] - shift[0],
+                        at[1] - shift[1],
+                        *size,
+                        *colour,
+                        *filled,
+                        scale,
+                        layer,
+                        width,
+                    ),
+                    Item::Fill {
+                        rect,
+                        radius,
+                        colour,
+                    } => fill(
+                        [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
+                        *radius,
+                        *colour,
+                        scale,
+                        layer,
+                        width,
+                    ),
+                    Item::Glass {
+                        body,
+                        radius,
+                        material: Material::Card,
+                        ..
+                    } => card_shadow(
+                        [body[0] - shift[0], body[1] - shift[1], body[2], body[3]],
+                        radius.unwrap_or(body[3].min(body[2]) / 2.0),
+                        scale,
+                        layer,
+                        width,
+                    ),
+                    Item::Glass {
+                        id, body, children, ..
+                    } if *children > 0 => {
+                        let ([ox, oy], [sx, sy]) = self
+                            .buttons
+                            .get(id)
+                            .map_or(([0.0; 2], [1.0; 2]), |b| b.transform(*body));
+                        let moving = ox.abs() > 0.01
+                            || oy.abs() > 0.01
+                            || (sx - 1.0).abs() > 1e-4
+                            || (sy - 1.0).abs() > 1e-4;
+                        if moving {
+                            let pad = 2.0;
+                            let origin = [body[0] - pad, body[1] - pad];
+                            let lw = ((body[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let lh = ((body[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let mut local = vec![[0.0f32; 4]; lw * lh];
+                            let end = (i + 1 + *children).min(items.len());
+                            self.paint_shifted(&items[i + 1..end], origin, scale, &mut local, lw);
+                            let dst_body =
+                                [body[0] - shift[0], body[1] - shift[1], body[2], body[3]];
+                            blit_transformed(
+                                &local,
+                                lw,
+                                lh,
+                                pad,
+                                dst_body,
+                                [ox, oy],
+                                [sx, sy],
+                                scale,
+                                layer,
+                                width,
+                            );
+                            i = end;
+                            continue;
+                        }
                     }
-                    let (ctrl_off, ctrl_scale, shadow, ride_y, opt_states) = {
-                        let state = self.selects.entry(*id).or_default();
-                        let (off, sc) =
-                            state
-                                .popup
-                                .control_transform(*control, *panel, SELECT_PANEL_RADIUS);
-                        let shadow =
-                            state
-                                .popup
-                                .panel_shadow(*control, *panel, SELECT_PANEL_RADIUS);
-                        let ride_y = state
-                            .popup
-                            .list_ride_y(*control, *panel, SELECT_PANEL_RADIUS);
-                        let opt_states: Vec<(f32, f32)> = (0..options.len())
-                            .map(|idx| state.popup.option_state(idx))
-                            .collect();
-                        (off, sc, shadow, ride_y, opt_states)
-                    };
-                    // Paint the popup's soft card drop shadow under the emerging/detached list.
-                    if let Some((rect, radius, alpha)) = shadow {
-                        popup_shadow(
-                            [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
-                            radius,
-                            alpha,
-                            *dark,
-                            scale,
-                            layer,
-                            width,
-                        );
-                    }
-                    // Paint the control's label and chevron, moving and scaling with the glass.
-                    let ctrl_moving = ctrl_off[0].abs() > 0.01
-                        || ctrl_off[1].abs() > 0.01
-                        || (ctrl_scale[0] - 1.0).abs() > 1e-4
-                        || (ctrl_scale[1] - 1.0).abs() > 1e-4;
-                    let paint_ctrl =
-                        |fonts: &mut Fonts, c: [f32; 4], dst: &mut [[f32; 4]], w: usize| {
+                    Item::Glass { .. } => {}
+                    Item::Select {
+                        id,
+                        label_run,
+                        label_at,
+                        control,
+                        panel,
+                        value_run,
+                        options,
+                        hovered,
+                        dark,
+                        text_colour,
+                        ..
+                    } => {
+                        if let Some(run) = label_run {
+                            self.fonts.paint(
+                                run,
+                                label_at[0] - shift[0],
+                                label_at[1] - shift[1] + run.ascent,
+                                scale,
+                                *text_colour,
+                                1.0,
+                                layer,
+                                width,
+                            );
+                        }
+                        let (ctrl_off, ctrl_scale, shadow, ride_y, opt_states) = {
+                            let state = self.selects.entry(*id).or_default();
+                            let (off, sc) = state.popup.control_transform(
+                                *control,
+                                *panel,
+                                SELECT_PANEL_RADIUS,
+                            );
+                            let shadow =
+                                state
+                                    .popup
+                                    .panel_shadow(*control, *panel, SELECT_PANEL_RADIUS);
+                            let ride_y =
+                                state
+                                    .popup
+                                    .list_ride_y(*control, *panel, SELECT_PANEL_RADIUS);
+                            let opt_states: Vec<(f32, f32)> = (0..options.len())
+                                .map(|idx| state.popup.option_state(idx))
+                                .collect();
+                            (off, sc, shadow, ride_y, opt_states)
+                        };
+                        // Paint the popup's soft card drop shadow under the emerging/detached list.
+                        if let Some((rect, radius, alpha)) = shadow {
+                            popup_shadow(
+                                [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
+                                radius,
+                                alpha,
+                                *dark,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                        // Paint the control's label and chevron, moving and scaling with the glass.
+                        let ctrl_moving = ctrl_off[0].abs() > 0.01
+                            || ctrl_off[1].abs() > 0.01
+                            || (ctrl_scale[0] - 1.0).abs() > 1e-4
+                            || (ctrl_scale[1] - 1.0).abs() > 1e-4;
+                        let paint_ctrl = |fonts: &mut Fonts,
+                                          c: [f32; 4],
+                                          dst: &mut [[f32; 4]],
+                                          w: usize| {
                             let baseline =
                                 c[1] + (c[3] - value_run.height()) / 2.0 + value_run.ascent;
                             fonts.paint(
@@ -4018,382 +4091,126 @@ impl Ui {
                             let chev_y = c[1] + (c[3] - 16.0) / 2.0;
                             paint_chevron(chev_x, chev_y, 16.0, *text_colour, 0.6, scale, dst, w);
                         };
-                    if ctrl_moving {
-                        let pad = 2.0;
-                        let lw = ((control[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
-                        let lh = ((control[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
-                        let mut local = vec![[0.0f32; 4]; lw * lh];
-                        paint_ctrl(
-                            &mut self.fonts,
-                            [pad, pad, control[2], control[3]],
-                            &mut local,
-                            lw,
-                        );
-                        let dst_body = [
-                            control[0] - shift[0],
-                            control[1] - shift[1],
-                            control[2],
-                            control[3],
-                        ];
-                        blit_transformed(
-                            &local, lw, lh, pad, dst_body, ctrl_off, ctrl_scale, scale, layer,
-                            width,
-                        );
-                    } else {
-                        paint_ctrl(
-                            &mut self.fonts,
-                            [
+                        if ctrl_moving {
+                            let pad = 2.0;
+                            let lw = ((control[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let lh = ((control[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let mut local = vec![[0.0f32; 4]; lw * lh];
+                            paint_ctrl(
+                                &mut self.fonts,
+                                [pad, pad, control[2], control[3]],
+                                &mut local,
+                                lw,
+                            );
+                            let dst_body = [
                                 control[0] - shift[0],
                                 control[1] - shift[1],
                                 control[2],
                                 control[3],
-                            ],
-                            layer,
-                            width,
-                        );
-                    }
-                    // Paint visible options with stagger opacity, 6 px rise, and hover pill.
-                    let opt_rects = select_option_rects(*panel, options.len());
-                    for ((idx, (run, disabled)), rect) in options.iter().enumerate().zip(opt_rects)
-                    {
-                        let (op, dy) = opt_states[idx];
-                        if op <= 0.004 {
-                            continue;
-                        }
-                        let alpha = if *disabled { op * 0.4 } else { op };
-                        let oy = dy + ride_y;
-                        if *hovered == Some(idx) && !*disabled {
-                            let bg = if *dark > 0.5 { [1.0; 3] } else { [0.0; 3] };
-                            let bg_a = if *dark > 0.5 { 0.12 } else { 0.08 } * op;
-                            fill_alpha(
+                            ];
+                            blit_transformed(
+                                &local, lw, lh, pad, dst_body, ctrl_off, ctrl_scale, scale, layer,
+                                width,
+                            );
+                        } else {
+                            paint_ctrl(
+                                &mut self.fonts,
                                 [
-                                    rect[0] - shift[0],
-                                    rect[1] - shift[1] + oy,
-                                    rect[2],
-                                    rect[3],
+                                    control[0] - shift[0],
+                                    control[1] - shift[1],
+                                    control[2],
+                                    control[3],
                                 ],
-                                SELECT_OPTION_RADIUS,
-                                bg,
-                                bg_a,
-                                scale,
                                 layer,
                                 width,
                             );
                         }
-                        let baseline =
-                            rect[1] - shift[1] + oy + (rect[3] - run.height()) / 2.0 + run.ascent;
-                        self.fonts.paint(
-                            run,
-                            rect[0] - shift[0] + SELECT_OPTION_PAD_X,
-                            baseline,
-                            scale,
-                            *text_colour,
-                            alpha,
-                            layer,
-                            width,
-                        );
-                    }
-                }
-                Item::DropdownMenu {
-                    id,
-                    control,
-                    panel,
-                    label_run,
-                    rows,
-                    hovered,
-                    dark,
-                    text_colour,
-                } => {
-                    let (ctrl_off, ctrl_scale, shadow, ride_y, row_states) = {
-                        let state = self.menus.entry(*id).or_default();
-                        let (off, sc) =
-                            state
-                                .popup
-                                .control_transform(*control, *panel, SELECT_PANEL_RADIUS);
-                        let shadow =
-                            state
-                                .popup
-                                .panel_shadow(*control, *panel, SELECT_PANEL_RADIUS);
-                        let ride_y = state
-                            .popup
-                            .list_ride_y(*control, *panel, SELECT_PANEL_RADIUS);
-                        let row_states: Vec<(f32, f32)> = (0..rows.len())
-                            .map(|idx| state.popup.option_state(idx))
-                            .collect();
-                        (off, sc, shadow, ride_y, row_states)
-                    };
-                    if let Some((rect, radius, alpha)) = shadow {
-                        popup_shadow(
-                            [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
-                            radius,
-                            alpha,
-                            *dark,
-                            scale,
-                            layer,
-                            width,
-                        );
-                    }
-                    let ctrl_moving = ctrl_off[0].abs() > 0.01
-                        || ctrl_off[1].abs() > 0.01
-                        || (ctrl_scale[0] - 1.0).abs() > 1e-4
-                        || (ctrl_scale[1] - 1.0).abs() > 1e-4;
-                    let paint_ctrl = |fonts: &mut Fonts,
-                                      icons: &mut Icons,
-                                      c: [f32; 4],
-                                      dst: &mut [[f32; 4]],
-                                      w: usize| {
-                        let content_w = label_run.width + 8.0 + 16.0;
-                        let start_x = c[0] + (c[2] - content_w) / 2.0;
-                        let baseline = c[1] + (c[3] - label_run.height()) / 2.0 + label_run.ascent;
-                        fonts.paint(
-                            label_run,
-                            start_x,
-                            baseline,
-                            scale,
-                            *text_colour,
-                            1.0,
-                            dst,
-                            w,
-                        );
-                        icons.paint_alpha(
-                            Icon::ChevronDown,
-                            start_x + label_run.width + 8.0,
-                            c[1] + (c[3] - 16.0) / 2.0,
-                            16.0,
-                            *text_colour,
-                            0.6,
-                            false,
-                            scale,
-                            dst,
-                            w,
-                        );
-                    };
-                    if ctrl_moving {
-                        let pad = 2.0;
-                        let lw = ((control[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
-                        let lh = ((control[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
-                        let mut local = vec![[0.0f32; 4]; lw * lh];
-                        paint_ctrl(
-                            &mut self.fonts,
-                            &mut self.icons,
-                            [pad, pad, control[2], control[3]],
-                            &mut local,
-                            lw,
-                        );
-                        let dst_body = [
-                            control[0] - shift[0],
-                            control[1] - shift[1],
-                            control[2],
-                            control[3],
-                        ];
-                        blit_transformed(
-                            &local, lw, lh, pad, dst_body, ctrl_off, ctrl_scale, scale, layer,
-                            width,
-                        );
-                    } else {
-                        paint_ctrl(
-                            &mut self.fonts,
-                            &mut self.icons,
-                            [
-                                control[0] - shift[0],
-                                control[1] - shift[1],
-                                control[2],
-                                control[3],
-                            ],
-                            layer,
-                            width,
-                        );
-                    }
-                    let red = Colour::OnGlass {
-                        light: [220.0 / 255.0, 38.0 / 255.0, 38.0 / 255.0],
-                        dark: [248.0 / 255.0, 113.0 / 255.0, 113.0 / 255.0],
-                    }
-                    .pick(*dark);
-                    for (idx, row) in rows.iter().enumerate() {
-                        let (op, dy) = row_states[idx];
-                        if op <= 0.004 {
-                            continue;
-                        }
-                        let oy = dy + ride_y;
-                        match row {
-                            MenuRow::Action {
-                                icon,
-                                run,
-                                destructive,
-                                disabled,
-                                rect,
-                            } => {
-                                let col = if *destructive { red } else { *text_colour };
-                                let alpha = if *disabled { op * 0.4 } else { op };
-                                if *hovered == Some(idx) && !*disabled {
-                                    fill_alpha(
-                                        [
-                                            rect[0] - shift[0],
-                                            rect[1] - shift[1] + oy,
-                                            rect[2],
-                                            rect[3],
-                                        ],
-                                        SELECT_OPTION_RADIUS,
-                                        col,
-                                        0.10 * op,
-                                        scale,
-                                        layer,
-                                        width,
-                                    );
-                                }
-                                let mut tx = rect[0] - shift[0] + SELECT_OPTION_PAD_X;
-                                if let Some(ic) = icon {
-                                    self.icons.paint_alpha(
-                                        *ic,
-                                        tx,
-                                        rect[1] - shift[1] + oy + (rect[3] - 16.0) / 2.0,
-                                        16.0,
-                                        col,
-                                        alpha,
-                                        false,
-                                        scale,
-                                        layer,
-                                        width,
-                                    );
-                                    tx += 16.0 + 10.0;
-                                }
-                                let baseline = rect[1] - shift[1]
-                                    + oy
-                                    + (rect[3] - run.height()) / 2.0
-                                    + run.ascent;
-                                self.fonts
-                                    .paint(run, tx, baseline, scale, col, alpha, layer, width);
+                        // Paint visible options with stagger opacity, 6 px rise, and hover pill.
+                        let opt_rects = select_option_rects(*panel, options.len());
+                        for ((idx, (run, disabled)), rect) in
+                            options.iter().enumerate().zip(opt_rects)
+                        {
+                            let (op, dy) = opt_states[idx];
+                            if op <= 0.004 {
+                                continue;
                             }
-                            MenuRow::Separator { rect } => {
+                            let alpha = if *disabled { op * 0.4 } else { op };
+                            let oy = dy + ride_y;
+                            if *hovered == Some(idx) && !*disabled {
+                                let bg = if *dark > 0.5 { [1.0; 3] } else { [0.0; 3] };
+                                let bg_a = if *dark > 0.5 { 0.12 } else { 0.08 } * op;
                                 fill_alpha(
                                     [
-                                        rect[0] - shift[0] + SELECT_OPTION_PAD_X,
-                                        rect[1] - shift[1] + oy + 4.0,
-                                        (rect[2] - 2.0 * SELECT_OPTION_PAD_X).max(0.0),
-                                        1.0,
+                                        rect[0] - shift[0],
+                                        rect[1] - shift[1] + oy,
+                                        rect[2],
+                                        rect[3],
                                     ],
-                                    0.0,
-                                    *text_colour,
-                                    0.15 * op,
+                                    SELECT_OPTION_RADIUS,
+                                    bg,
+                                    bg_a,
                                     scale,
                                     layer,
                                     width,
                                 );
                             }
+                            let baseline = rect[1] - shift[1]
+                                + oy
+                                + (rect[3] - run.height()) / 2.0
+                                + run.ascent;
+                            self.fonts.paint(
+                                run,
+                                rect[0] - shift[0] + SELECT_OPTION_PAD_X,
+                                baseline,
+                                scale,
+                                *text_colour,
+                                alpha,
+                                layer,
+                                width,
+                            );
                         }
                     }
-                }
-                Item::Tabs {
-                    id,
-                    track,
-                    options,
-                    selected,
-                    dark,
-                } => {
-                    let tr = [track[0] - shift[0], track[1] - shift[1], track[2], track[3]];
-                    let (track_col, track_a) = if *dark > 0.5 {
-                        ([1.0; 3], 0.08)
-                    } else {
-                        ([0.0; 3], 0.05)
-                    };
-                    fill_alpha(tr, tr[3] / 2.0, track_col, track_a, scale, layer, width);
-                    let (hl_op, traveling, hovers) = match self.tabs.get(id) {
-                        Some(st) => (
-                            st.highlight_opacity(),
-                            st.is_traveling(),
-                            (0..options.len())
-                                .map(|idx| st.hover_amount(idx))
-                                .collect::<Vec<_>>(),
-                        ),
-                        None => (1.0, false, vec![0.0; options.len()]),
-                    };
-                    if hl_op > 0.004
-                        && let Some((_, rect)) = options.get(*selected)
-                    {
-                        let hl_col = if *dark > 0.5 {
-                            [64.0 / 255.0; 3]
-                        } else {
-                            [1.0; 3]
+                    Item::DropdownMenu {
+                        id,
+                        control,
+                        panel,
+                        label_run,
+                        rows,
+                        hovered,
+                        dark,
+                        text_colour,
+                    } => {
+                        let (ctrl_off, ctrl_scale, shadow, ride_y, row_states) = {
+                            let state = self.menus.entry(*id).or_default();
+                            let (off, sc) = state.popup.control_transform(
+                                *control,
+                                *panel,
+                                SELECT_PANEL_RADIUS,
+                            );
+                            let shadow =
+                                state
+                                    .popup
+                                    .panel_shadow(*control, *panel, SELECT_PANEL_RADIUS);
+                            let ride_y =
+                                state
+                                    .popup
+                                    .list_ride_y(*control, *panel, SELECT_PANEL_RADIUS);
+                            let row_states: Vec<(f32, f32)> = (0..rows.len())
+                                .map(|idx| state.popup.option_state(idx))
+                                .collect();
+                            (off, sc, shadow, ride_y, row_states)
                         };
-                        fill_alpha(
-                            [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
-                            rect[3] / 2.0,
-                            hl_col,
-                            hl_op,
-                            scale,
-                            layer,
-                            width,
-                        );
-                    }
-                    let active_col = Colour::TEXT.pick(*dark);
-                    let muted_col = Colour::OnGlass {
-                        light: [115.0 / 255.0; 3],
-                        dark: [163.0 / 255.0; 3],
-                    }
-                    .pick(*dark);
-                    for (idx, (run, rect)) in options.iter().enumerate() {
-                        let mix_t = if idx == *selected && !traveling {
-                            1.0
-                        } else {
-                            hovers[idx]
-                        };
-                        let col = [0, 1, 2]
-                            .map(|c| muted_col[c] + (active_col[c] - muted_col[c]) * mix_t);
-                        let tx = rect[0] - shift[0] + (rect[2] - run.width) / 2.0;
-                        let baseline =
-                            rect[1] - shift[1] + (rect[3] - run.height()) / 2.0 + run.ascent;
-                        self.fonts
-                            .paint(run, tx, baseline, scale, col, 1.0, layer, width);
-                    }
-                }
-                Item::Popover {
-                    id,
-                    icon,
-                    control,
-                    panel,
-                    trigger_run,
-                    title_run,
-                    desc_runs,
-                    actions,
-                    hovered,
-                    dark,
-                    text_colour,
-                } => {
-                    let (ctrl_off, ctrl_scale, label_op, shadow, cv) = {
-                        let state = self.popovers.entry(*id).or_default();
-                        let (off, sc) =
-                            state
-                                .popup
-                                .control_transform(*control, *panel, POPOVER_PANEL_RADIUS);
-                        let label_op =
-                            state
-                                .popup
-                                .label_opacity(*control, *panel, POPOVER_PANEL_RADIUS);
-                        let shadow =
-                            state
-                                .popup
-                                .panel_shadow(*control, *panel, POPOVER_PANEL_RADIUS);
-                        let cv = state.popup.content_view(
-                            *control,
-                            *panel,
-                            POPOVER_PANEL_RADIUS,
-                            POPOVER_PAD,
-                        );
-                        (off, sc, label_op, shadow, cv)
-                    };
-                    if let Some((rect, radius, alpha)) = shadow {
-                        popup_shadow(
-                            [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
-                            radius,
-                            alpha,
-                            *dark,
-                            scale,
-                            layer,
-                            width,
-                        );
-                    }
-                    // Paint trigger label + icon while visible (fades out as popover morphs open).
-                    if label_op > 0.004 {
+                        if let Some((rect, radius, alpha)) = shadow {
+                            popup_shadow(
+                                [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
+                                radius,
+                                alpha,
+                                *dark,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
                         let ctrl_moving = ctrl_off[0].abs() > 0.01
                             || ctrl_off[1].abs() > 0.01
                             || (ctrl_scale[0] - 1.0).abs() > 1e-4
@@ -4401,32 +4218,31 @@ impl Ui {
                         let paint_ctrl = |fonts: &mut Fonts,
                                           icons: &mut Icons,
                                           c: [f32; 4],
-                                          op: f32,
                                           dst: &mut [[f32; 4]],
                                           w: usize| {
-                            let content_w = 16.0 + 8.0 + trigger_run.width;
+                            let content_w = label_run.width + 8.0 + 16.0;
                             let start_x = c[0] + (c[2] - content_w) / 2.0;
-                            icons.paint_alpha(
-                                *icon,
-                                start_x,
-                                c[1] + (c[3] - 16.0) / 2.0,
-                                16.0,
-                                *text_colour,
-                                op,
-                                false,
-                                scale,
-                                dst,
-                                w,
-                            );
                             let baseline =
-                                c[1] + (c[3] - trigger_run.height()) / 2.0 + trigger_run.ascent;
+                                c[1] + (c[3] - label_run.height()) / 2.0 + label_run.ascent;
                             fonts.paint(
-                                trigger_run,
-                                start_x + 16.0 + 8.0,
+                                label_run,
+                                start_x,
                                 baseline,
                                 scale,
                                 *text_colour,
-                                op,
+                                1.0,
+                                dst,
+                                w,
+                            );
+                            icons.paint_alpha(
+                                Icon::ChevronDown,
+                                start_x + label_run.width + 8.0,
+                                c[1] + (c[3] - 16.0) / 2.0,
+                                16.0,
+                                *text_colour,
+                                0.6,
+                                false,
+                                scale,
                                 dst,
                                 w,
                             );
@@ -4440,27 +4256,17 @@ impl Ui {
                                 &mut self.fonts,
                                 &mut self.icons,
                                 [pad, pad, control[2], control[3]],
-                                1.0,
                                 &mut local,
                                 lw,
                             );
-                            blit_transformed_clipped(
-                                &local,
-                                lw,
-                                lh,
-                                pad,
-                                [
-                                    control[0] - shift[0],
-                                    control[1] - shift[1],
-                                    control[2],
-                                    control[3],
-                                ],
-                                ctrl_off,
-                                ctrl_scale,
-                                label_op,
-                                None,
-                                scale,
-                                layer,
+                            let dst_body = [
+                                control[0] - shift[0],
+                                control[1] - shift[1],
+                                control[2],
+                                control[3],
+                            ];
+                            blit_transformed(
+                                &local, lw, lh, pad, dst_body, ctrl_off, ctrl_scale, scale, layer,
                                 width,
                             );
                         } else {
@@ -4473,644 +4279,717 @@ impl Ui {
                                     control[2],
                                     control[3],
                                 ],
-                                label_op,
                                 layer,
                                 width,
                             );
                         }
-                    }
-                    // Paint popover content (title, description, action pills), zooming and clipping
-                    // to the morphing glass while opening/closing, and painting directly at rest.
-                    if cv.opacity > 0.004 {
-                        let paint_card = |fonts: &mut Fonts,
-                                          icons: &mut Icons,
-                                          origin: [f32; 2],
-                                          op: f32,
-                                          dst: &mut [[f32; 4]],
-                                          w: usize| {
-                            let tx = origin[0] + POPOVER_PAD;
-                            let mut ty = origin[1] + POPOVER_PAD;
-                            fonts.paint(
-                                title_run,
-                                tx,
-                                ty + title_run.ascent,
-                                scale,
-                                *text_colour,
-                                op,
-                                dst,
-                                w,
-                            );
-                            ty += title_run.height() + 4.0;
-                            for line in desc_runs {
-                                fonts.paint(
-                                    line,
-                                    tx,
-                                    ty + line.ascent,
-                                    scale,
-                                    *text_colour,
-                                    op * 0.7,
-                                    dst,
-                                    w,
-                                );
-                                ty += 20.0;
-                            }
-                            let pill_col = *text_colour;
-                            for (idx, (ic, run, rect)) in actions.iter().enumerate() {
-                                let rx = origin[0] + (rect[0] - panel[0]);
-                                let ry = origin[1] + (rect[1] - panel[1]);
-                                let bg_a = if *hovered == Some(idx) { 0.15 } else { 0.10 } * op;
-                                fill_alpha(
-                                    [rx, ry, rect[2], rect[3]],
-                                    rect[3] / 2.0,
-                                    pill_col,
-                                    bg_a,
-                                    scale,
-                                    dst,
-                                    w,
-                                );
-                                let ix = rx + 16.0;
-                                icons.paint_alpha(
-                                    *ic,
-                                    ix,
-                                    ry + (rect[3] - 16.0) / 2.0,
-                                    16.0,
-                                    *text_colour,
-                                    op,
-                                    false,
-                                    scale,
-                                    dst,
-                                    w,
-                                );
-                                let baseline = ry + (rect[3] - run.height()) / 2.0 + run.ascent;
-                                fonts.paint(
-                                    run,
-                                    ix + 16.0 + 8.0,
-                                    baseline,
-                                    scale,
-                                    *text_colour,
-                                    op,
-                                    dst,
-                                    w,
-                                );
-                            }
-                        };
-                        let transformed = cv.clip.is_some()
-                            || (cv.scale[0] - 1.0).abs() > 2e-3
-                            || (cv.scale[1] - 1.0).abs() > 2e-3;
-                        if transformed {
-                            let pad = 2.0;
-                            let lw = ((panel[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
-                            let lh = ((panel[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
-                            let mut local = vec![[0.0f32; 4]; lw * lh];
-                            paint_card(
-                                &mut self.fonts,
-                                &mut self.icons,
-                                [pad, pad],
-                                1.0,
-                                &mut local,
-                                lw,
-                            );
-                            let shifted_clip = cv.clip.map(|(r, rad)| {
-                                ([r[0] - shift[0], r[1] - shift[1], r[2], r[3]], rad)
-                            });
-                            blit_transformed_clipped(
-                                &local,
-                                lw,
-                                lh,
-                                pad,
-                                [panel[0] - shift[0], panel[1] - shift[1], panel[2], panel[3]],
-                                cv.offset,
-                                cv.scale,
-                                cv.opacity,
-                                shifted_clip,
-                                scale,
-                                layer,
-                                width,
-                            );
-                        } else {
-                            let ox = (cv.offset[0] * scale).round() / scale;
-                            let oy = (cv.offset[1] * scale).round() / scale;
-                            paint_card(
-                                &mut self.fonts,
-                                &mut self.icons,
-                                [panel[0] - shift[0] + ox, panel[1] - shift[1] + oy],
-                                cv.opacity,
-                                layer,
-                                width,
-                            );
-                        }
-                    }
-                }
-                Item::Menu {
-                    id,
-                    icon,
-                    control,
-                    panel,
-                    rows,
-                    hovered,
-                    dark,
-                    text_colour,
-                } => {
-                    let (ctrl_off, ctrl_scale, label_op, shadow, cv) = {
-                        let state = self.grow_menus.entry(*id).or_default();
-                        let (off, sc) =
-                            state
-                                .popup
-                                .control_transform(*control, *panel, SELECT_PANEL_RADIUS);
-                        let label_op =
-                            state
-                                .popup
-                                .label_opacity(*control, *panel, SELECT_PANEL_RADIUS);
-                        let shadow =
-                            state
-                                .popup
-                                .panel_shadow(*control, *panel, SELECT_PANEL_RADIUS);
-                        let cv =
-                            state
-                                .popup
-                                .content_view(*control, *panel, SELECT_PANEL_RADIUS, 0.0);
-                        (off, sc, label_op, shadow, cv)
-                    };
-                    if let Some((rect, radius, alpha)) = shadow {
-                        popup_shadow(
-                            [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
-                            radius,
-                            alpha,
-                            *dark,
-                            scale,
-                            layer,
-                            width,
-                        );
-                    }
-                    if label_op > 0.004 {
-                        let ctrl_moving = ctrl_off[0].abs() > 0.01
-                            || ctrl_off[1].abs() > 0.01
-                            || (ctrl_scale[0] - 1.0).abs() > 1e-4
-                            || (ctrl_scale[1] - 1.0).abs() > 1e-4;
-                        if ctrl_moving {
-                            let pad = 2.0;
-                            let lw = ((control[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
-                            let lh = ((control[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
-                            let mut local = vec![[0.0f32; 4]; lw * lh];
-                            self.icons.paint_alpha(
-                                *icon,
-                                pad + (control[2] - 20.0) / 2.0,
-                                pad + (control[3] - 20.0) / 2.0,
-                                20.0,
-                                *text_colour,
-                                1.0,
-                                false,
-                                scale,
-                                &mut local,
-                                lw,
-                            );
-                            blit_transformed_clipped(
-                                &local,
-                                lw,
-                                lh,
-                                pad,
-                                [
-                                    control[0] - shift[0],
-                                    control[1] - shift[1],
-                                    control[2],
-                                    control[3],
-                                ],
-                                ctrl_off,
-                                ctrl_scale,
-                                label_op,
-                                None,
-                                scale,
-                                layer,
-                                width,
-                            );
-                        } else {
-                            self.icons.paint_alpha(
-                                *icon,
-                                control[0] - shift[0] + (control[2] - 20.0) / 2.0,
-                                control[1] - shift[1] + (control[3] - 20.0) / 2.0,
-                                20.0,
-                                *text_colour,
-                                label_op,
-                                false,
-                                scale,
-                                layer,
-                                width,
-                            );
-                        }
-                    }
-                    if cv.opacity > 0.004 {
                         let red = Colour::OnGlass {
                             light: [220.0 / 255.0, 38.0 / 255.0, 38.0 / 255.0],
                             dark: [248.0 / 255.0, 113.0 / 255.0, 113.0 / 255.0],
                         }
                         .pick(*dark);
-                        let paint_rows = |fonts: &mut Fonts,
-                                          icons: &mut Icons,
-                                          origin: [f32; 2],
-                                          op: f32,
-                                          dst: &mut [[f32; 4]],
-                                          w: usize| {
-                            for (idx, row) in rows.iter().enumerate() {
-                                match row {
-                                    MenuRow::Action {
-                                        icon: ic,
-                                        run,
-                                        destructive,
-                                        disabled,
-                                        rect,
-                                    } => {
-                                        let rx = origin[0] + (rect[0] - panel[0]);
-                                        let ry = origin[1] + (rect[1] - panel[1]);
-                                        let col = if *destructive { red } else { *text_colour };
-                                        let alpha = if *disabled { op * 0.4 } else { op };
-                                        if *hovered == Some(idx) && !*disabled {
-                                            fill_alpha(
-                                                [rx, ry, rect[2], rect[3]],
-                                                SELECT_OPTION_RADIUS,
-                                                col,
-                                                0.10 * op,
-                                                scale,
-                                                dst,
-                                                w,
-                                            );
-                                        }
-                                        let mut tx = rx + SELECT_OPTION_PAD_X;
-                                        if let Some(ic) = ic {
-                                            icons.paint_alpha(
-                                                *ic,
-                                                tx,
-                                                ry + (rect[3] - 16.0) / 2.0,
-                                                16.0,
-                                                col,
-                                                alpha,
-                                                false,
-                                                scale,
-                                                dst,
-                                                w,
-                                            );
-                                            tx += 16.0 + 10.0;
-                                        }
-                                        let baseline =
-                                            ry + (rect[3] - run.height()) / 2.0 + run.ascent;
-                                        fonts.paint(run, tx, baseline, scale, col, alpha, dst, w);
-                                    }
-                                    MenuRow::Separator { rect } => {
-                                        let rx = origin[0] + (rect[0] - panel[0]);
-                                        let ry = origin[1] + (rect[1] - panel[1]);
+                        for (idx, row) in rows.iter().enumerate() {
+                            let (op, dy) = row_states[idx];
+                            if op <= 0.004 {
+                                continue;
+                            }
+                            let oy = dy + ride_y;
+                            match row {
+                                MenuRow::Action {
+                                    icon,
+                                    run,
+                                    destructive,
+                                    disabled,
+                                    rect,
+                                } => {
+                                    let col = if *destructive { red } else { *text_colour };
+                                    let alpha = if *disabled { op * 0.4 } else { op };
+                                    if *hovered == Some(idx) && !*disabled {
                                         fill_alpha(
                                             [
-                                                rx + SELECT_OPTION_PAD_X,
-                                                ry + 4.0,
-                                                (rect[2] - 2.0 * SELECT_OPTION_PAD_X).max(0.0),
-                                                1.0,
+                                                rect[0] - shift[0],
+                                                rect[1] - shift[1] + oy,
+                                                rect[2],
+                                                rect[3],
                                             ],
-                                            0.0,
+                                            SELECT_OPTION_RADIUS,
+                                            col,
+                                            0.10 * op,
+                                            scale,
+                                            layer,
+                                            width,
+                                        );
+                                    }
+                                    let mut tx = rect[0] - shift[0] + SELECT_OPTION_PAD_X;
+                                    if let Some(ic) = icon {
+                                        self.icons.paint_alpha(
+                                            *ic,
+                                            tx,
+                                            rect[1] - shift[1] + oy + (rect[3] - 16.0) / 2.0,
+                                            16.0,
+                                            col,
+                                            alpha,
+                                            false,
+                                            scale,
+                                            layer,
+                                            width,
+                                        );
+                                        tx += 16.0 + 10.0;
+                                    }
+                                    let baseline = rect[1] - shift[1]
+                                        + oy
+                                        + (rect[3] - run.height()) / 2.0
+                                        + run.ascent;
+                                    self.fonts
+                                        .paint(run, tx, baseline, scale, col, alpha, layer, width);
+                                }
+                                MenuRow::Separator { rect } => {
+                                    fill_alpha(
+                                        [
+                                            rect[0] - shift[0] + SELECT_OPTION_PAD_X,
+                                            rect[1] - shift[1] + oy + 4.0,
+                                            (rect[2] - 2.0 * SELECT_OPTION_PAD_X).max(0.0),
+                                            1.0,
+                                        ],
+                                        0.0,
+                                        *text_colour,
+                                        0.15 * op,
+                                        scale,
+                                        layer,
+                                        width,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Item::Tabs {
+                        id,
+                        track,
+                        options,
+                        selected,
+                        dark,
+                    } => {
+                        let tr = [track[0] - shift[0], track[1] - shift[1], track[2], track[3]];
+                        let (track_col, track_a) = if *dark > 0.5 {
+                            ([1.0; 3], 0.08)
+                        } else {
+                            ([0.0; 3], 0.05)
+                        };
+                        fill_alpha(tr, tr[3] / 2.0, track_col, track_a, scale, layer, width);
+                        let (hl_op, traveling, hovers) = match self.tabs.get(id) {
+                            Some(st) => (
+                                st.highlight_opacity(),
+                                st.is_traveling(),
+                                (0..options.len())
+                                    .map(|idx| st.hover_amount(idx))
+                                    .collect::<Vec<_>>(),
+                            ),
+                            None => (1.0, false, vec![0.0; options.len()]),
+                        };
+                        if hl_op > 0.004
+                            && let Some((_, rect)) = options.get(*selected)
+                        {
+                            let hl_col = if *dark > 0.5 {
+                                [64.0 / 255.0; 3]
+                            } else {
+                                [1.0; 3]
+                            };
+                            fill_alpha(
+                                [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
+                                rect[3] / 2.0,
+                                hl_col,
+                                hl_op,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                        let active_col = Colour::TEXT.pick(*dark);
+                        let muted_col = Colour::OnGlass {
+                            light: [115.0 / 255.0; 3],
+                            dark: [163.0 / 255.0; 3],
+                        }
+                        .pick(*dark);
+                        for (idx, (run, rect)) in options.iter().enumerate() {
+                            let mix_t = if idx == *selected && !traveling {
+                                1.0
+                            } else {
+                                hovers[idx]
+                            };
+                            let col = [0, 1, 2]
+                                .map(|c| muted_col[c] + (active_col[c] - muted_col[c]) * mix_t);
+                            let tx = rect[0] - shift[0] + (rect[2] - run.width) / 2.0;
+                            let baseline =
+                                rect[1] - shift[1] + (rect[3] - run.height()) / 2.0 + run.ascent;
+                            self.fonts
+                                .paint(run, tx, baseline, scale, col, 1.0, layer, width);
+                        }
+                    }
+                    Item::Popover {
+                        id,
+                        icon,
+                        control,
+                        panel,
+                        trigger_run,
+                        title_run,
+                        desc_runs,
+                        actions,
+                        hovered,
+                        dark,
+                        text_colour,
+                    } => {
+                        let (ctrl_off, ctrl_scale, label_op, shadow, cv) = {
+                            let state = self.popovers.entry(*id).or_default();
+                            let (off, sc) = state.popup.control_transform(
+                                *control,
+                                *panel,
+                                POPOVER_PANEL_RADIUS,
+                            );
+                            let label_op =
+                                state
+                                    .popup
+                                    .label_opacity(*control, *panel, POPOVER_PANEL_RADIUS);
+                            let shadow =
+                                state
+                                    .popup
+                                    .panel_shadow(*control, *panel, POPOVER_PANEL_RADIUS);
+                            let cv = state.popup.content_view(
+                                *control,
+                                *panel,
+                                POPOVER_PANEL_RADIUS,
+                                POPOVER_PAD,
+                            );
+                            (off, sc, label_op, shadow, cv)
+                        };
+                        if let Some((rect, radius, alpha)) = shadow {
+                            popup_shadow(
+                                [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
+                                radius,
+                                alpha,
+                                *dark,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                        // Paint trigger label + icon while visible (fades out as popover morphs open).
+                        if label_op > 0.004 {
+                            let ctrl_moving = ctrl_off[0].abs() > 0.01
+                                || ctrl_off[1].abs() > 0.01
+                                || (ctrl_scale[0] - 1.0).abs() > 1e-4
+                                || (ctrl_scale[1] - 1.0).abs() > 1e-4;
+                            let paint_ctrl =
+                                |fonts: &mut Fonts,
+                                 icons: &mut Icons,
+                                 c: [f32; 4],
+                                 op: f32,
+                                 dst: &mut [[f32; 4]],
+                                 w: usize| {
+                                    let content_w = 16.0 + 8.0 + trigger_run.width;
+                                    let start_x = c[0] + (c[2] - content_w) / 2.0;
+                                    icons.paint_alpha(
+                                        *icon,
+                                        start_x,
+                                        c[1] + (c[3] - 16.0) / 2.0,
+                                        16.0,
+                                        *text_colour,
+                                        op,
+                                        false,
+                                        scale,
+                                        dst,
+                                        w,
+                                    );
+                                    let baseline = c[1]
+                                        + (c[3] - trigger_run.height()) / 2.0
+                                        + trigger_run.ascent;
+                                    fonts.paint(
+                                        trigger_run,
+                                        start_x + 16.0 + 8.0,
+                                        baseline,
+                                        scale,
+                                        *text_colour,
+                                        op,
+                                        dst,
+                                        w,
+                                    );
+                                };
+                            if ctrl_moving {
+                                let pad = 2.0;
+                                let lw =
+                                    ((control[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                                let lh =
+                                    ((control[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                                let mut local = vec![[0.0f32; 4]; lw * lh];
+                                paint_ctrl(
+                                    &mut self.fonts,
+                                    &mut self.icons,
+                                    [pad, pad, control[2], control[3]],
+                                    1.0,
+                                    &mut local,
+                                    lw,
+                                );
+                                blit_transformed_clipped(
+                                    &local,
+                                    lw,
+                                    lh,
+                                    pad,
+                                    [
+                                        control[0] - shift[0],
+                                        control[1] - shift[1],
+                                        control[2],
+                                        control[3],
+                                    ],
+                                    ctrl_off,
+                                    ctrl_scale,
+                                    label_op,
+                                    None,
+                                    scale,
+                                    layer,
+                                    width,
+                                );
+                            } else {
+                                paint_ctrl(
+                                    &mut self.fonts,
+                                    &mut self.icons,
+                                    [
+                                        control[0] - shift[0],
+                                        control[1] - shift[1],
+                                        control[2],
+                                        control[3],
+                                    ],
+                                    label_op,
+                                    layer,
+                                    width,
+                                );
+                            }
+                        }
+                        // Paint popover content (title, description, action pills), zooming and clipping
+                        // to the morphing glass while opening/closing, and painting directly at rest.
+                        if cv.opacity > 0.004 {
+                            let paint_card =
+                                |fonts: &mut Fonts,
+                                 icons: &mut Icons,
+                                 origin: [f32; 2],
+                                 op: f32,
+                                 dst: &mut [[f32; 4]],
+                                 w: usize| {
+                                    let tx = origin[0] + POPOVER_PAD;
+                                    let mut ty = origin[1] + POPOVER_PAD;
+                                    fonts.paint(
+                                        title_run,
+                                        tx,
+                                        ty + title_run.ascent,
+                                        scale,
+                                        *text_colour,
+                                        op,
+                                        dst,
+                                        w,
+                                    );
+                                    ty += title_run.height() + 4.0;
+                                    for line in desc_runs {
+                                        fonts.paint(
+                                            line,
+                                            tx,
+                                            ty + line.ascent,
+                                            scale,
                                             *text_colour,
-                                            0.15 * op,
+                                            op * 0.7,
+                                            dst,
+                                            w,
+                                        );
+                                        ty += 20.0;
+                                    }
+                                    let pill_col = *text_colour;
+                                    for (idx, (ic, run, rect)) in actions.iter().enumerate() {
+                                        let rx = origin[0] + (rect[0] - panel[0]);
+                                        let ry = origin[1] + (rect[1] - panel[1]);
+                                        let bg_a =
+                                            if *hovered == Some(idx) { 0.15 } else { 0.10 } * op;
+                                        fill_alpha(
+                                            [rx, ry, rect[2], rect[3]],
+                                            rect[3] / 2.0,
+                                            pill_col,
+                                            bg_a,
                                             scale,
                                             dst,
                                             w,
                                         );
+                                        let ix = rx + 16.0;
+                                        icons.paint_alpha(
+                                            *ic,
+                                            ix,
+                                            ry + (rect[3] - 16.0) / 2.0,
+                                            16.0,
+                                            *text_colour,
+                                            op,
+                                            false,
+                                            scale,
+                                            dst,
+                                            w,
+                                        );
+                                        let baseline =
+                                            ry + (rect[3] - run.height()) / 2.0 + run.ascent;
+                                        fonts.paint(
+                                            run,
+                                            ix + 16.0 + 8.0,
+                                            baseline,
+                                            scale,
+                                            *text_colour,
+                                            op,
+                                            dst,
+                                            w,
+                                        );
                                     }
-                                }
+                                };
+                            let transformed = cv.clip.is_some()
+                                || (cv.scale[0] - 1.0).abs() > 2e-3
+                                || (cv.scale[1] - 1.0).abs() > 2e-3;
+                            if transformed {
+                                let pad = 2.0;
+                                let lw = ((panel[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                                let lh = ((panel[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                                let mut local = vec![[0.0f32; 4]; lw * lh];
+                                paint_card(
+                                    &mut self.fonts,
+                                    &mut self.icons,
+                                    [pad, pad],
+                                    1.0,
+                                    &mut local,
+                                    lw,
+                                );
+                                let shifted_clip = cv.clip.map(|(r, rad)| {
+                                    ([r[0] - shift[0], r[1] - shift[1], r[2], r[3]], rad)
+                                });
+                                blit_transformed_clipped(
+                                    &local,
+                                    lw,
+                                    lh,
+                                    pad,
+                                    [panel[0] - shift[0], panel[1] - shift[1], panel[2], panel[3]],
+                                    cv.offset,
+                                    cv.scale,
+                                    cv.opacity,
+                                    shifted_clip,
+                                    scale,
+                                    layer,
+                                    width,
+                                );
+                            } else {
+                                let ox = (cv.offset[0] * scale).round() / scale;
+                                let oy = (cv.offset[1] * scale).round() / scale;
+                                paint_card(
+                                    &mut self.fonts,
+                                    &mut self.icons,
+                                    [panel[0] - shift[0] + ox, panel[1] - shift[1] + oy],
+                                    cv.opacity,
+                                    layer,
+                                    width,
+                                );
                             }
-                        };
-                        let transformed = cv.clip.is_some()
-                            || (cv.scale[0] - 1.0).abs() > 2e-3
-                            || (cv.scale[1] - 1.0).abs() > 2e-3;
-                        if transformed {
-                            let pad = 2.0;
-                            let lw = ((panel[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
-                            let lh = ((panel[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
-                            let mut local = vec![[0.0f32; 4]; lw * lh];
-                            paint_rows(
-                                &mut self.fonts,
-                                &mut self.icons,
-                                [pad, pad],
-                                1.0,
-                                &mut local,
-                                lw,
+                        }
+                    }
+                    Item::Menu {
+                        id,
+                        icon,
+                        control,
+                        panel,
+                        rows,
+                        hovered,
+                        dark,
+                        text_colour,
+                    } => {
+                        let (ctrl_off, ctrl_scale, label_op, shadow, cv) = {
+                            let state = self.grow_menus.entry(*id).or_default();
+                            let (off, sc) = state.popup.control_transform(
+                                *control,
+                                *panel,
+                                SELECT_PANEL_RADIUS,
                             );
-                            let shifted_clip = cv.clip.map(|(r, rad)| {
-                                ([r[0] - shift[0], r[1] - shift[1], r[2], r[3]], rad)
-                            });
-                            blit_transformed_clipped(
-                                &local,
-                                lw,
-                                lh,
-                                pad,
-                                [panel[0] - shift[0], panel[1] - shift[1], panel[2], panel[3]],
-                                cv.offset,
-                                cv.scale,
-                                cv.opacity,
-                                shifted_clip,
+                            let label_op =
+                                state
+                                    .popup
+                                    .label_opacity(*control, *panel, SELECT_PANEL_RADIUS);
+                            let shadow =
+                                state
+                                    .popup
+                                    .panel_shadow(*control, *panel, SELECT_PANEL_RADIUS);
+                            let cv = state.popup.content_view(
+                                *control,
+                                *panel,
+                                SELECT_PANEL_RADIUS,
+                                0.0,
+                            );
+                            (off, sc, label_op, shadow, cv)
+                        };
+                        if let Some((rect, radius, alpha)) = shadow {
+                            popup_shadow(
+                                [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
+                                radius,
+                                alpha,
+                                *dark,
                                 scale,
                                 layer,
                                 width,
                             );
-                        } else {
-                            let ox = (cv.offset[0] * scale).round() / scale;
-                            let oy = (cv.offset[1] * scale).round() / scale;
-                            paint_rows(
-                                &mut self.fonts,
-                                &mut self.icons,
-                                [panel[0] - shift[0] + ox, panel[1] - shift[1] + oy],
-                                cv.opacity,
-                                layer,
-                                width,
-                            );
                         }
-                    }
-                }
-                Item::Control { .. } => {}
-                Item::Input {
-                    id,
-                    rect,
-                    size,
-                    start_icon,
-                    placeholder,
-                    text_colour,
-                    ..
-                } => {
-                    let (h, pad, font, icon_sz) = input_metrics(*size);
-                    let [x, y, w, _] = *rect;
-                    let sx = x - shift[0];
-                    let sy = y - shift[1];
-                    let (value, prefix, selected_all, droplets, body_w, show_caret) =
-                        match self.inputs.get(id) {
-                            Some(st) => (
-                                st.buf.text.clone(),
-                                st.buf.prefix().to_string(),
-                                st.buf.selected_all,
-                                st.field.droplet_placements(*rect, h),
-                                st.field.body_width(w, h),
-                                self.focused == Some(*id) && st.blink < 0.55,
-                            ),
-                            None => (String::new(), String::new(), false, Vec::new(), w, false),
-                        };
-                    let mut tx = sx + pad;
-                    if let Some(ic) = start_icon {
-                        self.icons.paint_alpha(
-                            *ic,
-                            tx,
-                            sy + (h - icon_sz) / 2.0,
-                            icon_sz,
-                            *text_colour,
-                            0.6,
-                            false,
-                            scale,
-                            layer,
-                            width,
-                        );
-                        tx += icon_sz + 8.0;
-                    }
-                    let text_str = if value.is_empty() {
-                        placeholder.as_str()
-                    } else {
-                        value.as_str()
-                    };
-                    let alpha = if value.is_empty() { 0.45 } else { 1.0 };
-                    let run = self.fonts.shape(text_str, &Style::new(font, 400));
-                    let baseline = sy + (h - run.height()) / 2.0 + run.ascent;
-                    let max_text_x = sx + body_w - pad;
-                    let avail_w = (max_text_x - tx).max(0.0);
-                    let caret_w = if prefix.is_empty() {
-                        0.0
-                    } else {
-                        self.fonts.shape(&prefix, &Style::new(font, 400)).width
-                    };
-                    let scroll_x = if !value.is_empty() && caret_w > avail_w - 2.0 {
-                        (caret_w - (avail_w - 2.0)).max(0.0)
-                    } else {
-                        0.0
-                    };
-                    let text_clip = [tx, sy, avail_w, h];
-                    if selected_all && !value.is_empty() {
-                        let sel_w = run.width.min(avail_w);
-                        fill_alpha(
-                            [
-                                tx - 2.0,
-                                sy + (h - font * 1.25) / 2.0,
-                                sel_w + 4.0,
-                                font * 1.25,
-                            ],
-                            4.0,
-                            [10.0 / 255.0, 132.0 / 255.0, 1.0],
-                            0.28,
-                            scale,
-                            layer,
-                            width,
-                        );
-                    }
-                    if avail_w > 1.0 {
-                        self.fonts.paint_clipped(
-                            &run,
-                            tx - scroll_x,
-                            baseline,
-                            text_clip,
-                            scale,
-                            *text_colour,
-                            alpha,
-                            layer,
-                            width,
-                        );
-                    }
-                    if show_caret && !selected_all && avail_w > 1.0 {
-                        let cx = (tx + caret_w - scroll_x + 1.0).clamp(tx, max_text_x);
-                        fill_alpha(
-                            [cx, sy + (h - font * 1.15) / 2.0, 1.5, font * 1.15],
-                            0.75,
-                            *text_colour,
-                            0.85,
-                            scale,
-                            layer,
-                            width,
-                        );
-                    }
-                    if let Some(d) = droplets.first()
-                        && d.icon_opacity > 0.004
-                    {
-                        let sz = (icon_sz * d.icon_scale).max(4.0);
-                        self.icons.paint_alpha(
-                            Icon::Close,
-                            d.center[0] - shift[0] - sz / 2.0,
-                            d.center[1] - shift[1] - sz / 2.0,
-                            sz,
-                            *text_colour,
-                            d.icon_opacity * 0.75,
-                            false,
-                            scale,
-                            layer,
-                            width,
-                        );
-                    }
-                }
-                Item::Search {
-                    id,
-                    rect,
-                    placeholder,
-                    layers,
-                    limit,
-                    dark,
-                    text_colour,
-                    ..
-                } => {
-                    let [x, y, w, row_h] = *rect;
-                    let sx = x - shift[0];
-                    let sy = y - shift[1];
-                    let (
-                        query,
-                        prefix,
-                        selected_all,
-                        active_layer,
-                        droplets,
-                        body_w,
-                        cur_h,
-                        highlighted,
-                        last_opened,
-                        last_results,
-                        show_caret,
-                    ) = match self.searches.get(id) {
-                        Some(st) => (
-                            st.buf.text.clone(),
-                            st.buf.prefix().to_string(),
-                            st.buf.selected_all,
-                            st.active_layer,
-                            st.field.droplet_placements(*rect, row_h),
-                            st.field.body_width(w, row_h),
-                            st.field.current_height(),
-                            st.highlighted,
-                            st.last_opened.clone(),
-                            st.last_results.clone(),
-                            self.focused == Some(*id) && st.blink < 0.55,
-                        ),
-                        None => (
-                            String::new(),
-                            String::new(),
-                            false,
-                            None,
-                            Vec::new(),
-                            w,
-                            row_h,
-                            0,
-                            None,
-                            Vec::new(),
-                            false,
-                        ),
-                    };
-                    // Magnifying glass icon.
-                    let mut tx = sx + 16.0;
-                    self.icons.paint_alpha(
-                        Icon::Search,
-                        tx,
-                        sy + (row_h - 18.0) / 2.0,
-                        18.0,
-                        *text_colour,
-                        0.6,
-                        false,
-                        scale,
-                        layer,
-                        width,
-                    );
-                    tx += 18.0 + 10.0;
-                    // Active layer chip when filtered to one layer.
-                    if let Some(l_idx) = active_layer
-                        && let Some(lay) = layers.get(l_idx)
-                    {
-                        let chip_run = self.fonts.shape(&lay.label, &Style::new(13.0, 500));
-                        let chip_w = 10.0 + 14.0 + 6.0 + chip_run.width + 10.0;
-                        let chip_h = 26.0;
-                        let chip_y = sy + (row_h - chip_h) / 2.0;
-                        fill_alpha(
-                            [tx, chip_y, chip_w, chip_h],
-                            chip_h / 2.0,
-                            *text_colour,
-                            0.12,
-                            scale,
-                            layer,
-                            width,
-                        );
-                        self.icons.paint_alpha(
-                            lay.icon,
-                            tx + 10.0,
-                            chip_y + (chip_h - 14.0) / 2.0,
-                            14.0,
-                            *text_colour,
-                            0.85,
-                            false,
-                            scale,
-                            layer,
-                            width,
-                        );
-                        self.fonts.paint(
-                            &chip_run,
-                            tx + 10.0 + 14.0 + 6.0,
-                            chip_y + (chip_h - chip_run.height()) / 2.0 + chip_run.ascent,
-                            scale,
-                            *text_colour,
-                            0.9,
-                            layer,
-                            width,
-                        );
-                        tx += chip_w + 8.0;
-                    }
-                    let results = search_results(layers, &query, active_layer, *limit);
-                    let shown_placeholder = match &last_opened {
-                        Some(name) if query.is_empty() && active_layer.is_none() => {
-                            format!("Opened {name}. {placeholder}")
-                        }
-                        _ => placeholder.clone(),
-                    };
-                    let font = 15.0;
-                    let max_text_x = sx + body_w - 14.0;
-                    let avail_w = (max_text_x - tx).max(0.0);
-                    let text_clip = [tx, sy, avail_w, row_h];
-                    if query.is_empty() {
-                        if avail_w > 1.0 {
-                            let run = self.fonts.shape(&shown_placeholder, &Style::new(font, 400));
-                            let baseline = sy + (row_h - run.height()) / 2.0 + run.ascent;
-                            self.fonts.paint_clipped(
-                                &run,
-                                tx,
-                                baseline,
-                                text_clip,
-                                scale,
-                                *text_colour,
-                                0.45,
-                                layer,
-                                width,
-                            );
-                            if show_caret {
-                                fill_alpha(
-                                    [tx, sy + (row_h - 18.0) / 2.0, 1.5, 18.0],
-                                    0.75,
+                        if label_op > 0.004 {
+                            let ctrl_moving = ctrl_off[0].abs() > 0.01
+                                || ctrl_off[1].abs() > 0.01
+                                || (ctrl_scale[0] - 1.0).abs() > 1e-4
+                                || (ctrl_scale[1] - 1.0).abs() > 1e-4;
+                            if ctrl_moving {
+                                let pad = 2.0;
+                                let lw =
+                                    ((control[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                                let lh =
+                                    ((control[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                                let mut local = vec![[0.0f32; 4]; lw * lh];
+                                self.icons.paint_alpha(
+                                    *icon,
+                                    pad + (control[2] - 20.0) / 2.0,
+                                    pad + (control[3] - 20.0) / 2.0,
+                                    20.0,
                                     *text_colour,
-                                    0.85,
+                                    1.0,
+                                    false,
+                                    scale,
+                                    &mut local,
+                                    lw,
+                                );
+                                blit_transformed_clipped(
+                                    &local,
+                                    lw,
+                                    lh,
+                                    pad,
+                                    [
+                                        control[0] - shift[0],
+                                        control[1] - shift[1],
+                                        control[2],
+                                        control[3],
+                                    ],
+                                    ctrl_off,
+                                    ctrl_scale,
+                                    label_op,
+                                    None,
+                                    scale,
+                                    layer,
+                                    width,
+                                );
+                            } else {
+                                self.icons.paint_alpha(
+                                    *icon,
+                                    control[0] - shift[0] + (control[2] - 20.0) / 2.0,
+                                    control[1] - shift[1] + (control[3] - 20.0) / 2.0,
+                                    20.0,
+                                    *text_colour,
+                                    label_op,
+                                    false,
                                     scale,
                                     layer,
                                     width,
                                 );
                             }
                         }
-                    } else {
-                        let qrun = self.fonts.shape(&query, &Style::new(font, 400));
-                        let baseline = sy + (row_h - qrun.height()) / 2.0 + qrun.ascent;
+                        if cv.opacity > 0.004 {
+                            let red = Colour::OnGlass {
+                                light: [220.0 / 255.0, 38.0 / 255.0, 38.0 / 255.0],
+                                dark: [248.0 / 255.0, 113.0 / 255.0, 113.0 / 255.0],
+                            }
+                            .pick(*dark);
+                            let paint_rows =
+                                |fonts: &mut Fonts,
+                                 icons: &mut Icons,
+                                 origin: [f32; 2],
+                                 op: f32,
+                                 dst: &mut [[f32; 4]],
+                                 w: usize| {
+                                    for (idx, row) in rows.iter().enumerate() {
+                                        match row {
+                                            MenuRow::Action {
+                                                icon: ic,
+                                                run,
+                                                destructive,
+                                                disabled,
+                                                rect,
+                                            } => {
+                                                let rx = origin[0] + (rect[0] - panel[0]);
+                                                let ry = origin[1] + (rect[1] - panel[1]);
+                                                let col =
+                                                    if *destructive { red } else { *text_colour };
+                                                let alpha = if *disabled { op * 0.4 } else { op };
+                                                if *hovered == Some(idx) && !*disabled {
+                                                    fill_alpha(
+                                                        [rx, ry, rect[2], rect[3]],
+                                                        SELECT_OPTION_RADIUS,
+                                                        col,
+                                                        0.10 * op,
+                                                        scale,
+                                                        dst,
+                                                        w,
+                                                    );
+                                                }
+                                                let mut tx = rx + SELECT_OPTION_PAD_X;
+                                                if let Some(ic) = ic {
+                                                    icons.paint_alpha(
+                                                        *ic,
+                                                        tx,
+                                                        ry + (rect[3] - 16.0) / 2.0,
+                                                        16.0,
+                                                        col,
+                                                        alpha,
+                                                        false,
+                                                        scale,
+                                                        dst,
+                                                        w,
+                                                    );
+                                                    tx += 16.0 + 10.0;
+                                                }
+                                                let baseline = ry
+                                                    + (rect[3] - run.height()) / 2.0
+                                                    + run.ascent;
+                                                fonts.paint(
+                                                    run, tx, baseline, scale, col, alpha, dst, w,
+                                                );
+                                            }
+                                            MenuRow::Separator { rect } => {
+                                                let rx = origin[0] + (rect[0] - panel[0]);
+                                                let ry = origin[1] + (rect[1] - panel[1]);
+                                                fill_alpha(
+                                                    [
+                                                        rx + SELECT_OPTION_PAD_X,
+                                                        ry + 4.0,
+                                                        (rect[2] - 2.0 * SELECT_OPTION_PAD_X)
+                                                            .max(0.0),
+                                                        1.0,
+                                                    ],
+                                                    0.0,
+                                                    *text_colour,
+                                                    0.15 * op,
+                                                    scale,
+                                                    dst,
+                                                    w,
+                                                );
+                                            }
+                                        }
+                                    }
+                                };
+                            let transformed = cv.clip.is_some()
+                                || (cv.scale[0] - 1.0).abs() > 2e-3
+                                || (cv.scale[1] - 1.0).abs() > 2e-3;
+                            if transformed {
+                                let pad = 2.0;
+                                let lw = ((panel[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                                let lh = ((panel[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                                let mut local = vec![[0.0f32; 4]; lw * lh];
+                                paint_rows(
+                                    &mut self.fonts,
+                                    &mut self.icons,
+                                    [pad, pad],
+                                    1.0,
+                                    &mut local,
+                                    lw,
+                                );
+                                let shifted_clip = cv.clip.map(|(r, rad)| {
+                                    ([r[0] - shift[0], r[1] - shift[1], r[2], r[3]], rad)
+                                });
+                                blit_transformed_clipped(
+                                    &local,
+                                    lw,
+                                    lh,
+                                    pad,
+                                    [panel[0] - shift[0], panel[1] - shift[1], panel[2], panel[3]],
+                                    cv.offset,
+                                    cv.scale,
+                                    cv.opacity,
+                                    shifted_clip,
+                                    scale,
+                                    layer,
+                                    width,
+                                );
+                            } else {
+                                let ox = (cv.offset[0] * scale).round() / scale;
+                                let oy = (cv.offset[1] * scale).round() / scale;
+                                paint_rows(
+                                    &mut self.fonts,
+                                    &mut self.icons,
+                                    [panel[0] - shift[0] + ox, panel[1] - shift[1] + oy],
+                                    cv.opacity,
+                                    layer,
+                                    width,
+                                );
+                            }
+                        }
+                    }
+                    Item::Control { .. } => {}
+                    Item::Input {
+                        id,
+                        rect,
+                        size,
+                        start_icon,
+                        placeholder,
+                        text_colour,
+                        ..
+                    } => {
+                        let (h, pad, font, icon_sz) = input_metrics(*size);
+                        let [x, y, w, _] = *rect;
+                        let sx = x - shift[0];
+                        let sy = y - shift[1];
+                        let (value, prefix, selected_all, droplets, body_w, show_caret) =
+                            match self.inputs.get(id) {
+                                Some(st) => (
+                                    st.buf.text.clone(),
+                                    st.buf.prefix().to_string(),
+                                    st.buf.selected_all,
+                                    st.field.droplet_placements(*rect, h),
+                                    st.field.body_width(w, h),
+                                    self.focused == Some(*id) && st.blink < 0.55,
+                                ),
+                                None => (String::new(), String::new(), false, Vec::new(), w, false),
+                            };
+                        let mut tx = sx + pad;
+                        if let Some(ic) = start_icon {
+                            self.icons.paint_alpha(
+                                *ic,
+                                tx,
+                                sy + (h - icon_sz) / 2.0,
+                                icon_sz,
+                                *text_colour,
+                                0.6,
+                                false,
+                                scale,
+                                layer,
+                                width,
+                            );
+                            tx += icon_sz + 8.0;
+                        }
+                        let text_str = if value.is_empty() {
+                            placeholder.as_str()
+                        } else {
+                            value.as_str()
+                        };
+                        let alpha = if value.is_empty() { 0.45 } else { 1.0 };
+                        let run = self.fonts.shape(text_str, &Style::new(font, 400));
+                        let baseline = sy + (h - run.height()) / 2.0 + run.ascent;
+                        let max_text_x = sx + body_w - pad;
+                        let avail_w = (max_text_x - tx).max(0.0);
                         let caret_w = if prefix.is_empty() {
                             0.0
                         } else {
                             self.fonts.shape(&prefix, &Style::new(font, 400)).width
                         };
-                        let scroll_x = if caret_w > avail_w - 2.0 {
+                        let scroll_x = if !value.is_empty() && caret_w > avail_w - 2.0 {
                             (caret_w - (avail_w - 2.0)).max(0.0)
                         } else {
                             0.0
                         };
-                        if selected_all && avail_w > 1.0 {
+                        let text_clip = [tx, sy, avail_w, h];
+                        if selected_all && !value.is_empty() {
+                            let sel_w = run.width.min(avail_w);
                             fill_alpha(
                                 [
                                     tx - 2.0,
-                                    sy + (row_h - font * 1.25) / 2.0,
-                                    qrun.width.min(avail_w) + 4.0,
+                                    sy + (h - font * 1.25) / 2.0,
+                                    sel_w + 4.0,
                                     font * 1.25,
                                 ],
                                 4.0,
@@ -5123,13 +5002,13 @@ impl Ui {
                         }
                         if avail_w > 1.0 {
                             self.fonts.paint_clipped(
-                                &qrun,
+                                &run,
                                 tx - scroll_x,
                                 baseline,
                                 text_clip,
                                 scale,
                                 *text_colour,
-                                1.0,
+                                alpha,
                                 layer,
                                 width,
                             );
@@ -5137,7 +5016,7 @@ impl Ui {
                         if show_caret && !selected_all && avail_w > 1.0 {
                             let cx = (tx + caret_w - scroll_x + 1.0).clamp(tx, max_text_x);
                             fill_alpha(
-                                [cx, sy + (row_h - 18.0) / 2.0, 1.5, 18.0],
+                                [cx, sy + (h - font * 1.15) / 2.0, 1.5, font * 1.15],
                                 0.75,
                                 *text_colour,
                                 0.85,
@@ -5146,45 +5025,17 @@ impl Ui {
                                 width,
                             );
                         }
-                        // Inline ghost completion from the top match (char-safe & fold_search).
-                        if avail_w > 1.0
-                            && let Some((first, _)) = results.first()
+                        if let Some(d) = droplets.first()
+                            && d.icon_opacity > 0.004
                         {
-                            let q_chars = query.chars().count();
-                            let prefix_match: String = first.label.chars().take(q_chars).collect();
-                            if fold_search(&prefix_match) == fold_search(&query) {
-                                let rest: String = first.label.chars().skip(q_chars).collect();
-                                if !rest.is_empty() {
-                                    let rrun = self.fonts.shape(&rest, &Style::new(font, 400));
-                                    self.fonts.paint_clipped(
-                                        &rrun,
-                                        tx - scroll_x + qrun.width,
-                                        baseline,
-                                        text_clip,
-                                        scale,
-                                        *text_colour,
-                                        0.35,
-                                        layer,
-                                        width,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    // Budding layer droplets' icons.
-                    for (i, d) in droplets.iter().enumerate() {
-                        if d.icon_opacity <= 0.004 {
-                            continue;
-                        }
-                        if let Some(lay) = layers.get(i) {
-                            let sz = (18.0 * d.icon_scale).max(4.0);
+                            let sz = (icon_sz * d.icon_scale).max(4.0);
                             self.icons.paint_alpha(
-                                lay.icon,
+                                Icon::Close,
                                 d.center[0] - shift[0] - sz / 2.0,
                                 d.center[1] - shift[1] - sz / 2.0,
                                 sz,
                                 *text_colour,
-                                d.icon_opacity * 0.85,
+                                d.icon_opacity * 0.75,
                                 false,
                                 scale,
                                 layer,
@@ -5192,318 +5043,573 @@ impl Ui {
                             );
                         }
                     }
-                    // Results list inside the expanded single glass body (kept clipped while closing).
-                    let show_list = !query.is_empty() || active_layer.is_some();
-                    if cur_h > row_h + 12.0 {
-                        let list_alpha = ((cur_h - row_h - 12.0) / 36.0).clamp(0.0, 1.0);
-                        let list_clip = [
-                            sx + 6.0,
-                            sy + row_h + 1.0,
-                            (w - 12.0).max(0.0),
-                            (cur_h - row_h - 5.0).max(0.0),
-                        ];
-                        // Subtle hairline separator under the search row.
-                        fill_alpha(
-                            [sx + 14.0, sy + row_h, (w - 28.0).max(0.0), 1.0],
-                            0.0,
-                            *text_colour,
-                            0.12 * list_alpha,
-                            scale,
-                            layer,
-                            width,
-                        );
-                        let list_y0 = sy + row_h + 6.0;
-                        let rows_to_draw: Vec<(String, Option<String>, Icon)> = if show_list {
-                            results
-                                .iter()
-                                .map(|(res, lay)| {
-                                    (res.label.clone(), res.description.clone(), lay.icon)
-                                })
-                                .collect()
-                        } else {
-                            last_results
+                    Item::Search {
+                        id,
+                        rect,
+                        placeholder,
+                        layers,
+                        limit,
+                        dark,
+                        text_colour,
+                        ..
+                    } => {
+                        let [x, y, w, row_h] = *rect;
+                        let sx = x - shift[0];
+                        let sy = y - shift[1];
+                        let (
+                            query,
+                            prefix,
+                            selected_all,
+                            active_layer,
+                            droplets,
+                            body_w,
+                            cur_h,
+                            highlighted,
+                            last_opened,
+                            last_results,
+                            show_caret,
+                        ) = match self.searches.get(id) {
+                            Some(st) => (
+                                st.buf.text.clone(),
+                                st.buf.prefix().to_string(),
+                                st.buf.selected_all,
+                                st.active_layer,
+                                st.field.droplet_placements(*rect, row_h),
+                                st.field.body_width(w, row_h),
+                                st.field.current_height(),
+                                st.highlighted,
+                                st.last_opened.clone(),
+                                st.last_results.clone(),
+                                self.focused == Some(*id) && st.blink < 0.55,
+                            ),
+                            None => (
+                                String::new(),
+                                String::new(),
+                                false,
+                                None,
+                                Vec::new(),
+                                w,
+                                row_h,
+                                0,
+                                None,
+                                Vec::new(),
+                                false,
+                            ),
                         };
-                        if rows_to_draw.is_empty() {
-                            let erun = self.fonts.shape("No results", &Style::new(14.0, 400));
-                            self.fonts.paint_clipped(
-                                &erun,
-                                sx + (w - erun.width) / 2.0,
-                                list_y0 + (SEARCH_ROW_H - erun.height()) / 2.0 + erun.ascent,
-                                list_clip,
-                                scale,
-                                *text_colour,
-                                0.5 * list_alpha,
-                                layer,
-                                width,
-                            );
-                        } else {
-                            let hl_bg = if *dark > 0.5 { [1.0; 3] } else { [0.0; 3] };
-                            let hl_a = if *dark > 0.5 { 0.12 } else { 0.08 } * list_alpha;
-                            for (idx, (label, desc, icon)) in rows_to_draw.iter().enumerate() {
-                                let ry = list_y0 + idx as f32 * SEARCH_ROW_H;
-                                if ry >= sy + cur_h - 4.0 {
-                                    break;
-                                }
-                                let row_h_vis = (sy + cur_h - 4.0 - ry).min(SEARCH_ROW_H);
-                                if idx == highlighted && row_h_vis > 8.0 {
-                                    fill_alpha(
-                                        [sx + 6.0, ry, (w - 12.0).max(0.0), row_h_vis],
-                                        14.0_f32.min(row_h_vis / 2.0),
-                                        hl_bg,
-                                        hl_a,
-                                        scale,
-                                        layer,
-                                        width,
-                                    );
-                                }
-                                if ry + (SEARCH_ROW_H + 16.0) / 2.0 <= sy + cur_h - 4.0 {
-                                    self.icons.paint_alpha(
-                                        *icon,
-                                        sx + 16.0,
-                                        ry + (SEARCH_ROW_H - 16.0) / 2.0,
-                                        16.0,
-                                        *text_colour,
-                                        0.7 * list_alpha,
-                                        false,
-                                        scale,
-                                        layer,
-                                        width,
-                                    );
-                                }
-                                let lrun = self.fonts.shape(label, &Style::new(14.0, 500));
-                                let lbase = ry + (SEARCH_ROW_H - lrun.height()) / 2.0 + lrun.ascent;
-                                self.fonts.paint_clipped(
-                                    &lrun,
-                                    sx + 42.0,
-                                    lbase,
-                                    list_clip,
-                                    scale,
-                                    *text_colour,
-                                    list_alpha,
-                                    layer,
-                                    width,
-                                );
-                                if let Some(desc) = desc {
-                                    let drun = self.fonts.shape(desc, &Style::new(12.0, 400));
-                                    self.fonts.paint_clipped(
-                                        &drun,
-                                        sx + w - 16.0 - drun.width,
-                                        ry + (SEARCH_ROW_H - drun.height()) / 2.0 + drun.ascent,
-                                        list_clip,
-                                        scale,
-                                        *text_colour,
-                                        0.5 * list_alpha,
-                                        layer,
-                                        width,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                Item::Dialog {
-                    id,
-                    trigger_rect,
-                    trigger_icon,
-                    trigger_label,
-                    has_input,
-                    text_colour,
-                    ..
-                } => {
-                    // Trigger pill content only; modal backdrop + pane render in the overlay pass
-                    // after all base items so no sibling ever paints on top of an open Dialog.
-                    let saved_val = self
-                        .dialogs
-                        .get(id)
-                        .map(|st| st.saved_value.clone())
-                        .unwrap_or_default();
-                    let label = if *has_input && !saved_val.is_empty() {
-                        saved_val.as_str()
-                    } else {
-                        trigger_label.as_str()
-                    };
-                    let lrun = self.fonts.shape(label, &Style::new(15.0, 500));
-                    let icon_w = if trigger_icon.is_some() {
-                        18.0 + 8.0
-                    } else {
-                        0.0
-                    };
-                    let total_w = icon_w + lrun.width;
-                    let tx0 = trigger_rect[0] - shift[0] + (trigger_rect[2] - total_w) / 2.0;
-                    let ty_mid = trigger_rect[1] - shift[1] + trigger_rect[3] / 2.0;
-                    if let Some(ic) = trigger_icon {
+                        // Magnifying glass icon.
+                        let mut tx = sx + 16.0;
                         self.icons.paint_alpha(
-                            *ic,
-                            tx0,
-                            ty_mid - 9.0,
+                            Icon::Search,
+                            tx,
+                            sy + (row_h - 18.0) / 2.0,
                             18.0,
                             *text_colour,
-                            0.9,
+                            0.6,
                             false,
                             scale,
                             layer,
                             width,
                         );
-                    }
-                    self.fonts.paint(
-                        &lrun,
-                        tx0 + icon_w,
-                        ty_mid - lrun.height() / 2.0 + lrun.ascent,
-                        scale,
-                        *text_colour,
-                        1.0,
-                        layer,
-                        width,
-                    );
-                }
-                Item::Accordion {
-                    id,
-                    rect,
-                    items,
-                    body_heights,
-                    text_colour,
-                    ..
-                } => {
-                    let (tiles, hovered, cache) = match self.accordions.get(id) {
-                        Some(st) => (
-                            st.motion.layout(rect[1], ACCORDION_HEADER_H, body_heights),
-                            st.hovered,
-                            st.cache.clone(),
-                        ),
-                        None => (Vec::new(), None, None),
-                    };
-                    let sx = rect[0] - shift[0];
-                    let w = rect[2];
-                    let text_w = (w - 48.0).max(80.0);
-                    for (idx, (tile, it)) in tiles.iter().zip(items.iter()).enumerate() {
-                        let ty = tile.y - shift[1];
-                        // Question header (`px-6` = 24 px inset, 16 px semibold, cached shaped Run).
-                        let qrun_owned;
-                        let qrun = match cache.as_ref().and_then(|c| c.questions.get(idx)) {
-                            Some(r) => r,
-                            None => {
-                                qrun_owned = self.fonts.shape(&it.question, &Style::new(16.0, 600));
-                                &qrun_owned
+                        tx += 18.0 + 10.0;
+                        // Active layer chip when filtered to one layer.
+                        if let Some(l_idx) = active_layer
+                            && let Some(lay) = layers.get(l_idx)
+                        {
+                            let chip_run = self.fonts.shape(&lay.label, &Style::new(13.0, 500));
+                            let chip_w = 10.0 + 14.0 + 6.0 + chip_run.width + 10.0;
+                            let chip_h = 26.0;
+                            let chip_y = sy + (row_h - chip_h) / 2.0;
+                            fill_alpha(
+                                [tx, chip_y, chip_w, chip_h],
+                                chip_h / 2.0,
+                                *text_colour,
+                                0.12,
+                                scale,
+                                layer,
+                                width,
+                            );
+                            self.icons.paint_alpha(
+                                lay.icon,
+                                tx + 10.0,
+                                chip_y + (chip_h - 14.0) / 2.0,
+                                14.0,
+                                *text_colour,
+                                0.85,
+                                false,
+                                scale,
+                                layer,
+                                width,
+                            );
+                            self.fonts.paint(
+                                &chip_run,
+                                tx + 10.0 + 14.0 + 6.0,
+                                chip_y + (chip_h - chip_run.height()) / 2.0 + chip_run.ascent,
+                                scale,
+                                *text_colour,
+                                0.9,
+                                layer,
+                                width,
+                            );
+                            tx += chip_w + 8.0;
+                        }
+                        let results = search_results(layers, &query, active_layer, *limit);
+                        let shown_placeholder = match &last_opened {
+                            Some(name) if query.is_empty() && active_layer.is_none() => {
+                                format!("Opened {name}. {placeholder}")
                             }
+                            _ => placeholder.clone(),
                         };
-                        let qbase = ty + (ACCORDION_HEADER_H - qrun.height()) / 2.0 + qrun.ascent;
+                        let font = 15.0;
+                        let max_text_x = sx + body_w - 14.0;
+                        let avail_w = (max_text_x - tx).max(0.0);
+                        let text_clip = [tx, sy, avail_w, row_h];
+                        if query.is_empty() {
+                            if avail_w > 1.0 {
+                                let run =
+                                    self.fonts.shape(&shown_placeholder, &Style::new(font, 400));
+                                let baseline = sy + (row_h - run.height()) / 2.0 + run.ascent;
+                                self.fonts.paint_clipped(
+                                    &run,
+                                    tx,
+                                    baseline,
+                                    text_clip,
+                                    scale,
+                                    *text_colour,
+                                    0.45,
+                                    layer,
+                                    width,
+                                );
+                                if show_caret {
+                                    fill_alpha(
+                                        [tx, sy + (row_h - 18.0) / 2.0, 1.5, 18.0],
+                                        0.75,
+                                        *text_colour,
+                                        0.85,
+                                        scale,
+                                        layer,
+                                        width,
+                                    );
+                                }
+                            }
+                        } else {
+                            let qrun = self.fonts.shape(&query, &Style::new(font, 400));
+                            let baseline = sy + (row_h - qrun.height()) / 2.0 + qrun.ascent;
+                            let caret_w = if prefix.is_empty() {
+                                0.0
+                            } else {
+                                self.fonts.shape(&prefix, &Style::new(font, 400)).width
+                            };
+                            let scroll_x = if caret_w > avail_w - 2.0 {
+                                (caret_w - (avail_w - 2.0)).max(0.0)
+                            } else {
+                                0.0
+                            };
+                            if selected_all && avail_w > 1.0 {
+                                fill_alpha(
+                                    [
+                                        tx - 2.0,
+                                        sy + (row_h - font * 1.25) / 2.0,
+                                        qrun.width.min(avail_w) + 4.0,
+                                        font * 1.25,
+                                    ],
+                                    4.0,
+                                    [10.0 / 255.0, 132.0 / 255.0, 1.0],
+                                    0.28,
+                                    scale,
+                                    layer,
+                                    width,
+                                );
+                            }
+                            if avail_w > 1.0 {
+                                self.fonts.paint_clipped(
+                                    &qrun,
+                                    tx - scroll_x,
+                                    baseline,
+                                    text_clip,
+                                    scale,
+                                    *text_colour,
+                                    1.0,
+                                    layer,
+                                    width,
+                                );
+                            }
+                            if show_caret && !selected_all && avail_w > 1.0 {
+                                let cx = (tx + caret_w - scroll_x + 1.0).clamp(tx, max_text_x);
+                                fill_alpha(
+                                    [cx, sy + (row_h - 18.0) / 2.0, 1.5, 18.0],
+                                    0.75,
+                                    *text_colour,
+                                    0.85,
+                                    scale,
+                                    layer,
+                                    width,
+                                );
+                            }
+                            // Inline ghost completion from the top match (char-safe & fold_search).
+                            if avail_w > 1.0
+                                && let Some((first, _)) = results.first()
+                            {
+                                let q_chars = query.chars().count();
+                                let prefix_match: String =
+                                    first.label.chars().take(q_chars).collect();
+                                if fold_search(&prefix_match) == fold_search(&query) {
+                                    let rest: String = first.label.chars().skip(q_chars).collect();
+                                    if !rest.is_empty() {
+                                        let rrun = self.fonts.shape(&rest, &Style::new(font, 400));
+                                        self.fonts.paint_clipped(
+                                            &rrun,
+                                            tx - scroll_x + qrun.width,
+                                            baseline,
+                                            text_clip,
+                                            scale,
+                                            *text_colour,
+                                            0.35,
+                                            layer,
+                                            width,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        // Budding layer droplets' icons.
+                        for (i, d) in droplets.iter().enumerate() {
+                            if d.icon_opacity <= 0.004 {
+                                continue;
+                            }
+                            if let Some(lay) = layers.get(i) {
+                                let sz = (18.0 * d.icon_scale).max(4.0);
+                                self.icons.paint_alpha(
+                                    lay.icon,
+                                    d.center[0] - shift[0] - sz / 2.0,
+                                    d.center[1] - shift[1] - sz / 2.0,
+                                    sz,
+                                    *text_colour,
+                                    d.icon_opacity * 0.85,
+                                    false,
+                                    scale,
+                                    layer,
+                                    width,
+                                );
+                            }
+                        }
+                        // Results list inside the expanded single glass body (kept clipped while closing).
+                        let show_list = !query.is_empty() || active_layer.is_some();
+                        if cur_h > row_h + 12.0 {
+                            let list_alpha = ((cur_h - row_h - 12.0) / 36.0).clamp(0.0, 1.0);
+                            let list_clip = [
+                                sx + 6.0,
+                                sy + row_h + 1.0,
+                                (w - 12.0).max(0.0),
+                                (cur_h - row_h - 5.0).max(0.0),
+                            ];
+                            // Subtle hairline separator under the search row.
+                            fill_alpha(
+                                [sx + 14.0, sy + row_h, (w - 28.0).max(0.0), 1.0],
+                                0.0,
+                                *text_colour,
+                                0.12 * list_alpha,
+                                scale,
+                                layer,
+                                width,
+                            );
+                            let list_y0 = sy + row_h + 6.0;
+                            let rows_to_draw: Vec<(String, Option<String>, Icon)> = if show_list {
+                                results
+                                    .iter()
+                                    .map(|(res, lay)| {
+                                        (res.label.clone(), res.description.clone(), lay.icon)
+                                    })
+                                    .collect()
+                            } else {
+                                last_results
+                            };
+                            if rows_to_draw.is_empty() {
+                                let erun = self.fonts.shape("No results", &Style::new(14.0, 400));
+                                self.fonts.paint_clipped(
+                                    &erun,
+                                    sx + (w - erun.width) / 2.0,
+                                    list_y0 + (SEARCH_ROW_H - erun.height()) / 2.0 + erun.ascent,
+                                    list_clip,
+                                    scale,
+                                    *text_colour,
+                                    0.5 * list_alpha,
+                                    layer,
+                                    width,
+                                );
+                            } else {
+                                let hl_bg = if *dark > 0.5 { [1.0; 3] } else { [0.0; 3] };
+                                let hl_a = if *dark > 0.5 { 0.12 } else { 0.08 } * list_alpha;
+                                for (idx, (label, desc, icon)) in rows_to_draw.iter().enumerate() {
+                                    let ry = list_y0 + idx as f32 * SEARCH_ROW_H;
+                                    if ry >= sy + cur_h - 4.0 {
+                                        break;
+                                    }
+                                    let row_h_vis = (sy + cur_h - 4.0 - ry).min(SEARCH_ROW_H);
+                                    if idx == highlighted && row_h_vis > 8.0 {
+                                        fill_alpha(
+                                            [sx + 6.0, ry, (w - 12.0).max(0.0), row_h_vis],
+                                            14.0_f32.min(row_h_vis / 2.0),
+                                            hl_bg,
+                                            hl_a,
+                                            scale,
+                                            layer,
+                                            width,
+                                        );
+                                    }
+                                    if ry + (SEARCH_ROW_H + 16.0) / 2.0 <= sy + cur_h - 4.0 {
+                                        self.icons.paint_alpha(
+                                            *icon,
+                                            sx + 16.0,
+                                            ry + (SEARCH_ROW_H - 16.0) / 2.0,
+                                            16.0,
+                                            *text_colour,
+                                            0.7 * list_alpha,
+                                            false,
+                                            scale,
+                                            layer,
+                                            width,
+                                        );
+                                    }
+                                    let lrun = self.fonts.shape(label, &Style::new(14.0, 500));
+                                    let lbase =
+                                        ry + (SEARCH_ROW_H - lrun.height()) / 2.0 + lrun.ascent;
+                                    self.fonts.paint_clipped(
+                                        &lrun,
+                                        sx + 42.0,
+                                        lbase,
+                                        list_clip,
+                                        scale,
+                                        *text_colour,
+                                        list_alpha,
+                                        layer,
+                                        width,
+                                    );
+                                    if let Some(desc) = desc {
+                                        let drun = self.fonts.shape(desc, &Style::new(12.0, 400));
+                                        self.fonts.paint_clipped(
+                                            &drun,
+                                            sx + w - 16.0 - drun.width,
+                                            ry + (SEARCH_ROW_H - drun.height()) / 2.0 + drun.ascent,
+                                            list_clip,
+                                            scale,
+                                            *text_colour,
+                                            0.5 * list_alpha,
+                                            layer,
+                                            width,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Item::Dialog {
+                        id,
+                        trigger_rect,
+                        trigger_icon,
+                        trigger_label,
+                        has_input,
+                        text_colour,
+                        ..
+                    } => {
+                        // Trigger pill content only; modal backdrop + pane render in the overlay pass
+                        // after all base items so no sibling ever paints on top of an open Dialog.
+                        let saved_val = self
+                            .dialogs
+                            .get(id)
+                            .map(|st| st.saved_value.clone())
+                            .unwrap_or_default();
+                        let label = if *has_input && !saved_val.is_empty() {
+                            saved_val.as_str()
+                        } else {
+                            trigger_label.as_str()
+                        };
+                        let lrun = self.fonts.shape(label, &Style::new(15.0, 500));
+                        let icon_w = if trigger_icon.is_some() {
+                            18.0 + 8.0
+                        } else {
+                            0.0
+                        };
+                        let total_w = icon_w + lrun.width;
+                        let tx0 = trigger_rect[0] - shift[0] + (trigger_rect[2] - total_w) / 2.0;
+                        let ty_mid = trigger_rect[1] - shift[1] + trigger_rect[3] / 2.0;
+                        if let Some(ic) = trigger_icon {
+                            self.icons.paint_alpha(
+                                *ic,
+                                tx0,
+                                ty_mid - 9.0,
+                                18.0,
+                                *text_colour,
+                                0.9,
+                                false,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
                         self.fonts.paint(
-                            qrun,
-                            sx + 24.0,
-                            qbase,
+                            &lrun,
+                            tx0 + icon_w,
+                            ty_mid - lrun.height() / 2.0 + lrun.ascent,
                             scale,
                             *text_colour,
                             1.0,
                             layer,
                             width,
                         );
-                        // Upstream `hover:underline` on the trigger question text.
-                        if hovered == Some(idx) {
-                            fill_alpha(
-                                [sx + 24.0, qbase + 2.0, qrun.width, 1.0],
-                                0.0,
+                    }
+                    Item::Accordion {
+                        id,
+                        rect,
+                        items,
+                        body_heights,
+                        text_colour,
+                        ..
+                    } => {
+                        let (tiles, hovered, cache) = match self.accordions.get(id) {
+                            Some(st) => (
+                                st.motion.layout(rect[1], ACCORDION_HEADER_H, body_heights),
+                                st.hovered,
+                                st.cache.clone(),
+                            ),
+                            None => (Vec::new(), None, None),
+                        };
+                        let sx = rect[0] - shift[0];
+                        let w = rect[2];
+                        let text_w = (w - 48.0).max(80.0);
+                        for (idx, (tile, it)) in tiles.iter().zip(items.iter()).enumerate() {
+                            let ty = tile.y - shift[1];
+                            // Question header (`px-6` = 24 px inset, 16 px semibold, cached shaped Run).
+                            let qrun_owned;
+                            let qrun = match cache.as_ref().and_then(|c| c.questions.get(idx)) {
+                                Some(r) => r,
+                                None => {
+                                    qrun_owned =
+                                        self.fonts.shape(&it.question, &Style::new(16.0, 600));
+                                    &qrun_owned
+                                }
+                            };
+                            let qbase =
+                                ty + (ACCORDION_HEADER_H - qrun.height()) / 2.0 + qrun.ascent;
+                            self.fonts.paint(
+                                qrun,
+                                sx + 24.0,
+                                qbase,
+                                scale,
+                                *text_colour,
+                                1.0,
+                                layer,
+                                width,
+                            );
+                            // Upstream `hover:underline` on the trigger question text.
+                            if hovered == Some(idx) {
+                                fill_alpha(
+                                    [sx + 24.0, qbase + 2.0, qrun.width, 1.0],
+                                    0.0,
+                                    *text_colour,
+                                    0.9,
+                                    scale,
+                                    layer,
+                                    width,
+                                );
+                            }
+                            // Non-bouncy 200 ms rotating chevron on right (`px-6` = 24 px inset).
+                            let angle = tile.chevron * std::f32::consts::PI;
+                            paint_rotated_chevron(
+                                sx + w - 28.0,
+                                ty + ACCORDION_HEADER_H / 2.0,
+                                4.5,
+                                angle,
+                                *text_colour,
+                                0.60,
+                                scale,
+                                layer,
+                                width,
+                            );
+                            // Answer body when opening / open (cached wrapped Runs, 16 px leading-[26px]).
+                            if tile.content_opacity > 0.01 && tile.height > ACCORDION_HEADER_H + 8.0
+                            {
+                                let alines_owned;
+                                let alines = match cache.as_ref().and_then(|c| c.answers.get(idx)) {
+                                    Some(ls) => ls.as_slice(),
+                                    None => {
+                                        alines_owned = wrap_lines(
+                                            &mut self.fonts,
+                                            &it.answer,
+                                            &Style::new(16.0, 400),
+                                            text_w,
+                                        );
+                                        alines_owned.as_slice()
+                                    }
+                                };
+                                let mut ay = ty + ACCORDION_HEADER_H;
+                                let clip_h = (tile.height - ACCORDION_HEADER_H - 6.0).max(0.0);
+                                let body_clip =
+                                    [sx + 24.0, ty + ACCORDION_HEADER_H, text_w, clip_h];
+                                for line in alines {
+                                    if ay >= body_clip[1] + body_clip[3] {
+                                        break;
+                                    }
+                                    self.fonts.paint_clipped(
+                                        line,
+                                        sx + 24.0,
+                                        ay + line.ascent,
+                                        body_clip,
+                                        scale,
+                                        *text_colour,
+                                        0.70 * tile.content_opacity,
+                                        layer,
+                                        width,
+                                    );
+                                    ay += 26.0;
+                                }
+                            }
+                        }
+                    }
+                    Item::Toaster {
+                        trigger_rect,
+                        trigger_icon,
+                        trigger_label,
+                        text_colour,
+                        ..
+                    } => {
+                        // Trigger pill content only; floating header + toasts render in the overlay pass.
+                        let lrun = self.fonts.shape(trigger_label, &Style::new(15.0, 500));
+                        let icon_w = if trigger_icon.is_some() {
+                            18.0 + 8.0
+                        } else {
+                            0.0
+                        };
+                        let total_w = icon_w + lrun.width;
+                        let tx0 = trigger_rect[0] - shift[0] + (trigger_rect[2] - total_w) / 2.0;
+                        let ty_mid = trigger_rect[1] - shift[1] + trigger_rect[3] / 2.0;
+                        if let Some(ic) = trigger_icon {
+                            self.icons.paint_alpha(
+                                *ic,
+                                tx0,
+                                ty_mid - 9.0,
+                                18.0,
                                 *text_colour,
                                 0.9,
+                                false,
                                 scale,
                                 layer,
                                 width,
                             );
                         }
-                        // Non-bouncy 200 ms rotating chevron on right (`px-6` = 24 px inset).
-                        let angle = tile.chevron * std::f32::consts::PI;
-                        paint_rotated_chevron(
-                            sx + w - 28.0,
-                            ty + ACCORDION_HEADER_H / 2.0,
-                            4.5,
-                            angle,
-                            *text_colour,
-                            0.60,
+                        self.fonts.paint(
+                            &lrun,
+                            tx0 + icon_w,
+                            ty_mid - lrun.height() / 2.0 + lrun.ascent,
                             scale,
-                            layer,
-                            width,
-                        );
-                        // Answer body when opening / open (cached wrapped Runs, 16 px leading-[26px]).
-                        if tile.content_opacity > 0.01 && tile.height > ACCORDION_HEADER_H + 8.0 {
-                            let alines_owned;
-                            let alines = match cache.as_ref().and_then(|c| c.answers.get(idx)) {
-                                Some(ls) => ls.as_slice(),
-                                None => {
-                                    alines_owned = wrap_lines(
-                                        &mut self.fonts,
-                                        &it.answer,
-                                        &Style::new(16.0, 400),
-                                        text_w,
-                                    );
-                                    alines_owned.as_slice()
-                                }
-                            };
-                            let mut ay = ty + ACCORDION_HEADER_H;
-                            let clip_h = (tile.height - ACCORDION_HEADER_H - 6.0).max(0.0);
-                            let body_clip = [sx + 24.0, ty + ACCORDION_HEADER_H, text_w, clip_h];
-                            for line in alines {
-                                if ay >= body_clip[1] + body_clip[3] {
-                                    break;
-                                }
-                                self.fonts.paint_clipped(
-                                    line,
-                                    sx + 24.0,
-                                    ay + line.ascent,
-                                    body_clip,
-                                    scale,
-                                    *text_colour,
-                                    0.70 * tile.content_opacity,
-                                    layer,
-                                    width,
-                                );
-                                ay += 26.0;
-                            }
-                        }
-                    }
-                }
-                Item::Toaster {
-                    trigger_rect,
-                    trigger_icon,
-                    trigger_label,
-                    text_colour,
-                    ..
-                } => {
-                    // Trigger pill content only; floating header + toasts render in the overlay pass.
-                    let lrun = self.fonts.shape(trigger_label, &Style::new(15.0, 500));
-                    let icon_w = if trigger_icon.is_some() {
-                        18.0 + 8.0
-                    } else {
-                        0.0
-                    };
-                    let total_w = icon_w + lrun.width;
-                    let tx0 = trigger_rect[0] - shift[0] + (trigger_rect[2] - total_w) / 2.0;
-                    let ty_mid = trigger_rect[1] - shift[1] + trigger_rect[3] / 2.0;
-                    if let Some(ic) = trigger_icon {
-                        self.icons.paint_alpha(
-                            *ic,
-                            tx0,
-                            ty_mid - 9.0,
-                            18.0,
                             *text_colour,
-                            0.9,
-                            false,
-                            scale,
+                            1.0,
                             layer,
                             width,
                         );
                     }
-                    self.fonts.paint(
-                        &lrun,
-                        tx0 + icon_w,
-                        ty_mid - lrun.height() / 2.0 + lrun.ascent,
-                        scale,
-                        *text_colour,
-                        1.0,
-                        layer,
-                        width,
-                    );
                 }
+                i += 1;
             }
-            i += 1;
         }
         // Overlay pass 1: floating Toaster headers + toast cards above all base widgets.
         for item in items {
@@ -5840,7 +5946,8 @@ impl Ui {
             cur_y += trun.height() + 6.0 * sc;
 
             let dstyle = Style::new(15.0, 400);
-            let dlines = wrap_lines(&mut self.fonts, description, &dstyle, inner_w);
+            let unscaled_inner_w = (*pane_width - 2.0 * DIALOG_PAD_X).max(40.0);
+            let dlines = wrap_lines(&mut self.fonts, description, &dstyle, unscaled_inner_w);
             for line in &dlines {
                 self.fonts.paint(
                     line,

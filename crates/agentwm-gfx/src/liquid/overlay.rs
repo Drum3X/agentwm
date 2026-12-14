@@ -574,6 +574,9 @@ struct ToastEntry {
     swipe_x: Tween,
     swipe_y: Tween,
     positioned: bool,
+    /// Frozen stack index (`--glass-toast-index`, 0 = frontmost) so a dismissed front toast stays
+    /// on top while fading/swiping out instead of jumping behind remaining toasts.
+    z_index: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -654,12 +657,13 @@ impl ToasterMotion {
             }
         }
         let mut next = Vec::with_capacity(self.entries.len() + 1);
-        for &vid in &visible {
+        for (slot, &vid) in visible.iter().enumerate() {
             if let Some(pos) = self.entries.iter().position(|e| e.id == vid) {
                 let mut e = self.entries.remove(pos);
                 e.leaving = false;
                 e.leave_t = 0.0;
                 e.swipe_dir = None;
+                e.z_index = slot;
                 next.push(e);
             } else {
                 let is_fresh = fresh_front == Some(vid);
@@ -681,6 +685,7 @@ impl ToasterMotion {
                     swipe_x: Tween::at(0.0, toast::STACK_TIME, toast::STACK_BEZIER),
                     swipe_y: Tween::at(0.0, toast::STACK_TIME, toast::STACK_BEZIER),
                     positioned: false,
+                    z_index: slot,
                 });
             }
         }
@@ -919,6 +924,7 @@ impl ToasterMotion {
                 moving = true;
                 continue;
             }
+            entry.z_index = active_idx;
             if !self.expanded && !self.hovered && swiping_id.is_none() {
                 entry.age += dt;
                 if entry.age >= toast::AUTO_DISMISS {
@@ -1018,12 +1024,12 @@ impl ToasterMotion {
     }
 
     /// Returns toast frames ordered back-to-front so callers can paint older toasts underneath
-    /// the newest one.
+    /// the newest one, while keeping a leaving front toast on top until its exit finishes.
     pub fn frames(&self, base_y: f32) -> Vec<ToastFrame> {
         let front_id = self.entries.iter().find(|e| !e.leaving).map(|e| e.id);
-        self.entries
+        let mut ordered: Vec<(usize, bool, ToastFrame)> = self
+            .entries
             .iter()
-            .rev()
             .filter_map(|e| {
                 if !e.leaving && e.arrive_wait > 0.0 {
                     return None;
@@ -1067,18 +1073,24 @@ impl ToasterMotion {
                 if opacity <= 0.01 {
                     return None;
                 }
-                Some(ToastFrame {
-                    id: e.id,
-                    x_offset: x_off,
-                    y: base_y + e.y.value() + y_off,
-                    scale,
-                    opacity,
-                    content_opacity,
-                    leaving: e.leaving,
-                    front: front_id == Some(e.id),
-                })
+                Some((
+                    e.z_index,
+                    e.leaving,
+                    ToastFrame {
+                        id: e.id,
+                        x_offset: x_off,
+                        y: base_y + e.y.value() + y_off,
+                        scale,
+                        opacity,
+                        content_opacity,
+                        leaving: e.leaving,
+                        front: front_id == Some(e.id),
+                    },
+                ))
             })
-            .collect()
+            .collect();
+        ordered.sort_by_key(|(z, leaving, _)| (std::cmp::Reverse(*z), *leaving));
+        ordered.into_iter().map(|(_, _, f)| f).collect()
     }
 }
 
@@ -1301,5 +1313,24 @@ mod tests {
             .map(|f| f.id)
             .collect();
         assert_eq!(ids, vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn leaving_front_toast_stays_on_top_during_exit() {
+        let mut t = ToasterMotion::new();
+        t.push(1);
+        t.push(2);
+        for _ in 0..120 {
+            t.step(DT, 72.0, toast::HEADER_HEAD);
+        }
+        t.dismiss(2);
+        t.step(DT, 72.0, toast::HEADER_HEAD);
+        let frames = t.frames(20.0);
+        // frames() is ordered back-to-front, so the leaving front toast (2) must be LAST (on top).
+        assert_eq!(
+            frames.last().map(|f| (f.id, f.leaving)),
+            Some((2, true)),
+            "dismissed front toast must stay on top during its exit animation, got {frames:?}"
+        );
     }
 }
