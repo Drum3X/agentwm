@@ -344,6 +344,35 @@ impl Fonts {
         width: usize,
     ) {
         let height = layer.len() / width.max(1);
+        let clip = [0.0, 0.0, width as f32 / scale, height as f32 / scale];
+        self.paint_clipped(run, x, baseline, clip, scale, colour, alpha, layer, width);
+    }
+
+    /// As [`Self::paint`], clipped to the logical rectangle `clip = [cx, cy, cw, ch]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_clipped(
+        &mut self,
+        run: &Run,
+        x: f32,
+        baseline: f32,
+        clip: [f32; 4],
+        scale: f32,
+        colour: [f32; 3],
+        alpha: f32,
+        layer: &mut [[f32; 4]],
+        width: usize,
+    ) {
+        if width == 0 || clip[2] <= 0.0 || clip[3] <= 0.0 || alpha <= 0.0 {
+            return;
+        }
+        let height = layer.len() / width;
+        let cx0 = (clip[0] * scale).floor().max(0.0) as i32;
+        let cy0 = (clip[1] * scale).floor().max(0.0) as i32;
+        let cx1 = ((clip[0] + clip[2]) * scale).ceil().min(width as f32) as i32;
+        let cy1 = ((clip[1] + clip[3]) * scale).ceil().min(height as f32) as i32;
+        if cx0 >= cx1 || cy0 >= cy1 {
+            return;
+        }
         let size = run.size * scale;
         for g in &run.glyphs {
             let px = (x + g.x) * scale;
@@ -367,12 +396,12 @@ impl Fonts {
             let (ox, oy) = (whole as i32 + b.left, py as i32 + b.top);
             for row in 0..b.height {
                 let ty = oy + row as i32;
-                if ty < 0 || ty as usize >= height {
+                if ty < cy0 || ty >= cy1 {
                     continue;
                 }
                 for col in 0..b.width {
                     let tx = ox + col as i32;
-                    if tx < 0 || tx as usize >= width {
+                    if tx < cx0 || tx >= cx1 {
                         continue;
                     }
                     let a = b.coverage[row * b.width + col].clamp(0.0, 1.0) * alpha;

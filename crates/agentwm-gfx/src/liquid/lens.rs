@@ -450,6 +450,8 @@ impl Lens {
         }
         self.border_alpha *= a;
         self.strength *= a;
+        self.shadow *= a;
+        self.tune.saturation = 1.0 + (self.tune.saturation - 1.0) * a;
         if let Some(r) = self.refraction.as_mut() {
             r.frost *= a;
             r.blur *= a;
@@ -1230,6 +1232,12 @@ mod tests {
         assert!(
             (half.border_alpha - full.border_alpha * 0.5).abs() < 1e-4,
             "border_alpha should scale proportionally with surface_opacity"
+        );
+        let faded = Lens::button(0.0, 0.0, 100.0, 36.0, None, [1.0; 3]).with_opacity(0.0);
+        assert!(faded.shadow <= 1e-6, "shadow should fade to 0");
+        assert!(
+            (faded.tune.saturation - 1.0).abs() < 1e-5,
+            "saturation should interpolate to 1.0 at opacity 0"
         );
     }
 }

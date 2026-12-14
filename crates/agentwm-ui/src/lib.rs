@@ -730,6 +730,7 @@ pub enum Item {
         confirm_label: String,
         destructive: bool,
         pane_width: f32,
+        pane_height: f32,
         canvas: [f32; 2],
         dark: f32,
         text_colour: Rgb,
@@ -1071,9 +1072,11 @@ struct SearchState {
     active_layer: Option<usize>,
     wait_timer: f32,
     melt_timer: f32,
+    was_apart: bool,
     highlighted: usize,
     hovered_row: Option<usize>,
     last_opened: Option<String>,
+    last_results: Vec<(String, Option<String>, Icon)>,
     blink: f32,
     pressed: bool,
 }
@@ -1086,9 +1089,11 @@ impl SearchState {
             active_layer: None,
             wait_timer: 0.0,
             melt_timer: 0.0,
+            was_apart: false,
             highlighted: 0,
             hovered_row: None,
             last_opened: None,
+            last_results: Vec::new(),
             blink: 0.0,
             pressed: false,
         }
@@ -1104,6 +1109,7 @@ struct DialogState {
     buf: TextBuf,
     blink: f32,
     hovered_btn: Option<u8>,
+    pressed_btn: Option<u8>,
     confirmed_count: u32,
 }
 
@@ -1120,6 +1126,7 @@ impl DialogState {
             buf,
             blink: 0.0,
             hovered_btn: None,
+            pressed_btn: None,
             confirmed_count: 0,
         }
     }
@@ -1129,10 +1136,21 @@ impl DialogState {
 #[derive(Clone)]
 struct AccordionCache {
     width: f32,
+    content_hash: u64,
     questions: Vec<Run>,
     answers: Vec<Vec<Run>>,
     body_heights: Vec<f32>,
     max_body: f32,
+}
+
+fn accordion_content_hash(items: &[AccordionItem]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for it in items {
+        it.question.hash(&mut h);
+        it.answer.hash(&mut h);
+    }
+    h.finish()
 }
 
 /// State of one [`Node::Accordion`] across frames.
@@ -1159,10 +1177,12 @@ impl AccordionState {
         items: &[AccordionItem],
         width: f32,
     ) -> &AccordionCache {
-        let valid = self
-            .cache
-            .as_ref()
-            .is_some_and(|c| (c.width - width).abs() < 0.5 && c.questions.len() == items.len());
+        let hash = accordion_content_hash(items);
+        let valid = self.cache.as_ref().is_some_and(|c| {
+            (c.width - width).abs() < 0.5
+                && c.content_hash == hash
+                && c.questions.len() == items.len()
+        });
         if !valid {
             // `glass-accordion.tsx`: `px-6` (24 px padding each side), 16 px font-semibold question,
             // 16 px leading-[26px] answer + 10 px bottom padding (`pb-2.5`).
@@ -1183,6 +1203,7 @@ impl AccordionState {
             }
             self.cache = Some(AccordionCache {
                 width,
+                content_hash: hash,
                 questions,
                 answers,
                 body_heights,
@@ -2006,6 +2027,13 @@ impl Ui {
                 self.dialogs
                     .entry(*id)
                     .or_insert_with(|| DialogState::new(initial_value.as_deref()));
+                let pane_height = dialog_pane_height(
+                    &mut self.fonts,
+                    title,
+                    description,
+                    *pane_width,
+                    initial_value.is_some(),
+                );
                 out.push(Item::Dialog {
                     id: *id,
                     trigger_rect: [at[0], at[1], size[0], size[1]],
@@ -2018,6 +2046,7 @@ impl Ui {
                     confirm_label: confirm_label.clone(),
                     destructive: *destructive,
                     pane_width: *pane_width,
+                    pane_height,
                     canvas: *canvas,
                     dark,
                     text_colour,
@@ -2605,6 +2634,24 @@ impl Ui {
                 });
                 let results = search_results(layers, &st.buf.text, st.active_layer, *limit);
                 let show_list = !st.buf.text.is_empty() || st.active_layer.is_some();
+                if show_list {
+                    st.last_results = results
+                        .iter()
+                        .map(|(it, lay)| (it.label.clone(), it.description.clone(), lay.icon))
+                        .collect();
+                }
+                let chip_rect = st
+                    .active_layer
+                    .and_then(|l_idx| layers.get(l_idx))
+                    .map(|lay| {
+                        let cw = 10.0
+                            + 14.0
+                            + 6.0
+                            + self.fonts.shape(&lay.label, &Style::new(13.0, 500)).width
+                            + 10.0;
+                        [x + 44.0, y + (row_h - 26.0) / 2.0, cw, 26.0]
+                    });
+                let over_chip = chip_rect.is_some_and(|cr| point_in(bg_pointer.at, cr));
                 let list_y0 = y + row_h + 6.0;
                 let hit_row = if show_list && cur_h > row_h + 20.0 {
                     bg_pointer.at.and_then(|[px, py]| {
@@ -2633,6 +2680,13 @@ impl Ui {
                 if began {
                     if let Some(d_idx) = hit_droplet {
                         st.active_layer = Some(d_idx);
+                        self.focused = Some(*id);
+                        st.highlighted = 0;
+                        st.wait_timer = 0.0;
+                        st.pressed = true;
+                        moving = true;
+                    } else if over_chip {
+                        st.active_layer = None;
                         self.focused = Some(*id);
                         st.highlighted = 0;
                         st.wait_timer = 0.0;
@@ -2683,12 +2737,13 @@ impl Ui {
                     st.wait_timer = 0.0;
                 }
                 let apart = waiting && st.wait_timer >= *layers_after;
-                if show_list && st.field.apart_amount() > 0.05 {
+                if st.was_apart && !apart && show_list {
                     st.melt_timer = search_tune::MELT_SECS;
                 } else if st.melt_timer > 0.0 {
                     st.melt_timer = (st.melt_timer - dt).max(0.0);
                     moving = true;
                 }
+                st.was_apart = apart;
                 let target_h = if show_list && st.melt_timer <= 0.0 {
                     let rows = results.len().max(1);
                     row_h + 12.0 + rows as f32 * SEARCH_ROW_H
@@ -2701,7 +2756,9 @@ impl Ui {
                 id,
                 trigger_rect,
                 has_input,
+                destructive,
                 pane_width,
+                pane_height,
                 canvas,
                 ..
             } = item
@@ -2717,7 +2774,7 @@ impl Ui {
                 moving |= st
                     .trigger
                     .step(*trigger_rect, trigger_rect[3] / 2.0, trig_ptr, dt);
-                let pane = dialog_pane_rect(*trigger_rect, *pane_width, *has_input, *canvas);
+                let pane = dialog_pane_rect(*trigger_rect, *pane_width, *pane_height, *canvas);
                 if st.motion.visible() {
                     let down_on_pane = if modal_open && pointer.down && point_in(pointer.at, pane) {
                         pointer.at
@@ -2741,6 +2798,7 @@ impl Ui {
                     } else {
                         None
                     };
+                    st.pressed_btn = if pointer.down { st.hovered_btn } else { None };
                     if just_pressed {
                         if over_cancel {
                             st.motion.close();
@@ -2758,19 +2816,20 @@ impl Ui {
                                 self.focused = None;
                             }
                             moving = true;
-                        } else if !point_in(pointer.at, pane) {
+                        } else if !*destructive && !point_in(pointer.at, pane) {
                             st.motion.close();
                             if self.focused == Some(*id) {
                                 self.focused = None;
                             }
                             moving = true;
-                        } else if *has_input {
+                        } else if *has_input && point_in(pointer.at, pane) {
                             self.focused = Some(*id);
                             st.blink = 0.0;
                         }
                     }
                 } else {
                     st.hovered_btn = None;
+                    st.pressed_btn = None;
                     if began && point_in(bg_pointer.at, *trigger_rect) {
                         if *has_input {
                             st.buf.set(st.saved_value.clone());
@@ -2905,23 +2964,26 @@ impl Ui {
                             continue;
                         }
                         let card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
-                        let can_close = expanded || f.front;
+                        let can_interact = expanded || f.front;
                         let close_r = toast_close_rect(card);
-                        let over_close = can_close && point_in(bg_pointer.at, close_r);
+                        let over_close = can_interact && point_in(bg_pointer.at, close_r);
                         let over_card = point_in(bg_pointer.at, card);
                         if !over_card && !over_close {
                             continue;
                         }
                         any_hover = true;
                         hov_toast = Some(f.id);
-                        let action_r =
+                        let action_r = if can_interact {
                             st.items
                                 .get(&f.id)
                                 .and_then(|s| s.action.as_deref())
                                 .map(|lbl| {
                                     let aw = toast_action_width(&mut self.fonts, lbl);
                                     toast_action_rect(card, aw)
-                                });
+                                })
+                        } else {
+                            None
+                        };
                         if over_close {
                             hov_close = Some(f.id);
                             if began {
@@ -3072,8 +3134,13 @@ impl Ui {
                 let results = search_results(layers, &st.buf.text, st.active_layer, *limit);
                 match key {
                     Key::Escape => {
-                        if !st.buf.text.is_empty() || st.active_layer.is_some() {
+                        if !st.buf.text.is_empty() {
                             st.buf.clear();
+                            st.highlighted = 0;
+                            st.wait_timer = 0.0;
+                            return true;
+                        }
+                        if st.active_layer.is_some() {
                             st.active_layer = None;
                             st.highlighted = 0;
                             st.wait_timer = 0.0;
@@ -3085,15 +3152,26 @@ impl Ui {
                     Key::Tab => {
                         if !st.buf.text.is_empty()
                             && let Some((first, _)) = results.first()
-                            && first
-                                .label
-                                .to_lowercase()
-                                .starts_with(&st.buf.text.to_lowercase())
+                            && fold_search(&first.label).starts_with(&fold_search(&st.buf.text))
                         {
                             st.buf.set(first.label.clone());
                             return true;
                         }
                         return false;
+                    }
+                    Key::Right
+                        if !st.buf.text.is_empty()
+                            && !st.buf.selected_all
+                            && st.buf.cursor == st.buf.text.len() =>
+                    {
+                        if let Some((first, _)) = results.first()
+                            && fold_search(&first.label).starts_with(&fold_search(&st.buf.text))
+                            && first.label.chars().count() > st.buf.text.chars().count()
+                        {
+                            st.buf.set(first.label.clone());
+                            return true;
+                        }
+                        return st.buf.handle(Key::Right);
                     }
                     Key::Down => {
                         if !results.is_empty() {
@@ -3216,6 +3294,8 @@ impl Ui {
     /// The lenses of the glass of `items` as it is now, on a page of colour `surface`, paired
     /// with the node id each lens belongs to (a parted Select emits two lenses for one id).
     pub fn lenses_with_ids(&mut self, items: &[Item], surface: Rgb) -> Vec<(u32, Lens)> {
+        let mut dialog_overlays = Vec::new();
+        let mut toast_overlays = Vec::new();
         let mut out = Vec::new();
         for item in items {
             match item {
@@ -3307,19 +3387,17 @@ impl Ui {
                 Item::Dialog {
                     id,
                     trigger_rect,
-                    has_input,
                     pane_width,
+                    pane_height,
                     canvas,
                     dark,
                     ..
                 } => {
                     if let Some(st) = self.dialogs.get(id) {
-                        if !st.motion.visible() || st.motion.opacity() < 0.15 {
-                            out.push((*id, st.trigger.lens(*trigger_rect, None, surface)));
-                        }
+                        out.push((*id, st.trigger.lens(*trigger_rect, None, surface)));
                         if st.motion.visible() {
                             let pane =
-                                dialog_pane_rect(*trigger_rect, *pane_width, *has_input, *canvas);
+                                dialog_pane_rect(*trigger_rect, *pane_width, *pane_height, *canvas);
                             let sc = st.motion.scale();
                             let op = st.motion.opacity();
                             let scaled = scale_rect_center(pane, sc);
@@ -3333,7 +3411,7 @@ impl Ui {
                                 tone_surface,
                             );
                             st.pane_light.apply(&mut lens);
-                            out.push((*id, lens.with_opacity(op)));
+                            dialog_overlays.push((*id, lens.with_opacity(op)));
                         }
                     }
                 }
@@ -3375,22 +3453,8 @@ impl Ui {
                         out.push((*id, st.trigger.lens(*trigger_rect, None, surface)));
                         let stack_x = toaster_x(*trigger_rect, *canvas);
                         let tone_surface = [1.0 - *dark; 3];
-                        // Header GlassButtons (`size="sm" tint={1}`) when the list is open.
-                        let head_op = st.motion.header_opacity();
-                        if head_op > 0.01 {
-                            let hy = TOAST_TOP + (1.0 - head_op) * 8.0;
-                            let (less_r, clear_r) =
-                                toaster_header_rects(stack_x, hy, st.motion.clearing_progress());
-                            for (btn, r) in [(&st.less_btn, less_r), (&st.clear_btn, clear_r)] {
-                                let mut l = btn.lens(r, None, tone_surface);
-                                if let Some(ref mut rf) = l.refraction {
-                                    rf.frost = 1.0;
-                                }
-                                out.push((*id, l.with_opacity(head_op)));
-                            }
-                        }
                         // Smithay renders elements front-to-back, so emit newest toast first
-                        // so its opaque frosted glass cleanly covers the stacked cards behind it.
+                        // in toast_overlays so toasts cover stacked cards and all base widgets.
                         for f in st.motion.frames(TOAST_TOP).into_iter().rev() {
                             let card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
                             let r = toast_tune::RADIUS * f.scale;
@@ -3405,14 +3469,41 @@ impl Ui {
                             if let Some(sl) = st.toast_lights.get(&f.id) {
                                 sl.apply(&mut lens);
                             }
-                            out.push((*id, lens.with_opacity(f.opacity)));
+                            toast_overlays.push((*id, lens.with_opacity(f.opacity)));
+                        }
+                        // Header GlassButtons (`size="sm" tint={1}`) when the list is open.
+                        let head_op = st.motion.header_opacity();
+                        if head_op > 0.01 {
+                            let hy = TOAST_TOP + (1.0 - head_op) * 8.0;
+                            let (less_r, clear_r) =
+                                toaster_header_rects(stack_x, hy, st.motion.clearing_progress());
+                            for (btn, r) in [(&st.less_btn, less_r), (&st.clear_btn, clear_r)] {
+                                let mut l = btn.lens(r, None, tone_surface);
+                                if let Some(ref mut rf) = l.refraction {
+                                    rf.frost = 1.0;
+                                }
+                                toast_overlays.push((*id, l.with_opacity(head_op)));
+                            }
                         }
                     }
                 }
                 _ => {}
             }
         }
-        out
+        let mut front = dialog_overlays;
+        front.extend(toast_overlays);
+        if !front.is_empty() {
+            let shift = front.len();
+            for (_, l) in &mut out {
+                if let Some(ref mut idx) = l.tone_of {
+                    *idx += shift;
+                }
+            }
+            front.extend(out);
+            front
+        } else {
+            out
+        }
     }
 
     /// The glass ids of `items`, in the order `lenses` gives their lenses.
@@ -4649,8 +4740,20 @@ impl Ui {
                     let run = self.fonts.shape(text_str, &Style::new(font, 400));
                     let baseline = sy + (h - run.height()) / 2.0 + run.ascent;
                     let max_text_x = sx + body_w - pad;
+                    let avail_w = (max_text_x - tx).max(0.0);
+                    let caret_w = if prefix.is_empty() {
+                        0.0
+                    } else {
+                        self.fonts.shape(&prefix, &Style::new(font, 400)).width
+                    };
+                    let scroll_x = if !value.is_empty() && caret_w > avail_w - 2.0 {
+                        (caret_w - (avail_w - 2.0)).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    let text_clip = [tx, sy, avail_w, h];
                     if selected_all && !value.is_empty() {
-                        let sel_w = run.width.min((max_text_x - tx).max(0.0));
+                        let sel_w = run.width.min(avail_w);
                         fill_alpha(
                             [
                                 tx - 2.0,
@@ -4666,11 +4769,12 @@ impl Ui {
                             width,
                         );
                     }
-                    if tx < max_text_x {
-                        self.fonts.paint(
+                    if avail_w > 1.0 {
+                        self.fonts.paint_clipped(
                             &run,
-                            tx,
+                            tx - scroll_x,
                             baseline,
+                            text_clip,
                             scale,
                             *text_colour,
                             alpha,
@@ -4678,13 +4782,8 @@ impl Ui {
                             width,
                         );
                     }
-                    if show_caret && !selected_all {
-                        let caret_w = if prefix.is_empty() {
-                            0.0
-                        } else {
-                            self.fonts.shape(&prefix, &Style::new(font, 400)).width
-                        };
-                        let cx = (tx + caret_w + 1.0).min(max_text_x);
+                    if show_caret && !selected_all && avail_w > 1.0 {
+                        let cx = (tx + caret_w - scroll_x + 1.0).clamp(tx, max_text_x);
                         fill_alpha(
                             [cx, sy + (h - font * 1.15) / 2.0, 1.5, font * 1.15],
                             0.75,
@@ -4732,9 +4831,11 @@ impl Ui {
                         selected_all,
                         active_layer,
                         droplets,
+                        body_w,
                         cur_h,
                         highlighted,
                         last_opened,
+                        last_results,
                         show_caret,
                     ) = match self.searches.get(id) {
                         Some(st) => (
@@ -4743,9 +4844,11 @@ impl Ui {
                             st.buf.selected_all,
                             st.active_layer,
                             st.field.droplet_placements(*rect, row_h),
+                            st.field.body_width(w, row_h),
                             st.field.current_height(),
                             st.highlighted,
                             st.last_opened.clone(),
+                            st.last_results.clone(),
                             self.focused == Some(*id) && st.blink < 0.55,
                         ),
                         None => (
@@ -4754,9 +4857,11 @@ impl Ui {
                             false,
                             None,
                             Vec::new(),
+                            w,
                             row_h,
                             0,
                             None,
+                            Vec::new(),
                             false,
                         ),
                     };
@@ -4824,39 +4929,55 @@ impl Ui {
                         _ => placeholder.clone(),
                     };
                     let font = 15.0;
+                    let max_text_x = sx + body_w - 14.0;
+                    let avail_w = (max_text_x - tx).max(0.0);
+                    let text_clip = [tx, sy, avail_w, row_h];
                     if query.is_empty() {
-                        let run = self.fonts.shape(&shown_placeholder, &Style::new(font, 400));
-                        let baseline = sy + (row_h - run.height()) / 2.0 + run.ascent;
-                        self.fonts.paint(
-                            &run,
-                            tx,
-                            baseline,
-                            scale,
-                            *text_colour,
-                            0.45,
-                            layer,
-                            width,
-                        );
-                        if show_caret {
-                            fill_alpha(
-                                [tx, sy + (row_h - 18.0) / 2.0, 1.5, 18.0],
-                                0.75,
-                                *text_colour,
-                                0.85,
+                        if avail_w > 1.0 {
+                            let run = self.fonts.shape(&shown_placeholder, &Style::new(font, 400));
+                            let baseline = sy + (row_h - run.height()) / 2.0 + run.ascent;
+                            self.fonts.paint_clipped(
+                                &run,
+                                tx,
+                                baseline,
+                                text_clip,
                                 scale,
+                                *text_colour,
+                                0.45,
                                 layer,
                                 width,
                             );
+                            if show_caret {
+                                fill_alpha(
+                                    [tx, sy + (row_h - 18.0) / 2.0, 1.5, 18.0],
+                                    0.75,
+                                    *text_colour,
+                                    0.85,
+                                    scale,
+                                    layer,
+                                    width,
+                                );
+                            }
                         }
                     } else {
                         let qrun = self.fonts.shape(&query, &Style::new(font, 400));
                         let baseline = sy + (row_h - qrun.height()) / 2.0 + qrun.ascent;
-                        if selected_all {
+                        let caret_w = if prefix.is_empty() {
+                            0.0
+                        } else {
+                            self.fonts.shape(&prefix, &Style::new(font, 400)).width
+                        };
+                        let scroll_x = if caret_w > avail_w - 2.0 {
+                            (caret_w - (avail_w - 2.0)).max(0.0)
+                        } else {
+                            0.0
+                        };
+                        if selected_all && avail_w > 1.0 {
                             fill_alpha(
                                 [
                                     tx - 2.0,
                                     sy + (row_h - font * 1.25) / 2.0,
-                                    qrun.width + 4.0,
+                                    qrun.width.min(avail_w) + 4.0,
                                     font * 1.25,
                                 ],
                                 4.0,
@@ -4867,24 +4988,23 @@ impl Ui {
                                 width,
                             );
                         }
-                        self.fonts.paint(
-                            &qrun,
-                            tx,
-                            baseline,
-                            scale,
-                            *text_colour,
-                            1.0,
-                            layer,
-                            width,
-                        );
-                        if show_caret && !selected_all {
-                            let caret_w = if prefix.is_empty() {
-                                0.0
-                            } else {
-                                self.fonts.shape(&prefix, &Style::new(font, 400)).width
-                            };
+                        if avail_w > 1.0 {
+                            self.fonts.paint_clipped(
+                                &qrun,
+                                tx - scroll_x,
+                                baseline,
+                                text_clip,
+                                scale,
+                                *text_colour,
+                                1.0,
+                                layer,
+                                width,
+                            );
+                        }
+                        if show_caret && !selected_all && avail_w > 1.0 {
+                            let cx = (tx + caret_w - scroll_x + 1.0).clamp(tx, max_text_x);
                             fill_alpha(
-                                [tx + caret_w + 1.0, sy + (row_h - 18.0) / 2.0, 1.5, 18.0],
+                                [cx, sy + (row_h - 18.0) / 2.0, 1.5, 18.0],
                                 0.75,
                                 *text_colour,
                                 0.85,
@@ -4893,18 +5013,21 @@ impl Ui {
                                 width,
                             );
                         }
-                        // Inline ghost completion from the top match (char-safe for multibyte UTF-8).
-                        if let Some((first, _)) = results.first() {
+                        // Inline ghost completion from the top match (char-safe & fold_search).
+                        if avail_w > 1.0
+                            && let Some((first, _)) = results.first()
+                        {
                             let q_chars = query.chars().count();
                             let prefix_match: String = first.label.chars().take(q_chars).collect();
-                            if prefix_match.to_lowercase() == query.to_lowercase() {
+                            if fold_search(&prefix_match) == fold_search(&query) {
                                 let rest: String = first.label.chars().skip(q_chars).collect();
                                 if !rest.is_empty() {
                                     let rrun = self.fonts.shape(&rest, &Style::new(font, 400));
-                                    self.fonts.paint(
+                                    self.fonts.paint_clipped(
                                         &rrun,
-                                        tx + qrun.width,
+                                        tx - scroll_x + qrun.width,
                                         baseline,
+                                        text_clip,
                                         scale,
                                         *text_colour,
                                         0.35,
@@ -4936,10 +5059,16 @@ impl Ui {
                             );
                         }
                     }
-                    // Results list inside the expanded single glass body.
+                    // Results list inside the expanded single glass body (kept clipped while closing).
                     let show_list = !query.is_empty() || active_layer.is_some();
-                    if show_list && cur_h > row_h + 12.0 {
+                    if cur_h > row_h + 12.0 {
                         let list_alpha = ((cur_h - row_h - 12.0) / 36.0).clamp(0.0, 1.0);
+                        let list_clip = [
+                            sx + 6.0,
+                            sy + row_h + 1.0,
+                            (w - 12.0).max(0.0),
+                            (cur_h - row_h - 5.0).max(0.0),
+                        ];
                         // Subtle hairline separator under the search row.
                         fill_alpha(
                             [sx + 14.0, sy + row_h, (w - 28.0).max(0.0), 1.0],
@@ -4951,12 +5080,23 @@ impl Ui {
                             width,
                         );
                         let list_y0 = sy + row_h + 6.0;
-                        if results.is_empty() {
+                        let rows_to_draw: Vec<(String, Option<String>, Icon)> = if show_list {
+                            results
+                                .iter()
+                                .map(|(res, lay)| {
+                                    (res.label.clone(), res.description.clone(), lay.icon)
+                                })
+                                .collect()
+                        } else {
+                            last_results
+                        };
+                        if rows_to_draw.is_empty() {
                             let erun = self.fonts.shape("No results", &Style::new(14.0, 400));
-                            self.fonts.paint(
+                            self.fonts.paint_clipped(
                                 &erun,
                                 sx + (w - erun.width) / 2.0,
                                 list_y0 + (SEARCH_ROW_H - erun.height()) / 2.0 + erun.ascent,
+                                list_clip,
                                 scale,
                                 *text_colour,
                                 0.5 * list_alpha,
@@ -4966,15 +5106,16 @@ impl Ui {
                         } else {
                             let hl_bg = if *dark > 0.5 { [1.0; 3] } else { [0.0; 3] };
                             let hl_a = if *dark > 0.5 { 0.12 } else { 0.08 } * list_alpha;
-                            for (idx, (res, layer_ref)) in results.iter().enumerate() {
+                            for (idx, (label, desc, icon)) in rows_to_draw.iter().enumerate() {
                                 let ry = list_y0 + idx as f32 * SEARCH_ROW_H;
-                                if ry + SEARCH_ROW_H > sy + cur_h - 4.0 {
+                                if ry >= sy + cur_h - 4.0 {
                                     break;
                                 }
-                                if idx == highlighted {
+                                let row_h_vis = (sy + cur_h - 4.0 - ry).min(SEARCH_ROW_H);
+                                if idx == highlighted && row_h_vis > 8.0 {
                                     fill_alpha(
-                                        [sx + 6.0, ry, (w - 12.0).max(0.0), SEARCH_ROW_H],
-                                        14.0,
+                                        [sx + 6.0, ry, (w - 12.0).max(0.0), row_h_vis],
+                                        14.0_f32.min(row_h_vis / 2.0),
                                         hl_bg,
                                         hl_a,
                                         scale,
@@ -4982,36 +5123,40 @@ impl Ui {
                                         width,
                                     );
                                 }
-                                self.icons.paint_alpha(
-                                    layer_ref.icon,
-                                    sx + 16.0,
-                                    ry + (SEARCH_ROW_H - 16.0) / 2.0,
-                                    16.0,
-                                    *text_colour,
-                                    0.7 * list_alpha,
-                                    false,
-                                    scale,
-                                    layer,
-                                    width,
-                                );
-                                let lrun = self.fonts.shape(&res.label, &Style::new(14.0, 500));
+                                if ry + (SEARCH_ROW_H + 16.0) / 2.0 <= sy + cur_h - 4.0 {
+                                    self.icons.paint_alpha(
+                                        *icon,
+                                        sx + 16.0,
+                                        ry + (SEARCH_ROW_H - 16.0) / 2.0,
+                                        16.0,
+                                        *text_colour,
+                                        0.7 * list_alpha,
+                                        false,
+                                        scale,
+                                        layer,
+                                        width,
+                                    );
+                                }
+                                let lrun = self.fonts.shape(label, &Style::new(14.0, 500));
                                 let lbase = ry + (SEARCH_ROW_H - lrun.height()) / 2.0 + lrun.ascent;
-                                self.fonts.paint(
+                                self.fonts.paint_clipped(
                                     &lrun,
                                     sx + 42.0,
                                     lbase,
+                                    list_clip,
                                     scale,
                                     *text_colour,
                                     list_alpha,
                                     layer,
                                     width,
                                 );
-                                if let Some(desc) = &res.description {
+                                if let Some(desc) = desc {
                                     let drun = self.fonts.shape(desc, &Style::new(12.0, 400));
-                                    self.fonts.paint(
+                                    self.fonts.paint_clipped(
                                         &drun,
                                         sx + w - 16.0 - drun.width,
                                         ry + (SEARCH_ROW_H - drun.height()) / 2.0 + drun.ascent,
+                                        list_clip,
                                         scale,
                                         *text_colour,
                                         0.5 * list_alpha,
@@ -5028,321 +5173,55 @@ impl Ui {
                     trigger_rect,
                     trigger_icon,
                     trigger_label,
-                    title,
-                    description,
                     has_input,
-                    cancel_label,
-                    confirm_label,
-                    destructive,
-                    pane_width,
-                    canvas,
-                    dark,
                     text_colour,
+                    ..
                 } => {
-                    let (
-                        visible,
-                        open,
-                        sc,
-                        op,
-                        backdrop,
-                        saved_val,
-                        cur_text,
-                        cur_prefix,
-                        selected_all,
-                        blink,
-                        hovered_btn,
-                    ) = match self.dialogs.get(id) {
-                        Some(st) => (
-                            st.motion.visible(),
-                            st.motion.is_open(),
-                            st.motion.scale(),
-                            st.motion.opacity(),
-                            st.motion.backdrop_alpha(),
-                            st.saved_value.clone(),
-                            st.buf.text.clone(),
-                            st.buf.prefix().to_string(),
-                            st.buf.selected_all,
-                            st.blink,
-                            st.hovered_btn,
-                        ),
-                        None => (
-                            false,
-                            false,
-                            1.0,
-                            0.0,
-                            0.0,
-                            String::new(),
-                            String::new(),
-                            String::new(),
-                            false,
-                            0.0,
-                            None,
-                        ),
-                    };
-                    // Trigger pill content (fades out behind the open modal so it never sits on top).
-                    let trig_alpha = if visible {
-                        let a = (1.0 - op).clamp(0.0, 1.0);
-                        a * a
+                    // Trigger pill content only; modal backdrop + pane render in the overlay pass
+                    // after all base items so no sibling ever paints on top of an open Dialog.
+                    let saved_val = self
+                        .dialogs
+                        .get(id)
+                        .map(|st| st.saved_value.clone())
+                        .unwrap_or_default();
+                    let label = if *has_input && !saved_val.is_empty() {
+                        saved_val.as_str()
                     } else {
-                        1.0
+                        trigger_label.as_str()
                     };
-                    if trig_alpha > 0.01 {
-                        let label = if *has_input && !saved_val.is_empty() {
-                            saved_val.as_str()
-                        } else {
-                            trigger_label.as_str()
-                        };
-                        let lrun = self.fonts.shape(label, &Style::new(15.0, 500));
-                        let icon_w = if trigger_icon.is_some() {
-                            18.0 + 8.0
-                        } else {
-                            0.0
-                        };
-                        let total_w = icon_w + lrun.width;
-                        let tx0 = trigger_rect[0] - shift[0] + (trigger_rect[2] - total_w) / 2.0;
-                        let ty_mid = trigger_rect[1] - shift[1] + trigger_rect[3] / 2.0;
-                        if let Some(ic) = trigger_icon {
-                            self.icons.paint_alpha(
-                                *ic,
-                                tx0,
-                                ty_mid - 9.0,
-                                18.0,
-                                *text_colour,
-                                0.9 * trig_alpha,
-                                false,
-                                scale,
-                                layer,
-                                width,
-                            );
-                        }
-                        self.fonts.paint(
-                            &lrun,
-                            tx0 + icon_w,
-                            ty_mid - lrun.height() / 2.0 + lrun.ascent,
-                            scale,
+                    let lrun = self.fonts.shape(label, &Style::new(15.0, 500));
+                    let icon_w = if trigger_icon.is_some() {
+                        18.0 + 8.0
+                    } else {
+                        0.0
+                    };
+                    let total_w = icon_w + lrun.width;
+                    let tx0 = trigger_rect[0] - shift[0] + (trigger_rect[2] - total_w) / 2.0;
+                    let ty_mid = trigger_rect[1] - shift[1] + trigger_rect[3] / 2.0;
+                    if let Some(ic) = trigger_icon {
+                        self.icons.paint_alpha(
+                            *ic,
+                            tx0,
+                            ty_mid - 9.0,
+                            18.0,
                             *text_colour,
-                            trig_alpha,
+                            0.9,
+                            false,
+                            scale,
                             layer,
                             width,
                         );
                     }
-
-                    // Modal backdrop dim + dialog pane content.
-                    if visible && op > 0.01 {
-                        let pane =
-                            dialog_pane_rect(*trigger_rect, *pane_width, *has_input, *canvas);
-                        let scaled = scale_rect_center(pane, sc);
-                        let hole = [
-                            scaled[0] - shift[0],
-                            scaled[1] - shift[1],
-                            scaled[2],
-                            scaled[3],
-                        ];
-                        let canvas_w = if canvas[0] > 0.0 {
-                            canvas[0]
-                        } else {
-                            width as f32 / scale
-                        };
-                        let canvas_h = if canvas[1] > 0.0 {
-                            canvas[1]
-                        } else {
-                            (layer.len() / width.max(1)) as f32 / scale
-                        };
-                        fill_backdrop_outside(
-                            [canvas_w, canvas_h],
-                            hole,
-                            dialog_tune::RADIUS * sc,
-                            backdrop,
-                            scale,
-                            layer,
-                            width,
-                        );
-                        popup_shadow(
-                            hole,
-                            dialog_tune::RADIUS * sc,
-                            op,
-                            *dark,
-                            scale,
-                            layer,
-                            width,
-                        );
-
-                        // Inner content positioned relative to the scaled pane.
-                        let px = hole[0];
-                        let py = hole[1];
-                        let pw = hole[2];
-                        let pad_x = DIALOG_PAD_X * sc;
-                        let inner_w = (pw - 2.0 * pad_x).max(40.0);
-                        let mut cur_y = py + DIALOG_PAD_TOP * sc;
-
-                        let trun = self.fonts.shape(title, &Style::new(17.0, 600));
-                        self.fonts.paint(
-                            &trun,
-                            px + pad_x,
-                            cur_y + trun.ascent,
-                            scale,
-                            *text_colour,
-                            op,
-                            layer,
-                            width,
-                        );
-                        cur_y += trun.height() + 6.0 * sc;
-
-                        let dstyle = Style::new(15.0, 400);
-                        let dlines = wrap_lines(&mut self.fonts, description, &dstyle, inner_w);
-                        for line in &dlines {
-                            self.fonts.paint(
-                                line,
-                                px + pad_x,
-                                cur_y + line.ascent,
-                                scale,
-                                *text_colour,
-                                0.70 * op,
-                                layer,
-                                width,
-                            );
-                            cur_y += 20.0 * sc;
-                        }
-
-                        if *has_input {
-                            cur_y += 10.0 * sc;
-                            let inp_h = 44.0 * sc;
-                            let inp_r = [px + pad_x, cur_y, inner_w, inp_h];
-                            let is_focused = open && self.focused == Some(*id);
-                            fill_alpha(
-                                inp_r,
-                                inp_h / 2.0,
-                                *text_colour,
-                                (if is_focused { 0.11 } else { 0.08 }) * op,
-                                scale,
-                                layer,
-                                width,
-                            );
-                            let irun = self.fonts.shape(&cur_text, &Style::new(15.0, 400));
-                            let ix = inp_r[0] + 16.0 * sc;
-                            let ibase = inp_r[1] + (inp_h - irun.height()) / 2.0 + irun.ascent;
-                            if is_focused && selected_all && !cur_text.is_empty() {
-                                let hl_col = if *dark > 0.5 {
-                                    [0.0, 145.0 / 255.0, 1.0]
-                                } else {
-                                    [0.0, 136.0 / 255.0, 1.0]
-                                };
-                                fill_alpha(
-                                    [
-                                        ix - 2.0,
-                                        inp_r[1] + (inp_h - 20.0) / 2.0,
-                                        irun.width + 4.0,
-                                        20.0,
-                                    ],
-                                    4.0,
-                                    hl_col,
-                                    0.28 * op,
-                                    scale,
-                                    layer,
-                                    width,
-                                );
-                            }
-                            self.fonts.paint(
-                                &irun,
-                                ix,
-                                ibase,
-                                scale,
-                                *text_colour,
-                                op,
-                                layer,
-                                width,
-                            );
-                            if is_focused && !selected_all && blink < 0.53 {
-                                let cw = if cur_prefix.is_empty() {
-                                    0.0
-                                } else {
-                                    self.fonts.shape(&cur_prefix, &Style::new(15.0, 400)).width
-                                };
-                                fill_alpha(
-                                    [ix + cw + 1.0, inp_r[1] + (inp_h - 18.0) / 2.0, 1.5, 18.0],
-                                    0.75,
-                                    *text_colour,
-                                    0.85 * op,
-                                    scale,
-                                    layer,
-                                    width,
-                                );
-                            }
-                        }
-
-                        // Action capsule buttons at bottom of pane.
-                        let (cancel_r, confirm_r) = dialog_button_rects(hole, sc);
-                        let cancel_bg_a = if hovered_btn == Some(0) { 0.15 } else { 0.10 };
-                        fill_alpha(
-                            cancel_r,
-                            cancel_r[3] / 2.0,
-                            *text_colour,
-                            cancel_bg_a * op,
-                            scale,
-                            layer,
-                            width,
-                        );
-                        let crun = self.fonts.shape(cancel_label, &Style::new(15.0, 600));
-                        self.fonts.paint(
-                            &crun,
-                            cancel_r[0] + (cancel_r[2] - crun.width) / 2.0,
-                            cancel_r[1] + (cancel_r[3] - crun.height()) / 2.0 + crun.ascent,
-                            scale,
-                            *text_colour,
-                            op,
-                            layer,
-                            width,
-                        );
-
-                        let (conf_bg, conf_bg_a, conf_ink) = if *destructive {
-                            let red = if *dark > 0.5 {
-                                [1.0, 66.0 / 255.0, 69.0 / 255.0]
-                            } else {
-                                [1.0, 56.0 / 255.0, 60.0 / 255.0]
-                            };
-                            (
-                                *text_colour,
-                                if hovered_btn == Some(1) { 0.15 } else { 0.10 },
-                                red,
-                            )
-                        } else {
-                            let blue: [f32; 3] = if *dark > 0.5 {
-                                [0.0, 145.0 / 255.0, 1.0]
-                            } else {
-                                [0.0, 136.0 / 255.0, 1.0]
-                            };
-                            let bg = if hovered_btn == Some(1) {
-                                if *dark > 0.5 {
-                                    blue.map(|c| (c * 1.10).min(1.0))
-                                } else {
-                                    blue.map(|c| c * 0.95)
-                                }
-                            } else {
-                                blue
-                            };
-                            (bg, 1.0, [1.0, 1.0, 1.0])
-                        };
-                        fill_alpha(
-                            confirm_r,
-                            confirm_r[3] / 2.0,
-                            conf_bg,
-                            conf_bg_a * op,
-                            scale,
-                            layer,
-                            width,
-                        );
-                        let srun = self.fonts.shape(confirm_label, &Style::new(15.0, 600));
-                        self.fonts.paint(
-                            &srun,
-                            confirm_r[0] + (confirm_r[2] - srun.width) / 2.0,
-                            confirm_r[1] + (confirm_r[3] - srun.height()) / 2.0 + srun.ascent,
-                            scale,
-                            conf_ink,
-                            op,
-                            layer,
-                            width,
-                        );
-                    }
+                    self.fonts.paint(
+                        &lrun,
+                        tx0 + icon_w,
+                        ty_mid - lrun.height() / 2.0 + lrun.ascent,
+                        scale,
+                        *text_colour,
+                        1.0,
+                        layer,
+                        width,
+                    );
                 }
                 Item::Accordion {
                     id,
@@ -5426,15 +5305,17 @@ impl Ui {
                                 }
                             };
                             let mut ay = ty + ACCORDION_HEADER_H;
-                            let max_y = ty + tile.height - 6.0;
+                            let clip_h = (tile.height - ACCORDION_HEADER_H - 6.0).max(0.0);
+                            let body_clip = [sx + 24.0, ty + ACCORDION_HEADER_H, text_w, clip_h];
                             for line in alines {
-                                if ay + line.height() > max_y + 4.0 {
+                                if ay >= body_clip[1] + body_clip[3] {
                                     break;
                                 }
-                                self.fonts.paint(
+                                self.fonts.paint_clipped(
                                     line,
                                     sx + 24.0,
                                     ay + line.ascent,
+                                    body_clip,
                                     scale,
                                     *text_colour,
                                     0.70 * tile.content_opacity,
@@ -5447,17 +5328,13 @@ impl Ui {
                     }
                 }
                 Item::Toaster {
-                    id,
                     trigger_rect,
                     trigger_icon,
                     trigger_label,
-                    title,
-                    canvas,
-                    dark,
                     text_colour,
                     ..
                 } => {
-                    // Trigger pill content.
+                    // Trigger pill content only; floating header + toasts render in the overlay pass.
                     let lrun = self.fonts.shape(trigger_label, &Style::new(15.0, 500));
                     let icon_w = if trigger_icon.is_some() {
                         18.0 + 8.0
@@ -5491,248 +5368,517 @@ impl Ui {
                         layer,
                         width,
                     );
-
-                    // Stack header (`ToastHead`) + toasts (`GlassToast` + `ToastCorner`).
-                    let (frames, head_op, clearing_p, hov_close, hov_action, corner_alphas, specs) =
-                        match self.toasters.get(id) {
-                            Some(st) => (
-                                st.motion.frames(TOAST_TOP),
-                                st.motion.header_opacity(),
-                                st.motion.clearing_progress(),
-                                st.hovered_close,
-                                st.hovered_action,
-                                st.corner_alpha.clone(),
-                                st.items.clone(),
-                            ),
-                            None => (
-                                Vec::new(),
-                                0.0,
-                                0.0,
-                                None,
-                                None,
-                                HashMap::new(),
-                                HashMap::new(),
-                            ),
-                        };
-                    let stack_x = toaster_x(*trigger_rect, *canvas);
-                    if head_op > 0.01 {
-                        let hx = stack_x - shift[0];
-                        let hy = TOAST_TOP - shift[1] + (1.0 - head_op) * 8.0;
-                        let hrun = self.fonts.shape(title, &Style::new(15.0, 600));
-                        self.fonts.paint(
-                            &hrun,
-                            hx + 16.0,
-                            hy + (toast_tune::HEADER_ROW - hrun.height()) / 2.0 + hrun.ascent,
-                            scale,
-                            *text_colour,
-                            head_op,
-                            layer,
-                            width,
-                        );
-                        let (less_r, clear_r) = toaster_header_rects(hx, hy, clearing_p);
-                        // Left button: `Show less` at rest -> `^` up-chevron when hovering Clear.
-                        let show_less_a = (1.0 - clearing_p) * head_op;
-                        if show_less_a > 0.05 {
-                            let lrun = self.fonts.shape("Show less", &Style::new(13.0, 600));
-                            self.fonts.paint(
-                                &lrun,
-                                less_r[0] + (less_r[2] - lrun.width) / 2.0,
-                                less_r[1] + (less_r[3] - lrun.height()) / 2.0 + lrun.ascent,
-                                scale,
-                                *text_colour,
-                                show_less_a,
-                                layer,
-                                width,
-                            );
-                        }
-                        let chev_a = clearing_p * head_op;
-                        if chev_a > 0.05 {
-                            paint_rotated_chevron(
-                                less_r[0] + less_r[2] / 2.0,
-                                less_r[1] + less_r[3] / 2.0,
-                                4.5,
-                                std::f32::consts::PI,
-                                *text_colour,
-                                chev_a,
-                                scale,
-                                layer,
-                                width,
-                            );
-                        }
-                        // Right button: `×` icon at rest -> `Clear` word when hovered.
-                        let cross_a = (1.0 - clearing_p) * head_op;
-                        if cross_a > 0.05 {
-                            self.icons.paint_alpha(
-                                Icon::Close,
-                                clear_r[0] + (clear_r[2] - 12.0) / 2.0,
-                                clear_r[1] + (clear_r[3] - 12.0) / 2.0,
-                                12.0,
-                                *text_colour,
-                                cross_a,
-                                false,
-                                scale,
-                                layer,
-                                width,
-                            );
-                        }
-                        let clear_word_a = clearing_p * head_op;
-                        if clear_word_a > 0.05 {
-                            let crun = self.fonts.shape("Clear", &Style::new(13.0, 600));
-                            self.fonts.paint(
-                                &crun,
-                                clear_r[0] + (clear_r[2] - crun.width) / 2.0,
-                                clear_r[1] + (clear_r[3] - crun.height()) / 2.0 + crun.ascent,
-                                scale,
-                                *text_colour,
-                                clear_word_a,
-                                layer,
-                                width,
-                            );
-                        }
-                    }
-
-                    for f in &frames {
-                        let Some(spec) = specs.get(&f.id) else {
-                            continue;
-                        };
-                        let raw_card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
-                        let card = [
-                            raw_card[0] - shift[0],
-                            raw_card[1] - shift[1],
-                            raw_card[2],
-                            raw_card[3],
-                        ];
-                        if f.opacity > 0.01 {
-                            popup_shadow(
-                                card,
-                                toast_tune::RADIUS * f.scale,
-                                f.opacity * 0.65,
-                                *dark,
-                                scale,
-                                layer,
-                                width,
-                            );
-                        }
-                        let co = f.content_opacity;
-                        if co <= 0.01 {
-                            continue;
-                        }
-                        let pad_x = 16.0 * f.scale;
-                        let action_w = spec
-                            .action
-                            .as_deref()
-                            .map(|lbl| toast_action_width(&mut self.fonts, lbl));
-                        let right_reserved = match action_w {
-                            Some(aw) => aw + 24.0,
-                            None => pad_x,
-                        };
-                        let max_text_w = (card[2] - pad_x - right_reserved).max(40.0);
-                        let trun = shape_truncated(
-                            &mut self.fonts,
-                            &spec.title,
-                            &Style::new(14.0, 600),
-                            max_text_w,
-                        );
-                        let drun = shape_truncated(
-                            &mut self.fonts,
-                            &spec.description,
-                            &Style::new(14.0, 400),
-                            max_text_w,
-                        );
-                        let block_h = trun.height() + 2.0 + drun.height();
-                        let top_text = card[1] + (card[3] - block_h) / 2.0;
-                        self.fonts.paint(
-                            &trun,
-                            card[0] + pad_x,
-                            top_text + trun.ascent,
-                            scale,
-                            *text_colour,
-                            co,
-                            layer,
-                            width,
-                        );
-                        self.fonts.paint(
-                            &drun,
-                            card[0] + pad_x,
-                            top_text + trun.height() + 2.0 + drun.ascent,
-                            scale,
-                            *text_colour,
-                            0.70 * co,
-                            layer,
-                            width,
-                        );
-                        if let Some(act) = &spec.action {
-                            let aw = action_w.unwrap_or(62.0);
-                            let ar = toast_action_rect(card, aw);
-                            fill_alpha(
-                                ar,
-                                ar[3] / 2.0,
-                                *text_colour,
-                                (if hov_action == Some(f.id) { 0.15 } else { 0.10 }) * co,
-                                scale,
-                                layer,
-                                width,
-                            );
-                            let arun = self.fonts.shape(act, &Style::new(13.0, 600));
-                            self.fonts.paint(
-                                &arun,
-                                ar[0] + (ar[2] - arun.width) / 2.0,
-                                ar[1] + (ar[3] - arun.height()) / 2.0 + arun.ascent,
-                                scale,
-                                *text_colour,
-                                co,
-                                layer,
-                                width,
-                            );
-                        }
-                        // Top-left floating corner close circle (`ToastCorner`: `-top-1.5 -left-1.5 size-5.5`),
-                        // shown only while hovering this toast and gone immediately when leaving.
-                        let ca = corner_alphas.get(&f.id).copied().unwrap_or(0.0) * co;
-                        if ca > 0.01 && !f.leaving {
-                            let cr = toast_close_rect(card);
-                            let is_dark = *dark > 0.5;
-                            let ring_col = if is_dark { [1.0; 3] } else { [0.0; 3] };
-                            let ring_a = if is_dark { 0.22 } else { 0.14 };
-                            let bg_col = if is_dark { [38.0 / 255.0; 3] } else { [1.0; 3] };
-                            let icon_col = if is_dark {
-                                if hov_close == Some(f.id) {
-                                    [1.0; 3]
-                                } else {
-                                    [212.0 / 255.0; 3]
-                                }
-                            } else if hov_close == Some(f.id) {
-                                [23.0 / 255.0; 3]
-                            } else {
-                                [82.0 / 255.0; 3]
-                            };
-                            // Outer hairline ring + solid badge fill.
-                            fill_alpha(
-                                [cr[0] - 0.5, cr[1] - 0.5, cr[2] + 1.0, cr[3] + 1.0],
-                                (cr[3] + 1.0) / 2.0,
-                                ring_col,
-                                ring_a * ca,
-                                scale,
-                                layer,
-                                width,
-                            );
-                            fill_alpha(cr, cr[3] / 2.0, bg_col, ca, scale, layer, width);
-                            self.icons.paint_alpha(
-                                Icon::Close,
-                                cr[0] + (cr[2] - 10.0) / 2.0,
-                                cr[1] + (cr[3] - 10.0) / 2.0,
-                                10.0,
-                                icon_col,
-                                ca,
-                                false,
-                                scale,
-                                layer,
-                                width,
-                            );
-                        }
-                    }
                 }
             }
             i += 1;
+        }
+        // Overlay pass 1: floating Toaster headers + toast cards above all base widgets.
+        for item in items {
+            let Item::Toaster {
+                id,
+                trigger_rect,
+                title,
+                canvas,
+                dark,
+                text_colour,
+                ..
+            } = item
+            else {
+                continue;
+            };
+            let (frames, head_op, clearing_p, hov_close, hov_action, corner_alphas, specs) =
+                match self.toasters.get(id) {
+                    Some(st) => (
+                        st.motion.frames(TOAST_TOP),
+                        st.motion.header_opacity(),
+                        st.motion.clearing_progress(),
+                        st.hovered_close,
+                        st.hovered_action,
+                        st.corner_alpha.clone(),
+                        st.items.clone(),
+                    ),
+                    None => continue,
+                };
+            let stack_x = toaster_x(*trigger_rect, *canvas);
+            if head_op > 0.01 {
+                let hx = stack_x - shift[0];
+                let hy = TOAST_TOP - shift[1] + (1.0 - head_op) * 8.0;
+                let hrun = self.fonts.shape(title, &Style::new(15.0, 600));
+                self.fonts.paint(
+                    &hrun,
+                    hx + 16.0,
+                    hy + (toast_tune::HEADER_ROW - hrun.height()) / 2.0 + hrun.ascent,
+                    scale,
+                    *text_colour,
+                    head_op,
+                    layer,
+                    width,
+                );
+                let (less_r, clear_r) = toaster_header_rects(hx, hy, clearing_p);
+                let show_less_a = (1.0 - clearing_p) * head_op;
+                if show_less_a > 0.05 {
+                    let lrun = self.fonts.shape("Show less", &Style::new(13.0, 600));
+                    self.fonts.paint(
+                        &lrun,
+                        less_r[0] + (less_r[2] - lrun.width) / 2.0,
+                        less_r[1] + (less_r[3] - lrun.height()) / 2.0 + lrun.ascent,
+                        scale,
+                        *text_colour,
+                        show_less_a,
+                        layer,
+                        width,
+                    );
+                }
+                let chev_a = clearing_p * head_op;
+                if chev_a > 0.05 {
+                    paint_rotated_chevron(
+                        less_r[0] + less_r[2] / 2.0,
+                        less_r[1] + less_r[3] / 2.0,
+                        4.5,
+                        std::f32::consts::PI,
+                        *text_colour,
+                        chev_a,
+                        scale,
+                        layer,
+                        width,
+                    );
+                }
+                let cross_a = (1.0 - clearing_p) * head_op;
+                if cross_a > 0.05 {
+                    self.icons.paint_alpha(
+                        Icon::Close,
+                        clear_r[0] + (clear_r[2] - 12.0) / 2.0,
+                        clear_r[1] + (clear_r[3] - 12.0) / 2.0,
+                        12.0,
+                        *text_colour,
+                        cross_a,
+                        false,
+                        scale,
+                        layer,
+                        width,
+                    );
+                }
+                let clear_word_a = clearing_p * head_op;
+                if clear_word_a > 0.05 {
+                    let crun = self.fonts.shape("Clear", &Style::new(13.0, 600));
+                    self.fonts.paint(
+                        &crun,
+                        clear_r[0] + (clear_r[2] - crun.width) / 2.0,
+                        clear_r[1] + (clear_r[3] - crun.height()) / 2.0 + crun.ascent,
+                        scale,
+                        *text_colour,
+                        clear_word_a,
+                        layer,
+                        width,
+                    );
+                }
+            }
+            for f in &frames {
+                let Some(spec) = specs.get(&f.id) else {
+                    continue;
+                };
+                let raw_card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
+                let card = [
+                    raw_card[0] - shift[0],
+                    raw_card[1] - shift[1],
+                    raw_card[2],
+                    raw_card[3],
+                ];
+                if f.opacity > 0.01 {
+                    popup_shadow(
+                        card,
+                        toast_tune::RADIUS * f.scale,
+                        f.opacity * 0.65,
+                        *dark,
+                        scale,
+                        layer,
+                        width,
+                    );
+                }
+                let co = f.content_opacity;
+                if co <= 0.01 {
+                    continue;
+                }
+                let pad_x = 16.0 * f.scale;
+                let action_w = spec
+                    .action
+                    .as_deref()
+                    .map(|lbl| toast_action_width(&mut self.fonts, lbl));
+                let right_reserved = match action_w {
+                    Some(aw) => aw + 24.0,
+                    None => pad_x,
+                };
+                let max_text_w = (card[2] - pad_x - right_reserved).max(40.0);
+                let trun = shape_truncated(
+                    &mut self.fonts,
+                    &spec.title,
+                    &Style::new(14.0, 600),
+                    max_text_w,
+                );
+                let drun = shape_truncated(
+                    &mut self.fonts,
+                    &spec.description,
+                    &Style::new(14.0, 400),
+                    max_text_w,
+                );
+                let block_h = trun.height() + 2.0 + drun.height();
+                let top_text = card[1] + (card[3] - block_h) / 2.0;
+                self.fonts.paint(
+                    &trun,
+                    card[0] + pad_x,
+                    top_text + trun.ascent,
+                    scale,
+                    *text_colour,
+                    co,
+                    layer,
+                    width,
+                );
+                self.fonts.paint(
+                    &drun,
+                    card[0] + pad_x,
+                    top_text + trun.height() + 2.0 + drun.ascent,
+                    scale,
+                    *text_colour,
+                    0.70 * co,
+                    layer,
+                    width,
+                );
+                if let Some(act) = &spec.action {
+                    let aw = action_w.unwrap_or(62.0);
+                    let ar = toast_action_rect(card, aw);
+                    fill_alpha(
+                        ar,
+                        ar[3] / 2.0,
+                        *text_colour,
+                        (if hov_action == Some(f.id) { 0.15 } else { 0.10 }) * co,
+                        scale,
+                        layer,
+                        width,
+                    );
+                    let arun = self.fonts.shape(act, &Style::new(13.0, 600));
+                    self.fonts.paint(
+                        &arun,
+                        ar[0] + (ar[2] - arun.width) / 2.0,
+                        ar[1] + (ar[3] - arun.height()) / 2.0 + arun.ascent,
+                        scale,
+                        *text_colour,
+                        co,
+                        layer,
+                        width,
+                    );
+                }
+                let ca = corner_alphas.get(&f.id).copied().unwrap_or(0.0) * co;
+                if ca > 0.01 && !f.leaving {
+                    let cr = toast_close_rect(card);
+                    let is_dark = *dark > 0.5;
+                    let ring_col = if is_dark { [1.0; 3] } else { [0.0; 3] };
+                    let ring_a = if is_dark { 0.22 } else { 0.14 };
+                    let bg_col = if is_dark { [38.0 / 255.0; 3] } else { [1.0; 3] };
+                    let icon_col = if is_dark {
+                        if hov_close == Some(f.id) {
+                            [1.0; 3]
+                        } else {
+                            [212.0 / 255.0; 3]
+                        }
+                    } else if hov_close == Some(f.id) {
+                        [23.0 / 255.0; 3]
+                    } else {
+                        [82.0 / 255.0; 3]
+                    };
+                    fill_alpha(
+                        [cr[0] - 0.5, cr[1] - 0.5, cr[2] + 1.0, cr[3] + 1.0],
+                        (cr[3] + 1.0) / 2.0,
+                        ring_col,
+                        ring_a * ca,
+                        scale,
+                        layer,
+                        width,
+                    );
+                    fill_alpha(cr, cr[3] / 2.0, bg_col, ca, scale, layer, width);
+                    self.icons.paint_alpha(
+                        Icon::Close,
+                        cr[0] + (cr[2] - 10.0) / 2.0,
+                        cr[1] + (cr[3] - 10.0) / 2.0,
+                        10.0,
+                        icon_col,
+                        ca,
+                        false,
+                        scale,
+                        layer,
+                        width,
+                    );
+                }
+            }
+        }
+        // Overlay pass 2: modal Dialog backdrop dim + pane content above everything else.
+        for item in items {
+            let Item::Dialog {
+                id,
+                trigger_rect,
+                title,
+                description,
+                has_input,
+                cancel_label,
+                confirm_label,
+                destructive,
+                pane_width,
+                pane_height,
+                canvas,
+                dark,
+                text_colour,
+                ..
+            } = item
+            else {
+                continue;
+            };
+            let Some(st) = self.dialogs.get(id) else {
+                continue;
+            };
+            let visible = st.motion.visible();
+            let op = st.motion.opacity();
+            if !visible || op <= 0.01 {
+                continue;
+            }
+            let open = st.motion.is_open();
+            let sc = st.motion.scale();
+            let backdrop = st.motion.backdrop_alpha();
+            let cur_text = st.buf.text.clone();
+            let cur_prefix = st.buf.prefix().to_string();
+            let selected_all = st.buf.selected_all;
+            let blink = st.blink;
+            let hovered_btn = st.hovered_btn;
+            let pressed_btn = st.pressed_btn;
+
+            let pane = dialog_pane_rect(*trigger_rect, *pane_width, *pane_height, *canvas);
+            let scaled = scale_rect_center(pane, sc);
+            let hole = [
+                scaled[0] - shift[0],
+                scaled[1] - shift[1],
+                scaled[2],
+                scaled[3],
+            ];
+            let canvas_w = if canvas[0] > 0.0 {
+                canvas[0]
+            } else {
+                width as f32 / scale
+            };
+            let canvas_h = if canvas[1] > 0.0 {
+                canvas[1]
+            } else {
+                (layer.len() / width.max(1)) as f32 / scale
+            };
+            fill_backdrop_outside(
+                [canvas_w, canvas_h],
+                hole,
+                dialog_tune::RADIUS * sc,
+                backdrop,
+                scale,
+                layer,
+                width,
+            );
+            popup_shadow(
+                hole,
+                dialog_tune::RADIUS * sc,
+                op,
+                *dark,
+                scale,
+                layer,
+                width,
+            );
+
+            let px = hole[0];
+            let py = hole[1];
+            let pw = hole[2];
+            let pad_x = DIALOG_PAD_X * sc;
+            let inner_w = (pw - 2.0 * pad_x).max(40.0);
+            let mut cur_y = py + DIALOG_PAD_TOP * sc;
+
+            let trun = self.fonts.shape(title, &Style::new(17.0, 600));
+            self.fonts.paint(
+                &trun,
+                px + pad_x,
+                cur_y + trun.ascent,
+                scale,
+                *text_colour,
+                op,
+                layer,
+                width,
+            );
+            cur_y += trun.height() + 6.0 * sc;
+
+            let dstyle = Style::new(15.0, 400);
+            let dlines = wrap_lines(&mut self.fonts, description, &dstyle, inner_w);
+            for line in &dlines {
+                self.fonts.paint(
+                    line,
+                    px + pad_x,
+                    cur_y + line.ascent,
+                    scale,
+                    *text_colour,
+                    0.70 * op,
+                    layer,
+                    width,
+                );
+                cur_y += 20.0 * sc;
+            }
+
+            if *has_input {
+                cur_y += 10.0 * sc;
+                let inp_h = 44.0 * sc;
+                let inp_r = [px + pad_x, cur_y, inner_w, inp_h];
+                let is_focused = open && self.focused == Some(*id);
+                fill_alpha(
+                    inp_r,
+                    inp_h / 2.0,
+                    *text_colour,
+                    (if is_focused { 0.11 } else { 0.08 }) * op,
+                    scale,
+                    layer,
+                    width,
+                );
+                let irun = self.fonts.shape(&cur_text, &Style::new(15.0, 400));
+                let ix = inp_r[0] + 16.0 * sc;
+                let inp_avail_w = (inp_r[2] - 32.0 * sc).max(1.0);
+                let ibase = inp_r[1] + (inp_h - irun.height()) / 2.0 + irun.ascent;
+                let cw = if cur_prefix.is_empty() {
+                    0.0
+                } else {
+                    self.fonts.shape(&cur_prefix, &Style::new(15.0, 400)).width
+                };
+                let scroll_x = if cw > inp_avail_w - 2.0 {
+                    (cw - (inp_avail_w - 2.0)).max(0.0)
+                } else {
+                    0.0
+                };
+                let inp_clip = [ix, inp_r[1], inp_avail_w, inp_h];
+                if is_focused && selected_all && !cur_text.is_empty() {
+                    let hl_col = if *dark > 0.5 {
+                        [0.0, 145.0 / 255.0, 1.0]
+                    } else {
+                        [0.0, 136.0 / 255.0, 1.0]
+                    };
+                    fill_alpha(
+                        [
+                            ix - 2.0,
+                            inp_r[1] + (inp_h - 20.0) / 2.0,
+                            irun.width.min(inp_avail_w) + 4.0,
+                            20.0,
+                        ],
+                        4.0,
+                        hl_col,
+                        0.28 * op,
+                        scale,
+                        layer,
+                        width,
+                    );
+                }
+                self.fonts.paint_clipped(
+                    &irun,
+                    ix - scroll_x,
+                    ibase,
+                    inp_clip,
+                    scale,
+                    *text_colour,
+                    op,
+                    layer,
+                    width,
+                );
+                if is_focused && !selected_all && blink < 0.53 {
+                    let caret_x = (ix + cw - scroll_x + 1.0).clamp(ix, ix + inp_avail_w);
+                    fill_alpha(
+                        [caret_x, inp_r[1] + (inp_h - 18.0) / 2.0, 1.5, 18.0],
+                        0.75,
+                        *text_colour,
+                        0.85 * op,
+                        scale,
+                        layer,
+                        width,
+                    );
+                }
+            }
+
+            // Action capsule buttons at bottom of pane (`active:scale-[0.97]`).
+            let (raw_cancel_r, raw_confirm_r) = dialog_button_rects(hole, sc);
+            let cancel_r = if pressed_btn == Some(0) {
+                scale_rect_center(raw_cancel_r, 0.97)
+            } else {
+                raw_cancel_r
+            };
+            let confirm_r = if pressed_btn == Some(1) {
+                scale_rect_center(raw_confirm_r, 0.97)
+            } else {
+                raw_confirm_r
+            };
+            let cancel_bg_a = if hovered_btn == Some(0) { 0.15 } else { 0.10 };
+            fill_alpha(
+                cancel_r,
+                cancel_r[3] / 2.0,
+                *text_colour,
+                cancel_bg_a * op,
+                scale,
+                layer,
+                width,
+            );
+            let crun = self.fonts.shape(cancel_label, &Style::new(15.0, 600));
+            self.fonts.paint(
+                &crun,
+                cancel_r[0] + (cancel_r[2] - crun.width) / 2.0,
+                cancel_r[1] + (cancel_r[3] - crun.height()) / 2.0 + crun.ascent,
+                scale,
+                *text_colour,
+                op,
+                layer,
+                width,
+            );
+
+            let (conf_bg, conf_bg_a, conf_ink) = if *destructive {
+                let red = if *dark > 0.5 {
+                    [1.0, 66.0 / 255.0, 69.0 / 255.0]
+                } else {
+                    [1.0, 56.0 / 255.0, 60.0 / 255.0]
+                };
+                (
+                    *text_colour,
+                    if hovered_btn == Some(1) { 0.15 } else { 0.10 },
+                    red,
+                )
+            } else {
+                let blue: [f32; 3] = if *dark > 0.5 {
+                    [0.0, 145.0 / 255.0, 1.0]
+                } else {
+                    [0.0, 136.0 / 255.0, 1.0]
+                };
+                let bg = if hovered_btn == Some(1) {
+                    if *dark > 0.5 {
+                        blue.map(|c| (c * 1.10).min(1.0))
+                    } else {
+                        blue.map(|c| c * 0.95)
+                    }
+                } else {
+                    blue
+                };
+                (bg, 1.0, [1.0, 1.0, 1.0])
+            };
+            fill_alpha(
+                confirm_r,
+                confirm_r[3] / 2.0,
+                conf_bg,
+                conf_bg_a * op,
+                scale,
+                layer,
+                width,
+            );
+            let srun = self.fonts.shape(confirm_label, &Style::new(15.0, 600));
+            self.fonts.paint(
+                &srun,
+                confirm_r[0] + (confirm_r[2] - srun.width) / 2.0,
+                confirm_r[1] + (confirm_r[3] - srun.height()) / 2.0 + srun.ascent,
+                scale,
+                conf_ink,
+                op,
+                layer,
+                width,
+            );
         }
     }
 }
@@ -5750,7 +5896,7 @@ const SELECT_OPTION_H: f32 = 40.0;
 const SELECT_OPTION_RADIUS: f32 = 16.0;
 const SELECT_OPTION_PAD_X: f32 = 14.0;
 const MENU_MIN_W: f32 = 176.0;
-const MENU_ITEM_H: f32 = 36.0;
+const MENU_ITEM_H: f32 = 40.0;
 const MENU_SEP_H: f32 = 9.0;
 const POPOVER_PANEL_RADIUS: f32 = 26.0;
 const POPOVER_PAD: f32 = 16.0;
@@ -5781,19 +5927,49 @@ fn scale_rect_center(r: [f32; 4], sc: f32) -> [f32; 4] {
     [cx - w / 2.0, cy - h / 2.0, w, h]
 }
 
+fn dialog_pane_height(
+    fonts: &mut Fonts,
+    title: &str,
+    description: &str,
+    pane_width: f32,
+    has_input: bool,
+) -> f32 {
+    let inner_w = (pane_width - 2.0 * DIALOG_PAD_X).max(40.0);
+    let title_h = fonts
+        .shape(title, &Style::new(17.0, 600))
+        .height()
+        .max(20.0);
+    let desc_lines = wrap_lines(fonts, description, &Style::new(15.0, 400), inner_w)
+        .len()
+        .max(1);
+    let input_h = if has_input { 10.0 + 44.0 } else { 0.0 };
+    DIALOG_PAD_TOP
+        + title_h
+        + 6.0
+        + desc_lines as f32 * 20.0
+        + input_h
+        + 18.0
+        + DIALOG_BTN_H
+        + DIALOG_PAD_BOTTOM
+}
+
 fn dialog_pane_rect(
     trigger: [f32; 4],
     pane_width: f32,
-    has_input: bool,
+    pane_height: f32,
     canvas: [f32; 2],
 ) -> [f32; 4] {
-    let h = if has_input { 222.0 } else { 164.0 };
     let (cx, cy) = if canvas[0] > 0.0 && canvas[1] > 0.0 {
         (canvas[0] / 2.0, canvas[1] / 2.0)
     } else {
         (trigger[0] + trigger[2] / 2.0, trigger[1] + trigger[3] / 2.0)
     };
-    [cx - pane_width / 2.0, cy - h / 2.0, pane_width, h]
+    [
+        cx - pane_width / 2.0,
+        cy - pane_height / 2.0,
+        pane_width,
+        pane_height,
+    ]
 }
 
 fn dialog_button_rects(pane: [f32; 4], sc: f32) -> ([f32; 4], [f32; 4]) {
@@ -7738,7 +7914,7 @@ mod tests {
         for _ in 0..80 {
             ui.step(&items, Pointer::default(), 1.0 / 144.0);
         }
-        assert_eq!(ui.lenses(&items, [1.0; 3]).len(), 1);
+        assert_eq!(ui.lenses(&items, [1.0; 3]).len(), 2);
 
         // Select all, type new board name, press Enter to save.
         assert!(ui.key(&items, Key::SelectAll));
@@ -7979,5 +8155,155 @@ mod tests {
         ui.step(&items, Pointer::default(), 1.0 / 144.0);
         let mut layer = vec![[0.0f32; 4]; 400 * 200];
         ui.paint_front(&items, 1.0, &mut layer, 400);
+    }
+
+    #[test]
+    fn overlay_lenses_hoist_above_earlier_widgets_and_preserve_tone_of() {
+        let mut ui = ui();
+        let node = Node::Column {
+            gap: 16.0,
+            pad: [0.0; 4],
+            align: Align::Start,
+            children: vec![
+                select(
+                    210,
+                    "Pick",
+                    "Choose",
+                    vec![
+                        SelectOption {
+                            label: "One".into(),
+                            disabled: false,
+                        },
+                        SelectOption {
+                            label: "Two".into(),
+                            disabled: false,
+                        },
+                    ],
+                ),
+                dialog(
+                    211,
+                    None,
+                    "Open",
+                    "Longer title",
+                    "Line one of a much longer description that wraps across several lines inside the dialog pane so its height must grow dynamically without overlapping the buttons.",
+                    None,
+                    "Cancel",
+                    "Delete",
+                    true,
+                    280.0,
+                    [640.0, 400.0],
+                ),
+            ],
+        };
+        let items = ui.layout(&node, [20.0, 20.0], 0.0);
+        // Verify C4: multi-line description grew pane_height above the old 164 px constant.
+        let pane_h = items
+            .iter()
+            .find_map(|it| match it {
+                Item::Dialog { pane_height, .. } => Some(*pane_height),
+                _ => None,
+            })
+            .expect("dialog item");
+        assert!(
+            pane_h > 180.0,
+            "expected dynamic pane height > 180, got {pane_h}"
+        );
+
+        // Open the dialog by clicking its trigger.
+        let trig = items
+            .iter()
+            .find_map(|it| match it {
+                Item::Dialog { trigger_rect, .. } => Some(*trigger_rect),
+                _ => None,
+            })
+            .expect("dialog trigger");
+        let open_click = Pointer {
+            at: Some([trig[0] + 10.0, trig[1] + 10.0]),
+            down: true,
+        };
+        ui.step(&items, open_click, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..open_click
+            },
+            1.0 / 144.0,
+        );
+        assert!(ui.dialog_open(211));
+        // C2: dialog pane lens (id 211) must be emitted BEFORE the earlier Select lens (id 210).
+        let lenses = ui.lenses_with_ids(&items, [1.0; 3]);
+        assert_eq!(lenses[0].0, 211, "open dialog pane must be topmost lens");
+        // M6: destructive/alert dialog must NOT close on outside click.
+        let outside = Pointer {
+            at: Some([5.0, 5.0]),
+            down: true,
+        };
+        ui.step(&items, outside, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..outside
+            },
+            1.0 / 144.0,
+        );
+        assert!(
+            ui.dialog_open(211),
+            "destructive alert dialog should ignore outside clicks"
+        );
+    }
+
+    #[test]
+    fn search_escape_clears_query_then_layer_and_right_arrow_completes() {
+        let mut ui = ui();
+        let node = search(
+            212,
+            "Search",
+            vec![
+                SearchLayer {
+                    label: "Cities".into(),
+                    icon: Icon::Search,
+                    items: vec![SearchItem {
+                        label: "İstanbul".into(),
+                        description: None,
+                        keywords: vec![],
+                    }],
+                },
+                SearchLayer {
+                    label: "Docs".into(),
+                    icon: Icon::Folder,
+                    items: vec![],
+                },
+            ],
+            320.0,
+            5,
+        );
+        let items = ui.layout(&node, [20.0, 20.0], 0.0);
+        let click = Pointer {
+            at: Some([60.0, 40.0]),
+            down: true,
+        };
+        ui.step(&items, click, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..click
+            },
+            1.0 / 144.0,
+        );
+        // Select layer 0 directly in state and type 'i' -> Right arrow completes to "İstanbul".
+        ui.searches.get_mut(&212).unwrap().active_layer = Some(0);
+        assert!(ui.key(&items, Key::Char('i')));
+        assert!(ui.key(&items, Key::Right));
+        assert_eq!(ui.searches.get(&212).unwrap().buf.text, "İstanbul");
+        // First Escape clears query only, keeping active_layer.
+        assert!(ui.key(&items, Key::Escape));
+        assert!(ui.searches.get(&212).unwrap().buf.text.is_empty());
+        assert_eq!(ui.searches.get(&212).unwrap().active_layer, Some(0));
+        // Second Escape clears active_layer.
+        assert!(ui.key(&items, Key::Escape));
+        assert_eq!(ui.searches.get(&212).unwrap().active_layer, None);
     }
 }
