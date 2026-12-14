@@ -151,6 +151,9 @@ pub enum Kind {
     /// Glass painted in a colour of its own (the kit's `tinted` material): the page only
     /// tells it what it stands on.
     Tinted,
+    /// The surface a control opens (a list, a menu): Card's glass, white with a black hairline on
+    /// a light page and black with a white one on a dark page, as its control turns.
+    Surface,
 }
 
 /// How the glass bends and frosts what is behind it.
@@ -362,6 +365,11 @@ impl Lens {
                 }
             }
             Kind::Tinted => {}
+            Kind::Surface => {
+                self.color = [t; 3];
+                self.border = Some([1.0 - t; 3]);
+                self.border_alpha = mix(0.79, 0.08);
+            }
             Kind::Card => {
                 self.color = [mix(40.0 / 255.0, 1.0); 3];
                 if let Some(r) = self.refraction.as_mut() {
@@ -800,7 +808,8 @@ pub fn cohere(lenses: &mut [Lens], aims: &[f32]) {
     for (ia, a) in pool.iter().enumerate() {
         let mut found: Vec<(usize, f32, f32, f32)> = Vec::new();
         for (ib, b) in pool.iter().enumerate() {
-            if ia == ib {
+            // A popup's surface apart from its control melts into nothing.
+            if ia == ib || lenses[ia].kind == Kind::Surface || lenses[ib].kind == Kind::Surface {
                 continue;
             }
             let soft = cohesion_softness(a.rest.min(b.rest));

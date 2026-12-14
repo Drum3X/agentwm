@@ -1397,20 +1397,43 @@ fn shadow(
         let k = std::f32::consts::FRAC_1_SQRT_2 / sigma;
         0.5 * (erf((b - t) * k) - erf((a - t) * k))
     };
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    // Each layer's spans along a row and down a column, worked out once.
+    let along: Vec<Vec<f32>> = layers
+        .iter()
+        .map(|&(_, blur, _)| {
+            (x0..x1)
+                .map(|px| span((px as f32 + 0.5) / scale, x, x + w, blur / 2.0))
+                .collect()
+        })
+        .collect();
+    let down: Vec<Vec<f32>> = layers
+        .iter()
+        .map(|&(dy, blur, alpha)| {
+            (y0..y1)
+                .map(|py| alpha * span((py as f32 + 0.5) / scale, y + dy, y + dy + h, blur / 2.0))
+                .collect()
+        })
+        .collect();
     for py in y0..y1 {
         for px in x0..x1 {
             let (lx, ly) = ((px as f32 + 0.5) / scale, (py as f32 + 0.5) / scale);
             let qx = (lx - (x + w / 2.0)).abs() - (w / 2.0 - r);
             let qy = (ly - (y + h / 2.0)).abs() - (h / 2.0 - r);
-            let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r) * scale;
-            let outside = (0.5 + d).clamp(0.0, 1.0);
+            let outside = if qx < -1.0 && qy < -1.0 {
+                0.0
+            } else {
+                let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r) * scale;
+                (0.5 + d).clamp(0.0, 1.0)
+            };
             if outside <= 0.0 {
                 continue;
             }
             let mut a = 0.0;
-            for &(dy, blur, alpha) in layers {
-                let sigma = blur / 2.0;
-                a += alpha * span(lx, x, x + w, sigma) * span(ly, y + dy, y + dy + h, sigma);
+            for (l, d) in down.iter().enumerate() {
+                a += d[py - y0] * along[l][px - x0];
             }
             let a = (a * outside * amount).min(1.0);
             let p = &mut layer[py * width + px];
@@ -2349,6 +2372,9 @@ impl Popup {
             self.open = Spring::at(lerp(f0.open, f1.open));
             self.bridge = Spring::at(lerp(f0.bridge, f1.bridge));
             self.recoil = Spring::at(lerp(f0.recoil, f1.recoil));
+            // The options go back with the opening too: opened again on the way, only those that
+            // had arrived by then are there.
+            self.reveal = lerp(f0.reveal, f1.reveal);
             self.snapped = f0.snapped;
             self.was_joined = self.joined;
             return true;
@@ -2449,9 +2475,15 @@ impl Popup {
 
     /// The control's glass (GlassButton's, as the pointer has it) with the surface melted into it
     /// (Card's glass), lit by a press: GlassPopup's `lensFor` for a stretching surface.
-    fn lens(&self, surface: Rgb) -> Lens {
+    fn lenses(&self, surface: Rgb) -> Vec<Lens> {
         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
         let s = self.shape();
+        // Once the neck has let go and the surface is turning into the card, the two are apart:
+        // the surface is Card's glass of its own, with no light of its own (GlassPopup draws it on
+        // a canvas of its own then, `card` 1).
+        let card = (1.0 - smoothstep(0.0, 0.35, self.bridge.x.clamp(0.0, 1.0)))
+            * smoothstep(0.35, 0.8, self.open.x.clamp(0.0, 1.0));
+        let parted = self.showing() && card > 0.0 && !s.joined;
         let [cx, cy, hx, hy] = s.body;
         let t = self.open.x.clamp(0.0, 1.0);
         let mut lens = self.button.lens(self.control, None, surface);
@@ -2487,7 +2519,7 @@ impl Popup {
         lens.cy = cy - top;
         lens.hx = hx;
         lens.hy = hy;
-        if showing {
+        if showing && !parted {
             lens.blob = Some(s.blob);
             lens.blob_neck = Some([0.0, s.neck]);
             lens.blob_fade = Some([s.small, 0.5]);
@@ -2506,6 +2538,10 @@ impl Popup {
         // The light: around where the press landed, a little wider as it fades. The press that
         // opens the surface moves its light to the surface's middle and widens it with the
         // surface until it covers it whole, spilling a little past its edge while they are one.
+        let mut apart = None;
+        if parted {
+            apart = Some(self.surface_lens(s.body, s.blob, surface));
+        }
         if let Some([gx, gy, reach, amount, spread]) = self.button.flash(self.control) {
             let sway = cy - (self.control[1] + self.control[3] / 2.0);
             let (reach, amount) = if self.glow_list {
@@ -2524,24 +2560,72 @@ impl Popup {
             } else {
                 0.0
             };
-            lens.glow = Some([
+            let glow = [
                 lerp(gx, b[0], wide),
                 lerp(gy - sway, b[1], wide),
                 lerp(reach, reach.max(2.0 * GLOW_COVER * b[2].hypot(b[3])), wide),
                 amount,
-            ]);
-            lens.glow_blob = Some(if self.glow_wide || self.glow_list {
-                1.0
-            } else {
-                0.0
-            });
-            // (Once the neck has let go and the surface is turning into the card, the two are apart.)
-            let card = (1.0 - smoothstep(0.0, 0.35, self.bridge.x.clamp(0.0, 1.0)))
-                * smoothstep(0.35, 0.8, t);
-            let parted = card > 0.0 && !s.joined;
-            if showing && self.glow_wide && !parted {
-                lens.glow_halo = Some(s.out * GLOW_HALO);
+            ];
+            let on_surface = self.glow_wide || self.glow_list;
+            match apart.as_mut() {
+                // Apart, the surface carries a light that is its own; the control keeps the rest.
+                Some(card) if on_surface => {
+                    card.glow = Some([glow[0] - b[0], glow[1] - b[1], glow[2], glow[3]]);
+                }
+                _ => {
+                    lens.glow = Some(glow);
+                    lens.glow_blob = Some(if on_surface { 1.0 } else { 0.0 });
+                    if showing && self.glow_wide && !parted {
+                        lens.glow_halo = Some(s.out * GLOW_HALO);
+                    }
+                }
             }
+        }
+        let mut out = vec![lens];
+        out.extend(apart);
+        out
+    }
+
+    /// The surface apart from its control: GlassPopup's `lensFor` with `card` 1, Card's glass at
+    /// the blob's place (`blob` from the control's `body` centre) and with no light or shading of
+    /// its own, a hairline at its edge.
+    fn surface_lens(&self, body: [f32; 4], blob: [f32; 6], surface: Rgb) -> Lens {
+        let [bx, by, hx, hy, r, _] = blob;
+        let (cx, cy) = (body[0] + bx, body[1] + by);
+        let mut lens = Lens::button(
+            cx - hx,
+            cy - hy,
+            2.0 * hx,
+            2.0 * hy,
+            Some(r.min(hx).min(hy)),
+            surface,
+        );
+        lens.kind = agentwm_gfx::liquid::Kind::Surface;
+        lens.unit = self.control[3] * self.button.grown() / 120.0;
+        lens.bevel = 120.0 * 0.42;
+        lens.band = None;
+        lens.strength = 0.0;
+        lens.shadow = 0.0;
+        lens.color = [1.0; 3];
+        lens.border = Some([0.0; 3]);
+        lens.border_alpha = 0.08;
+        lens.border_width = 0.3;
+        lens.edge_clear = 0.2;
+        lens.cursor_light = false;
+        lens.reflection = None;
+        lens.tune.bend_curve = 12.0;
+        lens.tune.bend_depth = 0.7;
+        lens.tune.saturation = 1.5;
+        lens.tune.frost_edge = 1.15;
+        lens.tune.fresnel = 0.0;
+        if let Some(rf) = lens.refraction.as_mut() {
+            rf.refract = 44.0;
+            rf.dispersion = 0.0;
+            rf.blur_center = 0.35;
+            rf.blur_edge = 2.2;
+            rf.frost = 0.6;
+            rf.blur = 10.25;
+            rf.blur_mix = 0.89;
         }
         lens
     }
@@ -2621,7 +2705,7 @@ impl Ui {
             state.hover,
         );
         let shape_now = state.shape();
-        let lens = state.lens([1.0; 3]);
+        let lenses = state.lenses([1.0; 3]);
         let grown = state.button.grown();
         // What lies on the glass takes its colour from how dark that glass turned out.
         let dark = self.darks.get(&id).copied().unwrap_or(dark);
@@ -2703,10 +2787,12 @@ impl Ui {
                 ));
             }
         }
-        out.push(Item::Lens {
-            id,
-            lens: Box::new(lens),
-        });
+        for lens in lenses {
+            out.push(Item::Lens {
+                id,
+                lens: Box::new(lens),
+            });
+        }
     }
 
     /// A Dropdown Menu's trigger: as wide as its label and chevron with their room (CSS px-6,
@@ -2776,7 +2862,7 @@ impl Ui {
         let (showing, reveal, list_out, hover) =
             (state.showing(), state.reveal, state.out, state.hover);
         let shape_now = state.shape();
-        let lens = state.lens([1.0; 3]);
+        let lenses = state.lenses([1.0; 3]);
         let grown = state.button.grown();
         // What lies on the glass takes its colour from how dark that glass turned out.
         let dark = self.darks.get(&id).copied().unwrap_or(dark);
@@ -2889,10 +2975,12 @@ impl Ui {
                 }
             }
         }
-        out.push(Item::Lens {
-            id,
-            lens: Box::new(lens),
-        });
+        for lens in lenses {
+            out.push(Item::Lens {
+                id,
+                lens: Box::new(lens),
+            });
+        }
     }
 
     /// Opens a Select on a click on its control, chooses on a click on an option, shuts on a
@@ -3327,34 +3415,43 @@ mod tests {
             ],
             width: 256.0,
         };
-        let frames = |ui: &mut Ui, at: [f32; 2], down: bool, n: usize| {
-            let mut lenses = Vec::new();
-            for _ in 0..n {
-                let items = ui.layout(&node, [0.0, 0.0], 0.0);
-                lenses.push(ui.lenses(&items, [1.0; 3]).remove(0));
-                ui.step(&items, Pointer { at: Some(at), down }, 1.0 / 60.0);
-            }
-            lenses
-        };
+        let frames =
+            |ui: &mut Ui, at: [f32; 2], down: bool, n: usize, surfaces: &mut Vec<Option<Lens>>| {
+                let mut lenses = Vec::new();
+                for _ in 0..n {
+                    let items = ui.layout(&node, [0.0, 0.0], 0.0);
+                    let mut all = ui.lenses(&items, [1.0; 3]);
+                    lenses.push(all.remove(0));
+                    surfaces.push(all.pop());
+                    ui.step(&items, Pointer { at: Some(at), down }, 1.0 / 60.0);
+                }
+                lenses
+            };
+        let mut surfaces: Vec<Option<Lens>> = Vec::new();
         let control = [100.0, 52.0];
-        frames(&mut ui, control, true, 1);
-        let opening = frames(&mut ui, control, false, 90);
-        // The surface swells out of the control, holds on by a neck, and lets go.
+        frames(&mut ui, control, true, 1, &mut surfaces);
+        let opening = frames(&mut ui, control, false, 90, &mut surfaces);
+        // The surface swells out of the control, holds on by a neck, and lets go: apart, it is a
+        // glass of its own, Card's, with no light or shading, as tall as its list.
         assert!(
             opening.iter().any(|l| l.blob.is_some_and(|b| b[5] > 20.0)),
             "joined at first"
         );
-        let open = opening.last().unwrap().blob.unwrap();
-        assert!(open[5] < 1.0, "the neck has snapped: {open:?}");
+        assert!(opening.last().unwrap().blob.is_none(), "apart");
+        let open = surfaces.last().unwrap().clone().expect("the surface");
+        assert_eq!(open.kind, agentwm_gfx::liquid::Kind::Surface);
+        assert_eq!(open.strength, 0.0);
+        assert!(!open.cursor_light);
         assert!(
-            (open[3] * 2.0 - (12.0 + 3.0 * 40.0)).abs() < 2.0,
-            "as tall as its list: {open:?}"
+            (open.hy * 2.0 - (12.0 + 3.0 * 40.0)).abs() < 2.0,
+            "as tall as its list: {}",
+            open.hy
         );
         // Express, the second option, is chosen; Pickup is not to be chosen.
         let express = [100.0, 76.0 + 12.0 + 6.0 + 40.0 + 20.0];
-        frames(&mut ui, express, false, 1);
-        frames(&mut ui, express, true, 1);
-        let closing = frames(&mut ui, express, false, 60);
+        frames(&mut ui, express, false, 1, &mut surfaces);
+        frames(&mut ui, express, true, 1, &mut surfaces);
+        let closing = frames(&mut ui, express, false, 60, &mut surfaces);
         assert_eq!(ui.chosen(1), Some(1));
         assert!(
             closing.iter().any(|l| l.blob.is_some_and(|b| b[5] > 20.0)),
@@ -3567,6 +3664,79 @@ mod tests {
     }
 
     #[test]
+    fn opened_again_on_its_way_back_the_list_shows_no_option_before_its_glass_is_there() {
+        let mut ui = ui();
+        let node = Node::Select {
+            id: 1,
+            label: "Delivery".into(),
+            placeholder: "Choose a speed".into(),
+            options: vec![("Standard".into(), false), ("Express".into(), false)],
+            width: 256.0,
+        };
+        let control = [100.0, 52.0];
+        let click = |ui: &mut Ui| {
+            for down in [true, false] {
+                ui.frame(
+                    &node,
+                    [0.0, 0.0],
+                    0.0,
+                    Pointer {
+                        at: Some(control),
+                        down,
+                    },
+                    1.0 / 60.0,
+                );
+            }
+        };
+        let run = |ui: &mut Ui, n: usize| -> Vec<(f32, f32)> {
+            (0..n)
+                .map(|_| {
+                    let (items, _) = ui.frame(
+                        &node,
+                        [0.0, 0.0],
+                        0.0,
+                        Pointer {
+                            at: Some(control),
+                            down: false,
+                        },
+                        1.0 / 60.0,
+                    );
+                    // How far the surface sticks out below the control, and the most visible option.
+                    let out = items
+                        .iter()
+                        .find_map(|i| match i {
+                            Item::Shadow { rect, .. } => Some(rect[1] + rect[3] - 76.0),
+                            _ => None,
+                        })
+                        .unwrap_or(0.0);
+                    let shown = items
+                        .iter()
+                        .filter_map(|i| match i {
+                            Item::Text {
+                                baseline, alpha, ..
+                            } if *baseline > 90.0 => Some(*alpha),
+                            _ => None,
+                        })
+                        .fold(0.0, f32::max);
+                    (out, shown)
+                })
+                .collect()
+        };
+        click(&mut ui);
+        run(&mut ui, 90);
+        click(&mut ui);
+        run(&mut ui, 18);
+        click(&mut ui);
+        let again = run(&mut ui, 40);
+        for (out, shown) in &again {
+            assert!(
+                *out > 80.0 || *shown < 0.05,
+                "an option before its glass: {again:?}"
+            );
+        }
+    }
+
+    #[test]
     fn an_item_opens_under_the_pointer_and_closes_after_it() {
         let mut ui = ui();
         let md = Size::Medium;
@@ -3621,5 +3791,52 @@ mod tests {
         assert!(ui.lenses(&items, [1.0; 3])[0].hx > rest + 3.0);
         while ui.step(&items, Pointer::default(), 1.0 / 120.0) {}
         assert_eq!(ui.lenses(&items, [1.0; 3])[0].hx, rest);
+    }
+}
+
+#[cfg(test)]
+mod cost {
+    use super::*;
+
+    /// Not a check: how long the shell's CPU work takes for a frame of a Select opening and
+    /// open, at its gallery's size (AGENTWM_COST_SCALE, default 1).
+    #[test]
+    #[ignore]
+    fn select_frame_cost() {
+        let scale: f32 = std::env::var("AGENTWM_COST_SCALE").map_or(1.0, |s| s.parse().unwrap());
+        let mut ui = Ui::new(Fonts::from_env_dirs());
+        let node = Node::Select {
+            id: 1,
+            label: "Delivery".into(),
+            placeholder: "Choose a speed".into(),
+            options: vec![
+                ("Standard".into(), false),
+                ("Express".into(), false),
+                ("Same day".into(), false),
+                ("Pickup (closed today)".into(), true),
+            ],
+            width: 256.0,
+        };
+        let (w, h) = ((536.0 * scale) as usize, (456.0 * scale) as usize);
+        let at = [40.0, 40.0];
+        let mut times = Vec::new();
+        for f in 0..120 {
+            let down = (2..4).contains(&f);
+            let pointer = Pointer {
+                at: Some([150.0, 92.0]),
+                down,
+            };
+            let start = std::time::Instant::now();
+            let (items, _) = ui.frame(&node, at, 0.0, pointer, 1.0 / 60.0);
+            let mut layer = vec![[0.0f32; 4]; w * h];
+            ui.paint(&items, scale, &mut layer, w);
+            let _ = ui.lenses(&items, [1.0; 3]);
+            times.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        times.sort_by(|a, b| a.total_cmp(b));
+        println!(
+            "frame ms: p50 {:.2} p90 {:.2} max {:.2}",
+            times[60], times[108], times[119]
+        );
     }
 }

@@ -268,6 +268,12 @@ impl LiquidElement {
             // The kit takes the colour of the page under the glass: white glass on a light
             // one, black on a dark one. Here the page is what is really under it.
             let mut lens = lens.clone();
+            // The canvas lands on whole pixels; the glass keeps its place on the screen in it, or it
+            // would jump by up to half a pixel each time the canvas grows.
+            lens.cx += lens.left - (canvas.loc.x as f64 / scale) as f32;
+            lens.cy += lens.top - (canvas.loc.y as f64 / scale) as f32;
+            lens.left = (canvas.loc.x as f64 / scale) as f32;
+            lens.top = (canvas.loc.y as f64 / scale) as f32;
             let mut light = None;
             let probe = Some(super::probe_for(renderer.gles(), first + i));
             if let Some((seen, shade)) = probe.as_ref().and_then(|p| {

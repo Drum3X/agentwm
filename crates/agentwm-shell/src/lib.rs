@@ -452,12 +452,11 @@ impl Shell {
         }
         // What lies in front of the glass, committed with the shell's surface (the layer is synced).
         if let Some((_, front)) = self.front.clone() {
-            let mut layer = Canvas::new(w as usize, h as usize, scale as f32);
-            let any = !self.plain
-                && self
-                    .ui
-                    .paint_front(&items, scale as f32, &mut layer.pixels, w as usize);
+            let any = !self.plain && items.iter().any(|i| matches!(i, Item::Front(_)));
             if any {
+                let mut layer = Canvas::new(w as usize, h as usize, scale as f32);
+                self.ui
+                    .paint_front(&items, scale as f32, &mut layer.pixels, w as usize);
                 if let Ok((buffer, bytes)) =
                     self.pool
                         .create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
