@@ -103,6 +103,23 @@ impl Tokens {
             well: [1.0, 1.0, 1.0, 0.06],
         }
     }
+
+    /// Blends smoothly from [`Tokens::light`] (`dark = 0`) to [`Tokens::dark`] (`dark = 1`).
+    pub fn eased(dark: f32) -> Tokens {
+        let t = saturate(dark);
+        let a = Tokens::light();
+        let b = Tokens::dark();
+        let mix3 = |x: Rgb, y: Rgb| [0, 1, 2].map(|i| lerp(x[i], y[i], t));
+        let mix4 = |x: [f32; 4], y: [f32; 4]| [0, 1, 2, 3].map(|i| lerp(x[i], y[i], t));
+        Tokens {
+            surface: mix3(a.surface, b.surface),
+            track: mix3(a.track, b.track),
+            accent: mix3(a.accent, b.accent),
+            frost_center: mix3(a.frost_center, b.frost_center),
+            frost_edge: mix3(a.frost_edge, b.frost_edge),
+            well: mix4(a.well, b.well),
+        }
+    }
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -506,7 +523,7 @@ impl Control {
     pub fn snapshot(
         &self,
         at: [f32; 2],
-        dark: bool,
+        dark: f32,
         press_light: Option<([f32; 2], f32)>,
     ) -> ControlSnapshot {
         let kind = match self {
@@ -538,7 +555,7 @@ impl Control {
         };
         ControlSnapshot {
             at,
-            dark,
+            dark: saturate(dark),
             press_light,
             kind,
         }
@@ -549,7 +566,8 @@ impl Control {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ControlSnapshot {
     pub at: [f32; 2],
-    pub dark: bool,
+    /// Smooth theme blend from light (`0.0`) to dark (`1.0`).
+    pub dark: f32,
     pub press_light: Option<([f32; 2], f32)>,
     pub kind: SnapshotKind,
 }
@@ -587,11 +605,7 @@ pub enum SnapshotKind {
 impl ControlSnapshot {
     /// Renders this snapshot's track/box layer and lens parameters at `scale`.
     pub fn draw(&self, scale: f32) -> (Drawn, Tokens) {
-        let tokens = if self.dark {
-            Tokens::dark()
-        } else {
-            Tokens::light()
-        };
+        let tokens = Tokens::eased(self.dark);
         let drawn = match self.kind {
             SnapshotKind::Switch {
                 height,
@@ -1375,7 +1389,7 @@ mod tests {
             Control::Slider(Slider::new(0.65, 240.0, 12.0)),
         ];
         for c in cases {
-            let snap = c.snapshot([12.5, 34.0], true, Some(([1.0, -2.0], 0.5)));
+            let snap = c.snapshot([12.5, 34.0], 1.0, Some(([1.0, -2.0], 0.5)));
             let json = serde_json::to_vec(&snap).expect("serialize");
             let back: ControlSnapshot = serde_json::from_slice(&json).expect("deserialize");
             assert_eq!(back, snap);

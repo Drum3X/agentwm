@@ -122,7 +122,7 @@ pub(super) fn view_for_snapshot(
         aim_mix,
         press: snap.press_light,
     };
-    let pic = picture(&drawn, &tokens, light, snap.dark);
+    let pic = picture(&drawn, &tokens, light, snap.dark > 0.5);
     let canvas = [
         at[0] + drawn.canvas[0],
         at[1] + drawn.canvas[1],

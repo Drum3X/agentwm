@@ -1683,10 +1683,7 @@ impl Ui {
                 && let Some(st) = self.controls.get(id)
             {
                 let press_light = (st.glow.x > 0.004).then_some((st.glow_at, st.glow.x));
-                out.push(
-                    st.control
-                        .snapshot([rect[0], rect[1]], *dark > 0.5, press_light),
-                );
+                out.push(st.control.snapshot([rect[0], rect[1]], *dark, press_light));
             }
         }
         out
