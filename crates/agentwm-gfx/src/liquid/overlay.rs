@@ -351,6 +351,7 @@ struct ToastEntry {
     y: Spring,
     scale: Spring,
     opacity: Spring,
+    content_opacity: Spring,
     positioned: bool,
 }
 
@@ -361,6 +362,9 @@ pub struct ToastFrame {
     pub y: f32,
     pub scale: f32,
     pub opacity: f32,
+    /// Opacity of the toast's inner text and controls (0 for collapsed back cards so only their
+    /// glass edge peeks out behind the front toast; 1 when frontmost or expanded).
+    pub content_opacity: f32,
     pub leaving: bool,
 }
 
@@ -389,6 +393,7 @@ impl ToasterMotion {
                 y: Spring::at(0.0),
                 scale: Spring::at(1.0),
                 opacity: Spring::at(1.0),
+                content_opacity: Spring::at(1.0),
                 positioned: false,
             },
         );
@@ -461,22 +466,24 @@ impl ToasterMotion {
                 }
             }
 
-            let (target_y, target_scale, target_opacity) = if self.expanded {
+            let (target_y, target_scale, target_opacity, target_content) = if self.expanded {
                 let y = header_h + active_idx as f32 * (card_h + toast::EXPANDED_GAP);
-                (y, 1.0, 1.0)
+                (y, 1.0, 1.0, 1.0)
             } else if active_idx < toast::MAX_VISIBLE {
                 let y = active_idx as f32 * toast::PEEK;
                 let s = 1.0 - active_idx as f32 * toast::SCALE_STEP;
-                (y, s, 1.0)
+                let c = if active_idx == 0 { 1.0 } else { 0.0 };
+                (y, s, 1.0, c)
             } else {
                 let last = (toast::MAX_VISIBLE - 1) as f32;
-                (last * toast::PEEK, 1.0 - last * toast::SCALE_STEP, 0.0)
+                (last * toast::PEEK, 1.0 - last * toast::SCALE_STEP, 0.0, 0.0)
             };
 
             if !entry.positioned {
                 entry.y = Spring::at(target_y);
                 entry.scale = Spring::at(target_scale);
                 entry.opacity = Spring::at(target_opacity);
+                entry.content_opacity = Spring::at(target_content);
                 entry.positioned = true;
             }
 
@@ -484,6 +491,9 @@ impl ToasterMotion {
             moving |= entry.y.step(target_y, toast::LAYOUT_SPRING, dt);
             moving |= entry.scale.step(target_scale, toast::LAYOUT_SPRING, dt);
             moving |= entry.opacity.step(target_opacity, toast::LAYOUT_SPRING, dt);
+            moving |= entry
+                .content_opacity
+                .step(target_content, toast::LAYOUT_SPRING, dt);
             active_idx += 1;
         }
 
@@ -504,15 +514,20 @@ impl ToasterMotion {
             .iter()
             .rev()
             .filter_map(|e| {
-                let (scale, opacity) = if e.leaving {
+                let (scale, opacity, content_opacity) = if e.leaving {
                     let p = ease_out_cubic(e.leave_t / toast::LEAVE_TIME);
                     let s = lerp(e.scale.x, toast::LEAVE_SCALE, p);
                     let o = e.opacity.x * (1.0 - p);
-                    (s, o)
+                    (s, o, e.content_opacity.x.clamp(0.0, 1.0) * o)
                 } else {
                     let arrive_scale = lerp(toast::ARRIVE_SCALE, 1.0, e.arrive.x);
                     let arrive_opacity = e.arrive.x.clamp(0.0, 1.0);
-                    (e.scale.x * arrive_scale, e.opacity.x * arrive_opacity)
+                    let o = e.opacity.x * arrive_opacity;
+                    (
+                        e.scale.x * arrive_scale,
+                        o,
+                        e.content_opacity.x.clamp(0.0, 1.0) * o,
+                    )
                 };
                 if opacity <= 0.01 {
                     return None;
@@ -522,6 +537,7 @@ impl ToasterMotion {
                     y: base_y + e.y.x,
                     scale,
                     opacity,
+                    content_opacity,
                     leaving: e.leaving,
                 })
             })
@@ -610,6 +626,11 @@ mod tests {
         assert!((frames[2].y - 20.0).abs() < 1.0);
         assert!((frames[1].y - (20.0 + toast::PEEK)).abs() < 1.0);
         assert!((frames[1].scale - (1.0 - toast::SCALE_STEP)).abs() < 0.02);
+        assert!(frames[2].content_opacity > 0.95);
+        assert!(
+            frames[1].content_opacity < 0.05 && frames[0].content_opacity < 0.05,
+            "stacked back cards hide their text so it never overlaps the front card"
+        );
 
         t.set_expanded(true);
         for _ in 0..180 {
@@ -619,6 +640,7 @@ mod tests {
         assert!((frames[2].y - 60.0).abs() < 1.0);
         assert!((frames[1].y - (60.0 + 72.0 + toast::EXPANDED_GAP)).abs() < 1.5);
         assert!((frames[0].scale - 1.0).abs() < 0.02);
+        assert!(frames.iter().all(|f| f.content_opacity > 0.95));
 
         t.set_expanded(false);
         // Advance past AUTO_DISMISS + LEAVE_TIME.

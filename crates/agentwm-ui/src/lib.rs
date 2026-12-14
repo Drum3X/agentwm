@@ -1119,10 +1119,21 @@ impl DialogState {
     }
 }
 
+/// Cached shaped text for one accordion tile so 144 Hz animation frames do zero shaping.
+#[derive(Clone)]
+struct AccordionCache {
+    width: f32,
+    questions: Vec<Run>,
+    answers: Vec<Vec<Run>>,
+    body_heights: Vec<f32>,
+    max_body: f32,
+}
+
 /// State of one [`Node::Accordion`] across frames.
 struct AccordionState {
     motion: AccordionMotion,
     hovered: Option<usize>,
+    cache: Option<AccordionCache>,
 }
 
 impl AccordionState {
@@ -1130,7 +1141,45 @@ impl AccordionState {
         Self {
             motion: AccordionMotion::new(count, initial_open),
             hovered: None,
+            cache: None,
         }
+    }
+
+    fn ensure_cache(
+        &mut self,
+        fonts: &mut Fonts,
+        items: &[AccordionItem],
+        width: f32,
+    ) -> &AccordionCache {
+        let valid = self
+            .cache
+            .as_ref()
+            .is_some_and(|c| (c.width - width).abs() < 0.5 && c.questions.len() == items.len());
+        if !valid {
+            let text_w = (width - 40.0).max(80.0);
+            let qstyle = Style::new(15.0, 500);
+            let astyle = Style::new(14.0, 400);
+            let mut questions = Vec::with_capacity(items.len());
+            let mut answers = Vec::with_capacity(items.len());
+            let mut body_heights = Vec::with_capacity(items.len());
+            let mut max_body = 0.0f32;
+            for it in items {
+                questions.push(fonts.shape(&it.question, &qstyle));
+                let lines = wrap_lines(fonts, &it.answer, &astyle, text_w);
+                let bh = lines.len().max(1) as f32 * 21.0 + 18.0;
+                max_body = max_body.max(bh);
+                answers.push(lines);
+                body_heights.push(bh);
+            }
+            self.cache = Some(AccordionCache {
+                width,
+                questions,
+                answers,
+                body_heights,
+                max_body,
+            });
+        }
+        self.cache.as_ref().expect("accordion cache")
     }
 }
 
@@ -1374,15 +1423,17 @@ impl Ui {
                 };
                 [(icon_w + run.width + 44.0).max(112.0), 48.0]
             }
-            Node::Accordion { items, width, .. } => {
-                let text_w = (*width - 40.0).max(80.0);
-                let style = Style::new(14.0, 400);
-                let mut max_body = 0.0f32;
-                for it in items {
-                    let lines = wrap_lines(&mut self.fonts, &it.answer, &style, text_w);
-                    let bh = lines.len().max(1) as f32 * 21.0 + 18.0;
-                    max_body = max_body.max(bh);
-                }
+            Node::Accordion {
+                id,
+                items,
+                initial_open,
+                width,
+            } => {
+                let st = self
+                    .accordions
+                    .entry(*id)
+                    .or_insert_with(|| AccordionState::new(items.len(), *initial_open));
+                let max_body = st.ensure_cache(&mut self.fonts, items, *width).max_body;
                 let h =
                     items.len() as f32 * ACCORDION_HEADER_H + max_body + 2.0 * accordion_tune::GAP;
                 [*width, h.max(ACCORDION_HEADER_H)]
@@ -1962,18 +2013,14 @@ impl Ui {
             } => {
                 let dark = self.darks.get(id).copied().unwrap_or(dark);
                 let text_colour = Colour::TEXT.pick(dark);
-                let text_w = (*width - 40.0).max(80.0);
-                let style = Style::new(14.0, 400);
-                let body_heights: Vec<f32> = items
-                    .iter()
-                    .map(|it| {
-                        let lines = wrap_lines(&mut self.fonts, &it.answer, &style, text_w);
-                        lines.len().max(1) as f32 * 21.0 + 18.0
-                    })
-                    .collect();
-                self.accordions
+                let st = self
+                    .accordions
                     .entry(*id)
                     .or_insert_with(|| AccordionState::new(items.len(), *initial_open));
+                let body_heights = st
+                    .ensure_cache(&mut self.fonts, items, *width)
+                    .body_heights
+                    .clone();
                 out.push(Item::Accordion {
                     id: *id,
                     rect: [at[0], at[1], size[0], size[1]],
@@ -3115,7 +3162,9 @@ impl Ui {
                     ..
                 } => {
                     if let Some(st) = self.dialogs.get(id) {
-                        out.push((*id, st.trigger.lens(*trigger_rect, None, surface)));
+                        if !st.motion.visible() || st.motion.opacity() < 0.15 {
+                            out.push((*id, st.trigger.lens(*trigger_rect, None, surface)));
+                        }
                         if st.motion.visible() {
                             let pane =
                                 dialog_pane_rect(*trigger_rect, *pane_width, *has_input, *canvas);
@@ -4852,45 +4901,53 @@ impl Ui {
                             None,
                         ),
                     };
-                    // Trigger pill content.
-                    let label = if *has_input && !saved_val.is_empty() {
-                        saved_val.as_str()
+                    // Trigger pill content (fades out behind the open modal so it never sits on top).
+                    let trig_alpha = if visible {
+                        let a = (1.0 - op).clamp(0.0, 1.0);
+                        a * a
                     } else {
-                        trigger_label.as_str()
+                        1.0
                     };
-                    let lrun = self.fonts.shape(label, &Style::new(15.0, 500));
-                    let icon_w = if trigger_icon.is_some() {
-                        18.0 + 8.0
-                    } else {
-                        0.0
-                    };
-                    let total_w = icon_w + lrun.width;
-                    let tx0 = trigger_rect[0] - shift[0] + (trigger_rect[2] - total_w) / 2.0;
-                    let ty_mid = trigger_rect[1] - shift[1] + trigger_rect[3] / 2.0;
-                    if let Some(ic) = trigger_icon {
-                        self.icons.paint_alpha(
-                            *ic,
-                            tx0,
-                            ty_mid - 9.0,
-                            18.0,
-                            *text_colour,
-                            0.9,
-                            false,
+                    if trig_alpha > 0.01 {
+                        let label = if *has_input && !saved_val.is_empty() {
+                            saved_val.as_str()
+                        } else {
+                            trigger_label.as_str()
+                        };
+                        let lrun = self.fonts.shape(label, &Style::new(15.0, 500));
+                        let icon_w = if trigger_icon.is_some() {
+                            18.0 + 8.0
+                        } else {
+                            0.0
+                        };
+                        let total_w = icon_w + lrun.width;
+                        let tx0 = trigger_rect[0] - shift[0] + (trigger_rect[2] - total_w) / 2.0;
+                        let ty_mid = trigger_rect[1] - shift[1] + trigger_rect[3] / 2.0;
+                        if let Some(ic) = trigger_icon {
+                            self.icons.paint_alpha(
+                                *ic,
+                                tx0,
+                                ty_mid - 9.0,
+                                18.0,
+                                *text_colour,
+                                0.9 * trig_alpha,
+                                false,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                        self.fonts.paint(
+                            &lrun,
+                            tx0 + icon_w,
+                            ty_mid - lrun.height() / 2.0 + lrun.ascent,
                             scale,
+                            *text_colour,
+                            trig_alpha,
                             layer,
                             width,
                         );
                     }
-                    self.fonts.paint(
-                        &lrun,
-                        tx0 + icon_w,
-                        ty_mid - lrun.height() / 2.0 + lrun.ascent,
-                        scale,
-                        *text_colour,
-                        1.0,
-                        layer,
-                        width,
-                    );
 
                     // Modal backdrop dim + dialog pane content.
                     if visible && op > 0.01 {
@@ -5112,12 +5169,13 @@ impl Ui {
                     text_colour,
                     ..
                 } => {
-                    let (tiles, hovered) = match self.accordions.get(id) {
+                    let (tiles, hovered, cache) = match self.accordions.get(id) {
                         Some(st) => (
                             st.motion.layout(rect[1], ACCORDION_HEADER_H, body_heights),
                             st.hovered,
+                            st.cache.clone(),
                         ),
-                        None => (Vec::new(), None),
+                        None => (Vec::new(), None, None),
                     };
                     let sx = rect[0] - shift[0];
                     let w = rect[2];
@@ -5153,11 +5211,18 @@ impl Ui {
                                 width,
                             );
                         }
-                        // Question header.
-                        let qrun = self.fonts.shape(&it.question, &Style::new(15.0, 500));
+                        // Question header (cached shaped Run).
+                        let qrun_owned;
+                        let qrun = match cache.as_ref().and_then(|c| c.questions.get(idx)) {
+                            Some(r) => r,
+                            None => {
+                                qrun_owned = self.fonts.shape(&it.question, &Style::new(15.0, 500));
+                                &qrun_owned
+                            }
+                        };
                         let qbase = ty + (ACCORDION_HEADER_H - qrun.height()) / 2.0 + qrun.ascent;
                         self.fonts.paint(
-                            &qrun,
+                            qrun,
                             sx + 20.0,
                             qbase,
                             scale,
@@ -5179,13 +5244,24 @@ impl Ui {
                             layer,
                             width,
                         );
-                        // Answer body when opening / open.
+                        // Answer body when opening / open (cached wrapped Runs).
                         if tile.content_opacity > 0.01 && tile.height > ACCORDION_HEADER_H + 8.0 {
-                            let astyle = Style::new(14.0, 400);
-                            let alines = wrap_lines(&mut self.fonts, &it.answer, &astyle, text_w);
+                            let alines_owned;
+                            let alines = match cache.as_ref().and_then(|c| c.answers.get(idx)) {
+                                Some(ls) => ls.as_slice(),
+                                None => {
+                                    alines_owned = wrap_lines(
+                                        &mut self.fonts,
+                                        &it.answer,
+                                        &Style::new(14.0, 400),
+                                        text_w,
+                                    );
+                                    alines_owned.as_slice()
+                                }
+                            };
                             let mut ay = ty + ACCORDION_HEADER_H + 2.0;
                             let max_y = ty + tile.height - 8.0;
-                            for line in &alines {
+                            for line in alines {
                                 if ay + line.height() > max_y + 4.0 {
                                     break;
                                 }
@@ -5330,6 +5406,10 @@ impl Ui {
                             layer,
                             width,
                         );
+                        let co = f.content_opacity;
+                        if co <= 0.01 {
+                            continue;
+                        }
                         let pad_x = 16.0 * f.scale;
                         let trun = self.fonts.shape(&spec.title, &Style::new(14.0, 600));
                         let drun = self.fonts.shape(&spec.description, &Style::new(13.0, 400));
@@ -5341,7 +5421,7 @@ impl Ui {
                             top_text + trun.ascent,
                             scale,
                             *text_colour,
-                            f.opacity,
+                            co,
                             layer,
                             width,
                         );
@@ -5351,7 +5431,7 @@ impl Ui {
                             top_text + trun.height() + 4.0 + drun.ascent,
                             scale,
                             *text_colour,
-                            0.68 * f.opacity,
+                            0.68 * co,
                             layer,
                             width,
                         );
@@ -5361,7 +5441,7 @@ impl Ui {
                                 ar,
                                 ar[3] / 2.0,
                                 *text_colour,
-                                (if hov_action == Some(f.id) { 0.18 } else { 0.10 }) * f.opacity,
+                                (if hov_action == Some(f.id) { 0.18 } else { 0.10 }) * co,
                                 scale,
                                 layer,
                                 width,
@@ -5373,7 +5453,7 @@ impl Ui {
                                 ar[1] + (ar[3] - arun.height()) / 2.0 + arun.ascent,
                                 scale,
                                 *text_colour,
-                                f.opacity,
+                                co,
                                 layer,
                                 width,
                             );
@@ -5384,7 +5464,7 @@ impl Ui {
                                 cr,
                                 cr[3] / 2.0,
                                 *text_colour,
-                                0.12 * f.opacity,
+                                0.12 * co,
                                 scale,
                                 layer,
                                 width,
@@ -5396,7 +5476,7 @@ impl Ui {
                             cr[1] + (cr[3] - 12.0) / 2.0,
                             12.0,
                             *text_colour,
-                            0.55 * f.opacity,
+                            0.55 * co,
                             false,
                             scale,
                             layer,
@@ -7380,7 +7460,7 @@ mod tests {
         for _ in 0..80 {
             ui.step(&items, Pointer::default(), 1.0 / 144.0);
         }
-        assert_eq!(ui.lenses(&items, [1.0; 3]).len(), 2);
+        assert_eq!(ui.lenses(&items, [1.0; 3]).len(), 1);
 
         // Select all, type new board name, press Enter to save.
         assert!(ui.key(&items, Key::SelectAll));
