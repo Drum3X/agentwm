@@ -1,6 +1,6 @@
-//! The gooey popup: a surface (Select's list, Dropdown Menu) that swells out of its control as
-//! one body of liquid glass, holds on by a neck that thins and snaps, and closes by the same
-//! motion played backwards. Ported from `glass-popup.tsx` and `GOOEY`/`GLOW` in `engine.ts` of
+//! Popups in liquid glass: stretching (`Opening::Stretch` for Select and Dropdown Menu),
+//! morphing (`Opening::Morph` for Popover), and growing (`Opening::Grow` for Menu). Ported from
+//! `glass-popup.tsx` and `GOOEY`/`MORPH`/`MENU`/`GLOW` in `engine.ts` of
 //! github.com/bilalgursen/liquid-glass at ce60ac1, MIT. Lengths are logical pixels.
 
 use super::{
@@ -8,6 +8,33 @@ use super::{
     lens::{Blob, BlobMaterial, Kind, Lens, Refraction, Rgb, Tune, cohesion_softness},
     tokens::{DESIGN_HEIGHT, Motion, Spring, springs},
 };
+
+/// How the popup surface opens out of its control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Opening {
+    /// Stretches out of the control with a gooey neck that snaps (Select, Dropdown Menu).
+    #[default]
+    Stretch,
+    /// The control morphs into the surface over itself (Popover).
+    /// `from_bottom: true` means `way = -1` (control thrown up, popover comes up from below).
+    Morph { from_bottom: bool },
+    /// One shape: the control's outline is thrown toward the surface and swells into it (Menu).
+    Grow,
+}
+
+/// Panel content transform and clip on the current frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContentView {
+    /// Overall opacity of the panel content (0..1).
+    pub opacity: f32,
+    /// Translation of the panel content from its resting box (logical px).
+    pub offset: [f32; 2],
+    /// Scale `[sx, sy]` of the panel content around its resting centre.
+    pub scale: [f32; 2],
+    /// Rounded clip rectangle `(rect, radius)` in window coordinates while the glass is
+    /// smaller than the content, or `None` once settled.
+    pub clip: Option<([f32; 4], f32)>,
+}
 
 /// GOOEY constants from `engine.ts`.
 pub mod gooey {
@@ -33,6 +60,69 @@ pub mod gooey {
     pub const SMALL_EDGE_REACH: f32 = 0.5;
     pub const SMALL_NECK: f32 = 0.6;
     pub const SMALL_NECK_WIDE: f32 = 1.2;
+}
+
+/// MORPH constants from `engine.ts` (Popover).
+pub mod morph {
+    pub const OPEN_SPEED: f32 = 30.0;
+    pub const OPEN_DAMPING: f32 = 1.0;
+    pub const CROSS_SPEED: f32 = 16.0;
+    pub const CROSS_DAMPING: f32 = 0.58;
+    pub const PINCH: f32 = 0.0;
+    pub const CALM_SPEED: f32 = 12.0;
+    pub const CLOSE_PACE: f32 = 1.7;
+    pub const LABEL_OUT: f32 = 0.02;
+    pub const CONTENT_FADE: f32 = 0.75;
+    pub const ZOOM: f32 = 1.0;
+    pub const GOOEY: f32 = 0.0;
+    pub const SOFTNESS: f32 = 40.0;
+    pub const SEED: f32 = 1.0;
+    pub const CORNERS_FROM: f32 = 0.3;
+    pub const WEIGHT: f32 = 8.0;
+    pub const KICK: f32 = 8.0;
+    pub const SWING_SPEED: f32 = 17.5;
+    pub const SWING_DAMPING: f32 = 0.6;
+    pub const THROW: f32 = 80.0;
+    pub const OPEN_DELAY: f32 = 0.1;
+    pub const DROP: f32 = 60.0;
+    pub const DROP_DELAY: f32 = 0.2;
+    pub const DROP_SPEED: f32 = 9.0;
+    pub const DROP_DAMPING: f32 = 1.0;
+    pub const CLOSE_DELAY: f32 = 0.0;
+    pub const CLOSE_SOFT: bool = true;
+    pub const CLOSE_SPEED: f32 = 14.0;
+    pub const CLOSE_FADE: f32 = 0.12;
+    pub const CLOSE_GLOW_REACH: f32 = 1.0;
+    pub const FROST_FROM: f32 = 0.0;
+    pub const FROST_TO: f32 = 0.05;
+}
+
+/// MENU constants from `engine.ts` (`opening: 'grow'`).
+pub mod menu {
+    pub const OPEN: f32 = 0.94;
+    pub const OPEN_BOUNCE: f32 = 0.18;
+    pub const CLOSE: f32 = 0.56;
+    pub const CLOSE_BOUNCE: f32 = 0.1;
+    pub const REACH: f32 = 0.43;
+    pub const REACH_BOUNCE: f32 = 0.47;
+    pub const SIZE: f32 = 0.33;
+    pub const SIZE_BOUNCE: f32 = 0.0;
+    pub const REACH_ACROSS: f32 = 0.54;
+    pub const REACH_ACROSS_BOUNCE: f32 = 0.28;
+    pub const SIZE_ACROSS: f32 = 0.58;
+    pub const SIZE_ACROSS_BOUNCE: f32 = 0.2;
+    pub const ROUND: f32 = 0.5;
+    pub const ROUND_FROM: f32 = 0.55;
+    pub const ROUND_UNTIL: f32 = 0.85;
+    pub const LABEL_FROM: f32 = 0.01;
+    pub const LABEL_TO: f32 = 0.12;
+    pub const CONTENT_FROM: f32 = 0.3;
+    pub const CONTENT_TO: f32 = 0.7;
+    pub const CLOSE_FADE: f32 = 0.12;
+    pub const CONTENT_ZOOM: f32 = 0.22;
+    pub const CONTENT_ZOOM_FROM: f32 = 0.45;
+    pub const FROST_FROM: f32 = 0.0;
+    pub const FROST_TO: f32 = 0.3;
 }
 
 /// CARD and LINE constants from `glass-popup.tsx`.
@@ -130,12 +220,26 @@ const GLOW: GlowTune = GlowTune {
     halo: 0.35,
 };
 
+const MAX_STRETCH: f32 = 1.06;
+
 const GLOW_SMALL: GlowTune = GlowTune {
     reach: 0.7,
     spread: 0.7,
     rise_speed: 24.0,
     cover_until: 0.5,
     ..GLOW
+};
+
+const MORPH_GLOW: GlowTune = GlowTune {
+    stack: 3.5,
+    hold: 0.5,
+    ..GLOW
+};
+
+const MORPH_GLOW_SMALL: GlowTune = GlowTune {
+    stack: 3.5,
+    hold: 0.5,
+    ..GLOW_SMALL
 };
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -155,25 +259,64 @@ fn smallness(w: f32, h: f32) -> f32 {
     1.0 - smooth(2.0, 2.4, w / h.max(1.0))
 }
 
-fn glow_tune(small: f32) -> GlowTune {
+fn glow_tune(opening: Opening, small: f32) -> GlowTune {
+    let (wide, narrow) = if matches!(opening, Opening::Morph { .. }) {
+        (MORPH_GLOW, MORPH_GLOW_SMALL)
+    } else {
+        (GLOW, GLOW_SMALL)
+    };
     let mix = |a: f32, b: f32| lerp(a, b, small);
     GlowTune {
-        amount: mix(GLOW.amount, GLOW_SMALL.amount),
-        stack: mix(GLOW.stack, GLOW_SMALL.stack),
-        select: mix(GLOW.select, GLOW_SMALL.select),
-        select_reach: mix(GLOW.select_reach, GLOW_SMALL.select_reach),
-        select_spread: mix(GLOW.select_spread, GLOW_SMALL.select_spread),
-        select_leave: mix(GLOW.select_leave, GLOW_SMALL.select_leave),
-        reach: mix(GLOW.reach, GLOW_SMALL.reach),
-        spread: mix(GLOW.spread, GLOW_SMALL.spread),
-        hold: mix(GLOW.hold, GLOW_SMALL.hold),
-        rise_speed: mix(GLOW.rise_speed, GLOW_SMALL.rise_speed),
-        fade_speed: mix(GLOW.fade_speed, GLOW_SMALL.fade_speed),
-        spread_speed: mix(GLOW.spread_speed, GLOW_SMALL.spread_speed),
-        cover: mix(GLOW.cover, GLOW_SMALL.cover),
-        cover_until: mix(GLOW.cover_until, GLOW_SMALL.cover_until),
-        cover_fade_speed: mix(GLOW.cover_fade_speed, GLOW_SMALL.cover_fade_speed),
-        halo: mix(GLOW.halo, GLOW_SMALL.halo),
+        amount: mix(wide.amount, narrow.amount),
+        stack: mix(wide.stack, narrow.stack),
+        select: mix(wide.select, narrow.select),
+        select_reach: mix(wide.select_reach, narrow.select_reach),
+        select_spread: mix(wide.select_spread, narrow.select_spread),
+        select_leave: mix(wide.select_leave, narrow.select_leave),
+        reach: mix(wide.reach, narrow.reach),
+        spread: mix(wide.spread, narrow.spread),
+        hold: mix(wide.hold, narrow.hold),
+        rise_speed: mix(wide.rise_speed, narrow.rise_speed),
+        fade_speed: mix(wide.fade_speed, narrow.fade_speed),
+        spread_speed: mix(wide.spread_speed, narrow.spread_speed),
+        cover: mix(wide.cover, narrow.cover),
+        cover_until: mix(wide.cover_until, narrow.cover_until),
+        cover_fade_speed: mix(wide.cover_fade_speed, narrow.cover_fade_speed),
+        halo: mix(wide.halo, narrow.halo),
+    }
+}
+
+fn fit_in(hx: f32, hy: f32, radius: f32, ox: f32, oy: f32, w: f32, h: f32) -> f32 {
+    let r = radius.min(hx).min(hy);
+    let inside = |k: f32| {
+        let dx = (ox * k).abs() + w * k;
+        let dy = (oy * k).abs() + h * k;
+        if dx > hx + 0.5 || dy > hy + 0.5 {
+            return false;
+        }
+        let qx = dx - (hx - r);
+        let qy = dy - (hy - r);
+        qx <= 0.0 || qy <= 0.0 || qx * qx + qy * qy <= (r + 0.5) * (r + 0.5)
+    };
+    if inside(1.0) {
+        return 1.0;
+    }
+    let (mut lo, mut hi) = (0.2f32, 1.0f32);
+    for _ in 0..12 {
+        let mid = (lo + hi) * 0.5;
+        if inside(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+fn menu_spring(period: f32, bounce: f32) -> Motion {
+    Motion {
+        omega: 2.0 * std::f32::consts::PI / period.max(0.05),
+        zeta: 1.0 - bounce.clamp(0.0, 0.95),
     }
 }
 
@@ -198,6 +341,28 @@ struct Held {
     now: [f32; 2],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MorphShape {
+    cx: f32,
+    cy: f32,
+    hx: f32,
+    hy: f32,
+    r: f32,
+    zoom_x: f32,
+    zoom_y: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GrowShape {
+    cx: f32,
+    cy: f32,
+    hx: f32,
+    hy: f32,
+    r: f32,
+    along_y: bool,
+    dir: f32,
+}
+
 /// Geometry of the popup on the current frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Measured {
@@ -211,6 +376,8 @@ struct Measured {
     sway_sx: f32,
     sway_sy: f32,
     blob: Option<Blob>,
+    morph: Option<MorphShape>,
+    grow: Option<GrowShape>,
     t: f32,
     card: f32,
     out: f32,
@@ -219,14 +386,26 @@ struct Measured {
     ride_y: f32,
 }
 
-/// State of one gooey popup (Select or Dropdown Menu).
+/// State of one liquid glass popup (Select, Dropdown Menu, Popover, or Menu).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Popup {
+    /// How this popup opens (`Stretch`, `Morph`, or `Grow`).
+    pub opening: Opening,
     /// Logical open/closed target.
     pub goal: bool,
     open: Spring,
     bridge: Spring,
     recoil: Spring,
+    /// `Opening::Morph` springs (`cross` = shorter side, `calm` = corners/frost/focus, `drop` = settle).
+    cross: Spring,
+    calm: Spring,
+    drop: Spring,
+    waited: f32,
+    /// `Opening::Grow` shape springs (leading edge and size along and across the throw axis).
+    edge_a: Spring,
+    size_a: Spring,
+    edge_x: Spring,
+    size_x: Spring,
     /// Control swell under pointer while shut.
     sw_press: Spring,
     sw_x: Spring,
@@ -278,11 +457,24 @@ impl Default for Popup {
 
 impl Popup {
     pub fn new() -> Popup {
+        Popup::with_opening(Opening::Stretch)
+    }
+
+    pub fn with_opening(opening: Opening) -> Popup {
         Popup {
+            opening,
             goal: false,
             open: Spring::default(),
             bridge: Spring::default(),
             recoil: Spring::default(),
+            cross: Spring::default(),
+            calm: Spring::default(),
+            drop: Spring::default(),
+            waited: 0.0,
+            edge_a: Spring::default(),
+            size_a: Spring::default(),
+            edge_x: Spring::default(),
+            size_x: Spring::default(),
             sw_press: Spring::default(),
             sw_x: Spring::default(),
             sw_y: Spring::default(),
@@ -320,12 +512,31 @@ impl Popup {
 
     /// True while the popup panel is visible (open, opening, or closing).
     pub fn visible(&self) -> bool {
-        self.goal || self.open.x >= 0.004 || self.rewind.is_some()
+        self.goal
+            || self.open.x >= 0.004
+            || self.cross.x >= 0.004
+            || self.calm.x >= 0.004
+            || self.rewind.is_some()
     }
 
     /// True while the popup is completely shut and settled.
     pub fn is_shut(&self) -> bool {
-        !self.goal && self.open.x < 0.004 && self.rewind.is_none()
+        !self.visible()
+    }
+
+    fn is_morph(&self) -> bool {
+        matches!(self.opening, Opening::Morph { .. })
+    }
+
+    fn is_grow(&self) -> bool {
+        matches!(self.opening, Opening::Grow)
+    }
+
+    fn morph_way(&self) -> f32 {
+        match self.opening {
+            Opening::Morph { from_bottom: true } => -1.0,
+            _ => 1.0,
+        }
     }
 
     /// Triggers a flash light on the control or at a chosen option in the list.
@@ -336,6 +547,10 @@ impl Popup {
         in_list: bool,
         wide: bool,
     ) {
+        if self.is_grow() && in_list {
+            return;
+        }
+        let wide = if self.is_grow() { false } else { wide };
         let [x, y, w, h] = control;
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
         if self.glow.x < 0.08 {
@@ -350,7 +565,7 @@ impl Popup {
             None => [0.0, 0.0],
         };
         self.glow_small = smallness(w, h);
-        let tune = glow_tune(self.glow_small);
+        let tune = glow_tune(self.opening, self.glow_small);
         self.glow_level =
             (self.glow.x.max(0.0) + if in_list { tune.select } else { 1.0 }).min(tune.stack);
         self.glow_wide = wide;
@@ -363,6 +578,18 @@ impl Popup {
         self.goal = open;
         let g = if open { 1.0 } else { 0.0 };
         self.open = Spring::at(g);
+        self.cross = Spring::at(g);
+        self.calm = Spring::at(g);
+        self.drop = Spring::at(g);
+        self.edge_a = Spring::at(g);
+        self.size_a = Spring::at(g);
+        self.edge_x = Spring::at(g);
+        self.size_x = Spring::at(g);
+        self.waited = if open {
+            morph::OPEN_DELAY.max(morph::DROP_DELAY)
+        } else {
+            0.0
+        };
         self.bridge = Spring::default();
         self.recoil = Spring::default();
         self.reveal = if open { 99.0 } else { 0.0 };
@@ -505,6 +732,183 @@ impl Popup {
             }
             self.rec.clear();
             self.rec_t = 0.0;
+        }
+
+        if self.is_grow() {
+            self.pushed = goal;
+            if goal && !live {
+                return true;
+            }
+            let spring = if goal {
+                menu_spring(menu::OPEN, menu::OPEN_BOUNCE)
+            } else {
+                menu_spring(menu::CLOSE, menu::CLOSE_BOUNCE)
+            };
+            let own = |period: f32, bounce: f32| {
+                if goal {
+                    menu_spring(period, bounce)
+                } else {
+                    spring
+                }
+            };
+            let m0 = self.open.step(goal_f, spring, dt);
+            let m1 = self
+                .edge_a
+                .step(goal_f, own(menu::REACH, menu::REACH_BOUNCE), dt);
+            let m2 = self
+                .size_a
+                .step(goal_f, own(menu::SIZE, menu::SIZE_BOUNCE), dt);
+            let m3 = self.edge_x.step(
+                goal_f,
+                own(menu::REACH_ACROSS, menu::REACH_ACROSS_BOUNCE),
+                dt,
+            );
+            let m4 = self
+                .size_x
+                .step(goal_f, own(menu::SIZE_ACROSS, menu::SIZE_ACROSS_BOUNCE), dt);
+
+            let follows = smooth(
+                menu::CONTENT_FROM,
+                menu::CONTENT_TO.max(menu::CONTENT_FROM + 0.01),
+                clamp01(self.open.x),
+            );
+            self.list_out = if !goal {
+                follows.min((self.list_out - dt / menu::CLOSE_FADE.max(0.01)).max(0.0))
+            } else {
+                follows
+            };
+            self.reveal = if self.list_out > 0.0 { 99.0 } else { 0.0 };
+
+            if !goal && self.open.x <= 0.012 && self.open.v.abs() <= 0.15 {
+                self.open = Spring::default();
+                self.edge_a = Spring::default();
+                self.size_a = Spring::default();
+                self.edge_x = Spring::default();
+                self.size_x = Spring::default();
+                self.list_out = 0.0;
+                self.reveal = 0.0;
+                return false;
+            }
+            return m0 || m1 || m2 || m3 || m4;
+        }
+
+        if self.is_morph() {
+            let back = Motion {
+                omega: if morph::CLOSE_SOFT {
+                    morph::CLOSE_SPEED
+                } else {
+                    morph::OPEN_SPEED * 1.5
+                },
+                zeta: 1.0,
+            };
+            let heavy = morph::WEIGHT.max(0.1);
+            if goal && !self.pushed {
+                self.pushed = true;
+                if self.open.x > 0.02 {
+                    self.waited = morph::OPEN_DELAY.max(morph::DROP_DELAY);
+                } else {
+                    self.waited = 0.0;
+                    self.recoil.v += morph::KICK / heavy;
+                }
+            }
+            if !goal {
+                self.pushed = false;
+            }
+            let held = goal && self.waited < morph::OPEN_DELAY;
+            if goal {
+                self.waited += dt;
+            }
+            let m1 = held
+                || self.open.step(
+                    goal_f,
+                    if goal {
+                        Motion {
+                            omega: morph::OPEN_SPEED,
+                            zeta: morph::OPEN_DAMPING,
+                        }
+                    } else {
+                        back
+                    },
+                    dt,
+                );
+            let m2 = held
+                || self.cross.step(
+                    goal_f,
+                    if goal {
+                        Motion {
+                            omega: morph::CROSS_SPEED,
+                            zeta: morph::CROSS_DAMPING,
+                        }
+                    } else {
+                        back
+                    },
+                    dt,
+                );
+            let m3 = held
+                || self.calm.step(
+                    goal_f,
+                    if goal {
+                        Motion {
+                            omega: morph::CALM_SPEED,
+                            zeta: 1.0,
+                        }
+                    } else {
+                        back
+                    },
+                    dt,
+                );
+            let falls = goal && self.waited >= morph::DROP_DELAY;
+            let m5 = (goal && !falls)
+                || self.drop.step(
+                    if falls { 1.0 } else { goal_f },
+                    if goal {
+                        Motion {
+                            omega: morph::DROP_SPEED,
+                            zeta: morph::DROP_DAMPING.min(1.0),
+                        }
+                    } else {
+                        back
+                    },
+                    dt,
+                );
+            let mut m4 = self.recoil.step(
+                0.0,
+                if goal {
+                    Motion {
+                        omega: morph::SWING_SPEED / heavy.sqrt(),
+                        zeta: morph::SWING_DAMPING.min(0.999),
+                    }
+                } else {
+                    back
+                },
+                dt,
+            );
+            if m4 && self.recoil.x.abs() < 0.006 && self.recoil.v.abs() < 0.02 {
+                self.recoil = Spring::default();
+                m4 = false;
+            }
+
+            let follows = smooth(0.0, morph::CONTENT_FADE.max(0.01), clamp01(self.calm.x));
+            self.list_out = if !goal && morph::CLOSE_SOFT {
+                follows.min((self.list_out - dt / morph::CLOSE_FADE.max(0.01)).max(0.0))
+            } else {
+                follows
+            };
+            self.reveal = if self.list_out > 0.0 { 99.0 } else { 0.0 };
+
+            if !goal && self.open.x.max(self.cross.x).max(self.calm.x) < 0.004 {
+                self.open = Spring::default();
+                self.cross = Spring::default();
+                self.calm = Spring::default();
+                self.drop = Spring::default();
+                if !m4 {
+                    self.recoil = Spring::default();
+                }
+                self.list_out = 0.0;
+                self.reveal = 0.0;
+                return m4;
+            }
+            return m1 || m2 || m3 || m4 || m5;
         }
 
         // Start rewind when closing from a recorded opening.
@@ -666,7 +1070,7 @@ impl Popup {
 
     fn step_swell(&mut self, control: [f32; 4], dt: f32) -> bool {
         let shut = self.is_shut();
-        if shut && !self.was_shut {
+        if shut && !self.was_shut && !(self.is_morph() && morph::CLOSE_SOFT) {
             self.settle = SETTLE;
         }
         self.was_shut = shut;
@@ -715,7 +1119,7 @@ impl Popup {
 
     fn step_glow(&mut self, dt: f32) -> bool {
         let opening = self.glow_wide && self.goal;
-        let tune = glow_tune(self.glow_small);
+        let tune = glow_tune(self.opening, self.glow_small);
         let on = if opening {
             self.open.x < tune.cover_until
         } else {
@@ -826,18 +1230,28 @@ impl Popup {
         );
         let grow = ah * HOVER_GROW;
         let b = self.bridge.x.clamp(0.0, 1.1);
-        let rc = (self.recoil.x * 128.0).round() / 128.0;
+        let thrown = (self.recoil.x * 128.0).round() / 128.0;
+        let morphs = self.is_morph();
+        let grows = self.is_grow();
+        let rc = if morphs { 0.0 } else { thrown };
         let showing = self.visible() && cw > 2.0 && ch > 2.0;
         let dir = if cy < ay { -1.0 } else { 1.0 };
-        let hold = if showing {
+        let hold = if showing && !morphs && !grows {
             b * smooth(0.0, 0.6, clamp01(self.open.x))
         } else {
             0.0
         };
         let base_cx = ax + aw / 2.0 + ox;
         let base_cy = ay + ah / 2.0 + oy;
+        let way = self.morph_way();
         let body_cx = base_cx;
-        let body_cy = base_cy + dir * (gooey::TRIGGER_SAG * hold - gooey::TRIGGER_JOLT * rc);
+        let body_cy = base_cy
+            + dir * (gooey::TRIGGER_SAG * hold - gooey::TRIGGER_JOLT * rc)
+            + if morphs {
+                way * morph::THROW * thrown
+            } else {
+                0.0
+            };
         let body_hx = ((aw / 2.0) * sk + grow * self.sw_x.x) * stretch[0] - 1.5 * hold + 3.2 * rc;
         let body_hy = ((ah / 2.0) * sk + grow * self.sw_y.x) * stretch[1] + hold - 2.0 * rc;
 
@@ -859,10 +1273,13 @@ impl Popup {
         };
 
         let mut blob = None;
+        let mut morph_shape = None;
+        let mut grow_shape = None;
         let mut out = 0.0;
         let mut joined = false;
         let t = clamp01(self.open.x);
-        if showing {
+
+        if showing && !morphs && !grows {
             let y = self.open.x.clamp(-0.04, 1.08);
             let edge = if dir < 0.0 { ay + oy } else { ay + oy + ah };
             let panel_near = if dir < 0.0 { cy + ch } else { cy };
@@ -899,17 +1316,196 @@ impl Popup {
                 ]),
                 material: Some(surface_mat),
             });
+        } else if showing && morphs {
+            let tall = (ch - ah).abs() >= (cw - aw).abs();
+            let lead = self.open.x;
+            let follow = self.cross.x;
+            let lean = (1.0 - morph::PINCH * (lead - follow)).clamp(0.5, 1.3);
+            let seed_hx = lerp(body_hx.min(body_hy), body_hx, clamp01(morph::SEED));
+            let hx = (lerp(seed_hx, cw / 2.0, if tall { follow } else { lead })
+                * if tall { lean } else { 1.0 })
+            .max(1.0);
+            let hy = (lerp(body_hy, ch / 2.0, if tall { lead } else { follow })
+                * if tall { 1.0 } else { lean })
+            .max(1.0);
+            let mcx = lerp(body_cx, cx + cw / 2.0, if tall { follow } else { lead });
+            let lead_c = clamp01(lead);
+            let mcy = lerp(body_cy, cy + ch / 2.0, if tall { lead } else { follow })
+                - way * morph::DROP * (lead_c - self.drop.x.min(lead_c));
+            let r = lerp(
+                hx.min(hy),
+                panel_radius,
+                smooth(morph::CORNERS_FROM.min(0.99), 1.0, clamp01(self.calm.x)),
+            )
+            .min(hx)
+            .min(hy);
+            out = smooth(0.0, 48.0, 2.0 * (hx - body_hx).max(hy - body_hy));
+            let k = if morph::GOOEY > 0.5 {
+                morph::SOFTNESS.max(0.05)
+            } else {
+                0.05
+            };
+            blob = Some(Blob {
+                x: mcx - body_cx,
+                y: mcy - body_cy,
+                hx,
+                hy,
+                r,
+                k,
+                neck: None,
+                fade: None,
+                material: Some(surface_mat),
+            });
+            let fx = hx / (cw / 2.0).max(1.0);
+            let fy = hy / (ch / 2.0).max(1.0);
+            let even = (fx * fy).max(1e-4).sqrt();
+            let zoom_x = lerp(
+                1.0,
+                (even * (fx / even).clamp(1.0 / MAX_STRETCH, MAX_STRETCH)).clamp(0.1, 1.5),
+                clamp01(morph::ZOOM),
+            );
+            let zoom_y = lerp(
+                1.0,
+                (even * (fy / even).clamp(1.0 / MAX_STRETCH, MAX_STRETCH)).clamp(0.1, 1.5),
+                clamp01(morph::ZOOM),
+            );
+            morph_shape = Some(MorphShape {
+                cx: mcx,
+                cy: mcy,
+                hx,
+                hy,
+                r,
+                zoom_x,
+                zoom_y,
+            });
+        } else if showing && grows {
+            let apart_y = cy >= ay + ah - 0.5 || cy + ch <= ay + 0.5;
+            let apart_x = cx >= ax + aw - 0.5 || cx + cw <= ax + 0.5;
+            let off_x = ((cx + cw / 2.0) - body_cx).abs() / cw.max(1.0);
+            let off_y = ((cy + ch / 2.0) - body_cy).abs() / ch.max(1.0);
+            let along_y = if apart_y == apart_x {
+                off_y >= off_x
+            } else {
+                apart_y
+            };
+            let axis = |c0: f32, h0: f32, c1: f32, h1: f32, e: f32, s: f32| {
+                let dh = h1 - h0;
+                let w = clamp01((c1 - c0).abs() / dh.abs().max(1.0));
+                let q = lerp(e, s, w);
+                let sign = if c1 > c0 {
+                    1.0
+                } else if c1 < c0 {
+                    -1.0
+                } else {
+                    0.0
+                };
+                (
+                    (h0 + dh * q).max(0.5),
+                    c0 + (c1 - c0) * e + w * sign * dh * (e - q),
+                )
+            };
+            let (hx, gcx) = axis(
+                body_cx,
+                body_hx,
+                cx + cw / 2.0,
+                cw / 2.0,
+                if along_y {
+                    self.edge_x.x
+                } else {
+                    self.edge_a.x
+                },
+                if along_y {
+                    self.size_x.x
+                } else {
+                    self.size_a.x
+                },
+            );
+            let (hy, gcy) = axis(
+                body_cy,
+                body_hy,
+                cy + ch / 2.0,
+                ch / 2.0,
+                if along_y {
+                    self.edge_a.x
+                } else {
+                    self.edge_x.x
+                },
+                if along_y {
+                    self.size_a.x
+                } else {
+                    self.size_x.x
+                },
+            );
+            let half = hx.min(hy);
+            let own = lerp(body_hx.min(body_hy), panel_radius.min(half), t);
+            let round = half.min(own.max(2.0 * menu::ROUND * half));
+            let r = half.min(lerp(
+                own,
+                round,
+                1.0 - smooth(
+                    menu::ROUND_FROM,
+                    menu::ROUND_UNTIL.max(menu::ROUND_FROM + 0.01),
+                    t,
+                ),
+            ));
+            out = smooth(0.0, 48.0, 2.0 * (hx - body_hx).max(hy - body_hy));
+            blob = Some(Blob {
+                x: gcx - body_cx,
+                y: gcy - body_cy,
+                hx,
+                hy,
+                r,
+                k: 0.05,
+                neck: None,
+                fade: None,
+                material: Some(surface_mat),
+            });
+            let gdir = if along_y {
+                if cy + ch / 2.0 < body_cy { -1.0 } else { 1.0 }
+            } else if cx + cw / 2.0 < body_cx {
+                -1.0
+            } else {
+                1.0
+            };
+            grow_shape = Some(GrowShape {
+                cx: gcx,
+                cy: gcy,
+                hx,
+                hy,
+                r,
+                along_y,
+                dir: gdir,
+            });
         }
-        let card = if showing {
-            (1.0 - smooth(0.0, 0.35, clamp01(b))) * smooth(0.35, 0.8, t)
-        } else {
+
+        let card = if !showing {
             0.0
+        } else if grows {
+            smooth(
+                menu::FROST_FROM,
+                menu::FROST_TO.max(menu::FROST_FROM + 0.01),
+                t,
+            )
+        } else if morphs {
+            smooth(
+                morph::FROST_FROM,
+                morph::FROST_TO.max(morph::FROST_FROM + 0.01),
+                clamp01(self.calm.x),
+            )
+        } else {
+            (1.0 - smooth(0.0, 0.35, clamp01(b))) * smooth(0.35, 0.8, t)
         };
-        let parted = card > 0.0 && !joined;
+        let parted = if grows {
+            grow_shape.is_some() && card >= 0.999 && t >= menu::LABEL_TO
+        } else if morphs {
+            blob.is_some() && card >= 0.999
+        } else {
+            card > 0.0 && !joined
+        };
         let sway_y = body_cy - (ay + ah / 2.0);
         let sway_sx = 1.0 + (3.2 * rc - 1.5 * hold) / (aw / 2.0).max(1.0);
         let sway_sy = 1.0 + (hold - 2.0 * rc) / (ah / 2.0).max(1.0);
-        let ride_y = if showing {
+        let ride_y = if showing && !morphs && !grows {
             0.75 * dir * gooey::PANEL_JOLT * rc * smooth(0.0, 0.35, t)
         } else {
             0.0
@@ -925,6 +1521,8 @@ impl Popup {
             sway_sx,
             sway_sy,
             blob,
+            morph: morph_shape,
+            grow: grow_shape,
             t,
             card,
             out,
@@ -961,6 +1559,145 @@ impl Popup {
         let fade = gooey::ITEMS_FADE.max(0.01);
         let glass_in = clamp01((self.reveal - index as f32 * gooey::ITEMS_GAP) / fade);
         (self.list_out * glass_in, (1.0 - glass_in) * 6.0)
+    }
+
+    /// Opacity (0..1) of the control's label. Always 1 for `Stretch`; fades out as the control
+    /// morphs or grows into the surface.
+    pub fn label_opacity(&self, control: [f32; 4], panel: [f32; 4], panel_radius: f32) -> f32 {
+        let m = self.measure(control, panel, panel_radius, [1.0; 3]);
+        match self.opening {
+            Opening::Stretch => 1.0,
+            Opening::Morph { .. } => {
+                if m.morph.is_some() {
+                    1.0 - smooth(0.0, morph::LABEL_OUT, m.t)
+                } else {
+                    1.0
+                }
+            }
+            Opening::Grow => {
+                if m.grow.is_some() {
+                    1.0 - smooth(
+                        menu::LABEL_FROM,
+                        menu::LABEL_TO.max(menu::LABEL_FROM + 0.01),
+                        m.t,
+                    )
+                } else {
+                    1.0
+                }
+            }
+        }
+    }
+
+    /// Opacity, transform and rounded clip for the panel content on the current frame.
+    pub fn content_view(
+        &self,
+        control: [f32; 4],
+        panel: [f32; 4],
+        panel_radius: f32,
+    ) -> ContentView {
+        let m = self.measure(control, panel, panel_radius, [1.0; 3]);
+        let [px, py, pw, ph] = panel;
+        match self.opening {
+            Opening::Stretch => ContentView {
+                opacity: self.list_out,
+                offset: [0.0, m.ride_y],
+                scale: [1.0, 1.0],
+                clip: None,
+            },
+            Opening::Morph { .. } => {
+                let settled = (self.open.x - 1.0).abs() < 1e-3
+                    && (self.cross.x - 1.0).abs() < 1e-3
+                    && self.calm.x > 0.999
+                    && self.drop.x > 0.9995;
+                let Some(ms) = m.morph else {
+                    return ContentView {
+                        opacity: 0.0,
+                        offset: [0.0, 0.0],
+                        scale: [1.0, 1.0],
+                        clip: None,
+                    };
+                };
+                if settled {
+                    return ContentView {
+                        opacity: self.list_out,
+                        offset: [0.0, 0.0],
+                        scale: [1.0, 1.0],
+                        clip: None,
+                    };
+                }
+                let fit = fit_in(
+                    ms.hx,
+                    ms.hy,
+                    ms.r,
+                    0.0,
+                    0.0,
+                    (pw / 2.0) * ms.zoom_x,
+                    (ph / 2.0) * ms.zoom_y,
+                );
+                let kx = ms.zoom_x * fit;
+                let ky = ms.zoom_y * fit;
+                ContentView {
+                    opacity: self.list_out,
+                    offset: [ms.cx - (px + pw / 2.0), ms.cy - (py + ph / 2.0)],
+                    scale: [kx, ky],
+                    clip: Some((
+                        [ms.cx - ms.hx, ms.cy - ms.hy, 2.0 * ms.hx, 2.0 * ms.hy],
+                        ms.r,
+                    )),
+                }
+            }
+            Opening::Grow => {
+                let Some(gs) = m.grow else {
+                    return ContentView {
+                        opacity: 0.0,
+                        offset: [0.0, 0.0],
+                        scale: [1.0, 1.0],
+                        clip: None,
+                    };
+                };
+                let far = clamp01(
+                    (m.t - menu::CONTENT_ZOOM_FROM) / (1.0 - menu::CONTENT_ZOOM_FROM).max(0.01),
+                );
+                let z = if self.list_out > 0.0 {
+                    1.0 + menu::CONTENT_ZOOM * (1.0 - far).powf(1.5)
+                } else {
+                    1.0
+                };
+                let zoomed = (z - 1.0).abs() > 5e-4;
+                let rx = if zoomed && !gs.along_y {
+                    gs.dir * (z - 1.0) * pw / 2.0
+                } else {
+                    0.0
+                };
+                let ry = if zoomed && gs.along_y {
+                    gs.dir * (z - 1.0) * ph / 2.0
+                } else {
+                    0.0
+                };
+                let lx = px + pw / 2.0;
+                let ly = py + ph / 2.0;
+                let insets = [
+                    ph / 2.0 + (gs.cy - gs.hy - ry - ly) / z,
+                    pw / 2.0 - (gs.cx + gs.hx - rx - lx) / z,
+                    ph / 2.0 - (gs.cy + gs.hy - ry - ly) / z,
+                    pw / 2.0 + (gs.cx - gs.hx - rx - lx) / z,
+                ];
+                let clip = if self.list_out > 0.0 && insets.iter().any(|&v| v > 0.5) {
+                    Some((
+                        [gs.cx - gs.hx, gs.cy - gs.hy, 2.0 * gs.hx, 2.0 * gs.hy],
+                        gs.r,
+                    ))
+                } else {
+                    None
+                };
+                ContentView {
+                    opacity: self.list_out,
+                    offset: [rx, ry],
+                    scale: [z, z],
+                    clip,
+                }
+            }
+        }
     }
 
     /// Vertical jolt ride offset for the option list (logical px).
@@ -1003,13 +1740,19 @@ impl Popup {
         let [px, py, pw, ph] = panel;
         let m = self.measure(control, panel, panel_radius, surface);
         let unit = (ah * m.sc) / DESIGN_HEIGHT;
-        let tune = glow_tune(smallness(aw, ah));
+        let tune = glow_tune(self.opening, smallness(aw, ah));
         let wide = if self.glow_wide && m.blob.is_some() && tune.cover > 0.0 {
             smooth(0.0, 1.0, m.t)
         } else {
             0.0
         };
         let spreading = clamp01(self.glow_spread.x);
+        let carried = self.is_morph() && self.glow_list && morph::CLOSE_SOFT && !self.goal;
+        let home = if carried {
+            1.0 - smooth(0.0, 1.0, m.t)
+        } else {
+            0.0
+        };
         let reach = ah
             * m.sc
             * if self.glow_list {
@@ -1023,15 +1766,22 @@ impl Popup {
                 .map_or((0.0, 0.0, 0.0), |b| (b.x, b.y, b.hx.hypot(b.hy)));
             let amount = self.glow.x.max(0.0)
                 * tune.amount
-                * if self.glow_list {
+                * if self.glow_list && !carried {
                     smooth(tune.select_leave.min(0.99), 1.0, m.t)
                 } else {
                     1.0
                 };
+            let gx = lerp(lerp(self.glow_at[0], 0.0, home), bx, wide);
+            let gy = lerp(lerp(self.glow_at[1] - m.sway_y, 0.0, home), by, wide);
+            let gr = lerp(
+                lerp(reach, reach.min(ah * m.sc * morph::CLOSE_GLOW_REACH), home),
+                reach.max(2.0 * tune.cover * bdiag),
+                wide,
+            );
             Some((
-                lerp(self.glow_at[0], bx, wide),
-                lerp(self.glow_at[1] - m.sway_y, by, wide),
-                lerp(reach, reach.max(2.0 * tune.cover * bdiag), wide),
+                gx,
+                gy,
+                gr,
                 amount,
                 self.glow_wide || self.glow_list,
                 tune.halo,
@@ -1093,7 +1843,179 @@ impl Popup {
             return vec![lens];
         };
 
-        // Case 2: Joined — single lens with control body + melted card blob (no seam).
+        // Case 2a: Opening::Grow — always a single lens morphing from control to card.
+        if let Some(gs) = m.grow {
+            let card = m.card;
+            let left = (gs.cx - gs.hx).min(ax).floor() - PAD;
+            let top = (gs.cy - gs.hy).min(ay).floor() - PAD;
+            let right = (gs.cx + gs.hx).max(ax + aw).ceil() + PAD;
+            let bottom = (gs.cy + gs.hy).max(ay + ah).ceil() + PAD_BOTTOM;
+            let mut lens = Lens::button(
+                gs.cx - gs.hx,
+                gs.cy - gs.hy,
+                2.0 * gs.hx,
+                2.0 * gs.hy,
+                Some(gs.r),
+                surface,
+            );
+            lens.kind = if card >= 0.5 {
+                Kind::Surface
+            } else {
+                Kind::Button
+            };
+            lens.popup_surface = card >= 0.5;
+            lens.left = left;
+            lens.top = top;
+            lens.width = right - left;
+            lens.height = bottom - top;
+            lens.unit = unit;
+            lens.cx = gs.cx - left;
+            lens.cy = gs.cy - top;
+            lens.hx = gs.hx;
+            lens.hy = gs.hy;
+            lens.radius = gs.r;
+            lens.bevel = DESIGN_HEIGHT * 0.42;
+            lens.band = None;
+            lens.shadow = 0.12 * lerp(0.55, 1.0, m.t);
+            lens.shadow_softness = 34.0 * lerp(0.6, 1.0, m.t);
+            lens.shadow_offset = 22.0 * lerp(0.5, 1.0, m.t);
+            lens.strength = 1.0 - card;
+            lens.cursor_light = card < 0.5;
+            lens.reflection = if m.parted { None } else { Some(ah) };
+            lens.color = tint;
+            if card > 0.0 {
+                lens.border = Some(if light_tone { [0.0; 3] } else { [1.0; 3] });
+                lens.border_alpha = card
+                    * if light_tone {
+                        surface_style::LINE_ALPHA_LIGHT
+                    } else {
+                        surface_style::LINE_ALPHA_DARK
+                    };
+                lens.border_width = surface_style::LINE_WIDTH;
+            }
+            lens.tune = Tune {
+                bend_curve: lerp(1.6, surface_style::BEND_CURVE, card),
+                bend_depth: lerp(1.0, surface_style::BEND_DEPTH, card),
+                saturation: lerp(1.0, surface_style::SATURATION, card),
+                frost_edge: surface_style::FROST_EDGE,
+                fresnel: 1.0 - card,
+                ..Tune::default()
+            };
+            lens.refraction = Some(Refraction {
+                refract: 44.0,
+                magnify: 0.0,
+                dispersion: lerp(0.12, 0.0, card),
+                blur_center: 0.35,
+                blur_edge: 2.2,
+                frost: surface_style::TINT,
+                blur: surface_style::BLUR * card,
+                blur_mix: surface_style::FROST_MIX,
+                radial: 0.0,
+            });
+            if let Some((gx, gy, gr, ga, _, _)) = lit {
+                lens.glow = Some([gx - blob.x, gy - blob.y, gr, ga]);
+                lens.glow_blob = 0.0;
+            }
+            return vec![lens];
+        }
+
+        // Case 2b: Opening::Morph — single lens carrying the control and morphing surface over it.
+        if let Some(ms) = m.morph {
+            let carried_drop = self.morph_way() * morph::DROP;
+            let left = ax.min(px).min(ms.cx - ms.hx).floor() - PAD;
+            let top = ay.min(py).min(ms.cy - ms.hy).floor() - PAD - carried_drop.max(0.0);
+            let right = (ax + aw).max(px + pw).max(ms.cx + ms.hx).ceil() + PAD;
+            let bottom = (ay + ah).max(py + ph).max(ms.cy + ms.hy).ceil()
+                + PAD_BOTTOM
+                + (-carried_drop).max(0.0);
+            let card = if m.parted { 1.0 } else { m.card };
+            let mut lens = Lens::button(ax, ay, aw, ah, None, surface);
+            lens.kind = if card >= 0.5 {
+                Kind::Surface
+            } else {
+                Kind::Button
+            };
+            lens.popup_surface = card >= 0.5;
+            lens.left = left;
+            lens.top = top;
+            lens.width = right - left;
+            lens.height = bottom - top;
+            lens.unit = unit;
+            lens.bevel = DESIGN_HEIGHT * 0.42;
+            lens.band = None;
+            lens.shadow = if m.parted {
+                0.0
+            } else {
+                0.12 * lerp(0.55, 1.0, m.t)
+            };
+            lens.shadow_softness = 34.0 * lerp(0.6, 1.0, m.t);
+            lens.shadow_offset = 22.0 * lerp(0.5, 1.0, m.t);
+            lens.strength = 1.0 - card;
+            lens.cursor_light = card < 0.5;
+            lens.reflection = if card < 0.5 { Some(ah) } else { None };
+            lens.color = tint;
+            if card > 0.0 {
+                lens.border = Some(if light_tone { [0.0; 3] } else { [1.0; 3] });
+                lens.border_alpha = card
+                    * if light_tone {
+                        surface_style::LINE_ALPHA_LIGHT
+                    } else {
+                        surface_style::LINE_ALPHA_DARK
+                    };
+                lens.border_width = surface_style::LINE_WIDTH;
+            }
+            lens.tune = Tune {
+                bend_curve: lerp(1.6, surface_style::BEND_CURVE, card),
+                bend_depth: lerp(1.0, surface_style::BEND_DEPTH, card),
+                saturation: lerp(1.0, surface_style::SATURATION, card),
+                frost_edge: surface_style::FROST_EDGE,
+                fresnel: 1.0 - card,
+                ..Tune::default()
+            };
+            lens.refraction = Some(Refraction {
+                refract: 44.0,
+                magnify: 0.0,
+                dispersion: lerp(0.12, 0.0, card),
+                blur_center: 0.35,
+                blur_edge: 2.2,
+                frost: surface_style::TINT,
+                blur: surface_style::BLUR * card,
+                blur_mix: surface_style::FROST_MIX,
+                radial: 0.0,
+            });
+            if m.parted {
+                lens.cx = ms.cx - left;
+                lens.cy = ms.cy - top;
+                lens.hx = ms.hx;
+                lens.hy = ms.hy;
+                lens.radius = ms.r;
+                lens.blob = None;
+                if let Some((gx, gy, gr, ga, on_blob, spill)) = lit
+                    && on_blob
+                {
+                    lens.glow = Some([gx - blob.x, gy - blob.y, gr, ga]);
+                    lens.glow_halo = Some([1.0, m.out * spill]);
+                    lens.glow_blob = 1.0;
+                }
+            } else {
+                lens.cx = m.body_cx - left;
+                lens.cy = m.body_cy - top;
+                lens.hx = m.body_hx;
+                lens.hy = m.body_hy;
+                lens.radius = 999.0;
+                lens.blob = Some(blob);
+                if let Some((gx, gy, gr, ga, on_blob, spill)) = lit {
+                    lens.glow = Some([gx, gy, gr, ga]);
+                    lens.glow_blob = if on_blob { 1.0 } else { 0.0 };
+                    if on_blob {
+                        lens.glow_halo = Some([2.0, m.out * spill]);
+                    }
+                }
+            }
+            return vec![lens];
+        }
+
+        // Case 2c: Joined (Stretch) — single lens with control body + melted card blob (no seam).
         if !m.parted {
             let left = ax.min(px).floor() - PAD;
             let top = ay.min(py).floor() - PAD;
@@ -1424,5 +2346,155 @@ mod tests {
             },
         );
         assert!(!p.goal);
+    }
+
+    #[test]
+    fn morph_popover_throws_opens_morphs_as_one_lens_and_soft_closes_at_144hz() {
+        let ctrl = [150.0, 200.0, 156.0, 48.0];
+        let panel = [84.0, 110.0, 288.0, 228.0];
+        let close_btns = [
+            ([100.0, 210.0, 256.0, 40.0], false),
+            ([100.0, 256.0, 256.0, 40.0], false),
+            ([100.0, 302.0, 256.0, 40.0], false),
+        ];
+        let dt = 1.0 / 144.0;
+        let mut p = Popup::with_opening(Opening::Morph { from_bottom: true });
+        let on = Pointer {
+            at: Some([228.0, 224.0]),
+            down: true,
+        };
+        p.handle_pointer(ctrl, panel, &close_btns, on);
+        p.step(ctrl, panel, 26.0, 0, dt);
+        p.handle_pointer(ctrl, panel, &close_btns, Pointer { down: false, ..on });
+        assert!(p.goal);
+
+        let mut saw_thrown_up = false;
+        let mut saw_zoomed = false;
+        for _ in 0..360 {
+            let moving = p.step(ctrl, panel, 26.0, 0, dt);
+            let lenses = p.lenses(ctrl, panel, 26.0, [1.0; 3], 0);
+            assert_eq!(lenses.len(), 1, "morph always emits a single lens");
+            let (_, sway) = p.control_transform(ctrl, panel, 26.0);
+            let _ = sway;
+            if p.recoil.x > 0.01 {
+                saw_thrown_up = true;
+            }
+            let cv = p.content_view(ctrl, panel, 26.0);
+            if cv.opacity > 0.1 && cv.scale[0] < 0.95 {
+                saw_zoomed = true;
+            }
+            if !moving {
+                break;
+            }
+        }
+        assert!(saw_thrown_up, "control should be thrown before morphing");
+        assert!(saw_zoomed, "content should zoom in with the morphing glass");
+        let cv = p.content_view(ctrl, panel, 26.0);
+        assert!((cv.opacity - 1.0).abs() < 0.01);
+        assert!(cv.clip.is_none(), "settled popover needs no clip");
+        assert!(p.label_opacity(ctrl, panel, 26.0) < 0.01);
+
+        // Pick option 1 -> soft close settles back to shut control.
+        let picked = p.handle_pointer(
+            ctrl,
+            panel,
+            &close_btns,
+            Pointer {
+                at: Some([200.0, 276.0]),
+                down: true,
+            },
+        );
+        assert_eq!(picked, Some(1));
+        p.handle_pointer(
+            ctrl,
+            panel,
+            &close_btns,
+            Pointer {
+                at: Some([200.0, 276.0]),
+                down: false,
+            },
+        );
+        let mut steps = 0;
+        while p.step(ctrl, panel, 26.0, 0, dt) {
+            steps += 1;
+            assert!(steps < 500, "morph close never settled");
+        }
+        assert!(p.is_shut());
+        assert!((p.label_opacity(ctrl, panel, 26.0) - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn grow_menu_swells_from_round_button_as_one_lens_and_closes_cleanly_at_144hz() {
+        let ctrl = [180.0, 40.0, 48.0, 48.0];
+        let panel = [116.0, 96.0, 176.0, 200.0];
+        let items = [
+            ([122.0, 102.0, 164.0, 36.0], false),
+            ([122.0, 138.0, 164.0, 36.0], false),
+            ([122.0, 174.0, 164.0, 36.0], false),
+        ];
+        let dt = 1.0 / 144.0;
+        let mut p = Popup::with_opening(Opening::Grow);
+        let on = Pointer {
+            at: Some([204.0, 64.0]),
+            down: true,
+        };
+        p.handle_pointer(ctrl, panel, &items, on);
+        p.step(ctrl, panel, 24.0, items.len(), dt);
+        p.handle_pointer(ctrl, panel, &items, Pointer { down: false, ..on });
+        assert!(p.goal);
+
+        let mut saw_content_zoom = false;
+        for _ in 0..360 {
+            let moving = p.step(ctrl, panel, 24.0, items.len(), dt);
+            let lenses = p.lenses(ctrl, panel, 24.0, [1.0; 3], 0);
+            assert_eq!(lenses.len(), 1, "grow always emits a single lens");
+            assert!(
+                lenses[0].blob.is_none(),
+                "grow uses a single shape, no blob"
+            );
+            assert!(lenses[0].glow_halo.is_none(), "grow has no halo");
+            let cv = p.content_view(ctrl, panel, 24.0);
+            if cv.opacity > 0.1 && cv.scale[0] > 1.01 {
+                saw_content_zoom = true;
+            }
+            if !moving {
+                break;
+            }
+        }
+        assert!(
+            saw_content_zoom,
+            "grow content starts slightly larger and settles"
+        );
+        let cv = p.content_view(ctrl, panel, 24.0);
+        assert!((cv.opacity - 1.0).abs() < 0.01);
+        assert!((cv.scale[0] - 1.0).abs() < 0.01);
+        assert!(p.label_opacity(ctrl, panel, 24.0) < 0.01);
+
+        // Close by clicking outside.
+        p.handle_pointer(
+            ctrl,
+            panel,
+            &items,
+            Pointer {
+                at: Some([10.0, 10.0]),
+                down: true,
+            },
+        );
+        p.handle_pointer(
+            ctrl,
+            panel,
+            &items,
+            Pointer {
+                at: Some([10.0, 10.0]),
+                down: false,
+            },
+        );
+        let mut steps = 0;
+        while p.step(ctrl, panel, 24.0, items.len(), dt) {
+            steps += 1;
+            assert!(steps < 500, "grow close never settled");
+        }
+        assert!(p.is_shut());
+        assert!((p.label_opacity(ctrl, panel, 24.0) - 1.0).abs() < 0.01);
     }
 }

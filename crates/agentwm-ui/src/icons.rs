@@ -6,6 +6,7 @@ use std::collections::HashMap;
 /// An icon of the set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
+    AlarmClock,
     Archive,
     ArrowLeft,
     ArrowRight,
@@ -15,19 +16,24 @@ pub enum Icon {
     Cloud,
     Copy,
     Delete,
+    Download,
     Ellipsis,
     Flag,
+    Heart,
     MailOpen,
+    Moon,
     Navigation,
     Pencil,
     Plus,
     Share,
+    Sunrise,
     Tag,
 }
 
 impl Icon {
     fn svg(self) -> &'static str {
         match self {
+            Icon::AlarmClock => include_str!("../icons/alarm-clock.svg"),
             Icon::Archive => include_str!("../icons/archive.svg"),
             Icon::ArrowLeft => include_str!("../icons/arrow-left-02.svg"),
             Icon::ArrowRight => include_str!("../icons/arrow-right-02.svg"),
@@ -37,13 +43,17 @@ impl Icon {
             Icon::Cloud => include_str!("../icons/cloud.svg"),
             Icon::Copy => include_str!("../icons/copy.svg"),
             Icon::Delete => include_str!("../icons/delete-02.svg"),
+            Icon::Download => include_str!("../icons/download-01.svg"),
             Icon::Ellipsis => include_str!("../icons/ellipsis.svg"),
             Icon::Flag => include_str!("../icons/flag-02.svg"),
+            Icon::Heart => include_str!("../icons/heart.svg"),
             Icon::MailOpen => include_str!("../icons/mail-open.svg"),
+            Icon::Moon => include_str!("../icons/moon-02.svg"),
             Icon::Navigation => include_str!("../icons/navigation.svg"),
             Icon::Pencil => include_str!("../icons/pencil.svg"),
             Icon::Plus => include_str!("../icons/plus.svg"),
             Icon::Share => include_str!("../icons/share-08.svg"),
+            Icon::Sunrise => include_str!("../icons/sunrise.svg"),
             Icon::Tag => include_str!("../icons/tag-01.svg"),
         }
     }
@@ -170,6 +180,7 @@ mod tests {
     #[test]
     fn every_icon_draws_in_its_colour_and_a_filled_one_covers_more() {
         let all = [
+            Icon::AlarmClock,
             Icon::Archive,
             Icon::ArrowLeft,
             Icon::ArrowRight,
@@ -179,13 +190,17 @@ mod tests {
             Icon::Cloud,
             Icon::Copy,
             Icon::Delete,
+            Icon::Download,
             Icon::Ellipsis,
             Icon::Flag,
+            Icon::Heart,
             Icon::MailOpen,
+            Icon::Moon,
             Icon::Navigation,
             Icon::Pencil,
             Icon::Plus,
             Icon::Share,
+            Icon::Sunrise,
             Icon::Tag,
         ];
         let mut icons = Icons::default();

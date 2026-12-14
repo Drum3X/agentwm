@@ -16,7 +16,7 @@ pub mod tokens;
 
 pub use button::{Button, Pointer};
 pub use lens::{Blob, BlobMaterial, Frame, Kind, Lens, Refraction, Rgb, Tune, Value, cohere};
-pub use popup::Popup;
+pub use popup::{ContentView, Opening, Popup};
 pub use tabs::Tabs;
 pub use tokens::{Motion, Spring};
 

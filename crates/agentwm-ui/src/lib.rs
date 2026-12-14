@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 mod icons;
 
-use agentwm_gfx::liquid::{Button, Lens, Pointer, Popup, Tabs};
+use agentwm_gfx::liquid::{Button, Lens, Opening, Pointer, Popup, Tabs};
 pub use agentwm_text::{Fonts, Run, Style};
 pub use icons::{Icon, Icons};
 
@@ -158,9 +158,59 @@ pub enum Node {
         initial: usize,
         size: Size,
     },
+    /// The kit's GlassPopover (`opening: 'morph'`, `from: 'bottom'`, `over: 'center'`):
+    /// a pill button that morphs into a floating card centred over it.
+    Popover {
+        id: u32,
+        icon: Icon,
+        label: String,
+        title: String,
+        description: String,
+        actions: Vec<PopoverAction>,
+        width: f32,
+    },
+    /// The kit's GlassMenu (`opening: 'grow'`): a round icon button that swells as one shape
+    /// into a frosted menu card below it.
+    Menu {
+        id: u32,
+        icon: Icon,
+        entries: Vec<MenuEntry>,
+    },
     Space {
         size: [f32; 2],
     },
+}
+
+/// One action pill inside a [`Node::Popover`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PopoverAction {
+    pub icon: Icon,
+    pub label: String,
+}
+
+/// Convenience constructor for the kit's GlassPopover (`w-72` = 288 px wide by default).
+pub fn popover(
+    id: u32,
+    icon: Icon,
+    label: &str,
+    title: &str,
+    description: &str,
+    actions: Vec<PopoverAction>,
+) -> Node {
+    Node::Popover {
+        id,
+        icon,
+        label: label.into(),
+        title: title.into(),
+        description: description.into(),
+        actions,
+        width: 288.0,
+    }
+}
+
+/// Convenience constructor for the kit's GlassMenu (`opening: 'grow'`).
+pub fn menu(id: u32, icon: Icon, entries: Vec<MenuEntry>) -> Node {
+    Node::Menu { id, icon, entries }
 }
 
 /// Convenience constructor for the kit's GlassTabs.
@@ -353,6 +403,29 @@ pub enum Item {
         selected: usize,
         dark: f32,
     },
+    Popover {
+        id: u32,
+        icon: Icon,
+        control: [f32; 4],
+        panel: [f32; 4],
+        trigger_run: Run,
+        title_run: Run,
+        desc_runs: Vec<Run>,
+        actions: Vec<(Icon, Run, [f32; 4])>,
+        hovered: Option<usize>,
+        dark: f32,
+        text_colour: Rgb,
+    },
+    Menu {
+        id: u32,
+        icon: Icon,
+        control: [f32; 4],
+        panel: [f32; 4],
+        rows: Vec<MenuRow>,
+        hovered: Option<usize>,
+        dark: f32,
+        text_colour: Rgb,
+    },
 }
 
 /// One laid-out row of a [`Item::DropdownMenu`].
@@ -403,6 +476,40 @@ struct MenuState {
     last_action: Option<usize>,
 }
 
+/// State of one [`Node::Popover`] across frames.
+struct PopoverState {
+    popup: Popup,
+    picked: Option<usize>,
+    hovered: Option<usize>,
+}
+
+impl Default for PopoverState {
+    fn default() -> PopoverState {
+        PopoverState {
+            popup: Popup::with_opening(Opening::Morph { from_bottom: true }),
+            picked: None,
+            hovered: None,
+        }
+    }
+}
+
+/// State of one [`Node::Menu`] (`opening: 'grow'`) across frames.
+struct GrowMenuState {
+    popup: Popup,
+    hovered: Option<usize>,
+    last_action: Option<usize>,
+}
+
+impl Default for GrowMenuState {
+    fn default() -> GrowMenuState {
+        GrowMenuState {
+            popup: Popup::with_opening(Opening::Grow),
+            hovered: None,
+            last_action: None,
+        }
+    }
+}
+
 /// Lays out trees, and keeps the glass's motion between frames.
 pub struct Ui {
     pub fonts: Fonts,
@@ -411,6 +518,8 @@ pub struct Ui {
     selects: HashMap<u32, SelectState>,
     menus: HashMap<u32, MenuState>,
     tabs: HashMap<u32, Tabs>,
+    popovers: HashMap<u32, PopoverState>,
+    grow_menus: HashMap<u32, GrowMenuState>,
     /// How open each item of a Button Group is (0 to 1), and where it was last laid out.
     opens: HashMap<u32, f32>,
     places: HashMap<u32, ([f32; 4], Open)>,
@@ -438,6 +547,8 @@ impl Ui {
             selects: HashMap::new(),
             menus: HashMap::new(),
             tabs: HashMap::new(),
+            popovers: HashMap::new(),
+            grow_menus: HashMap::new(),
         }
     }
 
@@ -544,6 +655,20 @@ impl Ui {
                     + 2.0 * TABS_PAD;
                 [total_w, h + 2.0 * TABS_PAD]
             }
+            Node::Popover {
+                id, label, actions, ..
+            } => {
+                let shown = self
+                    .popovers
+                    .get(id)
+                    .and_then(|s| s.picked)
+                    .and_then(|idx| actions.get(idx))
+                    .map_or(label.as_str(), |a| a.label.as_str());
+                let w = self.fonts.shape(shown, &Style::new(15.0, 500)).width;
+                // px-5 (20 either side) + 1 px clear border either side + 16 px icon + gap-2 (8).
+                [w + 2.0 * (20.0 + 1.0) + 16.0 + 8.0, SELECT_TRIGGER_H]
+            }
+            Node::Menu { .. } => [SELECT_TRIGGER_H, SELECT_TRIGGER_H],
         }
     }
 
@@ -826,6 +951,135 @@ impl Ui {
                     options: laid,
                     selected,
                     dark,
+                });
+            }
+            Node::Popover {
+                id,
+                icon,
+                label,
+                title,
+                description,
+                actions,
+                width: pop_w,
+            } => {
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                let text_colour = Colour::TEXT.pick(dark);
+                let control = [at[0], at[1], size[0], SELECT_TRIGGER_H];
+                let (picked, hovered) = {
+                    let st = self.popovers.entry(*id).or_default();
+                    (st.picked, st.hovered)
+                };
+                let shown = picked
+                    .and_then(|idx| actions.get(idx))
+                    .map_or(label.as_str(), |a| a.label.as_str());
+                let trigger_run = self.fonts.shape(shown, &Style::new(15.0, 500));
+                let title_run = self.fonts.shape(title, &Style::new(16.0, 600));
+                let inner_w = (*pop_w - 2.0 * POPOVER_PAD).max(80.0);
+                let desc_runs = wrap_lines(
+                    &mut self.fonts,
+                    description,
+                    &Style::new(14.0, 400),
+                    inner_w,
+                );
+                let desc_line_h = 20.0;
+                let desc_h = desc_runs.len() as f32 * desc_line_h;
+                let actions_h = actions.len() as f32 * POPOVER_ACTION_H
+                    + actions.len().saturating_sub(1) as f32 * POPOVER_ACTION_GAP;
+                let panel_h = POPOVER_PAD
+                    + title_run.height()
+                    + 4.0
+                    + desc_h
+                    + POPOVER_GAP
+                    + actions_h
+                    + POPOVER_PAD;
+                let panel_x = control[0] + (control[2] - *pop_w) / 2.0;
+                let panel_y = control[1] + (control[3] - panel_h) / 2.0;
+                let mut ay =
+                    panel_y + POPOVER_PAD + title_run.height() + 4.0 + desc_h + POPOVER_GAP;
+                let mut laid_actions = Vec::with_capacity(actions.len());
+                for act in actions {
+                    let run = self.fonts.shape(&act.label, &Style::new(14.0, 500));
+                    laid_actions.push((
+                        act.icon,
+                        run,
+                        [panel_x + POPOVER_PAD, ay, inner_w, POPOVER_ACTION_H],
+                    ));
+                    ay += POPOVER_ACTION_H + POPOVER_ACTION_GAP;
+                }
+                out.push(Item::Popover {
+                    id: *id,
+                    icon: *icon,
+                    control,
+                    panel: [panel_x, panel_y, *pop_w, panel_h],
+                    trigger_run,
+                    title_run,
+                    desc_runs,
+                    actions: laid_actions,
+                    hovered,
+                    dark,
+                    text_colour,
+                });
+            }
+            Node::Menu { id, icon, entries } => {
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                let text_colour = Colour::TEXT.pick(dark);
+                let control = [at[0], at[1], SELECT_TRIGGER_H, SELECT_TRIGGER_H];
+                let mut max_row_w = 0.0f32;
+                let mut shaped = Vec::with_capacity(entries.len());
+                for e in entries {
+                    match e {
+                        MenuEntry::Action {
+                            icon,
+                            label,
+                            destructive,
+                            disabled,
+                        } => {
+                            let run = self.fonts.shape(label, &Style::new(14.0, 500));
+                            let icon_w = if icon.is_some() { 16.0 + 10.0 } else { 0.0 };
+                            max_row_w =
+                                max_row_w.max(icon_w + run.width + 2.0 * SELECT_OPTION_PAD_X);
+                            shaped.push(Some((*icon, run, *destructive, *disabled)));
+                        }
+                        MenuEntry::Separator => shaped.push(None),
+                    }
+                }
+                let panel_w = (max_row_w + 2.0 * SELECT_PANEL_PAD).max(MENU_MIN_W);
+                let panel_x = control[0] + (control[2] - panel_w) / 2.0;
+                let panel_y = control[1] + control[3] + 8.0;
+                let inner_w = panel_w - 2.0 * SELECT_PANEL_PAD;
+                let mut y = panel_y + SELECT_PANEL_PAD;
+                let mut rows = Vec::with_capacity(entries.len());
+                for item in shaped {
+                    match item {
+                        Some((ic, run, destructive, disabled)) => {
+                            rows.push(MenuRow::Action {
+                                icon: ic,
+                                run,
+                                destructive,
+                                disabled,
+                                rect: [panel_x + SELECT_PANEL_PAD, y, inner_w, MENU_ITEM_H],
+                            });
+                            y += MENU_ITEM_H;
+                        }
+                        None => {
+                            rows.push(MenuRow::Separator {
+                                rect: [panel_x + SELECT_PANEL_PAD, y, inner_w, MENU_SEP_H],
+                            });
+                            y += MENU_SEP_H;
+                        }
+                    }
+                }
+                let panel_h = (y - panel_y) + SELECT_PANEL_PAD;
+                let hovered = self.grow_menus.entry(*id).or_default().hovered;
+                out.push(Item::Menu {
+                    id: *id,
+                    icon: *icon,
+                    control,
+                    panel: [panel_x, panel_y, panel_w, panel_h],
+                    rows,
+                    hovered,
+                    dark,
+                    text_colour,
                 });
             }
             Node::Icon {
@@ -1130,6 +1384,82 @@ impl Ui {
                     .or_insert_with(|| Tabs::new(*selected, options.len()));
                 moving |= state.step(*track, &rects, pointer, dt);
             }
+            if let Item::Popover {
+                id,
+                control,
+                panel,
+                actions,
+                ..
+            } = item
+            {
+                let hits: Vec<([f32; 4], bool)> =
+                    actions.iter().map(|(_, _, r)| (*r, false)).collect();
+                let state = self.popovers.entry(*id).or_default();
+                let was_hovered = state.hovered;
+                state.hovered = if state.popup.goal {
+                    pointer.at.and_then(|[px, py]| {
+                        hits.iter().enumerate().find_map(|(i, (r, _))| {
+                            (px >= r[0] && py >= r[1] && px < r[0] + r[2] && py < r[1] + r[3])
+                                .then_some(i)
+                        })
+                    })
+                } else {
+                    None
+                };
+                if state.hovered != was_hovered {
+                    moving = true;
+                }
+                if let Some(chosen) = state.popup.handle_pointer(*control, *panel, &hits, pointer) {
+                    state.picked = Some(chosen);
+                    moving = true;
+                }
+                moving |=
+                    state
+                        .popup
+                        .step(*control, *panel, POPOVER_PANEL_RADIUS, actions.len(), dt);
+            }
+            if let Item::Menu {
+                id,
+                control,
+                panel,
+                rows,
+                ..
+            } = item
+            {
+                let hits: Vec<([f32; 4], bool)> = rows
+                    .iter()
+                    .map(|r| match r {
+                        MenuRow::Action { rect, disabled, .. } => (*rect, *disabled),
+                        MenuRow::Separator { rect } => (*rect, true),
+                    })
+                    .collect();
+                let state = self.grow_menus.entry(*id).or_default();
+                let was_hovered = state.hovered;
+                state.hovered = if state.popup.goal {
+                    pointer.at.and_then(|[px, py]| {
+                        hits.iter().enumerate().find_map(|(i, (r, disabled))| {
+                            (!*disabled
+                                && px >= r[0]
+                                && py >= r[1]
+                                && px < r[0] + r[2]
+                                && py < r[1] + r[3])
+                                .then_some(i)
+                        })
+                    })
+                } else {
+                    None
+                };
+                if state.hovered != was_hovered {
+                    moving = true;
+                }
+                if let Some(chosen) = state.popup.handle_pointer(*control, *panel, &hits, pointer) {
+                    state.last_action = Some(chosen);
+                    moving = true;
+                }
+                moving |= state
+                    .popup
+                    .step(*control, *panel, SELECT_PANEL_RADIUS, rows.len(), dt);
+            }
         }
         moving |= self.step_parts(pointer, dt);
         moving
@@ -1186,6 +1516,36 @@ impl Ui {
                         out.push((*id, lens));
                     }
                 }
+                Item::Popover {
+                    id, control, panel, ..
+                } => {
+                    let control_index = out.len();
+                    let state = self.popovers.entry(*id).or_default();
+                    for lens in state.popup.lenses(
+                        *control,
+                        *panel,
+                        POPOVER_PANEL_RADIUS,
+                        surface,
+                        control_index,
+                    ) {
+                        out.push((*id, lens));
+                    }
+                }
+                Item::Menu {
+                    id, control, panel, ..
+                } => {
+                    let control_index = out.len();
+                    let state = self.grow_menus.entry(*id).or_default();
+                    for lens in state.popup.lenses(
+                        *control,
+                        *panel,
+                        SELECT_PANEL_RADIUS,
+                        surface,
+                        control_index,
+                    ) {
+                        out.push((*id, lens));
+                    }
+                }
                 _ => {}
             }
         }
@@ -1201,7 +1561,9 @@ impl Ui {
                 | Item::Badge { id, .. }
                 | Item::Select { id, .. }
                 | Item::DropdownMenu { id, .. }
-                | Item::Tabs { id, .. } => Some(*id),
+                | Item::Tabs { id, .. }
+                | Item::Popover { id, .. }
+                | Item::Menu { id, .. } => Some(*id),
                 _ => None,
             })
             .collect()
@@ -1892,6 +2254,478 @@ impl Ui {
                             .paint(run, tx, baseline, scale, col, 1.0, layer, width);
                     }
                 }
+                Item::Popover {
+                    id,
+                    icon,
+                    control,
+                    panel,
+                    trigger_run,
+                    title_run,
+                    desc_runs,
+                    actions,
+                    hovered,
+                    dark,
+                    text_colour,
+                } => {
+                    let (ctrl_off, ctrl_scale, label_op, shadow, cv) = {
+                        let state = self.popovers.entry(*id).or_default();
+                        let (off, sc) =
+                            state
+                                .popup
+                                .control_transform(*control, *panel, POPOVER_PANEL_RADIUS);
+                        let label_op =
+                            state
+                                .popup
+                                .label_opacity(*control, *panel, POPOVER_PANEL_RADIUS);
+                        let shadow =
+                            state
+                                .popup
+                                .panel_shadow(*control, *panel, POPOVER_PANEL_RADIUS);
+                        let cv = state
+                            .popup
+                            .content_view(*control, *panel, POPOVER_PANEL_RADIUS);
+                        (off, sc, label_op, shadow, cv)
+                    };
+                    if let Some((rect, radius, alpha)) = shadow {
+                        popup_shadow(
+                            [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
+                            radius,
+                            alpha,
+                            *dark,
+                            scale,
+                            layer,
+                            width,
+                        );
+                    }
+                    // Paint trigger label + icon while visible (fades out as popover morphs open).
+                    if label_op > 0.004 {
+                        let ctrl_moving = ctrl_off[0].abs() > 0.01
+                            || ctrl_off[1].abs() > 0.01
+                            || (ctrl_scale[0] - 1.0).abs() > 1e-4
+                            || (ctrl_scale[1] - 1.0).abs() > 1e-4;
+                        let paint_ctrl = |fonts: &mut Fonts,
+                                          icons: &mut Icons,
+                                          c: [f32; 4],
+                                          op: f32,
+                                          dst: &mut [[f32; 4]],
+                                          w: usize| {
+                            let content_w = 16.0 + 8.0 + trigger_run.width;
+                            let start_x = c[0] + (c[2] - content_w) / 2.0;
+                            icons.paint_alpha(
+                                *icon,
+                                start_x,
+                                c[1] + (c[3] - 16.0) / 2.0,
+                                16.0,
+                                *text_colour,
+                                op,
+                                false,
+                                scale,
+                                dst,
+                                w,
+                            );
+                            let baseline =
+                                c[1] + (c[3] - trigger_run.height()) / 2.0 + trigger_run.ascent;
+                            fonts.paint(
+                                trigger_run,
+                                start_x + 16.0 + 8.0,
+                                baseline,
+                                scale,
+                                *text_colour,
+                                op,
+                                dst,
+                                w,
+                            );
+                        };
+                        if ctrl_moving {
+                            let pad = 2.0;
+                            let lw = ((control[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let lh = ((control[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let mut local = vec![[0.0f32; 4]; lw * lh];
+                            paint_ctrl(
+                                &mut self.fonts,
+                                &mut self.icons,
+                                [pad, pad, control[2], control[3]],
+                                1.0,
+                                &mut local,
+                                lw,
+                            );
+                            blit_transformed_clipped(
+                                &local,
+                                lw,
+                                lh,
+                                pad,
+                                [
+                                    control[0] - shift[0],
+                                    control[1] - shift[1],
+                                    control[2],
+                                    control[3],
+                                ],
+                                ctrl_off,
+                                ctrl_scale,
+                                label_op,
+                                None,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        } else {
+                            paint_ctrl(
+                                &mut self.fonts,
+                                &mut self.icons,
+                                [
+                                    control[0] - shift[0],
+                                    control[1] - shift[1],
+                                    control[2],
+                                    control[3],
+                                ],
+                                label_op,
+                                layer,
+                                width,
+                            );
+                        }
+                    }
+                    // Paint popover content (title, description, action pills), zooming and clipping
+                    // to the morphing glass while opening/closing, and painting directly at rest.
+                    if cv.opacity > 0.004 {
+                        let paint_card = |fonts: &mut Fonts,
+                                          icons: &mut Icons,
+                                          origin: [f32; 2],
+                                          op: f32,
+                                          dst: &mut [[f32; 4]],
+                                          w: usize| {
+                            let tx = origin[0] + POPOVER_PAD;
+                            let mut ty = origin[1] + POPOVER_PAD;
+                            fonts.paint(
+                                title_run,
+                                tx,
+                                ty + title_run.ascent,
+                                scale,
+                                *text_colour,
+                                op,
+                                dst,
+                                w,
+                            );
+                            ty += title_run.height() + 4.0;
+                            for line in desc_runs {
+                                fonts.paint(
+                                    line,
+                                    tx,
+                                    ty + line.ascent,
+                                    scale,
+                                    *text_colour,
+                                    op * 0.7,
+                                    dst,
+                                    w,
+                                );
+                                ty += 20.0;
+                            }
+                            let pill_col = *text_colour;
+                            for (idx, (ic, run, rect)) in actions.iter().enumerate() {
+                                let rx = origin[0] + (rect[0] - panel[0]);
+                                let ry = origin[1] + (rect[1] - panel[1]);
+                                let bg_a = if *hovered == Some(idx) { 0.15 } else { 0.10 } * op;
+                                fill_alpha(
+                                    [rx, ry, rect[2], rect[3]],
+                                    rect[3] / 2.0,
+                                    pill_col,
+                                    bg_a,
+                                    scale,
+                                    dst,
+                                    w,
+                                );
+                                let ix = rx + 16.0;
+                                icons.paint_alpha(
+                                    *ic,
+                                    ix,
+                                    ry + (rect[3] - 16.0) / 2.0,
+                                    16.0,
+                                    *text_colour,
+                                    op,
+                                    false,
+                                    scale,
+                                    dst,
+                                    w,
+                                );
+                                let baseline = ry + (rect[3] - run.height()) / 2.0 + run.ascent;
+                                fonts.paint(
+                                    run,
+                                    ix + 16.0 + 8.0,
+                                    baseline,
+                                    scale,
+                                    *text_colour,
+                                    op,
+                                    dst,
+                                    w,
+                                );
+                            }
+                        };
+                        let transformed = cv.clip.is_some()
+                            || cv.offset[0].abs() > 0.01
+                            || cv.offset[1].abs() > 0.01
+                            || (cv.scale[0] - 1.0).abs() > 1e-4
+                            || (cv.scale[1] - 1.0).abs() > 1e-4;
+                        if transformed {
+                            let pad = 2.0;
+                            let lw = ((panel[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let lh = ((panel[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let mut local = vec![[0.0f32; 4]; lw * lh];
+                            paint_card(
+                                &mut self.fonts,
+                                &mut self.icons,
+                                [pad, pad],
+                                1.0,
+                                &mut local,
+                                lw,
+                            );
+                            let shifted_clip = cv.clip.map(|(r, rad)| {
+                                ([r[0] - shift[0], r[1] - shift[1], r[2], r[3]], rad)
+                            });
+                            blit_transformed_clipped(
+                                &local,
+                                lw,
+                                lh,
+                                pad,
+                                [panel[0] - shift[0], panel[1] - shift[1], panel[2], panel[3]],
+                                cv.offset,
+                                cv.scale,
+                                cv.opacity,
+                                shifted_clip,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        } else {
+                            paint_card(
+                                &mut self.fonts,
+                                &mut self.icons,
+                                [panel[0] - shift[0], panel[1] - shift[1]],
+                                cv.opacity,
+                                layer,
+                                width,
+                            );
+                        }
+                    }
+                }
+                Item::Menu {
+                    id,
+                    icon,
+                    control,
+                    panel,
+                    rows,
+                    hovered,
+                    dark,
+                    text_colour,
+                } => {
+                    let (ctrl_off, ctrl_scale, label_op, shadow, cv) = {
+                        let state = self.grow_menus.entry(*id).or_default();
+                        let (off, sc) =
+                            state
+                                .popup
+                                .control_transform(*control, *panel, SELECT_PANEL_RADIUS);
+                        let label_op =
+                            state
+                                .popup
+                                .label_opacity(*control, *panel, SELECT_PANEL_RADIUS);
+                        let shadow =
+                            state
+                                .popup
+                                .panel_shadow(*control, *panel, SELECT_PANEL_RADIUS);
+                        let cv = state
+                            .popup
+                            .content_view(*control, *panel, SELECT_PANEL_RADIUS);
+                        (off, sc, label_op, shadow, cv)
+                    };
+                    if let Some((rect, radius, alpha)) = shadow {
+                        popup_shadow(
+                            [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
+                            radius,
+                            alpha,
+                            *dark,
+                            scale,
+                            layer,
+                            width,
+                        );
+                    }
+                    if label_op > 0.004 {
+                        let ctrl_moving = ctrl_off[0].abs() > 0.01
+                            || ctrl_off[1].abs() > 0.01
+                            || (ctrl_scale[0] - 1.0).abs() > 1e-4
+                            || (ctrl_scale[1] - 1.0).abs() > 1e-4;
+                        if ctrl_moving {
+                            let pad = 2.0;
+                            let lw = ((control[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let lh = ((control[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let mut local = vec![[0.0f32; 4]; lw * lh];
+                            self.icons.paint_alpha(
+                                *icon,
+                                pad + (control[2] - 20.0) / 2.0,
+                                pad + (control[3] - 20.0) / 2.0,
+                                20.0,
+                                *text_colour,
+                                1.0,
+                                false,
+                                scale,
+                                &mut local,
+                                lw,
+                            );
+                            blit_transformed_clipped(
+                                &local,
+                                lw,
+                                lh,
+                                pad,
+                                [
+                                    control[0] - shift[0],
+                                    control[1] - shift[1],
+                                    control[2],
+                                    control[3],
+                                ],
+                                ctrl_off,
+                                ctrl_scale,
+                                label_op,
+                                None,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        } else {
+                            self.icons.paint_alpha(
+                                *icon,
+                                control[0] - shift[0] + (control[2] - 20.0) / 2.0,
+                                control[1] - shift[1] + (control[3] - 20.0) / 2.0,
+                                20.0,
+                                *text_colour,
+                                label_op,
+                                false,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                    }
+                    if cv.opacity > 0.004 {
+                        let red = Colour::OnGlass {
+                            light: [220.0 / 255.0, 38.0 / 255.0, 38.0 / 255.0],
+                            dark: [248.0 / 255.0, 113.0 / 255.0, 113.0 / 255.0],
+                        }
+                        .pick(*dark);
+                        let paint_rows = |fonts: &mut Fonts,
+                                          icons: &mut Icons,
+                                          origin: [f32; 2],
+                                          op: f32,
+                                          dst: &mut [[f32; 4]],
+                                          w: usize| {
+                            for (idx, row) in rows.iter().enumerate() {
+                                match row {
+                                    MenuRow::Action {
+                                        icon: ic,
+                                        run,
+                                        destructive,
+                                        disabled,
+                                        rect,
+                                    } => {
+                                        let rx = origin[0] + (rect[0] - panel[0]);
+                                        let ry = origin[1] + (rect[1] - panel[1]);
+                                        let col = if *destructive { red } else { *text_colour };
+                                        let alpha = if *disabled { op * 0.4 } else { op };
+                                        if *hovered == Some(idx) && !*disabled {
+                                            fill_alpha(
+                                                [rx, ry, rect[2], rect[3]],
+                                                SELECT_OPTION_RADIUS,
+                                                col,
+                                                0.10 * op,
+                                                scale,
+                                                dst,
+                                                w,
+                                            );
+                                        }
+                                        let mut tx = rx + SELECT_OPTION_PAD_X;
+                                        if let Some(ic) = ic {
+                                            icons.paint_alpha(
+                                                *ic,
+                                                tx,
+                                                ry + (rect[3] - 16.0) / 2.0,
+                                                16.0,
+                                                col,
+                                                alpha,
+                                                false,
+                                                scale,
+                                                dst,
+                                                w,
+                                            );
+                                            tx += 16.0 + 10.0;
+                                        }
+                                        let baseline =
+                                            ry + (rect[3] - run.height()) / 2.0 + run.ascent;
+                                        fonts.paint(run, tx, baseline, scale, col, alpha, dst, w);
+                                    }
+                                    MenuRow::Separator { rect } => {
+                                        let rx = origin[0] + (rect[0] - panel[0]);
+                                        let ry = origin[1] + (rect[1] - panel[1]);
+                                        fill_alpha(
+                                            [
+                                                rx + SELECT_OPTION_PAD_X,
+                                                ry + 4.0,
+                                                (rect[2] - 2.0 * SELECT_OPTION_PAD_X).max(0.0),
+                                                1.0,
+                                            ],
+                                            0.0,
+                                            *text_colour,
+                                            0.15 * op,
+                                            scale,
+                                            dst,
+                                            w,
+                                        );
+                                    }
+                                }
+                            }
+                        };
+                        let transformed = cv.clip.is_some()
+                            || cv.offset[0].abs() > 0.01
+                            || cv.offset[1].abs() > 0.01
+                            || (cv.scale[0] - 1.0).abs() > 1e-4
+                            || (cv.scale[1] - 1.0).abs() > 1e-4;
+                        if transformed {
+                            let pad = 2.0;
+                            let lw = ((panel[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let lh = ((panel[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let mut local = vec![[0.0f32; 4]; lw * lh];
+                            paint_rows(
+                                &mut self.fonts,
+                                &mut self.icons,
+                                [pad, pad],
+                                1.0,
+                                &mut local,
+                                lw,
+                            );
+                            let shifted_clip = cv.clip.map(|(r, rad)| {
+                                ([r[0] - shift[0], r[1] - shift[1], r[2], r[3]], rad)
+                            });
+                            blit_transformed_clipped(
+                                &local,
+                                lw,
+                                lh,
+                                pad,
+                                [panel[0] - shift[0], panel[1] - shift[1], panel[2], panel[3]],
+                                cv.offset,
+                                cv.scale,
+                                cv.opacity,
+                                shifted_clip,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        } else {
+                            paint_rows(
+                                &mut self.fonts,
+                                &mut self.icons,
+                                [panel[0] - shift[0], panel[1] - shift[1]],
+                                cv.opacity,
+                                layer,
+                                width,
+                            );
+                        }
+                    }
+                }
             }
             i += 1;
         }
@@ -1911,9 +2745,37 @@ const SELECT_OPTION_H: f32 = 40.0;
 const SELECT_OPTION_RADIUS: f32 = 16.0;
 const SELECT_OPTION_PAD_X: f32 = 14.0;
 const MENU_MIN_W: f32 = 176.0;
+const MENU_ITEM_H: f32 = 36.0;
 const MENU_SEP_H: f32 = 9.0;
+const POPOVER_PANEL_RADIUS: f32 = 26.0;
+const POPOVER_PAD: f32 = 16.0;
+const POPOVER_GAP: f32 = 12.0;
+const POPOVER_ACTION_H: f32 = 40.0;
+const POPOVER_ACTION_GAP: f32 = 6.0;
 const TABS_PAD: f32 = 4.0;
 const TABS_GAP: f32 = 4.0;
+
+fn wrap_lines(fonts: &mut Fonts, text: &str, style: &Style, max_w: f32) -> Vec<Run> {
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        let candidate = if cur.is_empty() {
+            word.to_string()
+        } else {
+            format!("{cur} {word}")
+        };
+        if !cur.is_empty() && fonts.shape(&candidate, style).width > max_w {
+            lines.push(fonts.shape(&cur, style));
+            cur = word.to_string();
+        } else {
+            cur = candidate;
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(fonts.shape(&cur, style));
+    }
+    lines
+}
 
 fn tabs_metrics(size: Size) -> (f32, f32, f32) {
     match size {
@@ -2389,8 +3251,8 @@ fn fill(
     fill_alpha(rect, radius, colour, 1.0, scale, layer, width);
 }
 
-/// Composites a button's local content buffer onto `layer`, translated by `offset` and scaled by
-/// `stretch` about `body`'s centre using bilinear sampling (premultiplied RGBA).
+/// Composites a local content buffer onto `layer`, translated by `offset` and scaled by `stretch`
+/// about `body`'s centre using bilinear sampling (premultiplied RGBA).
 #[allow(clippy::too_many_arguments)]
 fn blit_transformed(
     src: &[[f32; 4]],
@@ -2404,16 +3266,51 @@ fn blit_transformed(
     layer: &mut [[f32; 4]],
     width: usize,
 ) {
+    blit_transformed_clipped(
+        src, sw, sh, pad, body, offset, stretch, 1.0, None, scale, layer, width,
+    );
+}
+
+/// As [`blit_transformed`], with an overall `opacity` (0..1) and optional rounded-rectangle `clip`
+/// `(rect, radius)` in destination coordinates.
+#[allow(clippy::too_many_arguments)]
+fn blit_transformed_clipped(
+    src: &[[f32; 4]],
+    sw: usize,
+    sh: usize,
+    pad: f32,
+    body: [f32; 4],
+    offset: [f32; 2],
+    stretch: [f32; 2],
+    opacity: f32,
+    clip: Option<([f32; 4], f32)>,
+    scale: f32,
+    layer: &mut [[f32; 4]],
+    width: usize,
+) {
+    let opacity = opacity.clamp(0.0, 1.0);
+    if opacity <= 0.0 {
+        return;
+    }
     let height = layer.len() / width.max(1);
     let [bx, by, bw, bh] = body;
     let (cx, cy) = (bx + bw / 2.0, by + bh / 2.0);
     let (sx, sy) = (stretch[0].max(0.1), stretch[1].max(0.1));
     let half_w = (bw / 2.0 + pad) * sx;
     let half_h = (bh / 2.0 + pad) * sy;
-    let x0 = ((cx + offset[0] - half_w) * scale).floor().max(0.0) as usize;
-    let y0 = ((cy + offset[1] - half_h) * scale).floor().max(0.0) as usize;
-    let x1 = (((cx + offset[0] + half_w) * scale).ceil().max(0.0) as usize).min(width);
-    let y1 = (((cy + offset[1] + half_h) * scale).ceil().max(0.0) as usize).min(height);
+    let mut x0 = ((cx + offset[0] - half_w) * scale).floor().max(0.0) as usize;
+    let mut y0 = ((cy + offset[1] - half_h) * scale).floor().max(0.0) as usize;
+    let mut x1 = (((cx + offset[0] + half_w) * scale).ceil().max(0.0) as usize).min(width);
+    let mut y1 = (((cy + offset[1] + half_h) * scale).ceil().max(0.0) as usize).min(height);
+    if let Some(([rx, ry, rw, rh], _)) = clip {
+        x0 = x0.max((rx * scale).floor().max(0.0) as usize);
+        y0 = y0.max((ry * scale).floor().max(0.0) as usize);
+        x1 = x1.min((((rx + rw) * scale).ceil().max(0.0) as usize).min(width));
+        y1 = y1.min((((ry + rh) * scale).ceil().max(0.0) as usize).min(height));
+    }
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
     let origin_x = bx - pad;
     let origin_y = by - pad;
     let sample = |ix: i32, iy: i32| -> [f32; 4] {
@@ -2422,6 +3319,10 @@ fn blit_transformed(
         }
         src[iy as usize * sw + ix as usize]
     };
+    let clip_info = clip.map(|([rx, ry, rw, rh], rad)| {
+        let r = rad.min(rw / 2.0).min(rh / 2.0);
+        (rx + rw / 2.0, ry + rh / 2.0, rw / 2.0 - r, rh / 2.0 - r, r)
+    });
     for py in y0..y1 {
         let ly = (py as f32 + 0.5) / scale;
         let src_ly = cy + (ly - cy - offset[1]) / sy;
@@ -2431,8 +3332,24 @@ fn blit_transformed(
         if iy < -1 || iy >= sh as i32 {
             continue;
         }
+        let qy_clip = clip_info.map(|(_, ccy, _, in_y, _)| (ly - ccy).abs() - in_y);
         for px in x0..x1 {
             let lx = (px as f32 + 0.5) / scale;
+            let cover = if let (Some((ccx, _, in_x, _, r)), Some(qy)) = (clip_info, qy_clip) {
+                let qx = (lx - ccx).abs() - in_x;
+                let d = if qx > 0.0 && qy > 0.0 {
+                    (qx * qx + qy * qy).sqrt() - r
+                } else {
+                    qx.max(qy) - r
+                } * scale;
+                let c = (0.5 - d).clamp(0.0, 1.0) * opacity;
+                if c <= 0.0 {
+                    continue;
+                }
+                c
+            } else {
+                opacity
+            };
             let src_lx = cx + (lx - cx - offset[0]) / sx;
             let fx = (src_lx - origin_x) * scale - 0.5;
             let ix = fx.floor() as i32;
@@ -2450,7 +3367,7 @@ fn blit_transformed(
             let w01 = (1.0 - tx) * ty;
             let w11 = tx * ty;
             for c in 0..4 {
-                s[c] = c00[c] * w00 + c10[c] * w10 + c01[c] * w01 + c11[c] * w11;
+                s[c] = (c00[c] * w00 + c10[c] * w10 + c01[c] * w01 + c11[c] * w11) * cover;
             }
             if s[3] <= 0.0 {
                 continue;
@@ -3133,5 +4050,131 @@ mod tests {
         assert!(saw_lens, "emitted sliding over-lens");
         assert!(saw_front, "painted front layer as lens frosted");
         assert_eq!(ui.tabs[&80].selected, 2);
+    }
+
+    #[test]
+    fn popover_morphs_picks_an_action_updates_trigger_and_paints_fast() {
+        let mut ui = ui();
+        let node = popover(
+            90,
+            Icon::AlarmClock,
+            "Remind me",
+            "Remind me",
+            "We will send one notification, then leave you alone.",
+            vec![
+                PopoverAction {
+                    icon: Icon::AlarmClock,
+                    label: "In an hour".into(),
+                },
+                PopoverAction {
+                    icon: Icon::Moon,
+                    label: "Tonight at 8".into(),
+                },
+                PopoverAction {
+                    icon: Icon::Sunrise,
+                    label: "Tomorrow morning".into(),
+                },
+            ],
+        );
+        let items = ui.layout(&node, [150.0, 200.0], 0.0);
+        let Item::Popover {
+            control, actions, ..
+        } = &items[0]
+        else {
+            panic!("expected Popover");
+        };
+        assert_eq!(actions.len(), 3);
+        let pt = Pointer {
+            at: Some([control[0] + control[2] / 2.0, control[1] + control[3] / 2.0]),
+            down: true,
+        };
+        ui.step(&items, pt, 1.0 / 144.0);
+        ui.step(&items, Pointer { down: false, ..pt }, 1.0 / 144.0);
+        let (w, h) = (440usize, 440usize);
+        let mut layer = vec![[0.0; 4]; w * h];
+        // Warm up glyph & icon cache, then step mid-morph and paint.
+        for _ in 0..35 {
+            ui.step(&items, Pointer::default(), 1.0 / 144.0);
+        }
+        let open_items = ui.layout(&node, [150.0, 200.0], 0.0);
+        ui.paint(&open_items, 1.0, &mut layer, w);
+        layer.fill([0.0; 4]);
+        let start = std::time::Instant::now();
+        ui.paint(&open_items, 1.0, &mut layer, w);
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let budget_ms = if cfg!(debug_assertions) { 40.0 } else { 3.5 };
+        assert!(
+            elapsed_ms < budget_ms,
+            "popover mid-morph paint took {elapsed_ms:.2} ms (budget {budget_ms} ms)"
+        );
+        // Settle and pick action 1 ("Tonight at 8").
+        for _ in 0..200 {
+            ui.step(&open_items, Pointer::default(), 1.0 / 144.0);
+        }
+        let act1 = actions[1].2;
+        let pick_pt = Pointer {
+            at: Some([act1[0] + 20.0, act1[1] + 20.0]),
+            down: true,
+        };
+        ui.step(&open_items, pick_pt, 1.0 / 144.0);
+        assert_eq!(ui.popovers[&90].picked, Some(1));
+        assert!(!ui.popovers[&90].popup.goal);
+    }
+
+    #[test]
+    fn grow_menu_opens_picks_action_and_closes_cleanly() {
+        let mut ui = ui();
+        let node = menu(
+            95,
+            Icon::Ellipsis,
+            vec![
+                MenuEntry::Action {
+                    icon: Some(Icon::Heart),
+                    label: "Save to library".into(),
+                    destructive: false,
+                    disabled: false,
+                },
+                MenuEntry::Action {
+                    icon: Some(Icon::Share),
+                    label: "Share".into(),
+                    destructive: false,
+                    disabled: false,
+                },
+                MenuEntry::Separator,
+                MenuEntry::Action {
+                    icon: Some(Icon::Delete),
+                    label: "Delete".into(),
+                    destructive: true,
+                    disabled: false,
+                },
+            ],
+        );
+        let items = ui.layout(&node, [180.0, 40.0], 0.0);
+        let Item::Menu { control, rows, .. } = &items[0] else {
+            panic!("expected Menu");
+        };
+        assert_eq!(control[2], 48.0);
+        assert_eq!(control[3], 48.0);
+        let pt = Pointer {
+            at: Some([control[0] + 24.0, control[1] + 24.0]),
+            down: true,
+        };
+        ui.step(&items, pt, 1.0 / 144.0);
+        ui.step(&items, Pointer { down: false, ..pt }, 1.0 / 144.0);
+        for _ in 0..200 {
+            ui.step(&items, Pointer::default(), 1.0 / 144.0);
+        }
+        let open_items = ui.layout(&node, [180.0, 40.0], 0.0);
+        assert_eq!(ui.lenses(&open_items, [1.0; 3]).len(), 1);
+        let MenuRow::Action { rect: del, .. } = rows[3] else {
+            panic!("expected Delete");
+        };
+        let del_pt = Pointer {
+            at: Some([del[0] + 20.0, del[1] + 18.0]),
+            down: true,
+        };
+        ui.step(&open_items, del_pt, 1.0 / 144.0);
+        assert_eq!(ui.grow_menus[&95].last_action, Some(3));
+        assert!(!ui.grow_menus[&95].popup.goal);
     }
 }

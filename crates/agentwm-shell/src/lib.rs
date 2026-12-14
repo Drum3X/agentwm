@@ -131,16 +131,22 @@ pub fn run(options: Options) {
     // shadow): drawing a whole screen on the CPU every frame is too slow to keep up.
     let gallery = options.gallery.map(|(name, at)| {
         let [w, h] = ui.measure(&gallery(&name));
-        let pad_left = if name == "menu" { 100.0 } else { 40.0 };
+        let pad_left = match name.as_str() {
+            "popover" => 140.0,
+            "grow-menu" => 120.0,
+            "menu" => 100.0,
+            _ => 40.0,
+        };
+        let pad_top = if name == "popover" { 160.0 } else { 40.0 };
         let corner = [
             (at[0] - pad_left).max(0.0).floor(),
-            (at[1] - 40.0).max(0.0).floor(),
+            (at[1] - pad_top).max(0.0).floor(),
         ];
-        // (Below, room for a card's shadow, or a Select/Menu's open list and shadow.)
-        let extra_h = if name == "select" || name == "menu" {
-            320.0
-        } else {
-            120.0
+        // (Below, room for a card's shadow, or a Select/Menu/Popover's open surface and shadow.)
+        let extra_h = match name.as_str() {
+            "select" | "menu" | "grow-menu" => 320.0,
+            "popover" => 260.0,
+            _ => 120.0,
         };
         size = (
             (w + 240.0 + at[0] - corner[0]).ceil() as u32,
@@ -824,6 +830,64 @@ fn gallery(name: &str) -> Node {
             )
         }
         "tabs" => agentwm_ui::tabs(80, vec!["Day", "Week", "Month", "Year"], 1, Size::Large),
+        "popover" => {
+            use agentwm_ui::{Icon, PopoverAction, popover};
+            popover(
+                90,
+                Icon::AlarmClock,
+                "Remind me",
+                "Remind me",
+                "We will send one notification, then leave you alone.",
+                vec![
+                    PopoverAction {
+                        icon: Icon::AlarmClock,
+                        label: "In an hour".into(),
+                    },
+                    PopoverAction {
+                        icon: Icon::Moon,
+                        label: "Tonight at 8".into(),
+                    },
+                    PopoverAction {
+                        icon: Icon::Sunrise,
+                        label: "Tomorrow morning".into(),
+                    },
+                ],
+            )
+        }
+        "grow-menu" => {
+            use agentwm_ui::{Icon, MenuEntry, menu};
+            menu(
+                95,
+                Icon::Ellipsis,
+                vec![
+                    MenuEntry::Action {
+                        icon: Some(Icon::Heart),
+                        label: "Save to library".into(),
+                        destructive: false,
+                        disabled: false,
+                    },
+                    MenuEntry::Action {
+                        icon: Some(Icon::Share),
+                        label: "Share".into(),
+                        destructive: false,
+                        disabled: false,
+                    },
+                    MenuEntry::Action {
+                        icon: Some(Icon::Download),
+                        label: "Download".into(),
+                        destructive: false,
+                        disabled: false,
+                    },
+                    MenuEntry::Separator,
+                    MenuEntry::Action {
+                        icon: Some(Icon::Delete),
+                        label: "Delete".into(),
+                        destructive: true,
+                        disabled: false,
+                    },
+                ],
+            )
+        }
         _ => Node::Space { size: [0.0, 0.0] },
     }
 }
