@@ -733,7 +733,9 @@ pub enum Item {
         pane_height: f32,
         canvas: [f32; 2],
         dark: f32,
+        overlay_dark: f32,
         text_colour: Rgb,
+        overlay_text_colour: Rgb,
     },
     Accordion {
         id: u32,
@@ -752,7 +754,9 @@ pub enum Item {
         presets: Vec<ToastSpec>,
         canvas: [f32; 2],
         dark: f32,
+        overlay_dark: f32,
         text_colour: Rgb,
+        overlay_text_colour: Rgb,
     },
 }
 
@@ -1157,6 +1161,7 @@ fn accordion_content_hash(items: &[AccordionItem]) -> u64 {
 struct AccordionState {
     motion: AccordionMotion,
     tile_lights: Vec<SurfaceLight>,
+    open_pulse: Vec<f32>,
     hovered: Option<usize>,
     cache: Option<AccordionCache>,
 }
@@ -1166,6 +1171,7 @@ impl AccordionState {
         Self {
             motion: AccordionMotion::new(count, initial_open),
             tile_lights: vec![SurfaceLight::default(); count],
+            open_pulse: vec![0.0; count],
             hovered: None,
             cache: None,
         }
@@ -2023,7 +2029,13 @@ impl Ui {
                 canvas,
             } => {
                 let dark = self.darks.get(id).copied().unwrap_or(dark);
+                let overlay_dark = self
+                    .darks
+                    .get(&(*id | OVERLAY_TONE_BIT))
+                    .copied()
+                    .unwrap_or(dark);
                 let text_colour = Colour::TEXT.pick(dark);
+                let overlay_text_colour = Colour::TEXT.pick(overlay_dark);
                 self.dialogs
                     .entry(*id)
                     .or_insert_with(|| DialogState::new(initial_value.as_deref()));
@@ -2049,7 +2061,9 @@ impl Ui {
                     pane_height,
                     canvas: *canvas,
                     dark,
+                    overlay_dark,
                     text_colour,
+                    overlay_text_colour,
                 });
             }
             Node::Accordion {
@@ -2086,7 +2100,13 @@ impl Ui {
                 canvas,
             } => {
                 let dark = self.darks.get(id).copied().unwrap_or(dark);
+                let overlay_dark = self
+                    .darks
+                    .get(&(*id | OVERLAY_TONE_BIT))
+                    .copied()
+                    .unwrap_or(dark);
                 let text_colour = Colour::TEXT.pick(dark);
+                let overlay_text_colour = Colour::TEXT.pick(overlay_dark);
                 self.toasters.entry(*id).or_insert_with(ToasterState::new);
                 out.push(Item::Toaster {
                     id: *id,
@@ -2097,7 +2117,9 @@ impl Ui {
                     presets: presets.clone(),
                     canvas: *canvas,
                     dark,
+                    overlay_dark,
                     text_colour,
+                    overlay_text_colour,
                 });
             }
             Node::Icon {
@@ -2277,7 +2299,74 @@ impl Ui {
             matches!(it, Item::Dialog { id, .. }
                 if self.dialogs.get(id).is_some_and(|s| s.motion.is_open()))
         });
-        let bg_pointer = if modal_dialog_open {
+        // Non-modal overlays (floating Toaster stack & open Select/Menu/Popover panels) occlude
+        // pointer hits on widgets underneath them.
+        let over_toaster_overlay = !modal_dialog_open
+            && items.iter().any(|it| {
+                let Item::Toaster {
+                    id,
+                    trigger_rect,
+                    canvas,
+                    ..
+                } = it
+                else {
+                    return false;
+                };
+                let Some(st) = self.toasters.get(id) else {
+                    return false;
+                };
+                if st.motion.swiping_id().is_some() {
+                    return true;
+                }
+                let stack_x = toaster_x(*trigger_rect, *canvas);
+                let expanded = st.motion.is_expanded() && st.motion.active_count() > 1;
+                let head_op = st.motion.header_opacity();
+                if expanded && head_op > 0.01 {
+                    let hy = TOAST_TOP + (1.0 - head_op) * 8.0;
+                    if point_in(pointer.at, [stack_x, hy, TOAST_W, toast_tune::HEADER_ROW]) {
+                        return true;
+                    }
+                }
+                st.motion.frames(TOAST_TOP).iter().any(|f| {
+                    if f.leaving {
+                        return false;
+                    }
+                    let card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
+                    point_in(pointer.at, card)
+                        || ((expanded || f.front) && point_in(pointer.at, toast_close_rect(card)))
+                })
+            });
+        let over_popup_overlay = !modal_dialog_open
+            && !over_toaster_overlay
+            && items.iter().any(|it| match it {
+                Item::Select { id, panel, .. } => {
+                    self.selects.get(id).is_some_and(|s| s.popup.goal)
+                        && point_in(pointer.at, *panel)
+                }
+                Item::DropdownMenu { id, panel, .. } => {
+                    self.menus.get(id).is_some_and(|s| s.popup.goal) && point_in(pointer.at, *panel)
+                }
+                Item::Popover { id, panel, .. } => {
+                    self.popovers.get(id).is_some_and(|s| s.popup.goal)
+                        && point_in(pointer.at, *panel)
+                }
+                Item::Menu { id, panel, .. } => {
+                    self.grow_menus.get(id).is_some_and(|s| s.popup.goal)
+                        && point_in(pointer.at, *panel)
+                }
+                _ => false,
+            });
+        let toaster_pointer = if modal_dialog_open {
+            Pointer::default()
+        } else {
+            pointer
+        };
+        let popup_pointer = if modal_dialog_open || over_toaster_overlay {
+            Pointer::default()
+        } else {
+            pointer
+        };
+        let bg_pointer = if modal_dialog_open || over_toaster_overlay || over_popup_overlay {
             Pointer::default()
         } else {
             pointer
@@ -2327,7 +2416,7 @@ impl Ui {
                 let state = self.selects.entry(*id).or_default();
                 let was_hovered = state.hovered;
                 state.hovered = if state.popup.goal {
-                    bg_pointer.at.and_then(|[px, py]| {
+                    popup_pointer.at.and_then(|[px, py]| {
                         opt_hits.iter().enumerate().find_map(|(i, (r, disabled))| {
                             (!*disabled
                                 && px >= r[0]
@@ -2343,9 +2432,10 @@ impl Ui {
                 if state.hovered != was_hovered {
                     moving = true;
                 }
-                if let Some(chosen) = state
-                    .popup
-                    .handle_pointer(*control, *panel, &opt_hits, bg_pointer)
+                if let Some(chosen) =
+                    state
+                        .popup
+                        .handle_pointer(*control, *panel, &opt_hits, popup_pointer)
                 {
                     state.selected = Some(chosen);
                     moving = true;
@@ -2373,7 +2463,7 @@ impl Ui {
                 let state = self.menus.entry(*id).or_default();
                 let was_hovered = state.hovered;
                 state.hovered = if state.popup.goal {
-                    bg_pointer.at.and_then(|[px, py]| {
+                    popup_pointer.at.and_then(|[px, py]| {
                         hits.iter().enumerate().find_map(|(i, (r, disabled))| {
                             (!*disabled
                                 && px >= r[0]
@@ -2389,9 +2479,10 @@ impl Ui {
                 if state.hovered != was_hovered {
                     moving = true;
                 }
-                if let Some(chosen) = state
-                    .popup
-                    .handle_pointer(*control, *panel, &hits, bg_pointer)
+                if let Some(chosen) =
+                    state
+                        .popup
+                        .handle_pointer(*control, *panel, &hits, popup_pointer)
                 {
                     state.last_action = Some(chosen);
                     moving = true;
@@ -2428,7 +2519,7 @@ impl Ui {
                 let state = self.popovers.entry(*id).or_default();
                 let was_hovered = state.hovered;
                 state.hovered = if state.popup.goal {
-                    bg_pointer.at.and_then(|[px, py]| {
+                    popup_pointer.at.and_then(|[px, py]| {
                         hits.iter().enumerate().find_map(|(i, (r, _))| {
                             (px >= r[0] && py >= r[1] && px < r[0] + r[2] && py < r[1] + r[3])
                                 .then_some(i)
@@ -2440,9 +2531,10 @@ impl Ui {
                 if state.hovered != was_hovered {
                     moving = true;
                 }
-                if let Some(chosen) = state
-                    .popup
-                    .handle_pointer(*control, *panel, &hits, bg_pointer)
+                if let Some(chosen) =
+                    state
+                        .popup
+                        .handle_pointer(*control, *panel, &hits, popup_pointer)
                 {
                     state.picked = Some(chosen);
                     moving = true;
@@ -2470,7 +2562,7 @@ impl Ui {
                 let state = self.grow_menus.entry(*id).or_default();
                 let was_hovered = state.hovered;
                 state.hovered = if state.popup.goal {
-                    bg_pointer.at.and_then(|[px, py]| {
+                    popup_pointer.at.and_then(|[px, py]| {
                         hits.iter().enumerate().find_map(|(i, (r, disabled))| {
                             (!*disabled
                                 && px >= r[0]
@@ -2486,9 +2578,10 @@ impl Ui {
                 if state.hovered != was_hovered {
                     moving = true;
                 }
-                if let Some(chosen) = state
-                    .popup
-                    .handle_pointer(*control, *panel, &hits, bg_pointer)
+                if let Some(chosen) =
+                    state
+                        .popup
+                        .handle_pointer(*control, *panel, &hits, popup_pointer)
                 {
                     state.last_action = Some(chosen);
                     moving = true;
@@ -2632,6 +2725,9 @@ impl Ui {
                 let over_row = bg_pointer.at.is_some_and(|[px, py]| {
                     px >= x && py >= y && px <= x + body_w && py <= y + row_h
                 });
+                let over_host = bg_pointer
+                    .at
+                    .is_some_and(|[px, py]| px >= x && py >= y && px <= x + w && py <= y + row_h);
                 let results = search_results(layers, &st.buf.text, st.active_layer, *limit);
                 let show_list = !st.buf.text.is_empty() || st.active_layer.is_some();
                 if show_list {
@@ -2727,7 +2823,7 @@ impl Ui {
                     st.blink = (st.blink + dt) % 1.1;
                     moving = true;
                 }
-                let waiting = !show_list && (focused || over_row || hit_droplet.is_some());
+                let waiting = !show_list && (focused || over_host || hit_droplet.is_some());
                 if waiting {
                     if st.wait_timer < *layers_after {
                         st.wait_timer += dt;
@@ -2765,11 +2861,12 @@ impl Ui {
                 && let Some(st) = self.dialogs.get_mut(id)
             {
                 let just_pressed = pointer.down && !self.was_down;
+                let just_released = !pointer.down && self.was_down;
                 let modal_open = st.motion.is_open();
                 let trig_ptr = if modal_dialog_open {
                     Pointer::default()
                 } else {
-                    pointer
+                    bg_pointer
                 };
                 moving |= st
                     .trigger
@@ -2798,23 +2895,12 @@ impl Ui {
                     } else {
                         None
                     };
-                    st.pressed_btn = if pointer.down { st.hovered_btn } else { None };
                     if just_pressed {
                         if over_cancel {
-                            st.motion.close();
-                            if self.focused == Some(*id) {
-                                self.focused = None;
-                            }
+                            st.pressed_btn = Some(0);
                             moving = true;
                         } else if over_confirm {
-                            if *has_input {
-                                st.saved_value = st.buf.text.clone();
-                            }
-                            st.confirmed_count += 1;
-                            st.motion.close();
-                            if self.focused == Some(*id) {
-                                self.focused = None;
-                            }
+                            st.pressed_btn = Some(1);
                             moving = true;
                         } else if !*destructive && !point_in(pointer.at, pane) {
                             st.motion.close();
@@ -2826,6 +2912,29 @@ impl Ui {
                             self.focused = Some(*id);
                             st.blink = 0.0;
                         }
+                    } else if just_released {
+                        let armed = st.pressed_btn.take();
+                        if armed == Some(0) && over_cancel {
+                            st.motion.close();
+                            if self.focused == Some(*id) {
+                                self.focused = None;
+                            }
+                            moving = true;
+                        } else if armed == Some(1) && over_confirm {
+                            if *has_input {
+                                st.saved_value = st.buf.text.clone();
+                            }
+                            st.confirmed_count += 1;
+                            st.motion.close();
+                            if self.focused == Some(*id) {
+                                self.focused = None;
+                            }
+                            moving = true;
+                        } else if armed.is_some() {
+                            moving = true;
+                        }
+                    } else if !pointer.down {
+                        st.pressed_btn = None;
                     }
                 } else {
                     st.hovered_btn = None;
@@ -2854,23 +2963,36 @@ impl Ui {
                 if st.tile_lights.len() < tiles.len() {
                     st.tile_lights.resize(tiles.len(), SurfaceLight::default());
                 }
+                if st.open_pulse.len() < tiles.len() {
+                    st.open_pulse.resize(tiles.len(), 0.0);
+                }
                 let mut hovered = None;
                 for (i, t) in tiles.iter().enumerate() {
                     let hdr = [rect[0], t.y, rect[2], ACCORDION_HEADER_H];
                     let tile_rect = [rect[0], t.y, rect[2], t.height];
-                    let down_on_hdr = if bg_pointer.down && point_in(bg_pointer.at, hdr) {
-                        bg_pointer.at
-                    } else {
-                        None
-                    };
-                    moving |= st.tile_lights[i].step(tile_rect, down_on_hdr, dt);
                     if point_in(bg_pointer.at, hdr) {
                         hovered = Some(i);
                         if began {
                             st.motion.toggle(i);
+                            if st.motion.active() == Some(i) {
+                                st.open_pulse[i] = 0.18;
+                            }
                             moving = true;
                         }
                     }
+                    let pulsing = st.open_pulse[i] > 0.0;
+                    if pulsing {
+                        st.open_pulse[i] = (st.open_pulse[i] - dt).max(0.0);
+                        moving = true;
+                    }
+                    let down_on_hdr = if bg_pointer.down && point_in(bg_pointer.at, hdr) {
+                        bg_pointer.at
+                    } else if pulsing {
+                        Some([rect[0] + rect[2] / 2.0, t.y + ACCORDION_HEADER_H / 2.0])
+                    } else {
+                        None
+                    };
+                    moving |= st.tile_lights[i].step(tile_rect, down_on_hdr, dt);
                 }
                 if st.hovered != hovered {
                     st.hovered = hovered;
@@ -2887,7 +3009,8 @@ impl Ui {
             } = item
                 && let Some(st) = self.toasters.get_mut(id)
             {
-                let just_released = !bg_pointer.down && self.was_down;
+                let toast_began = toaster_pointer.down && !self.was_down;
+                let just_released = !toaster_pointer.down && self.was_down;
                 moving |= st
                     .trigger
                     .step(*trigger_rect, trigger_rect[3] / 2.0, bg_pointer, dt);
@@ -2916,23 +3039,23 @@ impl Ui {
                     let hy = stack_y + (1.0 - head_op) * 8.0;
                     let (less_r, clear_r) = toaster_header_rects(stack_x, hy, clearing_p);
                     let hdr_band = [stack_x, hy, TOAST_W, toast_tune::HEADER_ROW];
-                    if expanded && point_in(bg_pointer.at, hdr_band) {
+                    if expanded && point_in(toaster_pointer.at, hdr_band) {
                         any_hover = true;
                     }
-                    let over_clear = expanded && point_in(bg_pointer.at, clear_r);
-                    let over_less = expanded && point_in(bg_pointer.at, less_r);
+                    let over_clear = expanded && point_in(toaster_pointer.at, clear_r);
+                    let over_less = expanded && point_in(toaster_pointer.at, less_r);
                     st.motion.set_clearing(over_clear);
                     let hdr_ptr = if expanded {
-                        bg_pointer
+                        toaster_pointer
                     } else {
                         Pointer::default()
                     };
                     moving |= st.less_btn.step(less_r, less_r[3] / 2.0, hdr_ptr, dt);
                     moving |= st.clear_btn.step(clear_r, clear_r[3] / 2.0, hdr_ptr, dt);
-                    if began && over_less {
+                    if toast_began && over_less {
                         st.motion.set_expanded(false);
                         moving = true;
-                    } else if began && over_clear {
+                    } else if toast_began && over_clear {
                         st.motion.clear();
                         moving = true;
                     }
@@ -2943,8 +3066,8 @@ impl Ui {
                 // Active swipe drag/release tracking.
                 if st.motion.swiping_id().is_some() {
                     any_hover = true;
-                    if bg_pointer.down {
-                        if let Some(pt) = bg_pointer.at {
+                    if toaster_pointer.down {
+                        if let Some(pt) = toaster_pointer.at {
                             st.motion.update_swipe(pt);
                             moving = true;
                         }
@@ -2966,8 +3089,8 @@ impl Ui {
                         let card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
                         let can_interact = expanded || f.front;
                         let close_r = toast_close_rect(card);
-                        let over_close = can_interact && point_in(bg_pointer.at, close_r);
-                        let over_card = point_in(bg_pointer.at, card);
+                        let over_close = can_interact && point_in(toaster_pointer.at, close_r);
+                        let over_card = point_in(toaster_pointer.at, card);
                         if !over_card && !over_close {
                             continue;
                         }
@@ -2986,15 +3109,15 @@ impl Ui {
                         };
                         if over_close {
                             hov_close = Some(f.id);
-                            if began {
+                            if toast_began {
                                 st.motion.dismiss(f.id);
                                 moving = true;
                             }
                         } else if let Some(ar) = action_r
-                            && point_in(bg_pointer.at, ar)
+                            && point_in(toaster_pointer.at, ar)
                         {
                             hov_action = Some(f.id);
-                            if began {
+                            if toast_began {
                                 if let Some(act) =
                                     st.items.get(&f.id).and_then(|s| s.action.clone())
                                 {
@@ -3003,7 +3126,7 @@ impl Ui {
                                 st.motion.dismiss(f.id);
                                 moving = true;
                             }
-                        } else if began && let Some(pt) = bg_pointer.at {
+                        } else if toast_began && let Some(pt) = toaster_pointer.at {
                             st.motion.begin_swipe(f.id, pt);
                             moving = true;
                         }
@@ -3039,13 +3162,13 @@ impl Ui {
                 let swiping_id = st.motion.swiping_id();
                 for f in &frames {
                     let card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
-                    let down_at = if bg_pointer.down
+                    let down_at = if toaster_pointer.down
                         && (swiping_id == Some(f.id)
                             || (swiping_id.is_none()
                                 && hov_toast == Some(f.id)
                                 && hov_close != Some(f.id)))
                     {
-                        bg_pointer.at
+                        toaster_pointer.at
                     } else {
                         None
                     };
@@ -3162,7 +3285,7 @@ impl Ui {
                     Key::Right
                         if !st.buf.text.is_empty()
                             && !st.buf.selected_all
-                            && st.buf.cursor == st.buf.text.len() =>
+                            && st.buf.cursor == st.buf.len_chars() =>
                     {
                         if let Some((first, _)) = results.first()
                             && fold_search(&first.label).starts_with(&fold_search(&st.buf.text))
@@ -3296,6 +3419,7 @@ impl Ui {
     pub fn lenses_with_ids(&mut self, items: &[Item], surface: Rgb) -> Vec<(u32, Lens)> {
         let mut dialog_overlays = Vec::new();
         let mut toast_overlays = Vec::new();
+        let mut popup_overlays = Vec::new();
         let mut out = Vec::new();
         for item in items {
             match item {
@@ -3312,14 +3436,19 @@ impl Ui {
                 } => {
                     let control_index = out.len();
                     let state = self.selects.entry(*id).or_default();
-                    for lens in state.popup.lenses(
+                    let lenses = state.popup.lenses(
                         *control,
                         *panel,
                         SELECT_PANEL_RADIUS,
                         surface,
                         control_index,
-                    ) {
-                        out.push((*id, lens));
+                    );
+                    for (idx, lens) in lenses.into_iter().enumerate() {
+                        if idx == 0 {
+                            out.push((*id, lens));
+                        } else {
+                            popup_overlays.push((*id, lens));
+                        }
                     }
                 }
                 Item::DropdownMenu {
@@ -3327,14 +3456,19 @@ impl Ui {
                 } => {
                     let control_index = out.len();
                     let state = self.menus.entry(*id).or_default();
-                    for lens in state.popup.lenses(
+                    let lenses = state.popup.lenses(
                         *control,
                         *panel,
                         SELECT_PANEL_RADIUS,
                         surface,
                         control_index,
-                    ) {
-                        out.push((*id, lens));
+                    );
+                    for (idx, lens) in lenses.into_iter().enumerate() {
+                        if idx == 0 {
+                            out.push((*id, lens));
+                        } else {
+                            popup_overlays.push((*id, lens));
+                        }
                     }
                 }
                 Item::Tabs { id, track, .. } => {
@@ -3349,14 +3483,21 @@ impl Ui {
                 } => {
                     let control_index = out.len();
                     let state = self.popovers.entry(*id).or_default();
-                    for lens in state.popup.lenses(
+                    let open = state.popup.goal;
+                    let lenses = state.popup.lenses(
                         *control,
                         *panel,
                         POPOVER_PANEL_RADIUS,
                         surface,
                         control_index,
-                    ) {
-                        out.push((*id, lens));
+                    );
+                    let single_open = open && lenses.len() == 1;
+                    for (idx, lens) in lenses.into_iter().enumerate() {
+                        if idx == 0 && !single_open {
+                            out.push((*id, lens));
+                        } else {
+                            popup_overlays.push((*id, lens));
+                        }
                     }
                 }
                 Item::Menu {
@@ -3364,14 +3505,21 @@ impl Ui {
                 } => {
                     let control_index = out.len();
                     let state = self.grow_menus.entry(*id).or_default();
-                    for lens in state.popup.lenses(
+                    let open = state.popup.goal;
+                    let lenses = state.popup.lenses(
                         *control,
                         *panel,
                         SELECT_PANEL_RADIUS,
                         surface,
                         control_index,
-                    ) {
-                        out.push((*id, lens));
+                    );
+                    let single_open = open && lenses.len() == 1;
+                    for (idx, lens) in lenses.into_iter().enumerate() {
+                        if idx == 0 && !single_open {
+                            out.push((*id, lens));
+                        } else {
+                            popup_overlays.push((*id, lens));
+                        }
                     }
                 }
                 Item::Input { id, rect, .. } => {
@@ -3390,7 +3538,7 @@ impl Ui {
                     pane_width,
                     pane_height,
                     canvas,
-                    dark,
+                    overlay_dark,
                     ..
                 } => {
                     if let Some(st) = self.dialogs.get(id) {
@@ -3401,7 +3549,7 @@ impl Ui {
                             let sc = st.motion.scale();
                             let op = st.motion.opacity();
                             let scaled = scale_rect_center(pane, sc);
-                            let tone_surface = [1.0 - *dark; 3];
+                            let tone_surface = [1.0 - *overlay_dark; 3];
                             let mut lens = Lens::surface_pane(
                                 scaled[0],
                                 scaled[1],
@@ -3411,7 +3559,7 @@ impl Ui {
                                 tone_surface,
                             );
                             st.pane_light.apply(&mut lens);
-                            dialog_overlays.push((*id, lens.with_opacity(op)));
+                            dialog_overlays.push((*id | OVERLAY_TONE_BIT, lens.with_opacity(op)));
                         }
                     }
                 }
@@ -3446,13 +3594,14 @@ impl Ui {
                     id,
                     trigger_rect,
                     canvas,
-                    dark,
+                    overlay_dark,
                     ..
                 } => {
                     if let Some(st) = self.toasters.get(id) {
                         out.push((*id, st.trigger.lens(*trigger_rect, None, surface)));
                         let stack_x = toaster_x(*trigger_rect, *canvas);
-                        let tone_surface = [1.0 - *dark; 3];
+                        let tone_surface = [1.0 - *overlay_dark; 3];
+                        let overlay_id = *id | OVERLAY_TONE_BIT;
                         // Smithay renders elements front-to-back, so emit newest toast first
                         // in toast_overlays so toasts cover stacked cards and all base widgets.
                         for f in st.motion.frames(TOAST_TOP).into_iter().rev() {
@@ -3469,7 +3618,7 @@ impl Ui {
                             if let Some(sl) = st.toast_lights.get(&f.id) {
                                 sl.apply(&mut lens);
                             }
-                            toast_overlays.push((*id, lens.with_opacity(f.opacity)));
+                            toast_overlays.push((overlay_id, lens.with_opacity(f.opacity)));
                         }
                         // Header GlassButtons (`size="sm" tint={1}`) when the list is open.
                         let head_op = st.motion.header_opacity();
@@ -3482,7 +3631,7 @@ impl Ui {
                                 if let Some(ref mut rf) = l.refraction {
                                     rf.frost = 1.0;
                                 }
-                                toast_overlays.push((*id, l.with_opacity(head_op)));
+                                toast_overlays.push((overlay_id, l.with_opacity(head_op)));
                             }
                         }
                     }
@@ -3492,8 +3641,14 @@ impl Ui {
         }
         let mut front = dialog_overlays;
         front.extend(toast_overlays);
+        front.extend(popup_overlays);
         if !front.is_empty() {
             let shift = front.len();
+            for (_, l) in &mut front {
+                if let Some(ref mut idx) = l.tone_of {
+                    *idx += shift;
+                }
+            }
             for (_, l) in &mut out {
                 if let Some(ref mut idx) = l.tone_of {
                     *idx += shift;
@@ -3504,28 +3659,6 @@ impl Ui {
         } else {
             out
         }
-    }
-
-    /// The glass ids of `items`, in the order `lenses` gives their lenses.
-    pub fn lens_ids(items: &[Item]) -> Vec<u32> {
-        items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Glass { id, .. }
-                | Item::Badge { id, .. }
-                | Item::Select { id, .. }
-                | Item::DropdownMenu { id, .. }
-                | Item::Tabs { id, .. }
-                | Item::Popover { id, .. }
-                | Item::Menu { id, .. }
-                | Item::Input { id, .. }
-                | Item::Search { id, .. }
-                | Item::Dialog { id, .. }
-                | Item::Accordion { id, .. }
-                | Item::Toaster { id, .. } => Some(*id),
-                _ => None,
-            })
-            .collect()
     }
 
     /// How dark glass `id` turned out (0 light, 1 dark); `None` leaves it to the darkness given
@@ -5379,8 +5512,8 @@ impl Ui {
                 trigger_rect,
                 title,
                 canvas,
-                dark,
-                text_colour,
+                overlay_dark: dark,
+                overlay_text_colour: text_colour,
                 ..
             } = item
             else {
@@ -5624,8 +5757,8 @@ impl Ui {
                 pane_width,
                 pane_height,
                 canvas,
-                dark,
-                text_colour,
+                overlay_dark: dark,
+                overlay_text_colour: text_colour,
                 ..
             } = item
             else {
@@ -5882,6 +6015,10 @@ impl Ui {
         }
     }
 }
+
+/// High bit tagging overlay lenses (Dialog pane, Toaster stack) so their background probe tone
+/// is tracked independently from their trigger pill's tone.
+const OVERLAY_TONE_BIT: u32 = 0x8000_0000;
 
 /// The kit's badge: 64 by 22.
 const BADGE: (f32, f32) = (64.0, 22.0);
@@ -7388,7 +7525,7 @@ mod tests {
         assert_eq!(lenses.len(), 2, "parted select emits control + surface");
         assert_eq!(lenses[0].0, 60);
         assert_eq!(lenses[1].0, 60);
-        assert_eq!(lenses[1].1.tone_of, Some(0));
+        assert_eq!(lenses[0].1.tone_of, Some(1));
 
         // Warm up glyph cache once, then measure steady-state CPU paint time on a 420x420 canvas.
         let (w, h) = (420usize, 420usize);
@@ -7481,7 +7618,7 @@ mod tests {
         let open_items = ui.layout(&node, [120.0, 40.0], 0.0);
         let lenses = ui.lenses_with_ids(&open_items, [1.0; 3]);
         assert_eq!(lenses.len(), 2);
-        assert_eq!(lenses[1].1.tone_of, Some(0));
+        assert_eq!(lenses[0].1.tone_of, Some(1));
         // Clicking the separator (row 1) does nothing.
         let MenuRow::Separator { rect: sep } = rows[1] else {
             panic!("expected separator");
@@ -8231,9 +8368,14 @@ mod tests {
             1.0 / 144.0,
         );
         assert!(ui.dialog_open(211));
-        // C2: dialog pane lens (id 211) must be emitted BEFORE the earlier Select lens (id 210).
+        // C2 & C3: dialog pane lens (tagged with OVERLAY_TONE_BIT) must be emitted BEFORE
+        // the earlier Select lens (id 210) and keep an independent tone id from its trigger (211).
         let lenses = ui.lenses_with_ids(&items, [1.0; 3]);
-        assert_eq!(lenses[0].0, 211, "open dialog pane must be topmost lens");
+        assert_eq!(
+            lenses[0].0,
+            211 | OVERLAY_TONE_BIT,
+            "open dialog pane must be topmost lens with independent tone id"
+        );
         // M6: destructive/alert dialog must NOT close on outside click.
         let outside = Pointer {
             at: Some([5.0, 5.0]),
@@ -8293,9 +8435,10 @@ mod tests {
             },
             1.0 / 144.0,
         );
-        // Select layer 0 directly in state and type 'i' -> Right arrow completes to "İstanbul".
+        // Select layer 0 directly in state and type Turkish 'İ' (2 UTF-8 bytes) -> Right arrow
+        // must still recognize end-of-input (char index == len_chars) and complete to "İstanbul".
         ui.searches.get_mut(&212).unwrap().active_layer = Some(0);
-        assert!(ui.key(&items, Key::Char('i')));
+        assert!(ui.key(&items, Key::Char('İ')));
         assert!(ui.key(&items, Key::Right));
         assert_eq!(ui.searches.get(&212).unwrap().buf.text, "İstanbul");
         // First Escape clears query only, keeping active_layer.
@@ -8305,5 +8448,79 @@ mod tests {
         // Second Escape clears active_layer.
         assert!(ui.key(&items, Key::Escape));
         assert_eq!(ui.searches.get(&212).unwrap().active_layer, None);
+    }
+
+    #[test]
+    fn dialog_buttons_scale_while_pressed_and_activate_on_release() {
+        let mut ui = ui();
+        let node = dialog(
+            213,
+            None,
+            "Open",
+            "Confirm",
+            "Proceed?",
+            None,
+            "Cancel",
+            "OK",
+            false,
+            320.0,
+            [640.0, 400.0],
+        );
+        let items = ui.layout(&node, [20.0, 20.0], 0.0);
+        let trig_click = Pointer {
+            at: Some([50.0, 40.0]),
+            down: true,
+        };
+        ui.step(&items, trig_click, 1.0 / 144.0);
+        ui.step(
+            &items,
+            Pointer {
+                down: false,
+                ..trig_click
+            },
+            1.0 / 144.0,
+        );
+        assert!(ui.dialog_open(213));
+
+        let (trigger_rect, pane_width, pane_height, canvas) = items
+            .iter()
+            .find_map(|it| match it {
+                Item::Dialog {
+                    trigger_rect,
+                    pane_width,
+                    pane_height,
+                    canvas,
+                    ..
+                } => Some((*trigger_rect, *pane_width, *pane_height, *canvas)),
+                _ => None,
+            })
+            .expect("dialog item");
+        let pane = dialog_pane_rect(trigger_rect, pane_width, pane_height, canvas);
+        let (_, confirm_r) = dialog_button_rects(pane, 1.0);
+        let on_confirm = [confirm_r[0] + 10.0, confirm_r[1] + 10.0];
+
+        // Pointer down arms confirm button (for active:scale-[0.97]) without closing yet.
+        ui.step(
+            &items,
+            Pointer {
+                at: Some(on_confirm),
+                down: true,
+            },
+            1.0 / 144.0,
+        );
+        assert!(ui.dialog_open(213));
+        assert_eq!(ui.dialogs.get(&213).unwrap().pressed_btn, Some(1));
+
+        // Pointer release inside confirm activates and closes.
+        ui.step(
+            &items,
+            Pointer {
+                at: Some(on_confirm),
+                down: false,
+            },
+            1.0 / 144.0,
+        );
+        assert!(!ui.dialog_open(213));
+        assert_eq!(ui.dialog_confirmed_count(213), 1);
     }
 }

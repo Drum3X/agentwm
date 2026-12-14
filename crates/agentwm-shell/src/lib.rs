@@ -381,7 +381,8 @@ impl Shell {
         }
         self.dark_mix = Some(mix);
         // Each glass's content fades with that glass, as agentwm tells it lens by lens.
-        for (i, id) in self.lens_ids.iter().enumerate() {
+        // Iterate back-to-front so when a multi-lens widget shares an id, the frontmost lens wins.
+        for (i, id) in self.lens_ids.iter().enumerate().rev() {
             let light = self
                 .lights
                 .get(i)
@@ -823,9 +824,15 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for Quiet {
                 surface_y,
                 ..
             } => shell.pointer.at = Some([surface_x as f32, surface_y as f32]),
-            wl_pointer::Event::Leave { .. } => shell.pointer.at = None,
-            wl_pointer::Event::Button { state, .. } => {
-                shell.pointer.down = state == WEnum::Value(wl_pointer::ButtonState::Pressed);
+            wl_pointer::Event::Leave { .. } => {
+                shell.pointer.at = None;
+                shell.pointer.down = false;
+            }
+            wl_pointer::Event::Button { button, state, .. } => {
+                // Only primary button (BTN_LEFT = 0x110) drives UI clicks and drags.
+                if button == 0x110 {
+                    shell.pointer.down = state == WEnum::Value(wl_pointer::ButtonState::Pressed);
+                }
             }
             _ => return,
         }
