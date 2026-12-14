@@ -2936,16 +2936,9 @@ impl Ui {
                 st.hovered_action = hov_action;
                 st.motion.set_hovered(any_hover);
                 moving |= st.motion.step(dt, TOAST_H, toast_tune::HEADER_HEAD);
-                let alive: Vec<u64> = st.motion.frames(0.0).iter().map(|f| f.id).collect();
-                if st.motion.is_empty() {
-                    st.items.clear();
-                    st.corner_alpha.clear();
-                    st.toast_lights.clear();
-                } else if st.items.len() > alive.len() + 4 {
-                    st.items.retain(|k, _| alive.contains(k));
-                    st.corner_alpha.retain(|k, _| alive.contains(k));
-                    st.toast_lights.retain(|k, _| alive.contains(k));
-                }
+                st.items.retain(|k, _| st.motion.contains(*k));
+                st.corner_alpha.retain(|k, _| st.motion.contains(*k));
+                st.toast_lights.retain(|k, _| st.motion.contains(*k));
             }
         }
         moving |= self.step_parts(pointer, dt);

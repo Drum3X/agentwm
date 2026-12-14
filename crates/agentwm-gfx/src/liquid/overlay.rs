@@ -583,10 +583,13 @@ pub struct ToastFrame {
     pub front: bool,
 }
 
-/// Stack, swipe, header-reveal, and arrive/leave motion for `GlassToaster` (`glass-toast.tsx` +
+/// Stack, queue, swipe, header-reveal, and arrive/leave motion for `GlassToaster` (`glass-toast.tsx` +
 /// `@ui-sdk/core` `toast-api.ts` / `swipe.ts`, default `side="top"`, `align="end"`).
 #[derive(Debug, Clone, Default)]
 pub struct ToasterMotion {
+    /// Full undismissed queue (newest first), matching `toaster().toasts()` in `@ui-sdk/core`.
+    /// Only the first `MAX_VISIBLE` (3) are shown at once; dismissing one promotes the next.
+    queue: Vec<u64>,
     entries: Vec<ToastEntry>,
     expanded: bool,
     hovered: bool,
@@ -602,46 +605,75 @@ impl ToasterMotion {
         Self::default()
     }
 
+    /// True if `id` is either queued or currently visible/leaving.
+    pub fn contains(&self, id: u64) -> bool {
+        self.queue.contains(&id) || self.entries.iter().any(|e| e.id == id)
+    }
+
     pub fn push(&mut self, id: u64) {
-        self.entries.insert(
-            0,
-            ToastEntry {
-                id,
-                age: 0.0,
-                arrive_wait: toast::ARRIVE_WAIT,
-                arrive_t: 0.0,
-                leaving: false,
-                leave_t: 0.0,
-                swipe_dir: None,
-                leave_from_swipe: [0.0, 0.0],
-                arrive: Spring::at(0.0),
-                y: Tween::at(0.0, toast::STACK_TIME, toast::STACK_BEZIER),
-                scale: Tween::at(1.0, toast::STACK_TIME, toast::STACK_BEZIER),
-                content_opacity: 1.0,
-                content_delay: 0.0,
-                content_target: 1.0,
-                swipe_x: Tween::at(0.0, toast::STACK_TIME, toast::STACK_BEZIER),
-                swipe_y: Tween::at(0.0, toast::STACK_TIME, toast::STACK_BEZIER),
-                positioned: false,
-            },
-        );
-        // `@ui-sdk/core` `toast-api.ts` `refresh()`: only `maxVisible` (3) active toasts stay;
-        // anything pushed past index 2 begins leaving immediately.
-        let mut active = 0usize;
+        self.queue.insert(0, id);
+        self.sync_visible(Some(id));
+    }
+
+    /// Synchronizes `entries` with the top `MAX_VISIBLE` items of `self.queue`, matching
+    /// `@ui-sdk/core` `toast-api.ts` `refresh()`. Newly pushed front toast (`fresh_front`) waits
+    /// `ARRIVE_WAIT`; a toast promoted back from the queue when a newer one is dismissed appears
+    /// directly in the stack without the 228 ms gather wait.
+    fn sync_visible(&mut self, fresh_front: Option<u64>) {
+        let visible: Vec<u64> = self
+            .queue
+            .iter()
+            .take(toast::MAX_VISIBLE)
+            .copied()
+            .collect();
         for e in &mut self.entries {
-            if e.leaving {
-                continue;
-            }
-            if active >= toast::MAX_VISIBLE {
+            if !e.leaving && !visible.contains(&e.id) {
                 e.leaving = true;
                 e_begin_leave(e);
-            } else {
-                active += 1;
             }
         }
+        let mut next = Vec::with_capacity(self.entries.len() + 1);
+        for &vid in &visible {
+            if let Some(pos) = self.entries.iter().position(|e| e.id == vid) {
+                let mut e = self.entries.remove(pos);
+                e.leaving = false;
+                e.leave_t = 0.0;
+                e.swipe_dir = None;
+                next.push(e);
+            } else {
+                let is_fresh = fresh_front == Some(vid);
+                next.push(ToastEntry {
+                    id: vid,
+                    age: 0.0,
+                    arrive_wait: if is_fresh { toast::ARRIVE_WAIT } else { 0.0 },
+                    arrive_t: 0.0,
+                    leaving: false,
+                    leave_t: 0.0,
+                    swipe_dir: None,
+                    leave_from_swipe: [0.0, 0.0],
+                    arrive: Spring::at(if is_fresh { 0.0 } else { 1.0 }),
+                    y: Tween::at(0.0, toast::STACK_TIME, toast::STACK_BEZIER),
+                    scale: Tween::at(1.0, toast::STACK_TIME, toast::STACK_BEZIER),
+                    content_opacity: 1.0,
+                    content_delay: 0.0,
+                    content_target: 1.0,
+                    swipe_x: Tween::at(0.0, toast::STACK_TIME, toast::STACK_BEZIER),
+                    swipe_y: Tween::at(0.0, toast::STACK_TIME, toast::STACK_BEZIER),
+                    positioned: false,
+                });
+            }
+        }
+        // Keep still-leaving entries so their exit animations finish cleanly.
+        for e in self.entries.drain(..) {
+            if e.leaving {
+                next.push(e);
+            }
+        }
+        self.entries = next;
     }
 
     pub fn dismiss(&mut self, id: u64) {
+        self.queue.retain(|&q| q != id);
         if let Some(e) = self.entries.iter_mut().find(|e| e.id == id && !e.leaving) {
             e.leaving = true;
             e_begin_leave(e);
@@ -649,9 +681,11 @@ impl ToasterMotion {
         if self.swipe.is_some_and(|s| s.id == id) {
             self.swipe = None;
         }
+        self.sync_visible(None);
     }
 
     pub fn clear(&mut self) {
+        self.queue.clear();
         for e in &mut self.entries {
             if !e.leaving {
                 e.leaving = true;
@@ -789,6 +823,7 @@ impl ToasterMotion {
             None => None,
         };
         if let Some(d) = dir {
+            self.queue.retain(|&q| q != sw.id);
             if let Some(e) = self
                 .entries
                 .iter_mut()
@@ -799,6 +834,7 @@ impl ToasterMotion {
                 e.swipe_dir = Some(d);
                 e.leave_from_swipe = [e.swipe_x.value(), e.swipe_y.value()];
             }
+            self.sync_visible(None);
             SwipeOutcome::Dismissed
         } else {
             if let Some(e) = self
@@ -854,6 +890,7 @@ impl ToasterMotion {
         }
 
         let swiping_id = self.swipe.map(|s| s.id);
+        let mut timed_out = Vec::new();
         let mut active_idx = 0usize;
         for entry in &mut self.entries {
             if entry.leaving {
@@ -866,6 +903,7 @@ impl ToasterMotion {
                 if entry.age >= toast::AUTO_DISMISS {
                     entry.leaving = true;
                     e_begin_leave(entry);
+                    timed_out.push(entry.id);
                     moving = true;
                     continue;
                 }
@@ -934,6 +972,11 @@ impl ToasterMotion {
                 moving |= entry.swipe_y.step(dt);
             }
             active_idx += 1;
+        }
+
+        if !timed_out.is_empty() {
+            self.queue.retain(|id| !timed_out.contains(id));
+            self.sync_visible(None);
         }
 
         self.entries.retain(|e| {
@@ -1207,5 +1250,34 @@ mod tests {
             t.step(DT, 72.0, toast::HEADER_HEAD);
         }
         assert!(t.is_empty());
+    }
+
+    #[test]
+    fn toaster_queue_promotes_waiting_toasts_when_visible_one_is_dismissed() {
+        let mut t = ToasterMotion::new();
+        for id in 1..=5 {
+            t.push(id);
+        }
+        for _ in 0..120 {
+            t.step(DT, 72.0, toast::HEADER_HEAD);
+        }
+        // Only top 3 (5, 4, 3) are visible; 2 and 1 remain queued.
+        assert_eq!(t.active_count(), 3);
+        assert!(t.contains(1) && t.contains(2));
+        let ids: Vec<u64> = t.frames(20.0).iter().map(|f| f.id).collect();
+        assert_eq!(ids, vec![3, 4, 5]);
+
+        // Dismiss newest (5) -> queued toast 2 promotes into the 3rd slot!
+        t.dismiss(5);
+        for _ in 0..60 {
+            t.step(DT, 72.0, toast::HEADER_HEAD);
+        }
+        let ids: Vec<u64> = t
+            .frames(20.0)
+            .iter()
+            .filter(|f| !f.leaving)
+            .map(|f| f.id)
+            .collect();
+        assert_eq!(ids, vec![2, 3, 4]);
     }
 }
