@@ -635,7 +635,23 @@ impl Popup {
 
         let mut picked = None;
         if began {
-            if over_control {
+            if self.goal && over_panel {
+                if let Some(p) = pointer.at {
+                    for (i, (r, disabled)) in options.iter().enumerate() {
+                        if !*disabled
+                            && p[0] >= r[0]
+                            && p[1] >= r[1]
+                            && p[0] < r[0] + r[2]
+                            && p[1] < r[1] + r[3]
+                        {
+                            picked = Some(i);
+                            self.trigger_light(control, Some(p), true, false);
+                            self.goal = false;
+                            break;
+                        }
+                    }
+                }
+            } else if over_control {
                 let at = pointer.at;
                 self.pressed = true;
                 if self.goal {
@@ -656,22 +672,6 @@ impl Popup {
                         self.light_at = [p[0] - centre[0], p[1] - centre[1]];
                     }
                     self.trigger_light(control, at, false, true);
-                }
-            } else if self.goal && over_panel {
-                if let Some(p) = pointer.at {
-                    for (i, (r, disabled)) in options.iter().enumerate() {
-                        if !*disabled
-                            && p[0] >= r[0]
-                            && p[1] >= r[1]
-                            && p[0] < r[0] + r[2]
-                            && p[1] < r[1] + r[3]
-                        {
-                            picked = Some(i);
-                            self.trigger_light(control, Some(p), true, false);
-                            self.goal = false;
-                            break;
-                        }
-                    }
                 }
             } else if self.goal {
                 // Clicked outside both control and panel: close.

@@ -1224,6 +1224,15 @@ impl AccordionState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToastPress {
+    Less,
+    Clear,
+    Close(u64),
+    Action(u64),
+    ExpandStack,
+}
+
 /// State of one [`Node::Toaster`] across frames (`glass-toast.tsx`).
 struct ToasterState {
     trigger: Button,
@@ -1238,6 +1247,7 @@ struct ToasterState {
     corner_alpha: HashMap<u64, f32>,
     hovered_close: Option<u64>,
     hovered_action: Option<u64>,
+    pressed_target: Option<ToastPress>,
     last_action: Option<String>,
 }
 
@@ -1260,6 +1270,7 @@ impl ToasterState {
             corner_alpha: HashMap::new(),
             hovered_close: None,
             hovered_action: None,
+            pressed_target: None,
             last_action: None,
         }
     }
@@ -1285,6 +1296,8 @@ pub struct Ui {
     focused: Option<u32>,
     /// Control id currently grabbed by a held pointer, and accumulated seconds for switch flicks.
     grabbed_control: Option<u32>,
+    /// Glass button id currently grabbed by a held pointer so dragging over overlays keeps pull.
+    grabbed_button: Option<u32>,
     clock: f32,
     /// How open each item of a Button Group is (0 to 1), and where it was last laid out.
     opens: HashMap<u32, f32>,
@@ -1323,6 +1336,7 @@ impl Ui {
             toasters: HashMap::new(),
             focused: None,
             grabbed_control: None,
+            grabbed_button: None,
             clock: 0.0,
         }
     }
@@ -1708,7 +1722,7 @@ impl Ui {
                     .iter()
                     .map(|e| match e {
                         MenuEntry::Action { icon, label, .. } => {
-                            let run = self.fonts.shape(label, &Style::new(15.0, 600));
+                            let run = self.fonts.shape(label, &Style::new(14.0, 500));
                             let icon_w = if icon.is_some() { 16.0 + 10.0 } else { 0.0 };
                             inner_w = inner_w.max(run.width + icon_w + 2.0 * SELECT_OPTION_PAD_X);
                             Some(run)
@@ -1833,7 +1847,7 @@ impl Ui {
                     panel_y + POPOVER_PAD + title_run.height() + 4.0 + desc_h + POPOVER_GAP;
                 let mut laid_actions = Vec::with_capacity(actions.len());
                 for act in actions {
-                    let run = self.fonts.shape(&act.label, &Style::new(14.0, 500));
+                    let run = self.fonts.shape(&act.label, &Style::new(14.0, 600));
                     laid_actions.push((
                         act.icon,
                         run,
@@ -1869,7 +1883,7 @@ impl Ui {
                             destructive,
                             disabled,
                         } => {
-                            let run = self.fonts.shape(label, &Style::new(14.0, 500));
+                            let run = self.fonts.shape(label, &Style::new(15.0, 500));
                             let icon_w = if icon.is_some() { 16.0 + 10.0 } else { 0.0 };
                             max_row_w =
                                 max_row_w.max(icon_w + run.width + 2.0 * SELECT_OPTION_PAD_X);
@@ -2303,13 +2317,19 @@ impl Ui {
     pub fn step(&mut self, items: &[Item], pointer: Pointer, dt: f32) -> bool {
         self.clock += dt;
         let mut moving = false;
+        if !pointer.down {
+            self.grabbed_control = None;
+            self.grabbed_button = None;
+        }
+        let active_drag_grab = self.grabbed_control.is_some() || self.grabbed_button.is_some();
         let modal_dialog_open = items.iter().any(|it| {
             matches!(it, Item::Dialog { id, .. }
                 if self.dialogs.get(id).is_some_and(|s| s.motion.is_open()))
         });
         // Non-modal overlays (floating Toaster stack & open Select/Menu/Popover panels) occlude
-        // pointer hits on widgets underneath them.
+        // pointer hits on widgets underneath them unless a control/button drag grab is active.
         let over_toaster_overlay = !modal_dialog_open
+            && !active_drag_grab
             && items.iter().any(|it| {
                 let Item::Toaster {
                     id,
@@ -2323,7 +2343,7 @@ impl Ui {
                 let Some(st) = self.toasters.get(id) else {
                     return false;
                 };
-                if st.motion.swiping_id().is_some() {
+                if st.motion.swiping_id().is_some() || st.pressed_target.is_some() {
                     return true;
                 }
                 let stack_x = toaster_x(*trigger_rect, *canvas);
@@ -2344,62 +2364,96 @@ impl Ui {
                         || ((expanded || f.front) && point_in(pointer.at, toast_close_rect(card)))
                 })
             });
-        let active_popup_hit: Option<u32> = if modal_dialog_open || over_toaster_overlay {
-            None
-        } else {
-            items.iter().rev().find_map(|it| match it {
-                Item::Select { id, panel, .. }
-                    if self.selects.get(id).is_some_and(|s| s.popup.goal)
-                        && point_in(pointer.at, *panel) =>
-                {
-                    Some(*id)
-                }
-                Item::DropdownMenu { id, panel, .. }
-                    if self.menus.get(id).is_some_and(|s| s.popup.goal)
-                        && point_in(pointer.at, *panel) =>
-                {
-                    Some(*id)
-                }
-                Item::Popover { id, panel, .. }
-                    if self.popovers.get(id).is_some_and(|s| s.popup.goal)
-                        && point_in(pointer.at, *panel) =>
-                {
-                    Some(*id)
-                }
-                Item::Menu { id, panel, .. }
-                    if self.grow_menus.get(id).is_some_and(|s| s.popup.goal)
-                        && point_in(pointer.at, *panel) =>
-                {
-                    Some(*id)
-                }
-                Item::Search { id, rect, .. }
-                    if self.searches.get(id).is_some_and(|s| {
-                        let cur_h = s.field.current_height();
-                        cur_h > rect[3] + 12.0
-                            && point_in(pointer.at, [rect[0], rect[1], rect[2], cur_h])
-                    }) =>
-                {
-                    Some(*id)
-                }
-                _ => None,
-            })
-        };
-        let toaster_pointer = if modal_dialog_open {
+        let any_popup_open = !modal_dialog_open
+            && !active_drag_grab
+            && items.iter().any(|it| match it {
+                Item::Select { id, .. } => self.selects.get(id).is_some_and(|s| s.popup.goal),
+                Item::DropdownMenu { id, .. } => self.menus.get(id).is_some_and(|s| s.popup.goal),
+                Item::Popover { id, .. } => self.popovers.get(id).is_some_and(|s| s.popup.goal),
+                Item::Menu { id, .. } => self.grow_menus.get(id).is_some_and(|s| s.popup.goal),
+                _ => false,
+            });
+        let active_popup_hit: Option<u32> =
+            if modal_dialog_open || over_toaster_overlay || active_drag_grab {
+                None
+            } else {
+                items.iter().rev().find_map(|it| match it {
+                    Item::Select { id, panel, .. }
+                        if self.selects.get(id).is_some_and(|s| s.popup.goal)
+                            && point_in(pointer.at, *panel) =>
+                    {
+                        Some(*id)
+                    }
+                    Item::DropdownMenu { id, panel, .. }
+                        if self.menus.get(id).is_some_and(|s| s.popup.goal)
+                            && point_in(pointer.at, *panel) =>
+                    {
+                        Some(*id)
+                    }
+                    Item::Popover { id, panel, .. }
+                        if self.popovers.get(id).is_some_and(|s| s.popup.goal)
+                            && point_in(pointer.at, *panel) =>
+                    {
+                        Some(*id)
+                    }
+                    Item::Menu { id, panel, .. }
+                        if self.grow_menus.get(id).is_some_and(|s| s.popup.goal)
+                            && point_in(pointer.at, *panel) =>
+                    {
+                        Some(*id)
+                    }
+                    Item::Search { id, rect, .. }
+                        if self.searches.get(id).is_some_and(|s| {
+                            let cur_h = s.field.current_height();
+                            cur_h > rect[3] + 12.0
+                                && point_in(pointer.at, [rect[0], rect[1], rect[2], cur_h])
+                        }) =>
+                    {
+                        Some(*id)
+                    }
+                    _ => None,
+                })
+            };
+        let toaster_pointer = if modal_dialog_open || active_drag_grab {
             Pointer::default()
         } else {
             pointer
         };
-        let popup_pointer = if modal_dialog_open || over_toaster_overlay {
+        let popup_pointer = if modal_dialog_open || over_toaster_overlay || active_drag_grab {
             Pointer::default()
         } else {
             pointer
         };
-        let bg_pointer = if modal_dialog_open || over_toaster_overlay || active_popup_hit.is_some()
+        let bg_pointer = if modal_dialog_open
+            || over_toaster_overlay
+            || active_popup_hit.is_some()
+            || any_popup_open
         {
             Pointer::default()
         } else {
             pointer
         };
+        if bg_pointer.down && !self.was_down && self.grabbed_button.is_none() {
+            if let Some(at) = bg_pointer.at {
+                for item in items {
+                    if let Item::Glass {
+                        id,
+                        body,
+                        radius,
+                        material,
+                        ..
+                    } = item
+                        && *material != Material::Card
+                    {
+                        let r = radius.unwrap_or(body[2].min(body[3]) / 2.0);
+                        if Button::over(*body, r, at) {
+                            self.grabbed_button = Some(*id);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         for item in items {
             if let Item::Glass {
                 id,
@@ -2411,11 +2465,16 @@ impl Ui {
                 && *material != Material::Card
             {
                 let r = radius.unwrap_or(body[2].min(body[3]) / 2.0);
+                let btn_ptr = if self.grabbed_button == Some(*id) {
+                    pointer
+                } else {
+                    bg_pointer
+                };
                 moving |= self
                     .buttons
                     .entry(*id)
                     .or_insert_with(resting)
-                    .step(*body, r, bg_pointer, dt);
+                    .step(*body, r, btn_ptr, dt);
             }
         }
         for item in items {
@@ -2628,9 +2687,7 @@ impl Ui {
             }
         }
         // Step Switch, Checkbox and Slider controls with pointer grab isolation.
-        if !bg_pointer.down {
-            self.grabbed_control = None;
-        } else if !self.was_down && self.grabbed_control.is_none() {
+        if bg_pointer.down && !self.was_down && self.grabbed_control.is_none() {
             if let Some([px, py]) = bg_pointer.at {
                 for item in items {
                     if let Item::Control { id, rect, .. } = item
@@ -2649,8 +2706,10 @@ impl Ui {
             if let Item::Control { id, rect, .. } = item
                 && let Some(st) = self.controls.get_mut(id)
             {
-                let down = bg_pointer.down && self.grabbed_control == Some(*id);
-                let local = bg_pointer.at.map(|[px, py]| [px - rect[0], py - rect[1]]);
+                let grabbed = self.grabbed_control == Some(*id);
+                let ctrl_ptr = if grabbed { pointer } else { bg_pointer };
+                let down = ctrl_ptr.down && grabbed;
+                let local = ctrl_ptr.at.map(|[px, py]| [px - rect[0], py - rect[1]]);
                 let touch = Touch { at: local, down };
                 let moved = st.control.step(touch, self.clock, dt);
                 if down && !st.lit {
@@ -3023,9 +3082,9 @@ impl Ui {
                     if point_in(bg_pointer.at, hdr) {
                         hovered = Some(i);
                         if began {
-                            st.pressed_tile = Some(i);
                             st.motion.toggle(i);
                             if st.motion.active() == Some(i) {
+                                st.pressed_tile = Some(i);
                                 st.open_pulse[i] = 0.18;
                             }
                             moving = true;
@@ -3061,6 +3120,7 @@ impl Ui {
                 && let Some(st) = self.toasters.get_mut(id)
             {
                 let toast_began = toaster_pointer.down && !self.was_down;
+                let toast_released = !toaster_pointer.down && self.was_down;
                 moving |= st
                     .trigger
                     .step(*trigger_rect, trigger_rect[3] / 2.0, bg_pointer, dt);
@@ -3086,6 +3146,8 @@ impl Ui {
 
                 // Header (`ToastHead`): two real GlassButtons (`Show less` <-> `^`, `×` <-> `Clear`).
                 let mut header_handled = false;
+                let mut over_less = false;
+                let mut over_clear = false;
                 if expanded || head_op > 0.01 {
                     let hy = stack_y + (1.0 - head_op) * 8.0;
                     let (less_r, clear_r) = toaster_header_rects(stack_x, hy, clearing_p);
@@ -3094,8 +3156,8 @@ impl Ui {
                         any_hover = true;
                         header_handled = true;
                     }
-                    let over_clear = expanded && point_in(toaster_pointer.at, clear_r);
-                    let over_less = expanded && point_in(toaster_pointer.at, less_r);
+                    over_clear = expanded && point_in(toaster_pointer.at, clear_r);
+                    over_less = expanded && point_in(toaster_pointer.at, less_r);
                     st.motion.set_clearing(over_clear);
                     let hdr_ptr = if expanded {
                         toaster_pointer
@@ -3105,11 +3167,11 @@ impl Ui {
                     moving |= st.less_btn.step(less_r, less_r[3] / 2.0, hdr_ptr, dt);
                     moving |= st.clear_btn.step(clear_r, clear_r[3] / 2.0, hdr_ptr, dt);
                     if toast_began && over_less {
-                        st.motion.set_expanded(false);
+                        st.pressed_target = Some(ToastPress::Less);
                         header_handled = true;
                         moving = true;
                     } else if toast_began && over_clear {
-                        st.motion.clear();
+                        st.pressed_target = Some(ToastPress::Clear);
                         header_handled = true;
                         moving = true;
                     }
@@ -3164,7 +3226,7 @@ impl Ui {
                         if over_close {
                             hov_close = Some(f.id);
                             if toast_began {
-                                st.motion.dismiss(f.id);
+                                st.pressed_target = Some(ToastPress::Close(f.id));
                                 moving = true;
                             }
                         } else if let Some(ar) = action_r
@@ -3172,20 +3234,56 @@ impl Ui {
                         {
                             hov_action = Some(f.id);
                             if toast_began {
-                                if let Some(act) =
-                                    st.items.get(&f.id).and_then(|s| s.action.clone())
-                                {
-                                    st.last_action = Some(act);
-                                }
-                                st.motion.dismiss(f.id);
+                                st.pressed_target = Some(ToastPress::Action(f.id));
                                 moving = true;
                             }
-                        } else if toast_began && let Some(pt) = toaster_pointer.at {
-                            st.motion.begin_swipe(f.id, pt);
-                            moving = true;
+                        } else if toast_began {
+                            if !can_interact {
+                                // Collapsed peeking back card expands on click, never swipes.
+                                st.pressed_target = Some(ToastPress::ExpandStack);
+                                moving = true;
+                            } else if let Some(pt) = toaster_pointer.at {
+                                st.motion.begin_swipe(f.id, pt);
+                                moving = true;
+                            }
                         }
                         break;
                     }
+                }
+                if toast_released {
+                    match st.pressed_target.take() {
+                        Some(ToastPress::Less) if over_less => {
+                            st.motion.set_expanded(false);
+                            moving = true;
+                        }
+                        Some(ToastPress::Clear) if over_clear => {
+                            st.motion.clear();
+                            moving = true;
+                        }
+                        Some(ToastPress::Close(fid)) if hov_close == Some(fid) => {
+                            st.motion.dismiss(fid);
+                            moving = true;
+                        }
+                        Some(ToastPress::Action(fid)) if hov_action == Some(fid) => {
+                            if let Some(act) = st.items.get(&fid).and_then(|s| s.action.clone()) {
+                                st.last_action = Some(act);
+                            }
+                            st.motion.dismiss(fid);
+                            moving = true;
+                        }
+                        Some(ToastPress::ExpandStack)
+                            if any_hover && !expanded && st.motion.active_count() > 1 =>
+                        {
+                            st.motion.set_expanded(true);
+                            moving = true;
+                        }
+                        Some(_) => {
+                            moving = true;
+                        }
+                        None => {}
+                    }
+                } else if !toaster_pointer.down {
+                    st.pressed_target = None;
                 }
 
                 // Fade each toast's top-left corner close circle in/out over 0.15 s on hover.
@@ -3216,11 +3314,16 @@ impl Ui {
                 let swiping_id = st.motion.swiping_id();
                 for f in &frames {
                     let card = toast_card_rect(stack_x, f.x_offset, f.y, f.scale);
-                    let down_at = if toaster_pointer.down && swiping_id == Some(f.id) {
-                        toaster_pointer.at
-                    } else {
-                        None
-                    };
+                    let pressed_action = matches!(
+                        st.pressed_target,
+                        Some(ToastPress::Action(fid)) if fid == f.id
+                    );
+                    let down_at =
+                        if toaster_pointer.down && (swiping_id == Some(f.id) || pressed_action) {
+                            toaster_pointer.at
+                        } else {
+                            None
+                        };
                     moving |= st
                         .toast_lights
                         .entry(f.id)
@@ -3248,7 +3351,12 @@ impl Ui {
     pub fn key(&mut self, items: &[Item], key: Key) -> bool {
         // Open modal dialog intercepts Escape, Enter, and text input when it has a field.
         for item in items {
-            if let Item::Dialog { id, has_input, .. } = item
+            if let Item::Dialog {
+                id,
+                has_input,
+                destructive,
+                ..
+            } = item
                 && let Some(st) = self.dialogs.get_mut(id)
                 && st.motion.is_open()
             {
@@ -3262,11 +3370,16 @@ impl Ui {
                         true
                     }
                     Key::Enter => {
-                        if *has_input {
-                            st.saved_value = st.buf.text.clone();
+                        if *destructive && !*has_input {
+                            // Alert dialogs focus Cancel by default so Enter never auto-confirms.
+                            st.motion.close();
+                        } else {
+                            if *has_input {
+                                st.saved_value = st.buf.text.clone();
+                            }
+                            st.confirmed_count += 1;
+                            st.motion.close();
                         }
-                        st.confirmed_count += 1;
-                        st.motion.close();
                         if self.focused == Some(*id) {
                             self.focused = None;
                         }
@@ -4984,14 +5097,15 @@ impl Ui {
                             value.as_str()
                         };
                         let alpha = if value.is_empty() { 0.45 } else { 1.0 };
-                        let run = self.fonts.shape(text_str, &Style::new(font, 400));
+                        let weight = if value.is_empty() { 400 } else { 500 };
+                        let run = self.fonts.shape(text_str, &Style::new(font, weight));
                         let baseline = sy + (h - run.height()) / 2.0 + run.ascent;
                         let max_text_x = sx + body_w - pad;
                         let avail_w = (max_text_x - tx).max(0.0);
                         let caret_w = if prefix.is_empty() {
                             0.0
                         } else {
-                            self.fonts.shape(&prefix, &Style::new(font, 400)).width
+                            self.fonts.shape(&prefix, &Style::new(font, weight)).width
                         };
                         let scroll_x = if !value.is_empty() && caret_w > avail_w - 2.0 {
                             (caret_w - (avail_w - 2.0)).max(0.0)
@@ -5175,7 +5289,7 @@ impl Ui {
                             }
                             _ => placeholder.clone(),
                         };
-                        let font = 15.0;
+                        let font = 16.0;
                         let max_text_x = sx + body_w - 14.0;
                         let avail_w = (max_text_x - tx).max(0.0);
                         let text_clip = [tx, sy, avail_w, row_h];
@@ -5208,12 +5322,12 @@ impl Ui {
                                 }
                             }
                         } else {
-                            let qrun = self.fonts.shape(&query, &Style::new(font, 400));
+                            let qrun = self.fonts.shape(&query, &Style::new(font, 500));
                             let baseline = sy + (row_h - qrun.height()) / 2.0 + qrun.ascent;
                             let caret_w = if prefix.is_empty() {
                                 0.0
                             } else {
-                                self.fonts.shape(&prefix, &Style::new(font, 400)).width
+                                self.fonts.shape(&prefix, &Style::new(font, 500)).width
                             };
                             let scroll_x = if caret_w > avail_w - 2.0 {
                                 (caret_w - (avail_w - 2.0)).max(0.0)
@@ -5386,7 +5500,7 @@ impl Ui {
                                             width,
                                         );
                                     }
-                                    let lrun = self.fonts.shape(label, &Style::new(14.0, 500));
+                                    let lrun = self.fonts.shape(label, &Style::new(15.0, 500));
                                     let lbase =
                                         ry + (SEARCH_ROW_H - lrun.height()) / 2.0 + lrun.ascent;
                                     self.fonts.paint_clipped(
