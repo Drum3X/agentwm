@@ -1107,6 +1107,7 @@ impl SearchState {
 /// State of one [`Node::Dialog`] across frames.
 struct DialogState {
     trigger: Button,
+    trigger_pressed: bool,
     pane_light: SurfaceLight,
     pane_pressed: bool,
     motion: DialogMotion,
@@ -1125,6 +1126,7 @@ impl DialogState {
         buf.set(s.clone());
         Self {
             trigger: Button::new(),
+            trigger_pressed: false,
             pane_light: SurfaceLight::default(),
             pane_pressed: false,
             motion: DialogMotion::new(),
@@ -1236,6 +1238,7 @@ enum ToastPress {
 /// State of one [`Node::Toaster`] across frames (`glass-toast.tsx`).
 struct ToasterState {
     trigger: Button,
+    trigger_pressed: bool,
     less_btn: Button,
     clear_btn: Button,
     motion: ToasterMotion,
@@ -1259,6 +1262,7 @@ impl ToasterState {
         clear_btn.pull = false;
         Self {
             trigger: Button::new(),
+            trigger_pressed: false,
             less_btn,
             clear_btn,
             motion: ToasterMotion::new(),
@@ -2924,7 +2928,10 @@ impl Ui {
                     st.blink = (st.blink + dt) % 1.1;
                     moving = true;
                 }
-                let waiting = !show_list && (focused || over_host || hit_droplet.is_some());
+                // Re-evaluate show_list after click handling so droplet clicks immediately arm
+                // the 91 ms MELT_SECS delay on the same frame (`glass-search.tsx:388-396`).
+                let show_list_now = !st.buf.text.is_empty() || st.active_layer.is_some();
+                let waiting = !show_list_now && (focused || over_host || hit_droplet.is_some());
                 if waiting {
                     if st.wait_timer < *layers_after {
                         st.wait_timer += dt;
@@ -2934,15 +2941,16 @@ impl Ui {
                     st.wait_timer = 0.0;
                 }
                 let apart = waiting && st.wait_timer >= *layers_after;
-                if st.was_apart && !apart && show_list {
+                if st.was_apart && !apart && show_list_now {
                     st.melt_timer = search_tune::MELT_SECS;
                 } else if st.melt_timer > 0.0 {
                     st.melt_timer = (st.melt_timer - dt).max(0.0);
                     moving = true;
                 }
                 st.was_apart = apart;
-                let target_h = if show_list && st.melt_timer <= 0.0 {
-                    let rows = results.len().max(1);
+                let target_h = if show_list_now && st.melt_timer <= 0.0 {
+                    let results_now = search_results(layers, &st.buf.text, st.active_layer, *limit);
+                    let rows = results_now.len().max(1);
                     row_h + 12.0 + rows as f32 * SEARCH_ROW_H
                 } else {
                     row_h
@@ -3045,14 +3053,23 @@ impl Ui {
                 } else {
                     st.hovered_btn = None;
                     st.pressed_btn = None;
+                    let bg_released = !bg_pointer.down && self.was_down;
                     if began && point_in(bg_pointer.at, *trigger_rect) {
-                        if *has_input {
-                            st.buf.set(st.saved_value.clone());
-                            st.blink = 0.0;
-                            self.focused = Some(*id);
-                        }
-                        st.motion.open();
+                        st.trigger_pressed = true;
                         moving = true;
+                    } else if bg_released && st.trigger_pressed {
+                        st.trigger_pressed = false;
+                        if point_in(bg_pointer.at, *trigger_rect) {
+                            if *has_input {
+                                st.buf.set(st.saved_value.clone());
+                                st.blink = 0.0;
+                                self.focused = Some(*id);
+                            }
+                            st.motion.open();
+                            moving = true;
+                        }
+                    } else if !bg_pointer.down {
+                        st.trigger_pressed = false;
                     }
                 }
                 moving |= st.motion.step(dt);
@@ -3121,17 +3138,26 @@ impl Ui {
             {
                 let toast_began = toaster_pointer.down && !self.was_down;
                 let toast_released = !toaster_pointer.down && self.was_down;
+                let bg_released = !bg_pointer.down && self.was_down;
                 moving |= st
                     .trigger
                     .step(*trigger_rect, trigger_rect[3] / 2.0, bg_pointer, dt);
                 if began && point_in(bg_pointer.at, *trigger_rect) && !presets.is_empty() {
-                    let spec = presets[st.next_preset % presets.len()].clone();
-                    st.next_preset += 1;
-                    let tid = st.next_id;
-                    st.next_id += 1;
-                    st.items.insert(tid, spec);
-                    st.motion.push(tid);
+                    st.trigger_pressed = true;
                     moving = true;
+                } else if bg_released && st.trigger_pressed {
+                    st.trigger_pressed = false;
+                    if point_in(bg_pointer.at, *trigger_rect) && !presets.is_empty() {
+                        let spec = presets[st.next_preset % presets.len()].clone();
+                        st.next_preset += 1;
+                        let tid = st.next_id;
+                        st.next_id += 1;
+                        st.items.insert(tid, spec);
+                        st.motion.push(tid);
+                        moving = true;
+                    }
+                } else if !bg_pointer.down {
+                    st.trigger_pressed = false;
                 }
                 let stack_x = toaster_x(*trigger_rect, *canvas);
                 let stack_y = TOAST_TOP;
@@ -3390,6 +3416,50 @@ impl Ui {
                 };
             }
         }
+        // Escape dismisses any open Select, DropdownMenu, Popover, or Menu (`glass-popup.tsx:315`).
+        if key == Key::Escape {
+            let mut closed_popup = false;
+            for item in items {
+                match item {
+                    Item::Select { id, .. } => {
+                        if let Some(st) = self.selects.get_mut(id)
+                            && st.popup.goal
+                        {
+                            st.popup.goal = false;
+                            closed_popup = true;
+                        }
+                    }
+                    Item::DropdownMenu { id, .. } => {
+                        if let Some(st) = self.menus.get_mut(id)
+                            && st.popup.goal
+                        {
+                            st.popup.goal = false;
+                            closed_popup = true;
+                        }
+                    }
+                    Item::Popover { id, .. } => {
+                        if let Some(st) = self.popovers.get_mut(id)
+                            && st.popup.goal
+                        {
+                            st.popup.goal = false;
+                            closed_popup = true;
+                        }
+                    }
+                    Item::Menu { id, .. } => {
+                        if let Some(st) = self.grow_menus.get_mut(id)
+                            && st.popup.goal
+                        {
+                            st.popup.goal = false;
+                            closed_popup = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if closed_popup {
+                return true;
+            }
+        }
         let Some(fid) = self.focused else {
             return false;
         };
@@ -3598,6 +3668,7 @@ impl Ui {
                 } => {
                     let control_index = out.len();
                     let state = self.selects.entry(*id).or_default();
+                    let open = state.popup.goal || state.popup.visible();
                     let lenses = state.popup.lenses(
                         *control,
                         *panel,
@@ -3605,8 +3676,9 @@ impl Ui {
                         surface,
                         control_index,
                     );
+                    let single_open = open && lenses.len() == 1;
                     for (idx, lens) in lenses.into_iter().enumerate() {
-                        if idx == 0 {
+                        if idx == 0 && !single_open {
                             out.push((*id, lens));
                         } else {
                             popup_overlays.push((*id, lens));
@@ -3618,6 +3690,7 @@ impl Ui {
                 } => {
                     let control_index = out.len();
                     let state = self.menus.entry(*id).or_default();
+                    let open = state.popup.goal || state.popup.visible();
                     let lenses = state.popup.lenses(
                         *control,
                         *panel,
@@ -3625,8 +3698,9 @@ impl Ui {
                         surface,
                         control_index,
                     );
+                    let single_open = open && lenses.len() == 1;
                     for (idx, lens) in lenses.into_iter().enumerate() {
-                        if idx == 0 {
+                        if idx == 0 && !single_open {
                             out.push((*id, lens));
                         } else {
                             popup_overlays.push((*id, lens));
@@ -3812,6 +3886,9 @@ impl Ui {
         if !front.is_empty() {
             let shift = front.len();
             for (_, l) in &mut front {
+                // Hoisted overlays render in the compositor's `over` pass (strictly above
+                // `surface_controls` and base `wl_surface`), with their content on `front_surface`.
+                l.over = true;
                 if let Some(ref mut idx) = l.tone_of {
                     *idx += shift;
                 }
@@ -3899,10 +3976,10 @@ impl Ui {
         })
     }
 
-    /// Draws the text and icons of `items` into `layer` (premultiplied RGBA, `width` device pixels a
-    /// row) at `scale`.
+    /// Draws the base (non-overlay) text and icons of `items` into `layer` (premultiplied RGBA,
+    /// `width` device pixels a row) at `scale`.
     pub fn paint(&mut self, items: &[Item], scale: f32, layer: &mut [[f32; 4]], width: usize) {
-        self.paint_shifted(items, [0.0, 0.0], scale, layer, width);
+        self.paint_shifted(items, [0.0, 0.0], scale, layer, width, false);
     }
 
     /// Draws the front layer that lies above `over: true` glass (a Tabs lens's crisp selected
@@ -3981,6 +4058,41 @@ impl Ui {
                 }
             }
         }
+        let has_overlays = items.iter().any(|it| match it {
+            Item::Select { id, .. } => self
+                .selects
+                .get(id)
+                .is_some_and(|s| s.popup.goal || s.popup.visible()),
+            Item::DropdownMenu { id, .. } => self
+                .menus
+                .get(id)
+                .is_some_and(|s| s.popup.goal || s.popup.visible()),
+            Item::Popover { id, .. } => self
+                .popovers
+                .get(id)
+                .is_some_and(|s| s.popup.goal || s.popup.visible()),
+            Item::Menu { id, .. } => self
+                .grow_menus
+                .get(id)
+                .is_some_and(|s| s.popup.goal || s.popup.visible()),
+            Item::Search { id, rect, .. } => self
+                .searches
+                .get(id)
+                .is_some_and(|s| s.field.current_height() > rect[3] + 1.0),
+            Item::Toaster { id, .. } => self
+                .toasters
+                .get(id)
+                .is_some_and(|s| !s.motion.is_empty() || s.motion.header_opacity() > 0.01),
+            Item::Dialog { id, .. } => self
+                .dialogs
+                .get(id)
+                .is_some_and(|s| s.motion.visible() && s.motion.opacity() > 0.01),
+            _ => false,
+        });
+        if has_overlays {
+            self.paint_shifted(items, [0.0, 0.0], scale, layer, width, true);
+            drew = true;
+        }
         drew
     }
 
@@ -3991,10 +4103,12 @@ impl Ui {
         scale: f32,
         layer: &mut [[f32; 4]],
         width: usize,
+        overlays: bool,
     ) {
-        // Pass 0 paints all base widgets; Pass 1 paints open popups & expanded Search above
-        // every base widget (and still below Toaster / Dialog overlays).
-        for pass in 0..2 {
+        // When `overlays == false`, paint only base widgets (pass 0); when `overlays == true`,
+        // paint hoisted overlays (open popups & expanded Search, then Toaster, then Dialog).
+        let pass = if overlays { 1 } else { 0 };
+        {
             let mut i = 0;
             while i < items.len() {
                 let is_open_popup = match &items[i] {
@@ -4118,7 +4232,14 @@ impl Ui {
                             let lh = ((body[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
                             let mut local = vec![[0.0f32; 4]; lw * lh];
                             let end = (i + 1 + *children).min(items.len());
-                            self.paint_shifted(&items[i + 1..end], origin, scale, &mut local, lw);
+                            self.paint_shifted(
+                                &items[i + 1..end],
+                                origin,
+                                scale,
+                                &mut local,
+                                lw,
+                                false,
+                            );
                             let dst_body =
                                 [body[0] - shift[0], body[1] - shift[1], body[2], body[3]];
                             blit_transformed(
@@ -5842,6 +5963,9 @@ impl Ui {
                 }
                 i += 1;
             }
+        }
+        if !overlays {
+            return;
         }
         // Overlay pass 1: floating Toaster headers + toast cards above all base widgets.
         for item in items {

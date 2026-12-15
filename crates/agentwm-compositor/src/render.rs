@@ -1167,8 +1167,8 @@ where
                 .unwrap_or(0);
             let mut tree = tree.into_iter();
             out.extend(tree.by_ref().take(split).map(OutputElement::Surface));
-            out.extend(surface_controls.into_iter().map(OutputElement::Control));
             out.extend(over.into_iter().map(OutputElement::Liquid));
+            out.extend(surface_controls.into_iter().map(OutputElement::Control));
             for (popup, offset) in PopupManager::popups_for_surface(wl) {
                 let offset = (offset - popup.geometry().loc).to_physical_precise_round(scale);
                 out.extend(

@@ -181,9 +181,12 @@ pub fn run(options: Options) {
         layer.set_size(SURFACE.0, SURFACE.1);
         layer.set_exclusive_zone(ZONE);
     }
-    let takes_keys = gallery
-        .as_ref()
-        .is_some_and(|(name, _)| matches!(name.as_str(), "input" | "search" | "dialog"));
+    let takes_keys = gallery.as_ref().is_some_and(|(name, _)| {
+        matches!(
+            name.as_str(),
+            "input" | "search" | "dialog" | "select" | "menu" | "popover" | "grow-menu"
+        )
+    });
     layer.set_keyboard_interactivity(if takes_keys {
         KeyboardInteractivity::OnDemand
     } else {
