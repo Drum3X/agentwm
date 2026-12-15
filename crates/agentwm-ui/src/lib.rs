@@ -8,15 +8,12 @@ use std::collections::HashMap;
 mod icons;
 
 use agentwm_gfx::liquid::{
-    AccordionMotion, ActionButtonMotion, Button, ControlSnapshot, DateReelMotion, DialogMotion,
-    Field, Lens, Motion, Opening, Pointer, Popup, SlideToConfirmMotion, Spring, SurfaceLight,
-    SwipeOutcome, Tabs, ToasterMotion,
+    AccordionMotion, Button, ControlSnapshot, DialogMotion, Field, Lens, Motion, Opening, Pointer,
+    Popup, Spring, SurfaceLight, SwipeOutcome, Tabs, ToasterMotion,
     controls::{Checkbox, Control, Slider, Switch, Touch},
     field::search_tune,
-    group6::{action_tune, date_reel_tune, slide_tune},
     overlay::{accordion as accordion_tune, dialog as dialog_tune, toast as toast_tune},
 };
-pub use agentwm_gfx::liquid::{ActionState, ReelColumnSpec, SlideState};
 pub use agentwm_text::{Fonts, Run, Style};
 pub use icons::{Icon, Icons};
 
@@ -313,108 +310,9 @@ pub enum Node {
         presets: Vec<ToastSpec>,
         canvas: [f32; 2],
     },
-    /// The kit's GlassActionButton: pill with a right-hand droplet that merges on pending/success,
-    /// swaps label letter-by-letter, draws a checkmark while swelling, and optionally auto-resets.
-    ActionButton {
-        id: u32,
-        label: String,
-        pending_label: String,
-        success_label: String,
-        size: Size,
-        pending_secs: f32,
-        reset_after_secs: f32,
-    },
-    /// The kit's GlassSlideToConfirm: liquid glass thumb dragged along a track that collapses into
-    /// a confirmation ring, spins while pending, morphs chevron -> check, and dissolves into fill.
-    SlideToConfirm {
-        id: u32,
-        label: String,
-        pending_label: String,
-        success_label: String,
-        width: f32,
-        height: f32,
-        fill_color: Rgb,
-        show_fill: bool,
-        pending_secs: f32,
-        reset_after_secs: f32,
-    },
-    /// The kit's GlassDateReel: cylindrical multi-column picker drum with drag/flick/wheel/key
-    /// momentum, rubber-band stretch at bounds, staggered intro spin, and crisp selection band.
-    DateReel {
-        id: u32,
-        columns: Vec<ReelColumnSpec>,
-        initial: Vec<usize>,
-        width: f32,
-        intro: bool,
-    },
     Space {
         size: [f32; 2],
     },
-}
-
-/// Convenience constructor for the kit's GlassActionButton.
-pub fn action_button(
-    id: u32,
-    label: &str,
-    pending_label: &str,
-    success_label: &str,
-    size: Size,
-    pending_secs: f32,
-    reset_after_secs: f32,
-) -> Node {
-    Node::ActionButton {
-        id,
-        label: label.into(),
-        pending_label: pending_label.into(),
-        success_label: success_label.into(),
-        size,
-        pending_secs,
-        reset_after_secs,
-    }
-}
-
-/// Convenience constructor for the kit's GlassSlideToConfirm.
-#[allow(clippy::too_many_arguments)]
-pub fn slide_to_confirm(
-    id: u32,
-    label: &str,
-    pending_label: &str,
-    success_label: &str,
-    width: f32,
-    height: f32,
-    fill_color: Rgb,
-    pending_secs: f32,
-    reset_after_secs: f32,
-) -> Node {
-    Node::SlideToConfirm {
-        id,
-        label: label.into(),
-        pending_label: pending_label.into(),
-        success_label: success_label.into(),
-        width,
-        height,
-        fill_color,
-        show_fill: true,
-        pending_secs,
-        reset_after_secs,
-    }
-}
-
-/// Convenience constructor for the kit's GlassDateReel.
-pub fn date_reel(
-    id: u32,
-    columns: Vec<ReelColumnSpec>,
-    initial: Vec<usize>,
-    width: f32,
-    intro: bool,
-) -> Node {
-    Node::DateReel {
-        id,
-        columns,
-        initial,
-        width,
-        intro,
-    }
 }
 
 /// Convenience constructor for the kit's GlassDialog.
@@ -859,40 +757,6 @@ pub enum Item {
         overlay_dark: f32,
         text_colour: Rgb,
         overlay_text_colour: Rgb,
-    },
-    ActionButton {
-        id: u32,
-        rect: [f32; 4],
-        label: String,
-        pending_label: String,
-        success_label: String,
-        size: Size,
-        pending_secs: f32,
-        reset_after_secs: f32,
-        dark: f32,
-        text_colour: Rgb,
-    },
-    SlideToConfirm {
-        id: u32,
-        rect: [f32; 4],
-        label: String,
-        pending_label: String,
-        success_label: String,
-        fill_color: Rgb,
-        show_fill: bool,
-        pending_secs: f32,
-        reset_after_secs: f32,
-        dark: f32,
-        text_colour: Rgb,
-    },
-    DateReel {
-        id: u32,
-        rect: [f32; 4],
-        columns: Vec<ReelColumnSpec>,
-        initial: Vec<usize>,
-        intro: bool,
-        dark: f32,
-        text_colour: Rgb,
     },
 }
 
@@ -1416,50 +1280,6 @@ impl ToasterState {
     }
 }
 
-struct ActionButtonState {
-    motion: ActionButtonMotion,
-    pressed: bool,
-}
-
-impl ActionButtonState {
-    fn new(reset_after_secs: f32) -> Self {
-        Self {
-            motion: ActionButtonMotion::new(reset_after_secs),
-            pressed: false,
-        }
-    }
-}
-
-struct SlideToConfirmState {
-    motion: SlideToConfirmMotion,
-    last_status: String,
-}
-
-impl SlideToConfirmState {
-    fn new(fill_color: Rgb, show_fill: bool, pending_secs: f32, reset_after_secs: f32) -> Self {
-        let mut motion = SlideToConfirmMotion::new(fill_color, pending_secs, reset_after_secs);
-        motion.show_fill = show_fill;
-        Self {
-            motion,
-            last_status: String::new(),
-        }
-    }
-}
-
-struct DateReelState {
-    motion: DateReelMotion,
-    active_col: usize,
-}
-
-impl DateReelState {
-    fn new(columns: Vec<ReelColumnSpec>, initial: &[usize], intro: bool) -> Self {
-        Self {
-            motion: DateReelMotion::new(columns, initial, intro),
-            active_col: 0,
-        }
-    }
-}
-
 /// Lays out trees, and keeps the glass's motion between frames.
 pub struct Ui {
     pub fonts: Fonts,
@@ -1476,19 +1296,12 @@ pub struct Ui {
     dialogs: HashMap<u32, DialogState>,
     accordions: HashMap<u32, AccordionState>,
     toasters: HashMap<u32, ToasterState>,
-    action_buttons: HashMap<u32, ActionButtonState>,
-    slides: HashMap<u32, SlideToConfirmState>,
-    date_reels: HashMap<u32, DateReelState>,
     /// Currently focused Input or Search id.
     focused: Option<u32>,
     /// Control id currently grabbed by a held pointer, and accumulated seconds for switch flicks.
     grabbed_control: Option<u32>,
     /// Glass button id currently grabbed by a held pointer so dragging over overlays keeps pull.
     grabbed_button: Option<u32>,
-    /// SlideToConfirm id currently grabbed by a held pointer.
-    grabbed_slide: Option<u32>,
-    /// DateReel (id, column) currently grabbed by a held pointer.
-    grabbed_reel: Option<(u32, usize)>,
     clock: f32,
     /// How open each item of a Button Group is (0 to 1), and where it was last laid out.
     opens: HashMap<u32, f32>,
@@ -1525,14 +1338,9 @@ impl Ui {
             dialogs: HashMap::new(),
             accordions: HashMap::new(),
             toasters: HashMap::new(),
-            action_buttons: HashMap::new(),
-            slides: HashMap::new(),
-            date_reels: HashMap::new(),
             focused: None,
             grabbed_control: None,
             grabbed_button: None,
-            grabbed_slide: None,
-            grabbed_reel: None,
             clock: 0.0,
         }
     }
@@ -1714,37 +1522,6 @@ impl Ui {
                 };
                 [(icon_w + run.width + 44.0).max(112.0), 48.0]
             }
-            Node::ActionButton {
-                id,
-                label,
-                pending_label,
-                success_label,
-                size,
-                reset_after_secs,
-                ..
-            } => {
-                let (h, pl, font, _icon, apart, merged) = action_button_metrics(*size);
-                let st = self
-                    .action_buttons
-                    .entry(*id)
-                    .or_insert_with(|| ActionButtonState::new(*reset_after_secs));
-                let cur_label = match st.motion.state() {
-                    ActionState::Idle => label.as_str(),
-                    ActionState::Pending => pending_label.as_str(),
-                    ActionState::Success => success_label.as_str(),
-                };
-                let pad_r = if st.motion.state() == ActionState::Idle {
-                    apart
-                } else {
-                    merged
-                };
-                let target_w =
-                    (pl + self.fonts.shape(cur_label, &Style::new(font, 600)).width + pad_r).max(h);
-                let cur_w = st.motion.current_width(target_w);
-                [cur_w.max(h), h]
-            }
-            Node::SlideToConfirm { width, height, .. } => [*width, *height],
-            Node::DateReel { width, .. } => [*width, date_reel_tune::HEIGHT],
         }
     }
 
@@ -2371,88 +2148,6 @@ impl Ui {
                     overlay_text_colour,
                 });
             }
-            Node::ActionButton {
-                id,
-                label,
-                pending_label,
-                success_label,
-                size: btn_size,
-                pending_secs,
-                reset_after_secs,
-            } => {
-                let dark = self.darks.get(id).copied().unwrap_or(dark);
-                let text_colour = Colour::TEXT.pick(dark);
-                out.push(Item::ActionButton {
-                    id: *id,
-                    rect: [at[0], at[1], size[0], size[1]],
-                    label: label.clone(),
-                    pending_label: pending_label.clone(),
-                    success_label: success_label.clone(),
-                    size: *btn_size,
-                    pending_secs: *pending_secs,
-                    reset_after_secs: *reset_after_secs,
-                    dark,
-                    text_colour,
-                });
-            }
-            Node::SlideToConfirm {
-                id,
-                label,
-                pending_label,
-                success_label,
-                fill_color,
-                show_fill,
-                pending_secs,
-                reset_after_secs,
-                ..
-            } => {
-                // SlideToConfirm's track and labels sit on the page and follow page dark/light
-                // theme — never the frosted-white thumb lens's probed tone.
-                let text_colour = Colour::TEXT.pick(dark);
-                self.slides.entry(*id).or_insert_with(|| {
-                    SlideToConfirmState::new(
-                        *fill_color,
-                        *show_fill,
-                        *pending_secs,
-                        *reset_after_secs,
-                    )
-                });
-                out.push(Item::SlideToConfirm {
-                    id: *id,
-                    rect: [at[0], at[1], size[0], size[1]],
-                    label: label.clone(),
-                    pending_label: pending_label.clone(),
-                    success_label: success_label.clone(),
-                    fill_color: *fill_color,
-                    show_fill: *show_fill,
-                    pending_secs: *pending_secs,
-                    reset_after_secs: *reset_after_secs,
-                    dark,
-                    text_colour,
-                });
-            }
-            Node::DateReel {
-                id,
-                columns,
-                initial,
-                intro,
-                ..
-            } => {
-                let dark = self.darks.get(id).copied().unwrap_or(dark);
-                let text_colour = Colour::TEXT.pick(dark);
-                self.date_reels
-                    .entry(*id)
-                    .or_insert_with(|| DateReelState::new(columns.clone(), initial, *intro));
-                out.push(Item::DateReel {
-                    id: *id,
-                    rect: [at[0], at[1], size[0], size[1]],
-                    columns: columns.clone(),
-                    initial: initial.clone(),
-                    intro: *intro,
-                    dark,
-                    text_colour,
-                });
-            }
             Node::Icon {
                 icon,
                 size,
@@ -2630,10 +2325,7 @@ impl Ui {
             self.grabbed_control = None;
             self.grabbed_button = None;
         }
-        let active_drag_grab = self.grabbed_control.is_some()
-            || self.grabbed_button.is_some()
-            || self.grabbed_slide.is_some()
-            || self.grabbed_reel.is_some();
+        let active_drag_grab = self.grabbed_control.is_some() || self.grabbed_button.is_some();
         let modal_dialog_open = items.iter().any(|it| {
             matches!(it, Item::Dialog { id, .. }
                 if self.dialogs.get(id).is_some_and(|s| s.motion.is_open()))
@@ -3674,157 +3366,6 @@ impl Ui {
                 st.corner_alpha.retain(|k, _| st.motion.contains(*k));
                 st.toast_lights.retain(|k, _| st.motion.contains(*k));
             }
-            if let Item::ActionButton {
-                id,
-                rect,
-                label,
-                pending_label,
-                success_label,
-                size,
-                pending_secs,
-                reset_after_secs,
-                ..
-            } = item
-            {
-                let (h, pl, font, _icon, apart, merged) = action_button_metrics(*size);
-                let st = self
-                    .action_buttons
-                    .entry(*id)
-                    .or_insert_with(|| ActionButtonState::new(*reset_after_secs));
-                let cur_label = match st.motion.state() {
-                    ActionState::Idle => label.as_str(),
-                    ActionState::Pending => pending_label.as_str(),
-                    ActionState::Success => success_label.as_str(),
-                };
-                let pad_r = if st.motion.state() == ActionState::Idle {
-                    apart
-                } else {
-                    merged
-                };
-                let target_w =
-                    (pl + self.fonts.shape(cur_label, &Style::new(font, 600)).width + pad_r).max(h);
-                let over = point_in(bg_pointer.at, *rect);
-                let btn_ptr = if st.motion.state() == ActionState::Idle {
-                    bg_pointer
-                } else {
-                    Pointer::default()
-                };
-                if btn_ptr.down && !self.was_down && over && st.motion.state() == ActionState::Idle
-                {
-                    st.pressed = true;
-                } else if !bg_pointer.down && self.was_down {
-                    if st.pressed && over && st.motion.state() == ActionState::Idle {
-                        st.motion.trigger(*pending_secs);
-                        moving = true;
-                    }
-                    st.pressed = false;
-                }
-                let success_chars = success_label.chars().count();
-                moving |= st.motion.step(*rect, target_w, success_chars, btn_ptr, dt);
-            }
-            if let Item::SlideToConfirm {
-                id,
-                rect,
-                pending_label,
-                success_label,
-                fill_color,
-                show_fill,
-                pending_secs,
-                reset_after_secs,
-                ..
-            } = item
-            {
-                let st = self.slides.entry(*id).or_insert_with(|| {
-                    SlideToConfirmState::new(
-                        *fill_color,
-                        *show_fill,
-                        *pending_secs,
-                        *reset_after_secs,
-                    )
-                });
-                let [x, _y, w, h] = *rect;
-                let slide_ptr = if self.grabbed_slide == Some(*id) {
-                    pointer
-                } else {
-                    bg_pointer
-                };
-                if slide_ptr.down && !self.was_down && point_in(slide_ptr.at, *rect) {
-                    if let Some([px, _]) = slide_ptr.at
-                        && st.motion.begin_drag(px - x, h)
-                    {
-                        self.grabbed_slide = Some(*id);
-                        self.focused = Some(*id);
-                        moving = true;
-                    }
-                } else if slide_ptr.down && self.grabbed_slide == Some(*id) {
-                    if let Some([px, _]) = slide_ptr.at {
-                        st.motion.update_drag(px - x, w, h);
-                        if !st.motion.is_dragging() {
-                            self.grabbed_slide = None;
-                        }
-                        moving = true;
-                    }
-                } else if !pointer.down && self.grabbed_slide == Some(*id) {
-                    st.motion.end_drag(w, h);
-                    self.grabbed_slide = None;
-                    moving = true;
-                }
-                moving |= st.motion.step(w, h, dt);
-                match st.motion.state() {
-                    SlideState::Pending => st.last_status = pending_label.clone(),
-                    SlideState::Success => st.last_status = success_label.clone(),
-                    SlideState::Idle => {}
-                }
-            }
-            if let Item::DateReel {
-                id,
-                rect,
-                columns,
-                initial,
-                intro,
-                ..
-            } = item
-            {
-                let [x, y, w, h] = *rect;
-                let col_ranges = date_reel_column_ranges(&mut self.fonts, columns, x, w);
-                let st = self
-                    .date_reels
-                    .entry(*id)
-                    .or_insert_with(|| DateReelState::new(columns.clone(), initial, *intro));
-                let grabbed_col = self
-                    .grabbed_reel
-                    .and_then(|(gid, c)| (gid == *id).then_some(c));
-                let reel_ptr = if grabbed_col.is_some() {
-                    pointer
-                } else {
-                    bg_pointer
-                };
-                if reel_ptr.down && !self.was_down && point_in(reel_ptr.at, *rect) {
-                    if let Some([px, py]) = reel_ptr.at {
-                        let col = date_reel_hit_col(&col_ranges, px);
-                        st.active_col = col;
-                        st.motion.begin_drag(col, py);
-                        self.grabbed_reel = Some((*id, col));
-                        self.focused = Some(*id);
-                        moving = true;
-                    }
-                } else if reel_ptr.down && grabbed_col.is_some() {
-                    if let Some([_, py]) = reel_ptr.at {
-                        st.motion.update_drag(py);
-                        moving = true;
-                    }
-                } else if !pointer.down && grabbed_col.is_some() {
-                    let py = pointer.at.map_or(y + h / 2.0, |[_, py]| py);
-                    st.motion.end_drag(py, y + h / 2.0);
-                    self.grabbed_reel = None;
-                    moving = true;
-                }
-                moving |= st.motion.step(dt);
-            }
-        }
-        if !pointer.down {
-            self.grabbed_slide = None;
-            self.grabbed_reel = None;
         }
         moving |= self.step_parts(bg_pointer, dt);
         self.was_down = pointer.down;
@@ -3919,232 +3460,118 @@ impl Ui {
                 return true;
             }
         }
-        if let Some(fid) = self.focused {
-            for item in items {
-                if let Item::Input { id, .. } = item
-                    && *id == fid
-                    && let Some(st) = self.inputs.get_mut(id)
-                {
-                    st.blink = 0.0;
-                    if key == Key::Escape {
+        let Some(fid) = self.focused else {
+            return false;
+        };
+        for item in items {
+            if let Item::Input { id, .. } = item
+                && *id == fid
+                && let Some(st) = self.inputs.get_mut(id)
+            {
+                st.blink = 0.0;
+                if key == Key::Escape {
+                    if !st.buf.text.is_empty() {
+                        st.buf.clear();
+                        return true;
+                    }
+                    self.focused = None;
+                    return true;
+                }
+                return st.buf.handle(key);
+            }
+            if let Item::Search {
+                id, layers, limit, ..
+            } = item
+                && *id == fid
+                && let Some(st) = self.searches.get_mut(id)
+            {
+                st.blink = 0.0;
+                let results = search_results(layers, &st.buf.text, st.active_layer, *limit);
+                match key {
+                    Key::Escape => {
                         if !st.buf.text.is_empty() {
                             st.buf.clear();
+                            st.highlighted = 0;
+                            st.wait_timer = 0.0;
+                            return true;
+                        }
+                        if st.active_layer.is_some() {
+                            st.active_layer = None;
+                            st.highlighted = 0;
+                            st.wait_timer = 0.0;
                             return true;
                         }
                         self.focused = None;
                         return true;
                     }
-                    return st.buf.handle(key);
-                }
-                if let Item::Search {
-                    id, layers, limit, ..
-                } = item
-                    && *id == fid
-                    && let Some(st) = self.searches.get_mut(id)
-                {
-                    st.blink = 0.0;
-                    let results = search_results(layers, &st.buf.text, st.active_layer, *limit);
-                    match key {
-                        Key::Escape => {
-                            if !st.buf.text.is_empty() {
-                                st.buf.clear();
-                                st.highlighted = 0;
-                                st.wait_timer = 0.0;
-                                return true;
-                            }
-                            if st.active_layer.is_some() {
-                                st.active_layer = None;
-                                st.highlighted = 0;
-                                st.wait_timer = 0.0;
-                                return true;
-                            }
-                            self.focused = None;
+                    Key::Tab => {
+                        if !st.buf.text.is_empty()
+                            && let Some((first, _)) = results.first()
+                            && fold_search(&first.label).starts_with(&fold_search(&st.buf.text))
+                        {
+                            st.buf.set(first.label.clone());
                             return true;
                         }
-                        Key::Tab => {
-                            if !st.buf.text.is_empty()
-                                && let Some((first, _)) = results.first()
-                                && fold_search(&first.label).starts_with(&fold_search(&st.buf.text))
-                            {
-                                st.buf.set(first.label.clone());
-                                return true;
-                            }
-                            return false;
-                        }
-                        Key::Right
-                            if !st.buf.text.is_empty()
-                                && !st.buf.selected_all
-                                && st.buf.cursor == st.buf.len_chars() =>
-                        {
-                            if let Some((first, _)) = results.first()
-                                && fold_search(&first.label).starts_with(&fold_search(&st.buf.text))
-                                && first.label.chars().count() > st.buf.text.chars().count()
-                            {
-                                st.buf.set(first.label.clone());
-                                return true;
-                            }
-                            return st.buf.handle(Key::Right);
-                        }
-                        Key::Down => {
-                            if !results.is_empty() {
-                                st.highlighted = (st.highlighted + 1) % results.len();
-                                return true;
-                            }
-                            return false;
-                        }
-                        Key::Up => {
-                            if !results.is_empty() {
-                                st.highlighted =
-                                    (st.highlighted + results.len() - 1) % results.len();
-                                return true;
-                            }
-                            return false;
-                        }
-                        Key::Enter => {
-                            if let Some((picked, _)) = results.get(st.highlighted) {
-                                st.last_opened = Some(picked.label.clone());
-                                st.buf.clear();
-                                st.active_layer = None;
-                                st.highlighted = 0;
-                                st.wait_timer = 0.0;
-                                return true;
-                            }
-                            return false;
-                        }
-                        Key::Backspace if st.buf.text.is_empty() => {
-                            if st.active_layer.take().is_some() {
-                                st.highlighted = 0;
-                                return true;
-                            }
-                            return false;
-                        }
-                        other => {
-                            let changed = st.buf.handle(other);
-                            if changed {
-                                st.highlighted = 0;
-                                st.wait_timer = 0.0;
-                            }
-                            return changed;
-                        }
+                        return false;
                     }
-                }
-            }
-        }
-        // Keyboard navigation for DateReel (Up/Down/Left/Right) and SlideToConfirm (Right/Enter).
-        for item in items {
-            if let Item::DateReel { id, columns, .. } = item
-                && (self.focused == Some(*id) || self.focused.is_none())
-                && let Some(st) = self.date_reels.get_mut(id)
-            {
-                let n = columns.len().max(1);
-                match key {
-                    Key::Up => {
-                        st.motion.nudge_column(st.active_col, 1);
-                        return true;
+                    Key::Right
+                        if !st.buf.text.is_empty()
+                            && !st.buf.selected_all
+                            && st.buf.cursor == st.buf.len_chars() =>
+                    {
+                        if let Some((first, _)) = results.first()
+                            && fold_search(&first.label).starts_with(&fold_search(&st.buf.text))
+                            && first.label.chars().count() > st.buf.text.chars().count()
+                        {
+                            st.buf.set(first.label.clone());
+                            return true;
+                        }
+                        return st.buf.handle(Key::Right);
                     }
                     Key::Down => {
-                        st.motion.nudge_column(st.active_col, -1);
-                        return true;
+                        if !results.is_empty() {
+                            st.highlighted = (st.highlighted + 1) % results.len();
+                            return true;
+                        }
+                        return false;
                     }
-                    Key::Left if n > 1 => {
-                        st.active_col = st.active_col.saturating_sub(1);
-                        return true;
+                    Key::Up => {
+                        if !results.is_empty() {
+                            st.highlighted = (st.highlighted + results.len() - 1) % results.len();
+                            return true;
+                        }
+                        return false;
                     }
-                    Key::Right if n > 1 => {
-                        st.active_col = (st.active_col + 1).min(n - 1);
-                        return true;
+                    Key::Enter => {
+                        if let Some((picked, _)) = results.get(st.highlighted) {
+                            st.last_opened = Some(picked.label.clone());
+                            st.buf.clear();
+                            st.active_layer = None;
+                            st.highlighted = 0;
+                            st.wait_timer = 0.0;
+                            return true;
+                        }
+                        return false;
                     }
-                    _ => {}
-                }
-            }
-            if let Item::SlideToConfirm { id, rect, .. } = item
-                && (self.focused == Some(*id) || self.focused.is_none())
-                && let Some(st) = self.slides.get_mut(id)
-            {
-                match key {
-                    Key::Right | Key::Up if st.motion.usable() => {
-                        st.motion.nudge_fraction(0.10, rect[2], rect[3]);
-                        return true;
+                    Key::Backspace if st.buf.text.is_empty() => {
+                        if st.active_layer.take().is_some() {
+                            st.highlighted = 0;
+                            return true;
+                        }
+                        return false;
                     }
-                    Key::Left | Key::Down if st.motion.usable() => {
-                        st.motion.nudge_fraction(-0.10, rect[2], rect[3]);
-                        return true;
+                    other => {
+                        let changed = st.buf.handle(other);
+                        if changed {
+                            st.highlighted = 0;
+                            st.wait_timer = 0.0;
+                        }
+                        return changed;
                     }
-                    Key::Home if st.motion.usable() => {
-                        st.motion.set_fraction(0.0, rect[2], rect[3]);
-                        return true;
-                    }
-                    Key::Enter | Key::End if st.motion.usable() => {
-                        st.motion.set_fraction(1.0, rect[2], rect[3]);
-                        return true;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        false
-    }
-
-    /// Delivers a vertical mouse-wheel scroll (`delta_y`, positive = scroll down) at `at`.
-    /// Returns `true` if a [`Node::DateReel`] consumed it and a redraw is needed.
-    pub fn wheel(&mut self, items: &[Item], at: [f32; 2], delta_y: f32) -> bool {
-        if delta_y.abs() <= 1e-4 {
-            return false;
-        }
-        for item in items.iter().rev() {
-            if let Item::DateReel {
-                id, rect, columns, ..
-            } = item
-                && point_in(Some(at), *rect)
-            {
-                let col_ranges =
-                    date_reel_column_ranges(&mut self.fonts, columns, rect[0], rect[2]);
-                if let Some(st) = self.date_reels.get_mut(id) {
-                    let col = date_reel_hit_col(&col_ranges, at[0]);
-                    st.active_col = col;
-                    st.motion.wheel(col, delta_y);
-                    return true;
                 }
             }
         }
         false
-    }
-
-    /// Current state of a [`Node::ActionButton`] by `id`.
-    pub fn action_button_state(&self, id: u32) -> Option<ActionState> {
-        self.action_buttons.get(&id).map(|s| s.motion.state())
-    }
-
-    /// Resets a [`Node::ActionButton`] back to `Idle` and splits its droplet apart.
-    pub fn action_button_reset(&mut self, id: u32) {
-        if let Some(st) = self.action_buttons.get_mut(&id) {
-            st.motion.reset();
-            st.pressed = false;
-        }
-    }
-
-    /// Current state of a [`Node::SlideToConfirm`] by `id`.
-    pub fn slide_state(&self, id: u32) -> Option<SlideState> {
-        self.slides.get(&id).map(|s| s.motion.state())
-    }
-
-    /// Unlocks a [`Node::SlideToConfirm`] back to `Idle`.
-    pub fn slide_unlock(&mut self, id: u32) {
-        if let Some(st) = self.slides.get_mut(&id) {
-            st.motion.unlock();
-        }
-    }
-
-    /// Selected row index per column of a [`Node::DateReel`] by `id`.
-    pub fn date_reel_selected(&self, id: u32) -> Option<Vec<usize>> {
-        self.date_reels.get(&id).map(|s| s.motion.selected())
-    }
-
-    /// Animates a [`Node::DateReel`] to new target indices (e.g. preset buttons).
-    pub fn date_reel_set(&mut self, id: u32, targets: &[usize]) {
-        if let Some(st) = self.date_reels.get_mut(&id) {
-            st.motion.set_values(targets);
-        }
     }
 
     /// Current text of a [`Node::Input`] by `id`.
@@ -4450,17 +3877,6 @@ impl Ui {
                         }
                     }
                 }
-                Item::ActionButton { id, rect, .. } => {
-                    if let Some(st) = self.action_buttons.get(id) {
-                        out.push((*id, st.motion.lens(*rect, None, surface)));
-                    }
-                }
-                Item::SlideToConfirm { id, rect, .. } => {
-                    if let Some(st) = self.slides.get(id) {
-                        // SlideToConfirm's thumb lens has `over: true`; its icon paints in `paint_front`.
-                        out.push((*id, st.motion.lens(*rect, surface)));
-                    }
-                }
                 _ => {}
             }
         }
@@ -4641,64 +4057,6 @@ impl Ui {
                     drew = true;
                 }
             }
-        }
-        // SlideToConfirm's thumb lens has `over: true` and handles its own white -> fill_color
-        // dissolve in the glass shader; only its chevron/spinner/check icon paints on `front`.
-        for item in items {
-            let Item::SlideToConfirm {
-                id,
-                rect,
-                show_fill,
-                dark,
-                ..
-            } = item
-            else {
-                continue;
-            };
-            let Some(st) = self.slides.get(id) else {
-                continue;
-            };
-            let [x, y, w, h] = *rect;
-            let f = st.motion.frame(w, h);
-            let d = (h - 8.0).max(16.0);
-            let pad = (h - d) / 2.0;
-            let cx = x + pad + f.thumb_x + d / 2.0;
-            let cy = y + h / 2.0;
-            let icon_size = (d * 0.45).max(14.0);
-            // Resting frosted white thumb always uses dark ink (`text-neutral-900`); while
-            // traveling (clear glass over fill) or dissolved, switch to white (or page ink if !show_fill).
-            let resting_ink = [23.0 / 255.0, 23.0 / 255.0, 23.0 / 255.0];
-            let active_ink = if *show_fill {
-                [1.0, 1.0, 1.0]
-            } else {
-                Colour::TEXT.pick(*dark)
-            };
-            let blend = if f.traveling { 1.0 } else { f.dissolve }.clamp(0.0, 1.0);
-            let ink = [
-                resting_ink[0] + (active_ink[0] - resting_ink[0]) * blend,
-                resting_ink[1] + (active_ink[1] - resting_ink[1]) * blend,
-                resting_ink[2] + (active_ink[2] - resting_ink[2]) * blend,
-            ];
-            let morph_op = (f.mark_opacity + f.check_opacity).clamp(0.0, 1.0);
-            if morph_op > 0.004 {
-                paint_morph_chevron_check(
-                    cx, cy, icon_size, f.morph_k, ink, morph_op, scale, layer, width,
-                );
-            }
-            if f.spinner_opacity > 0.004 {
-                paint_spinner_arc(
-                    cx,
-                    cy,
-                    icon_size,
-                    f.spin_angle,
-                    resting_ink,
-                    f.spinner_opacity,
-                    scale,
-                    layer,
-                    width,
-                );
-            }
-            drew = true;
         }
         let has_overlays = items.iter().any(|it| match it {
             Item::Select { id, .. } => self
@@ -6602,392 +5960,6 @@ impl Ui {
                             );
                         }
                     }
-                    Item::ActionButton {
-                        id,
-                        rect,
-                        label,
-                        pending_label,
-                        success_label,
-                        size,
-                        text_colour,
-                        ..
-                    } => {
-                        let [rx, ry, rw, rh] =
-                            [rect[0] + shift[0], rect[1] + shift[1], rect[2], rect[3]];
-                        let (_h, pl, font, icon_sz, _apart, _merged) = action_button_metrics(*size);
-                        let (state, apart_t, spin_angle, check_prog, bend, letter_ps): (
-                            ActionState,
-                            f32,
-                            f32,
-                            f32,
-                            f32,
-                            Vec<f32>,
-                        ) = if let Some(st) = self.action_buttons.get(id) {
-                            let cur_label = match st.motion.state() {
-                                ActionState::Idle => label.as_str(),
-                                ActionState::Pending => pending_label.as_str(),
-                                ActionState::Success => success_label.as_str(),
-                            };
-                            let ps = (0..cur_label.chars().count())
-                                .map(|idx| st.motion.letter_alpha(idx))
-                                .collect();
-                            (
-                                st.motion.state(),
-                                st.motion.droplet_apart(),
-                                st.motion.spin_angle(),
-                                st.motion.check_progress(),
-                                st.motion.bend_scale(rw),
-                                ps,
-                            )
-                        } else {
-                            (
-                                ActionState::Idle,
-                                1.0,
-                                0.0,
-                                0.0,
-                                1.0,
-                                vec![1.0; label.chars().count()],
-                            )
-                        };
-                        let cur_label = match state {
-                            ActionState::Idle => label.as_str(),
-                            ActionState::Pending => pending_label.as_str(),
-                            ActionState::Success => success_label.as_str(),
-                        };
-                        let style = Style::new(font, 600);
-                        let full_run = self.fonts.shape(cur_label, &style);
-                        let base_y = ry + (rh - full_run.height()) / 2.0 + full_run.ascent;
-                        let right_reserve = rh * (1.0 + action_tune::DROPLET_GAP_RATIO) * apart_t
-                            + (1.0 - apart_t.clamp(0.0, 1.0)) * (rh * 0.72);
-                        let label_clip = [
-                            rx + pl - 2.0,
-                            ry,
-                            (rw - pl - right_reserve + 2.0).max(0.0),
-                            rh,
-                        ];
-                        let mut cx_pen = rx + pl;
-                        for (idx, ch) in cur_label.chars().enumerate() {
-                            let mut buf = [0u8; 4];
-                            let s = ch.encode_utf8(&mut buf);
-                            let grun = self.fonts.shape(s, &style);
-                            let p = letter_ps.get(idx).copied().unwrap_or(1.0);
-                            if p > 0.01 {
-                                self.fonts.paint_clipped(
-                                    &grun,
-                                    cx_pen,
-                                    base_y,
-                                    label_clip,
-                                    scale,
-                                    *text_colour,
-                                    p,
-                                    layer,
-                                    width,
-                                );
-                            }
-                            cx_pen += grun.width;
-                        }
-                        let icon_cx = rx + rw
-                            - rh / 2.0
-                            - (1.0 - apart_t.clamp(0.0, 1.0)) * action_tune::MERGED_SHIFT;
-                        let icon_cy = ry + rh / 2.0;
-                        let isz = icon_sz * bend;
-                        match state {
-                            ActionState::Idle => {
-                                paint_action_arrow(
-                                    icon_cx,
-                                    icon_cy,
-                                    isz,
-                                    *text_colour,
-                                    0.95,
-                                    scale,
-                                    layer,
-                                    width,
-                                );
-                            }
-                            ActionState::Pending => {
-                                paint_spinner_arc(
-                                    icon_cx,
-                                    icon_cy,
-                                    isz,
-                                    spin_angle,
-                                    *text_colour,
-                                    0.9,
-                                    scale,
-                                    layer,
-                                    width,
-                                );
-                            }
-                            ActionState::Success => {
-                                paint_check_draw(
-                                    icon_cx,
-                                    icon_cy,
-                                    isz,
-                                    check_prog,
-                                    *text_colour,
-                                    1.0,
-                                    scale,
-                                    layer,
-                                    width,
-                                );
-                            }
-                        }
-                    }
-                    Item::SlideToConfirm {
-                        id,
-                        rect,
-                        label,
-                        pending_label,
-                        success_label,
-                        fill_color,
-                        dark,
-                        text_colour,
-                        ..
-                    } => {
-                        let [rx, ry, rw, rh] =
-                            [rect[0] + shift[0], rect[1] + shift[1], rect[2], rect[3]];
-                        let Some(st) = self.slides.get(id) else {
-                            i += 1;
-                            continue;
-                        };
-                        let f = st.motion.frame(rw, rh);
-                        let state = st.motion.state();
-                        let last_status = st.last_status.clone();
-                        let d = (rh - 8.0).max(16.0);
-                        let pad = (rh - d) / 2.0;
-                        // Track bed (collapses from left and fades out as thumb dissolves).
-                        let track_x = rx + f.track_left;
-                        let track_w = (rw + f.track_right - f.track_left).max(rh);
-                        let track_bg = if *dark > 0.5 {
-                            [1.0, 1.0, 1.0]
-                        } else {
-                            [0.0, 0.0, 0.0]
-                        };
-                        let track_op = (if *dark > 0.5 { 0.11 } else { 0.06 }) * (1.0 - f.dissolve);
-                        fill_alpha(
-                            [track_x, ry, track_w, rh],
-                            rh / 2.0,
-                            track_bg,
-                            track_op,
-                            scale,
-                            layer,
-                            width,
-                        );
-                        // Shimmering idle label on the track bed (beneath the trailing fill).
-                        let label_style = Style::new(15.0, 500);
-                        let label_run = self.fonts.shape(label, &label_style);
-                        let lx = rx + rh + (rw - rh - label_run.width) / 2.0 + f.label_shift;
-                        let label_baseline =
-                            ry + (rh - label_run.height()) / 2.0 + label_run.ascent;
-                        if f.label_opacity > 0.004 {
-                            let clip = [track_x + 4.0, ry, (track_w - 8.0).max(0.0), rh];
-                            let shimmer_x = lx - 40.0 + f.shimmer_phase * (label_run.width + 80.0);
-                            let band_half = (label.chars().count() as f32 * 2.0).max(24.0);
-                            let mut pen_x = lx;
-                            for ch in label.chars() {
-                                let mut buf = [0u8; 4];
-                                let s = ch.encode_utf8(&mut buf);
-                                let grun = self.fonts.shape(s, &label_style);
-                                let dist = (pen_x + grun.width * 0.5 - shimmer_x).abs();
-                                let glow = (1.0 - (dist / band_half).clamp(0.0, 1.0)).powi(2);
-                                let alpha = (0.48 + 0.48 * glow) * f.label_opacity;
-                                self.fonts.paint_clipped(
-                                    &grun,
-                                    pen_x,
-                                    label_baseline,
-                                    clip,
-                                    scale,
-                                    *text_colour,
-                                    alpha,
-                                    layer,
-                                    width,
-                                );
-                                pen_x += grun.width;
-                            }
-                        }
-                        // Trailing fill behind the thumb (`pad = 4 px`, height `d = rh - 8`).
-                        if f.fill_opacity > 0.004 && f.fill_w > 1.0 {
-                            let fx = rx + f.fill_x;
-                            let fill_rect = [fx, ry + pad, f.fill_w, d];
-                            fill_alpha(
-                                fill_rect,
-                                d / 2.0,
-                                *fill_color,
-                                f.fill_opacity,
-                                scale,
-                                layer,
-                                width,
-                            );
-                            // White label copy clipped strictly inside the trailing fill.
-                            if f.label_opacity > 0.004 {
-                                self.fonts.paint_clipped(
-                                    &label_run,
-                                    lx,
-                                    label_baseline,
-                                    fill_rect,
-                                    scale,
-                                    [1.0, 1.0, 1.0],
-                                    f.label_opacity * f.fill_opacity,
-                                    layer,
-                                    width,
-                                );
-                            }
-                        }
-                        // Collapsed status label to the left of the ring (persists on reopen).
-                        if f.status_opacity > 0.004 {
-                            let status_txt = match state {
-                                SlideState::Pending => pending_label.as_str(),
-                                SlideState::Success => success_label.as_str(),
-                                SlideState::Idle => last_status.as_str(),
-                            };
-                            if !status_txt.is_empty() {
-                                let style = Style::new(15.0, 600);
-                                let srun = self.fonts.shape(status_txt, &style);
-                                let sx_pos = (track_x - 14.0 - srun.width).max(rx);
-                                let baseline = ry + (rh - srun.height()) / 2.0 + srun.ascent;
-                                self.fonts.paint(
-                                    &srun,
-                                    sx_pos,
-                                    baseline,
-                                    scale,
-                                    *text_colour,
-                                    f.status_opacity,
-                                    layer,
-                                    width,
-                                );
-                            }
-                        }
-                    }
-                    Item::DateReel {
-                        id,
-                        rect,
-                        columns,
-                        dark,
-                        text_colour,
-                        ..
-                    } => {
-                        let [rx, ry, rw, rh] =
-                            [rect[0] + shift[0], rect[1] + shift[1], rect[2], rect[3]];
-                        let col_ranges = date_reel_column_ranges(&mut self.fonts, columns, rx, rw);
-                        let Some(st) = self.date_reels.get(id) else {
-                            i += 1;
-                            continue;
-                        };
-                        let band_h = date_reel_tune::ROW;
-                        let band_y = ry + (rh - band_h) / 2.0;
-                        let band_col = if *dark > 0.5 {
-                            [1.0, 1.0, 1.0]
-                        } else {
-                            [0.0, 0.0, 0.0]
-                        };
-                        let band_op = if *dark > 0.5 { 0.10 } else { 0.05 };
-                        fill_alpha(
-                            [rx, band_y, rw, band_h],
-                            12.0,
-                            band_col,
-                            band_op,
-                            scale,
-                            layer,
-                            width,
-                        );
-                        let y_mid = ry + rh / 2.0;
-                        let drum_style = Style::new(18.0, 400);
-                        let band_style = Style::new(18.0, 500);
-                        let col_data: Vec<(f32, Vec<agentwm_gfx::liquid::ReelRowDraw>)> = (0
-                            ..columns.len())
-                            .map(|ci| (st.motion.column_opacity(ci), st.motion.rows(ci)))
-                            .collect();
-                        for ((col_x, col_w), (col_op, rows)) in
-                            col_ranges.iter().zip(col_data.iter())
-                        {
-                            if *col_op <= 0.005 {
-                                continue;
-                            }
-                            let drum_top_clip = [*col_x, ry, *col_w, (band_y - ry).max(0.0)];
-                            let drum_bot_clip = [
-                                *col_x,
-                                band_y + band_h,
-                                *col_w,
-                                (ry + rh - (band_y + band_h)).max(0.0),
-                            ];
-                            let band_clip = [*col_x, band_y, *col_w, band_h];
-                            for row in rows {
-                                let lbl = row.label.as_str();
-                                let row_cy = y_mid + row.y_offset;
-                                // Outer drum rows foreshortened by `[row.scale_x, row.scale_y]` on the cylinder.
-                                if row.drum_opacity > 0.01 && row.scale_y > 0.04 {
-                                    let run = self.fonts.shape(lbl, &drum_style);
-                                    let alpha = row.drum_opacity * 0.55 * *col_op;
-                                    let pad = 2.0;
-                                    let bw = run.width.ceil().max(1.0);
-                                    let bh = run.height().ceil().max(1.0);
-                                    let sw = ((bw + 2.0 * pad) * scale).ceil() as usize;
-                                    let sh = ((bh + 2.0 * pad) * scale).ceil() as usize;
-                                    let mut local = vec![[0.0f32; 4]; sw * sh];
-                                    self.fonts.paint(
-                                        &run,
-                                        pad,
-                                        pad + run.ascent,
-                                        scale,
-                                        *text_colour,
-                                        1.0,
-                                        &mut local,
-                                        sw,
-                                    );
-                                    let body =
-                                        [*col_x + (*col_w - bw) / 2.0, row_cy - bh / 2.0, bw, bh];
-                                    if row_cy < band_y + band_h * 0.5 {
-                                        blit_transformed_clipped(
-                                            &local,
-                                            sw,
-                                            sh,
-                                            pad,
-                                            body,
-                                            [0.0, 0.0],
-                                            [row.scale_x, row.scale_y],
-                                            alpha,
-                                            Some((drum_top_clip, 0.0)),
-                                            scale,
-                                            layer,
-                                            width,
-                                        );
-                                    }
-                                    if row_cy > band_y + band_h * 0.5 {
-                                        blit_transformed_clipped(
-                                            &local,
-                                            sw,
-                                            sh,
-                                            pad,
-                                            body,
-                                            [0.0, 0.0],
-                                            [row.scale_x, row.scale_y],
-                                            alpha,
-                                            Some((drum_bot_clip, 0.0)),
-                                            scale,
-                                            layer,
-                                            width,
-                                        );
-                                    }
-                                }
-                                // Crisp full-contrast text inside the central selection band.
-                                if row.y_offset.abs() < band_h * 1.15 {
-                                    let run = self.fonts.shape(lbl, &band_style);
-                                    let tx = *col_x + (*col_w - run.width) / 2.0;
-                                    let baseline = row_cy - run.height() / 2.0 + run.ascent;
-                                    self.fonts.paint_clipped(
-                                        &run,
-                                        tx,
-                                        baseline,
-                                        band_clip,
-                                        scale,
-                                        *text_colour,
-                                        *col_op,
-                                        layer,
-                                        width,
-                                    );
-                                }
-                            }
-                        }
-                    }
                 }
                 i += 1;
             }
@@ -7606,288 +6578,6 @@ const ACCORDION_HEADER_H: f32 = 44.0;
 const TOAST_W: f32 = 360.0;
 const TOAST_H: f32 = 72.0;
 const TOAST_TOP: f32 = 16.0;
-
-fn action_button_metrics(size: Size) -> (f32, f32, f32, f32, f32, f32) {
-    match size {
-        Size::Small => (32.0, 16.0, 13.0, 14.0, 52.0, 30.0),
-        Size::Medium => (40.0, 20.0, 14.0, 16.0, 65.0, 36.0),
-        Size::Large | Size::ExtraLarge => (48.0, 24.0, 15.0, 18.0, 78.0, 42.0),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_stroke_segments(
-    segments: &[([f32; 2], [f32; 2])],
-    half_w: f32,
-    colour: Rgb,
-    alpha: f32,
-    scale: f32,
-    layer: &mut [[f32; 4]],
-    width: usize,
-) {
-    let alpha = alpha.clamp(0.0, 1.0);
-    if alpha <= 0.0 || segments.is_empty() || width == 0 {
-        return;
-    }
-    let height = layer.len() / width;
-    let hw_px = half_w * scale;
-    let mut min_x = f32::INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-    for &(a, b) in segments {
-        for p in [a, b] {
-            min_x = min_x.min(p[0] * scale);
-            min_y = min_y.min(p[1] * scale);
-            max_x = max_x.max(p[0] * scale);
-            max_y = max_y.max(p[1] * scale);
-        }
-    }
-    let pad = hw_px + 2.0;
-    let x0 = ((min_x - pad).floor() as i64).max(0) as usize;
-    let y0 = ((min_y - pad).floor() as i64).max(0) as usize;
-    let x1 = ((max_x + pad).ceil() as i64).min(width as i64) as usize;
-    let y1 = ((max_y + pad).ceil() as i64).min(height as i64) as usize;
-    for py in y0..y1 {
-        let fy = py as f32 + 0.5;
-        for px in x0..x1 {
-            let fx = px as f32 + 0.5;
-            let mut best = f32::INFINITY;
-            for &(a, b) in segments {
-                let p0 = [a[0] * scale, a[1] * scale];
-                let p1 = [b[0] * scale, b[1] * scale];
-                let vx = p1[0] - p0[0];
-                let vy = p1[1] - p0[1];
-                let l2 = vx * vx + vy * vy;
-                let t = if l2 > 1e-6 {
-                    (((fx - p0[0]) * vx + (fy - p0[1]) * vy) / l2).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                best = best.min((fx - (p0[0] + vx * t)).hypot(fy - (p0[1] + vy * t)));
-            }
-            let cov = (hw_px + 0.5 - best).clamp(0.0, 1.0) * alpha;
-            if cov <= 0.0 {
-                continue;
-            }
-            let p = &mut layer[py * width + px];
-            let inv = 1.0 - cov;
-            for c in 0..3 {
-                p[c] = colour[c] * cov + p[c] * inv;
-            }
-            p[3] = cov + p[3] * inv;
-        }
-    }
-}
-
-/// Paints GlassActionButton's right arrow (`M4 12h14, m11 5 7 7-7 7` in 24x24 viewBox).
-#[allow(clippy::too_many_arguments)]
-fn paint_action_arrow(
-    cx: f32,
-    cy: f32,
-    size: f32,
-    colour: Rgb,
-    alpha: f32,
-    scale: f32,
-    layer: &mut [[f32; 4]],
-    width: usize,
-) {
-    let k = size / 24.0;
-    let pt = |vx: f32, vy: f32| [cx + (vx - 12.0) * k, cy + (vy - 12.0) * k];
-    let segs = [
-        (pt(4.0, 12.0), pt(18.0, 12.0)),
-        (pt(11.0, 5.0), pt(18.0, 12.0)),
-        (pt(18.0, 12.0), pt(11.0, 19.0)),
-    ];
-    paint_stroke_segments(&segs, 1.0 * k.max(0.6), colour, alpha, scale, layer, width);
-}
-
-fn date_reel_column_ranges(
-    fonts: &mut Fonts,
-    columns: &[ReelColumnSpec],
-    rx: f32,
-    rw: f32,
-) -> Vec<(f32, f32)> {
-    if columns.is_empty() {
-        return Vec::new();
-    }
-    let style = Style::new(18.0, 500);
-    let mut widths: Vec<f32> = columns
-        .iter()
-        .map(|col| {
-            let max_w = col
-                .labels
-                .iter()
-                .map(|l| fonts.shape(l, &style).width)
-                .fold(0.0f32, f32::max);
-            (max_w + 16.0).max(36.0)
-        })
-        .collect();
-    let total: f32 = widths.iter().sum();
-    if total > rw && total > 1.0 {
-        let s = rw / total;
-        for w in &mut widths {
-            *w *= s;
-        }
-    }
-    let used: f32 = widths.iter().sum();
-    let mut x = rx + ((rw - used) / 2.0).max(0.0);
-    widths
-        .into_iter()
-        .map(|w| {
-            let out = (x, w);
-            x += w;
-            out
-        })
-        .collect()
-}
-
-fn date_reel_hit_col(ranges: &[(f32, f32)], px: f32) -> usize {
-    if ranges.is_empty() {
-        return 0;
-    }
-    for (idx, &(cx, cw)) in ranges.iter().enumerate() {
-        if px < cx + cw {
-            return idx;
-        }
-    }
-    ranges.len() - 1
-}
-
-/// Paints a 288-degree rotating arc spinner (`M21 12a9 9 0 1 1-6.22-8.56`, strokeWidth 2.5 in 24×24).
-#[allow(clippy::too_many_arguments)]
-fn paint_spinner_arc(
-    cx: f32,
-    cy: f32,
-    size: f32,
-    angle: f32,
-    colour: Rgb,
-    alpha: f32,
-    scale: f32,
-    layer: &mut [[f32; 4]],
-    width: usize,
-) {
-    let alpha = alpha.clamp(0.0, 1.0);
-    let radius = size * (9.0 / 24.0);
-    if alpha <= 0.0 || radius <= 0.5 || width == 0 {
-        return;
-    }
-    let height = layer.len() / width;
-    let cx_px = cx * scale;
-    let cy_px = cy * scale;
-    let r_px = radius * scale;
-    let hw_px = (size * (1.25 / 24.0)).max(0.75) * scale;
-    let pad = r_px + hw_px + 2.0;
-    let x0 = ((cx_px - pad).floor() as i64).max(0) as usize;
-    let y0 = ((cy_px - pad).floor() as i64).max(0) as usize;
-    let x1 = ((cx_px + pad).ceil() as i64).min(width as i64) as usize;
-    let y1 = ((cy_px + pad).ceil() as i64).min(height as i64) as usize;
-    let sweep = std::f32::consts::TAU * 0.80;
-    let end_a = angle + sweep;
-    let cap0 = [cx_px + r_px * angle.cos(), cy_px + r_px * angle.sin()];
-    let cap1 = [cx_px + r_px * end_a.cos(), cy_px + r_px * end_a.sin()];
-    for py in y0..y1 {
-        let fy = py as f32 + 0.5;
-        for px in x0..x1 {
-            let fx = px as f32 + 0.5;
-            let dx = fx - cx_px;
-            let dy = fy - cy_px;
-            let theta = (dy.atan2(dx) - angle).rem_euclid(std::f32::consts::TAU);
-            let d = if theta <= sweep {
-                (dx.hypot(dy) - r_px).abs()
-            } else {
-                (fx - cap0[0])
-                    .hypot(fy - cap0[1])
-                    .min((fx - cap1[0]).hypot(fy - cap1[1]))
-            };
-            let cov = (hw_px + 0.5 - d).clamp(0.0, 1.0) * alpha;
-            if cov <= 0.0 {
-                continue;
-            }
-            let p = &mut layer[py * width + px];
-            let inv = 1.0 - cov;
-            for c in 0..3 {
-                p[c] = colour[c] * cov + p[c] * inv;
-            }
-            p[3] = cov + p[3] * inv;
-        }
-    }
-}
-
-/// Paints GlassActionButton's progressive checkmark (`M4.5 12.75l6 6 9-13.5` in 24x24 viewBox).
-#[allow(clippy::too_many_arguments)]
-fn paint_check_draw(
-    cx: f32,
-    cy: f32,
-    size: f32,
-    progress: f32,
-    colour: Rgb,
-    alpha: f32,
-    scale: f32,
-    layer: &mut [[f32; 4]],
-    width: usize,
-) {
-    let prog = progress.clamp(0.0, 1.0);
-    if prog <= 0.005 {
-        return;
-    }
-    let k = size / 24.0;
-    let pt = |vx: f32, vy: f32| [cx + (vx - 12.0) * k, cy + (vy - 12.0) * k];
-    let p0 = pt(4.5, 12.75);
-    let p1 = pt(10.5, 18.75);
-    let p2 = pt(19.5, 5.25);
-    let l1 = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
-    let l2 = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
-    let drawn = prog * (l1 + l2);
-    let mut segs = Vec::with_capacity(2);
-    if drawn <= l1 {
-        let t = drawn / l1.max(1e-4);
-        segs.push((
-            p0,
-            [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t],
-        ));
-    } else {
-        segs.push((p0, p1));
-        let t = ((drawn - l1) / l2.max(1e-4)).clamp(0.0, 1.0);
-        segs.push((
-            p1,
-            [p1[0] + (p2[0] - p1[0]) * t, p1[1] + (p2[1] - p1[1]) * t],
-        ));
-    }
-    paint_stroke_segments(&segs, 1.15 * k.max(0.6), colour, alpha, scale, layer, width);
-}
-
-/// Paints GlassSlideToConfirm's 3-point morphing chevron -> checkmark (`slide_tune::CHEVRON` -> `CHECK`).
-#[allow(clippy::too_many_arguments)]
-fn paint_morph_chevron_check(
-    cx: f32,
-    cy: f32,
-    size: f32,
-    k_morph: f32,
-    colour: Rgb,
-    alpha: f32,
-    scale: f32,
-    layer: &mut [[f32; 4]],
-    width: usize,
-) {
-    let t = k_morph.clamp(0.0, 1.0);
-    let mix =
-        |i: usize| slide_tune::CHEVRON[i] + (slide_tune::CHECK[i] - slide_tune::CHEVRON[i]) * t;
-    let k = size / 24.0;
-    let pt = |vx: f32, vy: f32| [cx + (vx - 12.0) * k, cy + (vy - 12.0) * k];
-    let a = pt(mix(0), mix(1));
-    let b = pt(mix(2), mix(3));
-    let c = pt(mix(4), mix(5));
-    paint_stroke_segments(
-        &[(a, b), (b, c)],
-        1.1 * k.max(0.65),
-        colour,
-        alpha,
-        scale,
-        layer,
-        width,
-    );
-}
 
 fn point_in(pt: Option<[f32; 2]>, r: [f32; 4]) -> bool {
     pt.is_some_and(|[x, y]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3])
@@ -10409,132 +9099,5 @@ mod tests {
         );
         assert!(!ui.dialog_open(213));
         assert_eq!(ui.dialog_confirmed_count(213), 1);
-    }
-
-    #[test]
-    fn action_button_click_transitions_pending_success_and_reset() {
-        let mut ui = ui();
-        let node = action_button(
-            301,
-            "Deploy to production",
-            "Deploying...",
-            "Deployed",
-            Size::Large,
-            0.3,
-            0.0,
-        );
-        let items = ui.layout(&node, [20.0, 20.0], 0.0);
-        let rect = match items[0] {
-            Item::ActionButton { rect, .. } => rect,
-            ref other => panic!("expected ActionButton, got {other:?}"),
-        };
-        let center = [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0];
-        ui.step(
-            &items,
-            Pointer {
-                at: Some(center),
-                down: true,
-            },
-            1.0 / 60.0,
-        );
-        assert_eq!(ui.action_button_state(301), Some(ActionState::Idle));
-        ui.step(
-            &items,
-            Pointer {
-                at: Some(center),
-                down: false,
-            },
-            1.0 / 60.0,
-        );
-        assert_eq!(ui.action_button_state(301), Some(ActionState::Pending));
-        for _ in 0..30 {
-            let items = ui.layout(&node, [20.0, 20.0], 0.0);
-            ui.step(&items, Pointer::default(), 1.0 / 60.0);
-        }
-        assert_eq!(ui.action_button_state(301), Some(ActionState::Success));
-        let lenses = ui.lenses_with_ids(&items, [0.95; 3]);
-        assert_eq!(lenses.len(), 1);
-        ui.action_button_reset(301);
-        assert_eq!(ui.action_button_state(301), Some(ActionState::Idle));
-    }
-
-    #[test]
-    fn slide_to_confirm_drags_emits_over_lens_and_paints_front() {
-        let mut ui = ui();
-        let node = slide_to_confirm(
-            302,
-            "Slide to send $240",
-            "Sending...",
-            "Sent",
-            320.0,
-            48.0,
-            [50.0 / 255.0, 145.0 / 255.0, 1.0],
-            0.2,
-            0.0,
-        );
-        let items = ui.layout(&node, [20.0, 20.0], 0.0);
-        ui.step(
-            &items,
-            Pointer {
-                at: Some([44.0, 44.0]),
-                down: true,
-            },
-            1.0 / 60.0,
-        );
-        ui.step(
-            &items,
-            Pointer {
-                at: Some([336.0, 44.0]),
-                down: true,
-            },
-            1.0 / 60.0,
-        );
-        ui.step(
-            &items,
-            Pointer {
-                at: Some([336.0, 44.0]),
-                down: false,
-            },
-            1.0 / 60.0,
-        );
-        for _ in 0..90 {
-            ui.step(&items, Pointer::default(), 1.0 / 60.0);
-        }
-        assert_eq!(ui.slide_state(302), Some(SlideState::Success));
-        let lenses = ui.lenses_with_ids(&items, [0.95; 3]);
-        assert_eq!(lenses.len(), 1);
-        assert!(lenses[0].1.over, "slide thumb lens must be over: true");
-        let mut front = vec![[0.0f32; 4]; 400 * 100];
-        assert!(ui.paint_front(&items, 1.0, &mut front, 400));
-        assert!(front.iter().any(|p| p[3] > 0.5));
-    }
-
-    #[test]
-    fn date_reel_wheel_and_keys_change_selection() {
-        let mut ui = ui();
-        let cols = vec![
-            ReelColumnSpec {
-                labels: (1..=12).map(|i| format!("Day {i}")).collect(),
-                cyclic: false,
-            },
-            ReelColumnSpec {
-                labels: (0..24).map(|h| format!("{h:02}:00")).collect(),
-                cyclic: true,
-            },
-        ];
-        let node = date_reel(303, cols, vec![2, 9], 280.0, false);
-        let items = ui.layout(&node, [20.0, 20.0], 0.0);
-        assert_eq!(ui.date_reel_selected(303), Some(vec![2, 9]));
-        assert!(ui.wheel(&items, [130.0, 140.0], 60.0));
-        for _ in 0..60 {
-            ui.step(&items, Pointer::default(), 1.0 / 60.0);
-        }
-        assert_eq!(ui.date_reel_selected(303), Some(vec![3, 9]));
-        assert!(ui.key(&items, Key::Right));
-        assert!(ui.key(&items, Key::Up));
-        for _ in 0..60 {
-            ui.step(&items, Pointer::default(), 1.0 / 60.0);
-        }
-        assert_eq!(ui.date_reel_selected(303), Some(vec![3, 10]));
     }
 }

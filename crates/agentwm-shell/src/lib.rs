@@ -75,10 +75,6 @@ struct Shell {
     pending_keys: Vec<Key>,
     /// Queued primary-button press/release snapshots so a fast click within one frame is never dropped.
     pending_pointer_edges: Vec<Pointer>,
-    /// Queued vertical mouse-wheel deltas (`(at, delta_y)`).
-    pending_wheel: Vec<([f32; 2], f32)>,
-    /// Gallery button id that received pointer-down so releasing a drag over another button never fires it.
-    pressed_gallery_btn: Option<u32>,
     repeat_rate: i32,
     repeat_delay: i32,
     held_key: Option<(u32, Key, Instant)>,
@@ -188,15 +184,7 @@ pub fn run(options: Options) {
     let takes_keys = gallery.as_ref().is_some_and(|(name, _)| {
         matches!(
             name.as_str(),
-            "input"
-                | "search"
-                | "dialog"
-                | "select"
-                | "menu"
-                | "popover"
-                | "grow-menu"
-                | "slide"
-                | "date-reel"
+            "input" | "search" | "dialog" | "select" | "menu" | "popover" | "grow-menu"
         )
     });
     layer.set_keyboard_interactivity(if takes_keys {
@@ -223,8 +211,6 @@ pub fn run(options: Options) {
         xkb: None,
         pending_keys: Vec::new(),
         pending_pointer_edges: Vec::new(),
-        pending_wheel: Vec::new(),
-        pressed_gallery_btn: None,
         repeat_rate: 25,
         repeat_delay: 400,
         held_key: None,
@@ -411,9 +397,6 @@ impl Shell {
         for k in self.pending_keys.drain(..) {
             keyed |= self.ui.key(&probed, k);
         }
-        for (at_w, dy) in self.pending_wheel.drain(..) {
-            keyed |= self.ui.wheel(&probed, at_w, dy);
-        }
         let mut stepped = false;
         if !self.plain {
             let edges = std::mem::take(&mut self.pending_pointer_edges);
@@ -421,36 +404,6 @@ impl Shell {
                 stepped = self.ui.step(&probed, self.pointer, dt);
             } else {
                 for edge in edges {
-                    if edge.down {
-                        self.pressed_gallery_btn = edge.at.and_then(|pt| Ui::glass_at(&probed, pt));
-                    } else {
-                        let released = edge.at.and_then(|pt| Ui::glass_at(&probed, pt));
-                        if self.pressed_gallery_btn.is_some()
-                            && self.pressed_gallery_btn == released
-                            && let Some(hit) = released
-                        {
-                            match hit {
-                                302 => {
-                                    self.ui.action_button_reset(301);
-                                    keyed = true;
-                                }
-                                321 => {
-                                    self.ui.date_reel_set(320, &[0, 15, 6]);
-                                    keyed = true;
-                                }
-                                322 => {
-                                    self.ui.date_reel_set(320, &[1, 9, 0]);
-                                    keyed = true;
-                                }
-                                323 => {
-                                    self.ui.date_reel_set(320, &[3, 9, 0]);
-                                    keyed = true;
-                                }
-                                _ => {}
-                            }
-                        }
-                        self.pressed_gallery_btn = None;
-                    }
                     stepped |= self.ui.step(&probed, edge, 0.0);
                 }
                 stepped |= self.ui.step(&probed, self.pointer, dt);
@@ -894,17 +847,6 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for Quiet {
                     shell.pending_pointer_edges.push(shell.pointer);
                 }
             }
-            wl_pointer::Event::Axis { axis, value, .. } => {
-                // Wayland sends ~15.0 logical units per mouse wheel detent; scale ×4.0 -> 60.0
-                // so a single detent cleanly advances DateReel by 1 row (`DATE_REEL.wheel = 60`).
-                if axis == WEnum::Value(wl_pointer::Axis::VerticalScroll)
-                    && let Some(at) = shell.pointer.at
-                {
-                    shell.pending_wheel.push((at, value as f32 * 4.0));
-                } else {
-                    return;
-                }
-            }
             _ => return,
         }
         let _ = qh;
@@ -1341,122 +1283,6 @@ fn gallery(name: &str) -> Node {
                 ],
                 [760.0, 480.0],
             )
-        }
-        "action-button" => {
-            use agentwm_ui::action_button;
-            Node::Column {
-                children: vec![
-                    action_button(
-                        301,
-                        "Deploy to production",
-                        "Deploying...",
-                        "Deployed",
-                        Size::Large,
-                        1.4,
-                        0.0,
-                    ),
-                    button(
-                        302,
-                        "Start over",
-                        Size::Small,
-                        Material::CLEAR,
-                        Colour::TEXT,
-                        None,
-                    ),
-                ],
-                gap: 16.0,
-                pad: [24.0; 4],
-                align: Align::Center,
-            }
-        }
-        "slide" => {
-            use agentwm_ui::slide_to_confirm;
-            Node::Column {
-                children: vec![slide_to_confirm(
-                    310,
-                    "Slide to send $240",
-                    "Sending...",
-                    "Sent",
-                    320.0,
-                    48.0,
-                    rgb(50, 145, 255),
-                    1.1,
-                    2.2,
-                )],
-                gap: 0.0,
-                pad: [24.0; 4],
-                align: Align::Center,
-            }
-        }
-        "date-reel" => {
-            use agentwm_ui::{ReelColumnSpec, date_reel};
-            let days = vec![
-                "Today", "Tomorrow", "Sun 14", "Mon 15", "Tue 16", "Wed 17", "Thu 18", "Fri 19",
-                "Sat 20", "Sun 21",
-            ]
-            .into_iter()
-            .map(String::from)
-            .collect();
-            let hours = (0..24).map(|h| format!("{h:02}")).collect();
-            let mins = (0..12).map(|m| format!("{:02}", m * 5)).collect();
-            Node::Column {
-                children: vec![
-                    date_reel(
-                        320,
-                        vec![
-                            ReelColumnSpec {
-                                labels: days,
-                                cyclic: false,
-                            },
-                            ReelColumnSpec {
-                                labels: hours,
-                                cyclic: true,
-                            },
-                            ReelColumnSpec {
-                                labels: mins,
-                                cyclic: true,
-                            },
-                        ],
-                        vec![0, 14, 6],
-                        300.0,
-                        true,
-                    ),
-                    Node::Row {
-                        children: vec![
-                            button(
-                                321,
-                                "In an hour",
-                                Size::Small,
-                                Material::CLEAR,
-                                Colour::TEXT,
-                                None,
-                            ),
-                            button(
-                                322,
-                                "Tomorrow, 9:00",
-                                Size::Small,
-                                Material::CLEAR,
-                                Colour::TEXT,
-                                None,
-                            ),
-                            button(
-                                323,
-                                "Monday, 9:00",
-                                Size::Small,
-                                Material::CLEAR,
-                                Colour::TEXT,
-                                None,
-                            ),
-                        ],
-                        gap: 8.0,
-                        pad: [0.0; 4],
-                        align: Align::Center,
-                    },
-                ],
-                gap: 16.0,
-                pad: [24.0; 4],
-                align: Align::Center,
-            }
         }
         _ => Node::Space { size: [0.0, 0.0] },
     }

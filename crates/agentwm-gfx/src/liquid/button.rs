@@ -10,10 +10,10 @@ use super::{
     tokens::{DESIGN_HEIGHT, Motion, Spring, springs},
 };
 
-pub(super) const PRESS_SCALE: f32 = 1.08;
+const PRESS_SCALE: f32 = 1.08;
 const HOVER_SCALE: f32 = 1.04;
 const HOVER_GROW: f32 = 0.08;
-pub(super) const MAX_GROW_PX: f32 = 6.0;
+const MAX_GROW_PX: f32 = 6.0;
 
 /// LIGHT: how the light of a press comes up and fades.
 const LIGHT_RISE: f32 = 0.24;
@@ -352,16 +352,6 @@ impl Button {
         let ([ox, oy], [sx, sy]) = self.pulled(w, h);
         let grow = self.scale.x.max(0.5);
         ([ox, oy], [grow * sx, grow * sy])
-    }
-
-    /// Exposes `(k, grow, grow_x, grow_y, sx, sy)` for `ActionButtonMotion::lens` (`glass-layer.tsx:852-868`).
-    pub(super) fn swell_state(&self, w: f32, h: f32) -> (f32, f32, f32, f32, f32, f32) {
-        let p = self.press.x.clamp(-0.12, 1.15);
-        let max_scale = 1.0 + (2.0 * MAX_GROW_PX) / w.max(1.0);
-        let k = lerp(1.0, PRESS_SCALE.min(max_scale), p);
-        let grow = h * HOVER_GROW;
-        let (_, [sx, sy]) = self.pulled(w, h);
-        (k, grow, self.grow_x.x, self.grow_y.x, sx, sy)
     }
 
     /// The glass of this button with body `[x, y, w, h]` at rest, as it is now: swollen, pressed,
