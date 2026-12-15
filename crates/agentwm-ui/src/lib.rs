@@ -5659,10 +5659,13 @@ impl Ui {
                             };
                             let qbase =
                                 ty + (ACCORDION_HEADER_H - qrun.height()) / 2.0 + qrun.ascent;
-                            self.fonts.paint(
+                            let q_max_w = (w - 64.0).max(40.0);
+                            let q_clip = [sx + 24.0, ty, q_max_w, ACCORDION_HEADER_H];
+                            self.fonts.paint_clipped(
                                 qrun,
                                 sx + 24.0,
                                 qbase,
+                                q_clip,
                                 scale,
                                 *text_colour,
                                 1.0,
@@ -5672,7 +5675,7 @@ impl Ui {
                             // Upstream `hover:underline` on the trigger question text.
                             if hovered == Some(idx) {
                                 fill_alpha(
-                                    [sx + 24.0, qbase + 2.0, qrun.width, 1.0],
+                                    [sx + 24.0, qbase + 2.0, qrun.width.min(q_max_w), 1.0],
                                     0.0,
                                     *text_colour,
                                     0.9,

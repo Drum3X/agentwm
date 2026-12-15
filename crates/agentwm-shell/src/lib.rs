@@ -73,6 +73,8 @@ struct Shell {
     pointer: Pointer,
     xkb: Option<xkbcommon::xkb::State>,
     pending_keys: Vec<Key>,
+    /// Queued primary-button press/release snapshots so a fast click within one frame is never dropped.
+    pending_pointer_edges: Vec<Pointer>,
     repeat_rate: i32,
     repeat_delay: i32,
     held_key: Option<(u32, Key, Instant)>,
@@ -205,6 +207,7 @@ pub fn run(options: Options) {
         pointer: Pointer::default(),
         xkb: None,
         pending_keys: Vec::new(),
+        pending_pointer_edges: Vec::new(),
         repeat_rate: 25,
         repeat_delay: 400,
         held_key: None,
@@ -391,8 +394,21 @@ impl Shell {
         for k in self.pending_keys.drain(..) {
             keyed |= self.ui.key(&probed, k);
         }
-        let moving =
-            (!self.plain && self.ui.step(&probed, self.pointer, dt)) || keyed || mix != target;
+        let mut stepped = false;
+        if !self.plain {
+            let edges = std::mem::take(&mut self.pending_pointer_edges);
+            if edges.is_empty() {
+                stepped = self.ui.step(&probed, self.pointer, dt);
+            } else {
+                for edge in edges {
+                    stepped |= self.ui.step(&probed, edge, 0.0);
+                }
+                stepped |= self.ui.step(&probed, self.pointer, dt);
+            }
+        } else {
+            self.pending_pointer_edges.clear();
+        }
+        let moving = stepped || keyed || mix != target;
         // Re-lay out after stepping so revealed items, badges and resting frames match the
         // glass on the very same commit rather than trailing by one frame.
         let items = self.ui.layout(&node, at, mix);
@@ -825,6 +841,7 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for Quiet {
                 // Only primary button (BTN_LEFT = 0x110) drives UI clicks and drags.
                 if button == 0x110 {
                     shell.pointer.down = state == WEnum::Value(wl_pointer::ButtonState::Pressed);
+                    shell.pending_pointer_edges.push(shell.pointer);
                 }
             }
             _ => return,
