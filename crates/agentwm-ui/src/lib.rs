@@ -4185,15 +4185,9 @@ impl Ui {
                         };
                         // Paint the popup's soft card drop shadow under the emerging/detached list.
                         if let Some((rect, radius, alpha)) = shadow {
-                            popup_shadow(
-                                [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
-                                radius,
-                                alpha,
-                                *dark,
-                                scale,
-                                layer,
-                                width,
-                            );
+                            let srect = [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]];
+                            clear_rounded_rect(srect, radius, alpha, scale, layer, width);
+                            popup_shadow(srect, radius, alpha, *dark, scale, layer, width);
                         }
                         // Paint the control's label and chevron, moving and scaling with the glass.
                         let ctrl_moving = ctrl_off[0].abs() > 0.01
@@ -4330,15 +4324,9 @@ impl Ui {
                             (off, sc, shadow, ride_y, row_states)
                         };
                         if let Some((rect, radius, alpha)) = shadow {
-                            popup_shadow(
-                                [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
-                                radius,
-                                alpha,
-                                *dark,
-                                scale,
-                                layer,
-                                width,
-                            );
+                            let srect = [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]];
+                            clear_rounded_rect(srect, radius, alpha, scale, layer, width);
+                            popup_shadow(srect, radius, alpha, *dark, scale, layer, width);
                         }
                         let ctrl_moving = ctrl_off[0].abs() > 0.01
                             || ctrl_off[1].abs() > 0.01
@@ -4591,15 +4579,9 @@ impl Ui {
                             (off, sc, label_op, shadow, cv)
                         };
                         if let Some((rect, radius, alpha)) = shadow {
-                            popup_shadow(
-                                [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
-                                radius,
-                                alpha,
-                                *dark,
-                                scale,
-                                layer,
-                                width,
-                            );
+                            let srect = [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]];
+                            clear_rounded_rect(srect, radius, alpha, scale, layer, width);
+                            popup_shadow(srect, radius, alpha, *dark, scale, layer, width);
                         }
                         // Paint trigger label + icon while visible (fades out as popover morphs open).
                         if label_op > 0.004 {
@@ -4851,15 +4833,9 @@ impl Ui {
                             (off, sc, label_op, shadow, cv)
                         };
                         if let Some((rect, radius, alpha)) = shadow {
-                            popup_shadow(
-                                [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
-                                radius,
-                                alpha,
-                                *dark,
-                                scale,
-                                layer,
-                                width,
-                            );
+                            let srect = [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]];
+                            clear_rounded_rect(srect, radius, alpha, scale, layer, width);
+                            popup_shadow(srect, radius, alpha, *dark, scale, layer, width);
                         }
                         if label_op > 0.004 {
                             let ctrl_moving = ctrl_off[0].abs() > 0.01
@@ -5426,6 +5402,14 @@ impl Ui {
                         let show_list = !query.is_empty() || active_layer.is_some();
                         if cur_h > row_h + 12.0 {
                             let list_alpha = ((cur_h - row_h - 12.0) / 36.0).clamp(0.0, 1.0);
+                            clear_rounded_rect(
+                                [sx, sy + row_h, w, (cur_h - row_h).max(0.0)],
+                                (row_h / 2.0).min(24.0),
+                                list_alpha,
+                                scale,
+                                layer,
+                                width,
+                            );
                             let list_clip = [
                                 sx + 6.0,
                                 sy + row_h + 1.0,
@@ -6024,6 +6008,14 @@ impl Ui {
                     raw_card[3],
                 ];
                 if f.opacity > 0.01 {
+                    clear_rounded_rect(
+                        card,
+                        toast_tune::RADIUS * f.scale,
+                        f.opacity,
+                        scale,
+                        layer,
+                        width,
+                    );
                     popup_shadow(
                         card,
                         toast_tune::RADIUS * f.scale,
@@ -6215,6 +6207,7 @@ impl Ui {
                 layer,
                 width,
             );
+            clear_rounded_rect(hole, dialog_tune::RADIUS * sc, op, scale, layer, width);
             popup_shadow(
                 hole,
                 dialog_tune::RADIUS * sc,
@@ -6599,6 +6592,55 @@ fn shape_truncated(fonts: &mut Fonts, text: &str, style: &Style, max_w: f32) -> 
     fonts.shape(&s, style)
 }
 
+/// Attenuates underlying `layer` pixels inside a rounded rectangle by `alpha` (0..=1) so
+/// hoisted overlays (Dialog, Toaster, Popups, expanded Search) never let base widgets on the
+/// shared `wl_surface` bleed through their glass pane.
+fn clear_rounded_rect(
+    rect: [f32; 4],
+    radius: f32,
+    alpha: f32,
+    scale: f32,
+    layer: &mut [[f32; 4]],
+    width: usize,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.0 || width == 0 || rect[2] <= 0.0 || rect[3] <= 0.0 {
+        return;
+    }
+    let height = layer.len() / width;
+    let x0 = ((rect[0] * scale).floor() as i64).max(0) as usize;
+    let y0 = ((rect[1] * scale).floor() as i64).max(0) as usize;
+    let x1 = (((rect[0] + rect[2]) * scale).ceil() as i64)
+        .min(width as i64)
+        .max(0) as usize;
+    let y1 = (((rect[1] + rect[3]) * scale).ceil() as i64)
+        .min(height as i64)
+        .max(0) as usize;
+    let hx = (rect[2] * scale) * 0.5;
+    let hy = (rect[3] * scale) * 0.5;
+    let cx = (rect[0] * scale) + hx;
+    let cy = (rect[1] * scale) + hy;
+    let r = (radius * scale).min(hx).min(hy).max(0.0);
+    for py in y0..y1 {
+        let dy = ((py as f32 + 0.5) - cy).abs() - (hy - r);
+        for px in x0..x1 {
+            let dx = ((px as f32 + 0.5) - cx).abs() - (hx - r);
+            let sd = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r;
+            let inside = (0.5 - sd).clamp(0.0, 1.0);
+            let cov = a * inside;
+            if cov <= 0.0 {
+                continue;
+            }
+            let keep = 1.0 - cov;
+            let p = &mut layer[py * width + px];
+            p[0] *= keep;
+            p[1] *= keep;
+            p[2] *= keep;
+            p[3] *= keep;
+        }
+    }
+}
+
 /// Paints a black dim backdrop of opacity `alpha` over `canvas`, leaving a clean rounded hole
 /// where the dialog's live glass pane sits so the glass refracts undimmed.
 fn fill_backdrop_outside(
@@ -6815,13 +6857,14 @@ fn search_results<'a>(
     active_layer: Option<usize>,
     limit: usize,
 ) -> Vec<(&'a SearchItem, &'a SearchLayer)> {
+    let trimmed = query.trim();
     let mut scored: Vec<(u8, &SearchItem, &SearchLayer)> = Vec::new();
     for (idx, layer) in layers.iter().enumerate() {
         if active_layer.is_some_and(|only| only != idx) {
             continue;
         }
         for item in &layer.items {
-            let s = rank_item(item, query);
+            let s = rank_item(item, trimmed);
             if s > 0 {
                 scored.push((s, item, layer));
             }

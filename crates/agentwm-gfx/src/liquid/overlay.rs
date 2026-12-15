@@ -565,6 +565,8 @@ struct ToastEntry {
     leave_t: f32,
     swipe_dir: Option<SwipeDir>,
     leave_from_swipe: [f32; 2],
+    leave_from_opacity: f32,
+    leave_from_scale: f32,
     arrive: Spring,
     y: Tween,
     scale: Tween,
@@ -676,6 +678,8 @@ impl ToasterMotion {
                     leave_t: 0.0,
                     swipe_dir: None,
                     leave_from_swipe: [0.0, 0.0],
+                    leave_from_opacity: 1.0,
+                    leave_from_scale: 1.0,
                     arrive: Spring::at(if is_fresh { 0.0 } else { 1.0 }),
                     y: Tween::at(0.0, toast::STACK_TIME, toast::STACK_BEZIER),
                     scale: Tween::at(1.0, toast::STACK_TIME, toast::STACK_BEZIER),
@@ -856,9 +860,8 @@ impl ToasterMotion {
                 .find(|e| e.id == sw.id && !e.leaving)
             {
                 e.leaving = true;
-                e.leave_t = 0.0;
+                e_begin_leave(e);
                 e.swipe_dir = Some(d);
-                e.leave_from_swipe = [e.swipe_x.value(), e.swipe_y.value()];
             }
             self.sync_visible(None);
             SwipeOutcome::Dismissed
@@ -1037,8 +1040,13 @@ impl ToasterMotion {
                 let base_scale = e.scale.value();
                 let (x_off, y_off, scale, opacity, content_opacity) = if e.leaving {
                     let p_fade = ease_out_cubic(e.leave_t / toast::LEAVE_TIME);
-                    let s = lerp(base_scale, base_scale * toast::LEAVE_SCALE, p_fade);
-                    let (sx, sy, o) = match e.swipe_dir {
+                    let s = lerp(
+                        e.leave_from_scale,
+                        e.leave_from_scale * toast::LEAVE_SCALE,
+                        p_fade,
+                    );
+                    let o = e.leave_from_opacity * (1.0 - p_fade);
+                    let (sx, sy) = match e.swipe_dir {
                         Some(dir) => {
                             let p_move = cubic_bezier(
                                 toast::SWIPE_LEAVE_BEZIER,
@@ -1053,10 +1061,9 @@ impl ToasterMotion {
                             (
                                 lerp(e.leave_from_swipe[0], tx, p_move),
                                 lerp(e.leave_from_swipe[1], ty, p_move),
-                                1.0 - p_fade,
                             )
                         }
-                        None => (e.leave_from_swipe[0], e.leave_from_swipe[1], 1.0 - p_fade),
+                        None => (e.leave_from_swipe[0], e.leave_from_swipe[1]),
                     };
                     (sx, sy, s, o, e.content_opacity.clamp(0.0, 1.0) * o)
                 } else {
@@ -1095,9 +1102,19 @@ impl ToasterMotion {
 }
 
 fn e_begin_leave(entry: &mut ToastEntry) {
-    entry.leave_t = 0.0;
     entry.swipe_dir = None;
     entry.leave_from_swipe = [entry.swipe_x.value(), entry.swipe_y.value()];
+    if entry.arrive_wait > 0.0 {
+        // Dismissed before ever appearing: mark finished immediately so it never phantom-flashes.
+        entry.leave_from_opacity = 0.0;
+        entry.leave_from_scale = entry.scale.value();
+        entry.leave_t = toast::LEAVE_TIME;
+    } else {
+        entry.leave_from_opacity = ease_out_cubic(entry.arrive_t / toast::ARRIVE_FADE);
+        entry.leave_from_scale =
+            entry.scale.value() * lerp(toast::ARRIVE_SCALE, 1.0, entry.arrive.x);
+        entry.leave_t = 0.0;
+    }
 }
 
 #[cfg(test)]
@@ -1331,6 +1348,24 @@ mod tests {
             frames.last().map(|f| (f.id, f.leaving)),
             Some((2, true)),
             "dismissed front toast must stay on top during its exit animation, got {frames:?}"
+        );
+    }
+
+    #[test]
+    fn dismiss_during_arrive_wait_never_phantom_flashes() {
+        let mut t = ToasterMotion::new();
+        t.push(1);
+        for _ in 0..80 {
+            t.step(DT, 72.0, toast::HEADER_HEAD);
+        }
+        // Push toast 2 (enters 228 ms arrive_wait) and immediately dismiss it before it appears.
+        t.push(2);
+        t.step(DT, 72.0, toast::HEADER_HEAD);
+        assert!(t.frames(20.0).iter().all(|f| f.id != 2));
+        t.dismiss(2);
+        assert!(
+            t.frames(20.0).iter().all(|f| f.id != 2),
+            "toast dismissed during arrive_wait must never flash visible"
         );
     }
 }

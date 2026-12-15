@@ -81,7 +81,7 @@ struct Shell {
     dark_mix: Option<f32>,
     /// How light the page under each lens is, as agentwm last told (by the lens's index), and
     /// the glass each lens was for when last drawn.
-    lights: Vec<Option<f32>>,
+    lights: std::collections::HashMap<u32, f32>,
     lens_ids: Vec<u32>,
     /// Something changed since it was last drawn.
     dirty: bool,
@@ -210,7 +210,7 @@ pub fn run(options: Options) {
         held_key: None,
         dark: false,
         dark_mix: None,
-        lights: Vec::new(),
+        lights: std::collections::HashMap::new(),
         lens_ids: Vec::new(),
         dirty: false,
         scale: 1,
@@ -380,16 +380,11 @@ impl Shell {
             mix = target;
         }
         self.dark_mix = Some(mix);
-        // Each glass's content fades with that glass, as agentwm tells it lens by lens.
-        // Iterate back-to-front so when a multi-lens widget shares an id, the frontmost lens wins.
-        for (i, id) in self.lens_ids.iter().enumerate().rev() {
-            let light = self
-                .lights
-                .get(i)
-                .copied()
-                .flatten()
-                .filter(|_| !self.plain);
-            self.ui.set_dark(*id, light.map(|l| 1.0 - l));
+        // Each glass's content fades with that glass, keyed by lens id so hoisting/removing
+        // overlays never shifts tones across unrelated lenses for a frame.
+        for &id in &self.lens_ids {
+            let light = self.lights.get(&id).copied().filter(|_| !self.plain);
+            self.ui.set_dark(id, light.map(|l| 1.0 - l));
         }
         let probed = self.ui.layout(&node, at, mix);
         let mut keyed = false;
@@ -612,11 +607,9 @@ impl Dispatch2<AgentwmGlassV1, Shell> for Quiet {
                 shell.dark = tone == WEnum::Value(agentwm_glass_v1::Tone::Dark);
             }
             agentwm_glass_v1::Event::LensLight { index, light } => {
-                let index = index as usize;
-                if shell.lights.len() <= index {
-                    shell.lights.resize(index + 1, None);
+                if let Some(&id) = shell.lens_ids.get(index as usize) {
+                    shell.lights.insert(id, light as f32);
                 }
-                shell.lights[index] = Some(light as f32);
             }
             _ => return,
         }
