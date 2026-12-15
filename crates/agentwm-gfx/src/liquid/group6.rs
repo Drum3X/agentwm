@@ -383,22 +383,34 @@ impl ActionButtonMotion {
         if pulse > 0.01 && lens.light.is_none() {
             lens.light = Some([0.0, 0.0, (w.max(h) * 0.55).max(32.0), pulse * 0.45]);
         }
-        // Droplet pinching off the right end (`glass-layer.tsx:855-968`).
+        // Droplet pinching off the right end (`glass-layer.tsx:855-970`).
         let t = self.droplet.x.clamp(0.0, 1.06);
+        let (k, grow, grow_x, grow_y, sx, sy) = self.button.swell_state(w, h);
         if t > 0.001 {
-            let hy = h / 2.0;
-            let k = (lens.hy / hy.max(1.0)).max(0.5);
+            let hy = (h / 2.0) * k + grow * grow_y;
             let pull = h * (1.0 + action_tune::DROPLET_GAP_RATIO) * t;
-            lens.body_x = (-pull / 2.0) * k;
-            lens.hx = (lens.hx - (pull / 2.0) * k).max(lens.hy);
-            let drop_x = (w / 2.0 - hy) * k;
-            let bridge = h * 0.34 * smooth(0.0, 0.15, t) * (1.0 - smooth(0.8, 1.0, t));
-            let dip = hy.hypot(pull / 2.0) - hy;
+            let drop_x = (w / 2.0 - h / 2.0) * k
+                + grow * lerp(grow_x - grow_y, grow_x * 0.5, smooth(0.0, 0.15, t));
+            lens.body_x = (-pull / 2.0) * k * sx * bend;
+            lens.hx = (((w / 2.0 - pull / 2.0) * k + grow * grow_x) * sx * bend).max(lens.hy);
+            let droplet_x = drop_x * sx * bend;
+            let droplet_r = hy * sy * bend;
+            let bridge = h * 0.34 * sy * smooth(0.0, 0.15, t) * (1.0 - smooth(0.8, 1.0, t));
+            let dip = (hy * sy).hypot((pull * k * sx) / 2.0) - hy * sy;
             lens.droplet = Some([
-                drop_x,
-                lens.hy,
+                droplet_x,
+                droplet_r,
                 lerp(bridge, bridge.min(4.0 * dip), self.closing),
             ]);
+            // Ensure canvas has enough horizontal room so neither body nor droplet clips on hover/swell.
+            let right_need = (droplet_x + droplet_r + 2.0) - (lens.width - lens.cx);
+            let left_need = (lens.hx - lens.body_x + 2.0) - lens.cx;
+            let ex = right_need.max(left_need).max(0.0).ceil();
+            if ex > 0.0 {
+                lens.left -= ex;
+                lens.width += 2.0 * ex;
+                lens.cx += ex;
+            }
         }
         lens
     }
@@ -1555,6 +1567,38 @@ mod tests {
         }
         assert_eq!(m.state(), ActionState::Idle);
         assert!(m.droplet_apart() > 0.9);
+    }
+
+    #[test]
+    fn action_button_hover_does_not_spread_or_clip_droplet() {
+        let mut m = ActionButtonMotion::new(0.0);
+        let body = [40.0, 40.0, 260.0, 48.0];
+        let rest_lens = m.lens(body, None, [0.9; 3]);
+        let rest_dx = rest_lens.droplet.expect("droplet at rest")[0];
+        let hover = Pointer {
+            at: Some([body[0] + 100.0, body[1] + 24.0]),
+            down: false,
+        };
+        for _ in 0..30 {
+            m.step(body, body[2], 8, hover, DT);
+            let l = m.lens(body, None, [0.9; 3]);
+            let [dx, dr, _] = l.droplet.expect("droplet on hover");
+            assert!(
+                (dx - rest_dx).abs() < 3.5,
+                "hover shifted droplet too far: rest={rest_dx}, hover={dx}"
+            );
+            assert!(
+                l.cx + dx + dr <= l.width - 1.0,
+                "droplet right edge clipped: cx+dx+dr={} > width={}",
+                l.cx + dx + dr,
+                l.width
+            );
+            assert!(
+                l.cx + l.body_x - l.hx >= 1.0,
+                "body left edge clipped: cx+body_x-hx={}",
+                l.cx + l.body_x - l.hx
+            );
+        }
     }
 
     #[test]

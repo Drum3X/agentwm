@@ -354,6 +354,16 @@ impl Button {
         ([ox, oy], [grow * sx, grow * sy])
     }
 
+    /// Exposes `(k, grow, grow_x, grow_y, sx, sy)` for `ActionButtonMotion::lens` (`glass-layer.tsx:852-868`).
+    pub(super) fn swell_state(&self, w: f32, h: f32) -> (f32, f32, f32, f32, f32, f32) {
+        let p = self.press.x.clamp(-0.12, 1.15);
+        let max_scale = 1.0 + (2.0 * MAX_GROW_PX) / w.max(1.0);
+        let k = lerp(1.0, PRESS_SCALE.min(max_scale), p);
+        let grow = h * HOVER_GROW;
+        let (_, [sx, sy]) = self.pulled(w, h);
+        (k, grow, self.grow_x.x, self.grow_y.x, sx, sy)
+    }
+
     /// The glass of this button with body `[x, y, w, h]` at rest, as it is now: swollen, pressed,
     /// pulled and lit. `corner`: None for a pill.
     pub fn lens(&self, body: [f32; 4], corner: Option<f32>, surface: Rgb) -> Lens {
