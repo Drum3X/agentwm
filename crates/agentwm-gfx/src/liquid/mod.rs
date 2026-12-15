@@ -10,6 +10,7 @@
 pub mod button;
 pub mod controls;
 pub mod field;
+pub mod group6;
 pub mod lens;
 pub mod overlay;
 pub mod popup;
@@ -19,6 +20,10 @@ pub mod tokens;
 pub use button::{Button, Pointer};
 pub use controls::ControlSnapshot;
 pub use field::{BudPlacement, Field};
+pub use group6::{
+    ActionButtonMotion, ActionState, DateReelMotion, ReelColumnSpec, ReelRowDraw, SlideFrame,
+    SlideState, SlideToConfirmMotion, action_tune, date_reel_tune, slide_tune,
+};
 pub use lens::{Blob, BlobMaterial, Frame, Kind, Lens, Refraction, Rgb, Tune, Value, cohere};
 pub use overlay::{
     AccordionMotion, AccordionTile, DialogMotion, SurfaceLight, SwipeDir, SwipeOutcome, ToastFrame,

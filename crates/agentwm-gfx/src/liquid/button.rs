@@ -10,10 +10,10 @@ use super::{
     tokens::{DESIGN_HEIGHT, Motion, Spring, springs},
 };
 
-const PRESS_SCALE: f32 = 1.08;
+pub(super) const PRESS_SCALE: f32 = 1.08;
 const HOVER_SCALE: f32 = 1.04;
 const HOVER_GROW: f32 = 0.08;
-const MAX_GROW_PX: f32 = 6.0;
+pub(super) const MAX_GROW_PX: f32 = 6.0;
 
 /// LIGHT: how the light of a press comes up and fades.
 const LIGHT_RISE: f32 = 0.24;
