@@ -58,10 +58,14 @@ fn cubic_bezier(p: [f32; 4], x: f32) -> f32 {
 pub mod action_tune {
     use super::Motion;
 
-    /// `DROPLET` spring (`engine.ts` / `glass-layer.tsx` droplet merge/split).
-    pub const DROPLET: Motion = Motion {
-        omega: 15.0,
+    /// `dropletOut` / `dropletIn` springs (`engine.ts:524-526`).
+    pub const DROPLET_OUT: Motion = Motion {
+        omega: 5.0,
         zeta: 0.72,
+    };
+    pub const DROPLET_IN: Motion = Motion {
+        omega: 13.0,
+        zeta: 0.7,
     };
     /// Width / spacer transition: `0.3s cubic-bezier(0.2, 0.8, 0.2, 1)`.
     pub const WIDTH_TIME: f32 = 0.30;
@@ -69,16 +73,19 @@ pub mod action_tune {
     /// Letter-by-letter entrance (`LETTER = { duration: 0.25, gap: 0.01 }`).
     pub const LETTER_DURATION: f32 = 0.25;
     pub const LETTER_GAP: f32 = 0.01;
-    /// Check stroke draw duration (`CHECK = 0.54`).
-    pub const CHECK_DRAW: f32 = 0.54;
+    /// Check stroke draw (`glass-layer.tsx:307`: `0.12s` delay, `0.42s` duration, `0.54s` total).
+    pub const CHECK_DELAY: f32 = 0.12;
+    pub const CHECK_DURATION: f32 = 0.42;
+    pub const CHECK_DRAW: f32 = CHECK_DELAY + CHECK_DURATION;
+    pub const CHECK_BEZIER: [f32; 4] = [0.65, 0.0, 0.35, 1.0];
     /// Extra hold after label & check finish before releasing success swell (`SUCCESS_WAIT = 0.6`).
     pub const SUCCESS_WAIT: f32 = 0.60;
     /// Icon inward shift when merged (`MERGED_SHIFT = 3`).
     pub const MERGED_SHIFT: f32 = 3.0;
-    /// Gap between body and droplet when apart (`1.625 * h` total slot => `0.625 * h` gap).
-    pub const DROPLET_GAP_RATIO: f32 = 0.625;
-    /// Spinner angular speed (rad/s, 1 turn / 0.75 s).
-    pub const SPIN_RAD_PER_SEC: f32 = std::f32::consts::TAU / 0.75;
+    /// Gap between body and droplet when apart (`glass-layer.tsx:219`: `DROPLET_GAP = 0.25`).
+    pub const DROPLET_GAP_RATIO: f32 = 0.25;
+    /// Spinner angular speed (`glass-layer.tsx:309`: 1 turn / 0.8 s).
+    pub const SPIN_RAD_PER_SEC: f32 = std::f32::consts::TAU / 0.8;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -93,8 +100,10 @@ pub enum ActionState {
 pub struct ActionButtonMotion {
     pub button: Button,
     state: ActionState,
-    /// Droplet separation spring: 1.0 when apart (Idle), 0.0 when merged (Pending/Success).
+    /// Droplet separation spring: 1.0 when apart (Idle), 0.0 when merged (Pending/Success/pressed).
     droplet: Spring,
+    /// Smoothly eased closing blend (`glass-layer.tsx:741`, 0 = opening, 1 = closing).
+    closing: f32,
     /// Current animated total width (logical px), eased over `0.3s cubic-bezier(.2,.8,.2,1)`.
     width_from: f32,
     width_to: f32,
@@ -129,6 +138,7 @@ impl ActionButtonMotion {
             button: Button::new(),
             state: ActionState::Idle,
             droplet: Spring::at(1.0),
+            closing: 0.0,
             width_from: 0.0,
             width_to: 0.0,
             width_t: 1.0,
@@ -161,10 +171,10 @@ impl ActionButtonMotion {
     }
 
     pub fn droplet_apart(&self) -> f32 {
-        self.droplet.x.clamp(0.0, 1.15)
+        self.droplet.x.clamp(0.0, 1.06)
     }
 
-    /// Progress (0..=1) of the checkmark stroke draw in `Success` state.
+    /// Progress (0..=1) of the checkmark stroke draw in `Success` state (`0.12s` delay, `0.42s` draw).
     pub fn check_progress(&self) -> f32 {
         if self.state != ActionState::Success {
             return 0.0;
@@ -172,8 +182,9 @@ impl ActionButtonMotion {
         if !self.touched {
             return 1.0;
         }
-        let p = (self.state_t / action_tune::CHECK_DRAW).clamp(0.0, 1.0);
-        cubic_bezier([0.2, 0.8, 0.2, 1.0], p)
+        let p = ((self.state_t - action_tune::CHECK_DELAY) / action_tune::CHECK_DURATION)
+            .clamp(0.0, 1.0);
+        cubic_bezier(action_tune::CHECK_BEZIER, p)
     }
 
     /// Opacity (0..=1) of character `index` during a letter-by-letter label swap.
@@ -324,12 +335,30 @@ impl ActionButtonMotion {
         };
         moving |= self.pulse.step(pulse_goal, pulse_motion, dt);
 
-        let drop_goal = if self.state == ActionState::Idle {
+        let pressed = self.state == ActionState::Idle
+            && pointer.down
+            && Button::over(body, body[3] / 2.0, pointer.at.unwrap_or([-1e9, -1e9]));
+        let drop_goal = if self.state == ActionState::Idle && !pressed {
             1.0
         } else {
             0.0
         };
-        moving |= self.droplet.step(drop_goal, action_tune::DROPLET, dt);
+        let drop_motion = if drop_goal > 0.5 {
+            action_tune::DROPLET_OUT
+        } else {
+            action_tune::DROPLET_IN
+        };
+        moving |= self.droplet.step(drop_goal, drop_motion, dt);
+        let closing_goal = if drop_goal < 0.5 { 1.0 } else { 0.0 };
+        if (self.closing - closing_goal).abs() > 1e-4 {
+            let step = (dt * 12.0).min(1.0);
+            self.closing = if self.closing < closing_goal {
+                (self.closing + step).min(closing_goal)
+            } else {
+                (self.closing - step).max(closing_goal)
+            };
+            moving = true;
+        }
 
         moving
     }
@@ -344,35 +373,31 @@ impl ActionButtonMotion {
             lens.reflection = None;
             lens.color = fill;
         }
-        // Apply success pulse swell (`pulse` / `--glass-bend`).
+        // Apply success pulse swell (`pulse` / `--glass-bend`) and centre light flash.
         let bend = self.bend_scale(w);
         if (bend - 1.0).abs() > 1e-4 {
             lens.hx *= bend;
             lens.hy *= bend;
         }
-        // Droplet pinching off the right end (`engine.ts` single-droplet smin bridge).
-        let t = self.droplet.x.clamp(0.0, 1.15);
+        let pulse = self.pulse.x.clamp(0.0, 1.0);
+        if pulse > 0.01 && lens.light.is_none() {
+            lens.light = Some([0.0, 0.0, (w.max(h) * 0.55).max(32.0), pulse * 0.45]);
+        }
+        // Droplet pinching off the right end (`glass-layer.tsx:855-968`).
+        let t = self.droplet.x.clamp(0.0, 1.06);
         if t > 0.001 {
             let hy = h / 2.0;
+            let k = (lens.hy / hy.max(1.0)).max(0.5);
             let pull = h * (1.0 + action_tune::DROPLET_GAP_RATIO) * t;
-            let body_w = (w - pull).max(h);
-            let body_hx = body_w / 2.0;
-            // Shift body left to keep total bounding box aligned with `body`.
-            let shift = (w - body_w) / 2.0;
-            lens.cx -= shift;
-            lens.hx = body_hx * bend;
-            let closing = if self.state == ActionState::Idle {
-                0.0
-            } else {
-                1.0
-            };
-            let drop_x = w / 2.0 - hy;
+            lens.body_x = (-pull / 2.0) * k;
+            lens.hx = (lens.hx - (pull / 2.0) * k).max(lens.hy);
+            let drop_x = (w / 2.0 - hy) * k;
             let bridge = h * 0.34 * smooth(0.0, 0.15, t) * (1.0 - smooth(0.8, 1.0, t));
             let dip = hy.hypot(pull / 2.0) - hy;
             lens.droplet = Some([
-                drop_x + shift,
-                hy,
-                lerp(bridge, bridge.min(4.0 * dip), closing),
+                drop_x,
+                lens.hy,
+                lerp(bridge, bridge.min(4.0 * dip), self.closing),
             ]);
         }
         lens
@@ -651,6 +676,37 @@ impl SlideToConfirmMotion {
         self.dragging = false;
     }
 
+    /// Nudges the thumb by `delta_frac` (e.g. `+0.1` / `-0.1` for keyboard arrow keys) when idle.
+    pub fn nudge_fraction(&mut self, delta_frac: f32, w: f32, h: f32) {
+        if !self.usable() {
+            return;
+        }
+        let travel = (w - h).max(1.0);
+        self.nudged = true;
+        let next = (self.x.x / travel + delta_frac).clamp(0.0, 1.0);
+        self.x.x = next * travel;
+        self.x.v = 0.0;
+        if next >= slide_tune::THRESHOLD {
+            self.commit();
+        }
+    }
+
+    /// Sets the thumb to `0` (`Home`) or commits it (`End`/`Enter`) when idle.
+    pub fn set_fraction(&mut self, frac: f32, w: f32, h: f32) {
+        if !self.usable() {
+            return;
+        }
+        let travel = (w - h).max(1.0);
+        self.nudged = true;
+        if frac >= slide_tune::THRESHOLD {
+            self.drag_goal = travel;
+            self.commit();
+        } else {
+            self.x.x = frac.clamp(0.0, 1.0) * travel;
+            self.x.v = 0.0;
+        }
+    }
+
     /// Unlocks from Success/Pending so the track reopens first and the thumb flies home.
     pub fn unlock(&mut self) {
         if !self.locked {
@@ -861,7 +917,7 @@ impl SlideToConfirmMotion {
         SlideFrame {
             thumb_x: shown,
             track_left: off - lead,
-            track_right: -stretch,
+            track_right: stretch,
             fill_x: pad + off + back,
             fill_w: tail_at.max(head_at) + d,
             fill_opacity: fill_op,
@@ -1246,9 +1302,11 @@ impl DateReelMotion {
         let Some(col) = self.columns.get_mut(col_idx) else {
             return;
         };
-        let Some(drag) = col.drag.take() else {
+        let Some(mut drag) = col.drag.take() else {
             return;
         };
+        drag.moved = drag.moved.max((y - drag.y0).abs());
+        drag.samples.push((self.clock, y));
         let count = col.spec.labels.len().max(1) as i32;
         let land = |at: f32| -> i32 {
             let i = at.round() as i32;

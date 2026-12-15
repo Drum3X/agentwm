@@ -77,6 +77,8 @@ struct Shell {
     pending_pointer_edges: Vec<Pointer>,
     /// Queued vertical mouse-wheel deltas (`(at, delta_y)`).
     pending_wheel: Vec<([f32; 2], f32)>,
+    /// Gallery button id that received pointer-down so releasing a drag over another button never fires it.
+    pressed_gallery_btn: Option<u32>,
     repeat_rate: i32,
     repeat_delay: i32,
     held_key: Option<(u32, Key, Instant)>,
@@ -222,6 +224,7 @@ pub fn run(options: Options) {
         pending_keys: Vec::new(),
         pending_pointer_edges: Vec::new(),
         pending_wheel: Vec::new(),
+        pressed_gallery_btn: None,
         repeat_rate: 25,
         repeat_delay: 400,
         held_key: None,
@@ -418,29 +421,35 @@ impl Shell {
                 stepped = self.ui.step(&probed, self.pointer, dt);
             } else {
                 for edge in edges {
-                    if !edge.down
-                        && let Some(pt) = edge.at
-                        && let Some(hit) = Ui::glass_at(&probed, pt)
-                    {
-                        match hit {
-                            302 => {
-                                self.ui.action_button_reset(301);
-                                keyed = true;
+                    if edge.down {
+                        self.pressed_gallery_btn = edge.at.and_then(|pt| Ui::glass_at(&probed, pt));
+                    } else {
+                        let released = edge.at.and_then(|pt| Ui::glass_at(&probed, pt));
+                        if self.pressed_gallery_btn.is_some()
+                            && self.pressed_gallery_btn == released
+                            && let Some(hit) = released
+                        {
+                            match hit {
+                                302 => {
+                                    self.ui.action_button_reset(301);
+                                    keyed = true;
+                                }
+                                321 => {
+                                    self.ui.date_reel_set(320, &[0, 15, 6]);
+                                    keyed = true;
+                                }
+                                322 => {
+                                    self.ui.date_reel_set(320, &[1, 9, 0]);
+                                    keyed = true;
+                                }
+                                323 => {
+                                    self.ui.date_reel_set(320, &[3, 9, 0]);
+                                    keyed = true;
+                                }
+                                _ => {}
                             }
-                            321 => {
-                                self.ui.date_reel_set(320, &[0, 15, 0]);
-                                keyed = true;
-                            }
-                            322 => {
-                                self.ui.date_reel_set(320, &[1, 9, 0]);
-                                keyed = true;
-                            }
-                            323 => {
-                                self.ui.date_reel_set(320, &[3, 9, 0]);
-                                keyed = true;
-                            }
-                            _ => {}
                         }
+                        self.pressed_gallery_btn = None;
                     }
                     stepped |= self.ui.step(&probed, edge, 0.0);
                 }
@@ -886,10 +895,12 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for Quiet {
                 }
             }
             wl_pointer::Event::Axis { axis, value, .. } => {
+                // Wayland sends ~15.0 logical units per mouse wheel detent; scale ×4.0 -> 60.0
+                // so a single detent cleanly advances DateReel by 1 row (`DATE_REEL.wheel = 60`).
                 if axis == WEnum::Value(wl_pointer::Axis::VerticalScroll)
                     && let Some(at) = shell.pointer.at
                 {
-                    shell.pending_wheel.push((at, value as f32));
+                    shell.pending_wheel.push((at, value as f32 * 4.0));
                 } else {
                     return;
                 }

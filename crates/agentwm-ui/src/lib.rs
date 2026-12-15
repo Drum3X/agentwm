@@ -1432,13 +1432,17 @@ impl ActionButtonState {
 
 struct SlideToConfirmState {
     motion: SlideToConfirmMotion,
+    last_status: String,
 }
 
 impl SlideToConfirmState {
     fn new(fill_color: Rgb, show_fill: bool, pending_secs: f32, reset_after_secs: f32) -> Self {
         let mut motion = SlideToConfirmMotion::new(fill_color, pending_secs, reset_after_secs);
         motion.show_fill = show_fill;
-        Self { motion }
+        Self {
+            motion,
+            last_status: String::new(),
+        }
     }
 }
 
@@ -2402,7 +2406,8 @@ impl Ui {
                 reset_after_secs,
                 ..
             } => {
-                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                // SlideToConfirm's track and labels sit on the page and follow page dark/light
+                // theme — never the frosted-white thumb lens's probed tone.
                 let text_colour = Colour::TEXT.pick(dark);
                 self.slides.entry(*id).or_insert_with(|| {
                     SlideToConfirmState::new(
@@ -3714,12 +3719,14 @@ impl Ui {
                     }
                     st.pressed = false;
                 }
-                let letter_count = cur_label.chars().count();
-                moving |= st.motion.step(*rect, target_w, letter_count, btn_ptr, dt);
+                let success_chars = success_label.chars().count();
+                moving |= st.motion.step(*rect, target_w, success_chars, btn_ptr, dt);
             }
             if let Item::SlideToConfirm {
                 id,
                 rect,
+                pending_label,
+                success_label,
                 fill_color,
                 show_fill,
                 pending_secs,
@@ -3763,6 +3770,11 @@ impl Ui {
                     moving = true;
                 }
                 moving |= st.motion.step(w, h, dt);
+                match st.motion.state() {
+                    SlideState::Pending => st.last_status = pending_label.clone(),
+                    SlideState::Success => st.last_status = success_label.clone(),
+                    SlideState::Idle => {}
+                }
             }
             if let Item::DateReel {
                 id,
@@ -3773,13 +3785,12 @@ impl Ui {
                 ..
             } = item
             {
+                let [x, y, w, h] = *rect;
+                let col_ranges = date_reel_column_ranges(&mut self.fonts, columns, x, w);
                 let st = self
                     .date_reels
                     .entry(*id)
                     .or_insert_with(|| DateReelState::new(columns.clone(), initial, *intro));
-                let [x, y, w, h] = *rect;
-                let n = columns.len().max(1);
-                let col_w = w / n as f32;
                 let grabbed_col = self
                     .grabbed_reel
                     .and_then(|(gid, c)| (gid == *id).then_some(c));
@@ -3790,8 +3801,7 @@ impl Ui {
                 };
                 if reel_ptr.down && !self.was_down && point_in(reel_ptr.at, *rect) {
                     if let Some([px, py]) = reel_ptr.at {
-                        let col =
-                            (((px - x) / col_w).floor() as isize).clamp(0, n as isize - 1) as usize;
+                        let col = date_reel_hit_col(&col_ranges, px);
                         st.active_col = col;
                         st.motion.begin_drag(col, py);
                         self.grabbed_reel = Some((*id, col));
@@ -4029,11 +4039,11 @@ impl Ui {
                 let n = columns.len().max(1);
                 match key {
                     Key::Up => {
-                        st.motion.nudge_column(st.active_col, -1);
+                        st.motion.nudge_column(st.active_col, 1);
                         return true;
                     }
                     Key::Down => {
-                        st.motion.nudge_column(st.active_col, 1);
+                        st.motion.nudge_column(st.active_col, -1);
                         return true;
                     }
                     Key::Left if n > 1 => {
@@ -4052,14 +4062,20 @@ impl Ui {
                 && let Some(st) = self.slides.get_mut(id)
             {
                 match key {
-                    Key::Enter | Key::End if st.motion.state() == SlideState::Idle => {
-                        if st.motion.begin_drag(rect[3] / 2.0, rect[3]) {
-                            st.motion.update_drag(rect[2], rect[2], rect[3]);
-                        }
+                    Key::Right | Key::Up if st.motion.usable() => {
+                        st.motion.nudge_fraction(0.10, rect[2], rect[3]);
                         return true;
                     }
-                    Key::Escape | Key::Home if st.motion.state() != SlideState::Idle => {
-                        st.motion.unlock();
+                    Key::Left | Key::Down if st.motion.usable() => {
+                        st.motion.nudge_fraction(-0.10, rect[2], rect[3]);
+                        return true;
+                    }
+                    Key::Home if st.motion.usable() => {
+                        st.motion.set_fraction(0.0, rect[2], rect[3]);
+                        return true;
+                    }
+                    Key::Enter | Key::End if st.motion.usable() => {
+                        st.motion.set_fraction(1.0, rect[2], rect[3]);
                         return true;
                     }
                     _ => {}
@@ -4080,15 +4096,15 @@ impl Ui {
                 id, rect, columns, ..
             } = item
                 && point_in(Some(at), *rect)
-                && let Some(st) = self.date_reels.get_mut(id)
             {
-                let n = columns.len().max(1);
-                let col_w = rect[2] / n as f32;
-                let col = (((at[0] - rect[0]) / col_w).floor() as isize).clamp(0, n as isize - 1)
-                    as usize;
-                st.active_col = col;
-                st.motion.wheel(col, delta_y);
-                return true;
+                let col_ranges =
+                    date_reel_column_ranges(&mut self.fonts, columns, rect[0], rect[2]);
+                if let Some(st) = self.date_reels.get_mut(id) {
+                    let col = date_reel_hit_col(&col_ranges, at[0]);
+                    st.active_col = col;
+                    st.motion.wheel(col, delta_y);
+                    return true;
+                }
             }
         }
         false
@@ -4626,13 +4642,13 @@ impl Ui {
                 }
             }
         }
-        // SlideToConfirm's thumb lens has `over: true`, so its dissolved disc + chevron/spinner/check
-        // paint on the front layer above the thumb glass.
+        // SlideToConfirm's thumb lens has `over: true` and handles its own white -> fill_color
+        // dissolve in the glass shader; only its chevron/spinner/check icon paints on `front`.
         for item in items {
             let Item::SlideToConfirm {
                 id,
                 rect,
-                fill_color,
+                show_fill,
                 dark,
                 ..
             } = item
@@ -4649,24 +4665,19 @@ impl Ui {
             let cx = x + pad + f.thumb_x + d / 2.0;
             let cy = y + h / 2.0;
             let icon_size = (d * 0.45).max(14.0);
-            if f.dissolve > 0.004 {
-                paint_circle_alpha(
-                    cx,
-                    cy,
-                    d / 2.0,
-                    *fill_color,
-                    f.dissolve,
-                    scale,
-                    layer,
-                    width,
-                );
-            }
-            let base_ink = Colour::TEXT.pick(*dark);
-            let white = [1.0, 1.0, 1.0];
+            // Resting frosted white thumb always uses dark ink (`text-neutral-900`); while
+            // traveling (clear glass over fill) or dissolved, switch to white (or page ink if !show_fill).
+            let resting_ink = [23.0 / 255.0, 23.0 / 255.0, 23.0 / 255.0];
+            let active_ink = if *show_fill {
+                [1.0, 1.0, 1.0]
+            } else {
+                Colour::TEXT.pick(*dark)
+            };
+            let blend = if f.traveling { 1.0 } else { f.dissolve }.clamp(0.0, 1.0);
             let ink = [
-                base_ink[0] + (white[0] - base_ink[0]) * f.dissolve,
-                base_ink[1] + (white[1] - base_ink[1]) * f.dissolve,
-                base_ink[2] + (white[2] - base_ink[2]) * f.dissolve,
+                resting_ink[0] + (active_ink[0] - resting_ink[0]) * blend,
+                resting_ink[1] + (active_ink[1] - resting_ink[1]) * blend,
+                resting_ink[2] + (active_ink[2] - resting_ink[2]) * blend,
             ];
             let morph_op = (f.mark_opacity + f.check_opacity).clamp(0.0, 1.0);
             if morph_op > 0.004 {
@@ -4678,9 +4689,9 @@ impl Ui {
                 paint_spinner_arc(
                     cx,
                     cy,
-                    icon_size * 0.44,
+                    icon_size,
                     f.spin_angle,
-                    base_ink,
+                    resting_ink,
                     f.spinner_opacity,
                     scale,
                     layer,
@@ -6646,18 +6657,26 @@ impl Ui {
                         let style = Style::new(font, 600);
                         let full_run = self.fonts.shape(cur_label, &style);
                         let base_y = ry + (rh - full_run.height()) / 2.0 + full_run.ascent;
+                        let right_reserve = rh * (1.0 + action_tune::DROPLET_GAP_RATIO) * apart_t
+                            + (1.0 - apart_t.clamp(0.0, 1.0)) * (rh * 0.72);
+                        let label_clip = [
+                            rx + pl - 2.0,
+                            ry,
+                            (rw - pl - right_reserve + 2.0).max(0.0),
+                            rh,
+                        ];
                         let mut cx_pen = rx + pl;
                         for (idx, ch) in cur_label.chars().enumerate() {
                             let mut buf = [0u8; 4];
                             let s = ch.encode_utf8(&mut buf);
                             let grun = self.fonts.shape(s, &style);
                             let p = letter_ps.get(idx).copied().unwrap_or(1.0);
-                            let dy = (1.0 - p) * -4.0;
                             if p > 0.01 {
-                                self.fonts.paint(
+                                self.fonts.paint_clipped(
                                     &grun,
                                     cx_pen,
-                                    base_y + dy,
+                                    base_y,
+                                    label_clip,
                                     scale,
                                     *text_colour,
                                     p,
@@ -6689,7 +6708,7 @@ impl Ui {
                                 paint_spinner_arc(
                                     icon_cx,
                                     icon_cy,
-                                    isz * 0.42,
+                                    isz,
                                     spin_angle,
                                     *text_colour,
                                     0.9,
@@ -6732,7 +6751,10 @@ impl Ui {
                         };
                         let f = st.motion.frame(rw, rh);
                         let state = st.motion.state();
-                        // Track bed (collapses from the left as `collapse` goes 0 -> 1).
+                        let last_status = st.last_status.clone();
+                        let d = (rh - 8.0).max(16.0);
+                        let pad = (rh - d) / 2.0;
+                        // Track bed (collapses from left and fades out as thumb dissolves).
                         let track_x = rx + f.track_left;
                         let track_w = (rw + f.track_right - f.track_left).max(rh);
                         let track_bg = if *dark > 0.5 {
@@ -6740,7 +6762,7 @@ impl Ui {
                         } else {
                             [0.0, 0.0, 0.0]
                         };
-                        let track_op = if *dark > 0.5 { 0.11 } else { 0.06 };
+                        let track_op = (if *dark > 0.5 { 0.11 } else { 0.06 }) * (1.0 - f.dissolve);
                         fill_alpha(
                             [track_x, ry, track_w, rh],
                             rh / 2.0,
@@ -6750,41 +6772,28 @@ impl Ui {
                             layer,
                             width,
                         );
-                        // Trailing fill behind the thumb.
-                        if f.fill_opacity > 0.004 && f.fill_w > 1.0 {
-                            let fx = rx + f.fill_x;
-                            fill_alpha(
-                                [fx, ry + 2.0, f.fill_w, (rh - 4.0).max(4.0)],
-                                (rh - 4.0) / 2.0,
-                                *fill_color,
-                                f.fill_opacity * 0.92,
-                                scale,
-                                layer,
-                                width,
-                            );
-                        }
-                        // Shimmering idle label.
+                        // Shimmering idle label on the track bed (beneath the trailing fill).
+                        let label_style = Style::new(15.0, 500);
+                        let label_run = self.fonts.shape(label, &label_style);
+                        let lx = rx + rh + (rw - rh - label_run.width) / 2.0 + f.label_shift;
+                        let label_baseline =
+                            ry + (rh - label_run.height()) / 2.0 + label_run.ascent;
                         if f.label_opacity > 0.004 {
-                            let style = Style::new(15.0, 500);
-                            let run = self.fonts.shape(label, &style);
-                            let lx =
-                                rx + rh * 0.45 + (rw - rh * 0.45 - run.width) / 2.0 + f.label_shift;
-                            let baseline = ry + (rh - run.height()) / 2.0 + run.ascent;
                             let clip = [track_x + 4.0, ry, (track_w - 8.0).max(0.0), rh];
-                            // Paint base muted label + sweeping 2 s bright shimmer band.
-                            let shimmer_x = lx - 40.0 + f.shimmer_phase * (run.width + 80.0);
+                            let shimmer_x = lx - 40.0 + f.shimmer_phase * (label_run.width + 80.0);
+                            let band_half = (label.chars().count() as f32 * 2.0).max(24.0);
                             let mut pen_x = lx;
                             for ch in label.chars() {
                                 let mut buf = [0u8; 4];
                                 let s = ch.encode_utf8(&mut buf);
-                                let grun = self.fonts.shape(s, &style);
+                                let grun = self.fonts.shape(s, &label_style);
                                 let dist = (pen_x + grun.width * 0.5 - shimmer_x).abs();
-                                let glow = (1.0 - (dist / 36.0).clamp(0.0, 1.0)).powi(2);
+                                let glow = (1.0 - (dist / band_half).clamp(0.0, 1.0)).powi(2);
                                 let alpha = (0.48 + 0.48 * glow) * f.label_opacity;
                                 self.fonts.paint_clipped(
                                     &grun,
                                     pen_x,
-                                    baseline,
+                                    label_baseline,
                                     clip,
                                     scale,
                                     *text_colour,
@@ -6795,12 +6804,40 @@ impl Ui {
                                 pen_x += grun.width;
                             }
                         }
-                        // Collapsed status label to the left of the ring.
+                        // Trailing fill behind the thumb (`pad = 4 px`, height `d = rh - 8`).
+                        if f.fill_opacity > 0.004 && f.fill_w > 1.0 {
+                            let fx = rx + f.fill_x;
+                            let fill_rect = [fx, ry + pad, f.fill_w, d];
+                            fill_alpha(
+                                fill_rect,
+                                d / 2.0,
+                                *fill_color,
+                                f.fill_opacity,
+                                scale,
+                                layer,
+                                width,
+                            );
+                            // White label copy clipped strictly inside the trailing fill.
+                            if f.label_opacity > 0.004 {
+                                self.fonts.paint_clipped(
+                                    &label_run,
+                                    lx,
+                                    label_baseline,
+                                    fill_rect,
+                                    scale,
+                                    [1.0, 1.0, 1.0],
+                                    f.label_opacity * f.fill_opacity,
+                                    layer,
+                                    width,
+                                );
+                            }
+                        }
+                        // Collapsed status label to the left of the ring (persists on reopen).
                         if f.status_opacity > 0.004 {
                             let status_txt = match state {
                                 SlideState::Pending => pending_label.as_str(),
                                 SlideState::Success => success_label.as_str(),
-                                SlideState::Idle => "",
+                                SlideState::Idle => last_status.as_str(),
                             };
                             if !status_txt.is_empty() {
                                 let style = Style::new(15.0, 600);
@@ -6830,6 +6867,7 @@ impl Ui {
                     } => {
                         let [rx, ry, rw, rh] =
                             [rect[0] + shift[0], rect[1] + shift[1], rect[2], rect[3]];
+                        let col_ranges = date_reel_column_ranges(&mut self.fonts, columns, rx, rw);
                         let Some(st) = self.date_reels.get(id) else {
                             i += 1;
                             continue;
@@ -6851,57 +6889,80 @@ impl Ui {
                             layer,
                             width,
                         );
-                        let n = columns.len().max(1);
-                        let col_w = rw / n as f32;
                         let y_mid = ry + rh / 2.0;
-                        let drum_style = Style::new(16.0, 500);
-                        let band_style = Style::new(16.0, 600);
-                        for col_idx in 0..columns.len() {
-                            let col_x = rx + col_idx as f32 * col_w;
-                            let col_op = st.motion.column_opacity(col_idx);
-                            if col_op <= 0.005 {
+                        let drum_style = Style::new(18.0, 400);
+                        let band_style = Style::new(18.0, 500);
+                        let col_data: Vec<(f32, Vec<agentwm_gfx::liquid::ReelRowDraw>)> = (0
+                            ..columns.len())
+                            .map(|ci| (st.motion.column_opacity(ci), st.motion.rows(ci)))
+                            .collect();
+                        for ((col_x, col_w), (col_op, rows)) in
+                            col_ranges.iter().zip(col_data.iter())
+                        {
+                            if *col_op <= 0.005 {
                                 continue;
                             }
-                            let rows = st.motion.rows(col_idx);
-                            let drum_top_clip = [col_x, ry, col_w, (band_y - ry).max(0.0)];
+                            let drum_top_clip = [*col_x, ry, *col_w, (band_y - ry).max(0.0)];
                             let drum_bot_clip = [
-                                col_x,
+                                *col_x,
                                 band_y + band_h,
-                                col_w,
+                                *col_w,
                                 (ry + rh - (band_y + band_h)).max(0.0),
                             ];
-                            let band_clip = [col_x, band_y, col_w, band_h];
-                            for row in &rows {
+                            let band_clip = [*col_x, band_y, *col_w, band_h];
+                            for row in rows {
                                 let lbl = row.label.as_str();
                                 let row_cy = y_mid + row.y_offset;
-                                // Outer drum rows (outside the central selection band) with depth fade.
-                                if row.drum_opacity > 0.01 {
+                                // Outer drum rows foreshortened by `[row.scale_x, row.scale_y]` on the cylinder.
+                                if row.drum_opacity > 0.01 && row.scale_y > 0.04 {
                                     let run = self.fonts.shape(lbl, &drum_style);
-                                    let tx = col_x + (col_w - run.width) / 2.0;
-                                    let baseline = row_cy - run.height() / 2.0 + run.ascent;
-                                    let alpha = row.drum_opacity * 0.55 * col_op;
+                                    let alpha = row.drum_opacity * 0.55 * *col_op;
+                                    let pad = 2.0;
+                                    let bw = run.width.ceil().max(1.0);
+                                    let bh = run.height().ceil().max(1.0);
+                                    let sw = ((bw + 2.0 * pad) * scale).ceil() as usize;
+                                    let sh = ((bh + 2.0 * pad) * scale).ceil() as usize;
+                                    let mut local = vec![[0.0f32; 4]; sw * sh];
+                                    self.fonts.paint(
+                                        &run,
+                                        pad,
+                                        pad + run.ascent,
+                                        scale,
+                                        *text_colour,
+                                        1.0,
+                                        &mut local,
+                                        sw,
+                                    );
+                                    let body =
+                                        [*col_x + (*col_w - bw) / 2.0, row_cy - bh / 2.0, bw, bh];
                                     if row_cy < band_y + band_h * 0.5 {
-                                        self.fonts.paint_clipped(
-                                            &run,
-                                            tx,
-                                            baseline,
-                                            drum_top_clip,
-                                            scale,
-                                            *text_colour,
+                                        blit_transformed_clipped(
+                                            &local,
+                                            sw,
+                                            sh,
+                                            pad,
+                                            body,
+                                            [0.0, 0.0],
+                                            [row.scale_x, row.scale_y],
                                             alpha,
+                                            Some((drum_top_clip, 0.0)),
+                                            scale,
                                             layer,
                                             width,
                                         );
                                     }
                                     if row_cy > band_y + band_h * 0.5 {
-                                        self.fonts.paint_clipped(
-                                            &run,
-                                            tx,
-                                            baseline,
-                                            drum_bot_clip,
-                                            scale,
-                                            *text_colour,
+                                        blit_transformed_clipped(
+                                            &local,
+                                            sw,
+                                            sh,
+                                            pad,
+                                            body,
+                                            [0.0, 0.0],
+                                            [row.scale_x, row.scale_y],
                                             alpha,
+                                            Some((drum_bot_clip, 0.0)),
+                                            scale,
                                             layer,
                                             width,
                                         );
@@ -6910,7 +6971,7 @@ impl Ui {
                                 // Crisp full-contrast text inside the central selection band.
                                 if row.y_offset.abs() < band_h * 1.15 {
                                     let run = self.fonts.shape(lbl, &band_style);
-                                    let tx = col_x + (col_w - run.width) / 2.0;
+                                    let tx = *col_x + (*col_w - run.width) / 2.0;
                                     let baseline = row_cy - run.height() / 2.0 + run.ascent;
                                     self.fonts.paint_clipped(
                                         &run,
@@ -6919,7 +6980,7 @@ impl Ui {
                                         band_clip,
                                         scale,
                                         *text_colour,
-                                        col_op,
+                                        *col_op,
                                         layer,
                                         width,
                                     );
@@ -7555,48 +7616,6 @@ fn action_button_metrics(size: Size) -> (f32, f32, f32, f32, f32, f32) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_circle_alpha(
-    cx: f32,
-    cy: f32,
-    r: f32,
-    colour: Rgb,
-    alpha: f32,
-    scale: f32,
-    layer: &mut [[f32; 4]],
-    width: usize,
-) {
-    let alpha = alpha.clamp(0.0, 1.0);
-    if alpha <= 0.0 || r <= 0.0 || width == 0 {
-        return;
-    }
-    let height = layer.len() / width;
-    let cx_px = cx * scale;
-    let cy_px = cy * scale;
-    let r_px = r * scale;
-    let x0 = ((cx_px - r_px - 1.5).floor() as i64).max(0) as usize;
-    let y0 = ((cy_px - r_px - 1.5).floor() as i64).max(0) as usize;
-    let x1 = ((cx_px + r_px + 1.5).ceil() as i64).min(width as i64) as usize;
-    let y1 = ((cy_px + r_px + 1.5).ceil() as i64).min(height as i64) as usize;
-    for py in y0..y1 {
-        let fy = py as f32 + 0.5;
-        for px in x0..x1 {
-            let fx = px as f32 + 0.5;
-            let d = (fx - cx_px).hypot(fy - cy_px) - r_px;
-            let cov = (0.5 - d).clamp(0.0, 1.0) * alpha;
-            if cov <= 0.0 {
-                continue;
-            }
-            let p = &mut layer[py * width + px];
-            let inv = 1.0 - cov;
-            for c in 0..3 {
-                p[c] = colour[c] * cov + p[c] * inv;
-            }
-            p[3] = cov + p[3] * inv;
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 fn paint_stroke_segments(
     segments: &[([f32; 2], [f32; 2])],
     half_w: f32,
@@ -7683,12 +7702,64 @@ fn paint_action_arrow(
     paint_stroke_segments(&segs, 1.0 * k.max(0.6), colour, alpha, scale, layer, width);
 }
 
-/// Paints a 270-degree rotating arc spinner (`M21 12a9 9 0 1 1-6.22-8.56`).
+fn date_reel_column_ranges(
+    fonts: &mut Fonts,
+    columns: &[ReelColumnSpec],
+    rx: f32,
+    rw: f32,
+) -> Vec<(f32, f32)> {
+    if columns.is_empty() {
+        return Vec::new();
+    }
+    let style = Style::new(18.0, 500);
+    let mut widths: Vec<f32> = columns
+        .iter()
+        .map(|col| {
+            let max_w = col
+                .labels
+                .iter()
+                .map(|l| fonts.shape(l, &style).width)
+                .fold(0.0f32, f32::max);
+            (max_w + 16.0).max(36.0)
+        })
+        .collect();
+    let total: f32 = widths.iter().sum();
+    if total > rw && total > 1.0 {
+        let s = rw / total;
+        for w in &mut widths {
+            *w *= s;
+        }
+    }
+    let used: f32 = widths.iter().sum();
+    let mut x = rx + ((rw - used) / 2.0).max(0.0);
+    widths
+        .into_iter()
+        .map(|w| {
+            let out = (x, w);
+            x += w;
+            out
+        })
+        .collect()
+}
+
+fn date_reel_hit_col(ranges: &[(f32, f32)], px: f32) -> usize {
+    if ranges.is_empty() {
+        return 0;
+    }
+    for (idx, &(cx, cw)) in ranges.iter().enumerate() {
+        if px < cx + cw {
+            return idx;
+        }
+    }
+    ranges.len() - 1
+}
+
+/// Paints a 288-degree rotating arc spinner (`M21 12a9 9 0 1 1-6.22-8.56`, strokeWidth 2.5 in 24×24).
 #[allow(clippy::too_many_arguments)]
 fn paint_spinner_arc(
     cx: f32,
     cy: f32,
-    radius: f32,
+    size: f32,
     angle: f32,
     colour: Rgb,
     alpha: f32,
@@ -7697,6 +7768,7 @@ fn paint_spinner_arc(
     width: usize,
 ) {
     let alpha = alpha.clamp(0.0, 1.0);
+    let radius = size * (9.0 / 24.0);
     if alpha <= 0.0 || radius <= 0.5 || width == 0 {
         return;
     }
@@ -7704,13 +7776,13 @@ fn paint_spinner_arc(
     let cx_px = cx * scale;
     let cy_px = cy * scale;
     let r_px = radius * scale;
-    let hw_px = 0.95 * scale;
+    let hw_px = (size * (1.25 / 24.0)).max(0.75) * scale;
     let pad = r_px + hw_px + 2.0;
     let x0 = ((cx_px - pad).floor() as i64).max(0) as usize;
     let y0 = ((cy_px - pad).floor() as i64).max(0) as usize;
     let x1 = ((cx_px + pad).ceil() as i64).min(width as i64) as usize;
     let y1 = ((cy_px + pad).ceil() as i64).min(height as i64) as usize;
-    let sweep = std::f32::consts::TAU * 0.72;
+    let sweep = std::f32::consts::TAU * 0.80;
     let end_a = angle + sweep;
     let cap0 = [cx_px + r_px * angle.cos(), cy_px + r_px * angle.sin()];
     let cap1 = [cx_px + r_px * end_a.cos(), cy_px + r_px * end_a.sin()];
@@ -10453,13 +10525,13 @@ mod tests {
         let node = date_reel(303, cols, vec![2, 9], 280.0, false);
         let items = ui.layout(&node, [20.0, 20.0], 0.0);
         assert_eq!(ui.date_reel_selected(303), Some(vec![2, 9]));
-        assert!(ui.wheel(&items, [80.0, 140.0], 42.0));
+        assert!(ui.wheel(&items, [130.0, 140.0], 60.0));
         for _ in 0..60 {
             ui.step(&items, Pointer::default(), 1.0 / 60.0);
         }
         assert_eq!(ui.date_reel_selected(303), Some(vec![3, 9]));
         assert!(ui.key(&items, Key::Right));
-        assert!(ui.key(&items, Key::Down));
+        assert!(ui.key(&items, Key::Up));
         for _ in 0..60 {
             ui.step(&items, Pointer::default(), 1.0 / 60.0);
         }
