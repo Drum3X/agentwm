@@ -76,7 +76,8 @@ struct Shell {
     pending_blur: bool,
     /// Queued primary-button press/release snapshots so a fast click within one frame is never dropped.
     pending_pointer_edges: Vec<Pointer>,
-    pending_wheel: Vec<(Option<[f32; 2]>, f32)>,
+    pending_wheel: Vec<(Option<[f32; 2]>, f32, bool)>,
+    pointer_axis_source: Option<wl_pointer::AxisSource>,
     date_reel_default: String,
     repeat_rate: i32,
     repeat_delay: i32,
@@ -234,6 +235,7 @@ pub fn run(options: Options) {
         pending_blur: false,
         pending_pointer_edges: Vec::new(),
         pending_wheel: Vec::new(),
+        pointer_axis_source: None,
         date_reel_default: at_days_09(1),
         repeat_rate: 25,
         repeat_delay: 400,
@@ -436,9 +438,9 @@ impl Shell {
             };
         }
         let mut wheeled = false;
-        for (wheel_at, dy) in self.pending_wheel.drain(..) {
+        for (wheel_at, dy, discrete) in self.pending_wheel.drain(..) {
             if let Some(pt) = wheel_at.or(self.pointer.at) {
-                wheeled |= self.ui.wheel(&probed, pt, dy);
+                wheeled |= self.ui.wheel(&probed, pt, dy, discrete);
             }
         }
         let mut stepped = false;
@@ -959,13 +961,27 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for Quiet {
                     shell.pending_pointer_edges.push(shell.pointer);
                 }
             }
+            wl_pointer::Event::AxisSource {
+                axis_source: WEnum::Value(src),
+            } => {
+                shell.pointer_axis_source = Some(src);
+                return;
+            }
             wl_pointer::Event::Axis {
                 axis: WEnum::Value(wl_pointer::Axis::VerticalScroll),
                 value,
                 ..
             } => {
-                let dy = value as f32 * (100.0 / 15.0);
-                shell.pending_wheel.push((shell.pointer.at, dy));
+                let dy = value as f32 * (60.0 / 15.0);
+                let discrete = !matches!(
+                    shell.pointer_axis_source,
+                    Some(wl_pointer::AxisSource::Finger | wl_pointer::AxisSource::Continuous)
+                );
+                shell.pending_wheel.push((shell.pointer.at, dy, discrete));
+            }
+            wl_pointer::Event::Frame => {
+                shell.pointer_axis_source = None;
+                return;
             }
             _ => return,
         }

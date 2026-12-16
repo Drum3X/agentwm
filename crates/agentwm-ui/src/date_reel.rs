@@ -141,19 +141,8 @@ impl DateReelState {
         let dark = dark.clamp(0.0, 1.0);
         let disabled_alpha = if disabled { 0.5 } else { 1.0 };
 
-        // 1. Flat selection band (`bg-black/[0.05] dark:bg-white/[0.1]`, rounded-xl).
         let band_alpha = 0.05 + 0.05 * dark;
         let band_lum = (0.10 * dark) / band_alpha;
-        fill_alpha(
-            [x, band_y, total_w, params::ROW],
-            FOCUS_RADIUS,
-            [band_lum, band_lum, band_lum],
-            band_alpha,
-            scale,
-            layer,
-            width,
-        );
-
         let drum_col = Colour::OnGlass {
             light: [115.0 / 255.0; 3],
             dark: [161.0 / 255.0; 3],
@@ -171,52 +160,110 @@ impl DateReelState {
         .pick(dark);
 
         let col_cy = y + total_h / 2.0;
-        let pad = 2.0;
+        let pad = 4.0;
         let mut scratch = Vec::new();
-        let mut col_x = x;
         let col_count = self.col_widths.len().min(self.reel.column_count());
+        let rows_by_col: Vec<_> = (0..col_count)
+            .map(|col_idx| self.reel.visible_rows(col_idx))
+            .collect();
 
-        for col_idx in 0..col_count {
+        // 1. Dimmed drum layer (`text-neutral-500 dark:text-neutral-400`, weight 400), clipped
+        // outside the center band so weight-400 glyphs never ghost behind the sharp window layer.
+        let mut col_x = x;
+        for (col_idx, rows) in rows_by_col.iter().enumerate() {
             let col_w = self.col_widths[col_idx];
             let inner_w = (col_w - 2.0 * COL_PAD_X).max(1.0);
             let intro_a = self.reel.intro_alpha(col_idx) * disabled_alpha;
-            let rows = self.reel.visible_rows(col_idx);
-            let drum_clip = [col_x, y, col_w, total_h];
-            let lens_clip = [col_x + COL_PAD_X, band_y, inner_w, params::ROW];
-            let body = [
-                col_x + COL_PAD_X,
-                col_cy - params::ROW / 2.0,
-                inner_w,
-                params::ROW,
-            ];
-
-            // 2. Dimmed drum layer (`text-neutral-500 dark:text-neutral-400`, weight 400).
             if intro_a > 0.001 {
-                for row in &rows {
+                let top_clip = [col_x, y, col_w, params::BAND_TOP];
+                let bot_clip = [
+                    col_x,
+                    band_y + params::ROW,
+                    col_w,
+                    (total_h - params::BAND_TOP - params::ROW).max(0.0),
+                ];
+                let body = [
+                    col_x + COL_PAD_X,
+                    col_cy - params::ROW / 2.0,
+                    inner_w,
+                    params::ROW,
+                ];
+                for row in rows {
                     let alpha = row.drum_alpha * intro_a;
                     if alpha <= 0.001 {
                         continue;
                     }
+                    let row_cy = col_cy + row.dy;
+                    let half_h = (params::ROW / 2.0) * row.scale_y;
+                    let row_top = row_cy - half_h;
+                    let row_bot = row_cy + half_h;
                     let run = self.run_for(fonts, &row.text, 400);
-                    paint_projected_row(
-                        fonts,
-                        &run,
-                        body,
-                        [0.0, row.dy],
-                        [row.scale_x, row.scale_y],
-                        drum_col,
-                        alpha,
-                        drum_clip,
-                        pad,
-                        scale,
-                        &mut scratch,
-                        layer,
-                        width,
-                    );
+                    if row_top < band_y {
+                        paint_projected_row(
+                            fonts,
+                            &run,
+                            body,
+                            [0.0, row.dy],
+                            [row.scale_x, row.scale_y],
+                            drum_col,
+                            alpha,
+                            top_clip,
+                            pad,
+                            scale,
+                            &mut scratch,
+                            layer,
+                            width,
+                        );
+                    }
+                    if row_bot > band_y + params::ROW {
+                        paint_projected_row(
+                            fonts,
+                            &run,
+                            body,
+                            [0.0, row.dy],
+                            [row.scale_x, row.scale_y],
+                            drum_col,
+                            alpha,
+                            bot_clip,
+                            pad,
+                            scale,
+                            &mut scratch,
+                            layer,
+                            width,
+                        );
+                    }
                 }
+            }
+            col_x += col_w;
+        }
 
-                // 3. Sharp window layer (`font-medium text-neutral-900 dark:text-white`, weight 500).
-                for row in &rows {
+        // 2. Flat selection band (`bg-black/[0.05] dark:bg-white/[0.1]`, rounded-xl).
+        fill_alpha(
+            [x, band_y, total_w, params::ROW],
+            FOCUS_RADIUS,
+            [band_lum, band_lum, band_lum],
+            band_alpha,
+            scale,
+            layer,
+            width,
+        );
+
+        // 3. Sharp window layer (`font-medium text-neutral-900 dark:text-white`, weight 500)
+        //    and 4. Keyboard focus ring (`ring-2 ring-[#3291FF] rounded-xl`).
+        let mut col_x = x;
+        for (col_idx, rows) in rows_by_col.iter().enumerate() {
+            let col_w = self.col_widths[col_idx];
+            let inner_w = (col_w - 2.0 * COL_PAD_X).max(1.0);
+            let intro_a = self.reel.intro_alpha(col_idx) * disabled_alpha;
+            if intro_a > 0.001 {
+                let lens_clip = [col_x + COL_PAD_X, band_y, inner_w, params::ROW];
+                let body = [
+                    col_x + COL_PAD_X,
+                    col_cy - params::ROW / 2.0,
+                    inner_w,
+                    params::ROW,
+                ];
+                for row in rows {
                     let alpha = row.lens_alpha * intro_a;
                     if alpha <= 0.001 {
                         continue;
@@ -240,7 +287,6 @@ impl DateReelState {
                 }
             }
 
-            // 4. Keyboard focus ring (`ring-2 ring-[#3291FF] rounded-xl`, suppressed while pressed).
             if focused && !disabled && !self.pressed && self.focused_col == Some(col_idx) {
                 paint_focus_ring_rounded(
                     [col_x, y, col_w, total_h],

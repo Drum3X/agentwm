@@ -1294,14 +1294,34 @@ impl DateReel {
         true
     }
 
-    pub fn wheel(&mut self, col: usize, dy: f32) -> bool {
-        if self.config.disabled || self.config.read_only {
+    /// Turns column `col` by a vertical wheel delta `dy` (60 px = 1 row).
+    ///
+    /// Discrete mouse-wheel notches (`discrete == true`) advance immediately by integer rows on
+    /// [`params::SPRING`] so each notch moves cleanly by 1 entry without a delayed snap hop;
+    /// continuous touchpad scroll (`discrete == false`) glides smoothly on [`params::WHEEL_SPRING`]
+    /// and snaps after [`params::WHEEL_IDLE_SNAP`].
+    pub fn wheel(&mut self, col: usize, dy: f32, discrete: bool) -> bool {
+        if self.config.disabled || self.config.read_only || dy == 0.0 {
             return false;
         }
         let Some(reel) = self.reels.get_mut(col) else {
             return false;
         };
         self.intro_playing = false;
+        if discrete {
+            let raw = dy / params::WHEEL;
+            let mut step = raw.round() as i32;
+            if step == 0 {
+                step = dy.signum() as i32;
+            }
+            let base = match reel.motion {
+                ReelMotion::Rest | ReelMotion::Spring => reel.target,
+                _ => Self::land(&reel.spec, reel.pos),
+            };
+            let to = Self::land(&reel.spec, (base + step) as f32);
+            Self::settle_reel(reel, to, true, 0.0, params::SPRING, self.reduced_motion);
+            return true;
+        }
         if reel.motion != ReelMotion::Wheel {
             reel.wheel_target = if reel.motion == ReelMotion::Rest {
                 reel.target as f32
@@ -1373,24 +1393,26 @@ impl DateReel {
 
         let next_idx: Option<i32> = match key {
             DateReelKey::Up => match spec.kind {
-                SegmentKind::Year => Some((at + 1).clamp(0, spec.count as i32 - 1)),
-                SegmentKind::DayPeriod => Some((at + 1) % 2),
-                _ => Some(at + 1),
-            },
-            DateReelKey::Down => match spec.kind {
-                SegmentKind::Year => Some((at - 1).clamp(0, spec.count as i32 - 1)),
-                SegmentKind::DayPeriod => Some((at + 1) % 2),
+                SegmentKind::Year | SegmentKind::DayPeriod => {
+                    Some((at - 1).clamp(0, spec.count as i32 - 1))
+                }
                 _ => Some(at - 1),
             },
+            DateReelKey::Down => match spec.kind {
+                SegmentKind::Year | SegmentKind::DayPeriod => {
+                    Some((at + 1).clamp(0, spec.count as i32 - 1))
+                }
+                _ => Some(at + 1),
+            },
             DateReelKey::PageUp => match spec.kind {
-                SegmentKind::Year => Some((at + 5).clamp(0, spec.count as i32 - 1)),
+                SegmentKind::Year => Some((at - 5).clamp(0, spec.count as i32 - 1)),
                 SegmentKind::DayPeriod => Some(0),
-                _ => Some(at + 3),
+                _ => Some(at - 3),
             },
             DateReelKey::PageDown => match spec.kind {
-                SegmentKind::Year => Some((at - 5).clamp(0, spec.count as i32 - 1)),
+                SegmentKind::Year => Some((at + 5).clamp(0, spec.count as i32 - 1)),
                 SegmentKind::DayPeriod => Some(1),
-                _ => Some(at - 3),
+                _ => Some(at + 3),
             },
             DateReelKey::Home => Some(0),
             DateReelKey::End => Some(spec.count as i32 - 1),
@@ -1664,14 +1686,25 @@ mod tests {
         }
         assert_eq!(r.parts().year, 2046);
 
-        // Wheel scroll on Minute (col 4): +60px = +1 row (+5 minutes).
-        assert!(r.wheel(4, 60.0));
+        // Discrete wheel notch on Minute (col 4): +60px = exactly +1 row (+5 minutes) via Spring.
+        assert!(r.wheel(4, 60.0, true));
+        assert_eq!(r.reel_motion(4), Some(ReelMotion::Spring));
         for _ in 0..180 {
             if !r.step(1.0 / 60.0) {
                 break;
             }
         }
         assert_eq!(r.parts().minute, 5);
+
+        // Continuous wheel scroll on Minute (col 4): +60px glides on Wheel and snaps after idle.
+        assert!(r.wheel(4, 60.0, false));
+        assert_eq!(r.reel_motion(4), Some(ReelMotion::Wheel));
+        for _ in 0..180 {
+            if !r.step(1.0 / 60.0) {
+                break;
+            }
+        }
+        assert_eq!(r.parts().minute, 10);
     }
 
     #[test]
@@ -1716,9 +1749,13 @@ mod tests {
             fixed_now(),
         );
         assert!(!r.is_invalid());
-        assert_eq!(r.key(1, DateReelKey::Up), (true, 1));
+        // Down moves to the visually lower row (18 -> 19, unavailable -> invalid); Up returns to 18.
+        assert_eq!(r.key(1, DateReelKey::Down), (true, 1));
         assert_eq!(r.parts().day, 19);
         assert!(r.is_invalid());
+        assert_eq!(r.key(1, DateReelKey::Up), (true, 1));
+        assert_eq!(r.parts().day, 18);
+        assert!(!r.is_invalid());
         assert_eq!(r.key(5, DateReelKey::Char('p')), (true, 5));
         assert_eq!(r.parts().hour, 21);
 

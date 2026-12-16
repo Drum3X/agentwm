@@ -4040,8 +4040,8 @@ impl Ui {
     }
 
     /// Delivers a vertical wheel event (`dy` in browser pixels, positive scrolls forward/down)
-    /// to any [`Node::DateReel`] column under `at`.
-    pub fn wheel(&mut self, items: &[Item], at: [f32; 2], dy: f32) -> bool {
+    /// to any [`Node::DateReel`] column under `at`. `discrete` marks stepped mouse-wheel notches.
+    pub fn wheel(&mut self, items: &[Item], at: [f32; 2], dy: f32, discrete: bool) -> bool {
         let modal_dialog_open = items.iter().any(|it| {
             matches!(it, Item::Dialog { id, .. }
                 if self.dialogs.get(id).is_some_and(|s| s.motion.is_open()))
@@ -4057,7 +4057,7 @@ impl Ui {
                 && let Some(st) = self.date_reels.get_mut(id)
                 && let Some(col_idx) = st.column_at(*rect, at[0], at[1])
             {
-                return st.reel.wheel(col_idx, dy);
+                return st.reel.wheel(col_idx, dy, discrete);
             }
         }
         false
@@ -10913,10 +10913,10 @@ mod tests {
 
         // Readout is empty initially, then populates on tap / wheel / drag / preset.
         assert_eq!(ui.date_reel_readout(700), None);
-        // Wheel on minute column (col 4).
+        // Discrete mouse-wheel notch on minute column (col 4): exactly 1 row (+5 minutes).
         let min_x = rect[0] + columns[..4].iter().sum::<f32>() + columns[4] * 0.5;
         let center_y = rect[1] + rect[3] / 2.0;
-        assert!(ui.wheel(&items_en, [min_x, center_y], 60.0));
+        assert!(ui.wheel(&items_en, [min_x, center_y], 60.0, true));
         for _ in 0..180 {
             ui.step(&items_en, Pointer::default(), 1.0 / 60.0);
         }
@@ -11070,11 +11070,11 @@ mod tests {
             "keyboard focus ring must paint in #3291FF"
         );
 
-        // ShiftTab moves back to col 0; Up changes Day to Dec 19; Down below min triggers invalid red.
+        // ShiftTab moves back to col 0; Down changes Day to Dec 19; Up below min triggers invalid red.
         assert!(ui.key(&items, Key::ShiftTab));
         assert_eq!(ui.date_reels.get(&710).unwrap().focused_col, Some(0));
         assert!(ui.key(&items, Key::Right));
-        assert!(ui.key(&items, Key::Down)); // Dec 17 < min Dec 18 -> invalid
+        assert!(ui.key(&items, Key::Up)); // Dec 17 < min Dec 18 -> invalid
         for _ in 0..120 {
             ui.step(&items, Pointer::default(), 1.0 / 60.0);
         }
