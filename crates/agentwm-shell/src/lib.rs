@@ -144,11 +144,13 @@ pub fn run(options: Options) {
             "menu" => 100.0,
             "dialog" => 260.0,
             "toast" => 100.0,
+            "action" => 60.0,
             _ => 40.0,
         };
         let pad_top = match name.as_str() {
             "popover" => 160.0,
             "dialog" | "toast" => 180.0,
+            "action" => 60.0,
             _ => 40.0,
         };
         let corner = [
@@ -159,6 +161,7 @@ pub fn run(options: Options) {
         let extra_h = match name.as_str() {
             "select" | "menu" | "grow-menu" | "search" => 320.0,
             "popover" | "dialog" | "toast" => 260.0,
+            "action" => 160.0,
             _ => 120.0,
         };
         size = match name.as_str() {
@@ -184,7 +187,7 @@ pub fn run(options: Options) {
     let takes_keys = gallery.as_ref().is_some_and(|(name, _)| {
         matches!(
             name.as_str(),
-            "input" | "search" | "dialog" | "select" | "menu" | "popover" | "grow-menu"
+            "input" | "search" | "dialog" | "select" | "menu" | "popover" | "grow-menu" | "action"
         )
     });
     layer.set_keyboard_interactivity(if takes_keys {
@@ -422,10 +425,39 @@ impl Shell {
         let (w, h) = (self.size.0 as i32 * scale, self.size.1 as i32 * scale);
         let mut canvas = Canvas::new(w as usize, h as usize, scale as f32);
         if self.plain {
-            // Without glass: a plain white pill, as the kit falls back to.
+            use agentwm_ui::{ActionState, Material};
+            // Without glass: a plain pill fallback, as the kit falls back to.
             for item in &items {
-                if let Item::Glass { body, .. } = item {
-                    canvas.round_rect(*body, body[3] / 2.0, [1.0; 3], 0.92);
+                match item {
+                    Item::Glass { body, .. } => {
+                        canvas.round_rect(*body, body[3] / 2.0, [1.0; 3], 0.92);
+                    }
+                    Item::ActionButton {
+                        id,
+                        rect,
+                        material,
+                        disabled,
+                        text_colour,
+                        ..
+                    } => {
+                        let op = if *disabled { 0.4 } else { 1.0 };
+                        let (fill, alpha) = match material {
+                            Material::Tinted { fill, .. } => (*fill, op),
+                            Material::Clear { .. } | Material::Card => ([1.0; 3], 0.92 * op),
+                        };
+                        canvas.round_rect(*rect, rect[3] / 2.0, fill, alpha);
+                        if self.ui.action_state(*id) == Some(ActionState::Idle) {
+                            let div_x = rect[0] + rect[2] - rect[3];
+                            let div_h = (rect[3] - 16.0).max(0.0);
+                            canvas.round_rect(
+                                [div_x, rect[1] + 8.0, 1.0, div_h],
+                                0.0,
+                                *text_colour,
+                                0.2 * op,
+                            );
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1283,6 +1315,72 @@ fn gallery(name: &str) -> Node {
                 ],
                 [760.0, 480.0],
             )
+        }
+        "action" => {
+            use agentwm_ui::{ActionWork, Icon, action_button, action_reset};
+            let basic = Node::Column {
+                children: vec![
+                    action_button(
+                        140,
+                        "Deploy to production",
+                        Some("Deploying"),
+                        Some("Deployed"),
+                        None,
+                        None,
+                        Size::Large,
+                        tinted(10, 108, 255),
+                        white,
+                        None,
+                        false,
+                        ActionWork::SucceedAfter(1.4),
+                    ),
+                    action_reset(141, 140, "Start over"),
+                ],
+                gap: 24.0,
+                pad: [0.0; 4],
+                align: Align::Center,
+            };
+            let reset_row = Node::Row {
+                children: vec![
+                    action_button(
+                        142,
+                        "Add to cart",
+                        Some("Adding"),
+                        Some("Added"),
+                        None,
+                        Some(Icon::Plus),
+                        Size::Large,
+                        tinted(21, 93, 252),
+                        white,
+                        Some(2.4),
+                        false,
+                        ActionWork::SucceedAfter(0.9),
+                    ),
+                    action_button(
+                        143,
+                        "Send (fails)",
+                        Some("Sending"),
+                        None,
+                        Some("Not sent, retry"),
+                        None,
+                        Size::Large,
+                        tinted(236, 0, 63),
+                        white,
+                        None,
+                        false,
+                        ActionWork::FailAfter(0.9),
+                    ),
+                ],
+                gap: 32.0,
+                pad: [0.0; 4],
+                align: Align::Center,
+            };
+            Node::Column {
+                children: vec![basic, reset_row],
+                gap: 40.0,
+                pad: [0.0; 4],
+                align: Align::Center,
+            }
         }
         _ => Node::Space { size: [0.0, 0.0] },
     }

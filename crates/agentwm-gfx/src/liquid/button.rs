@@ -10,10 +10,10 @@ use super::{
     tokens::{DESIGN_HEIGHT, Motion, Spring, springs},
 };
 
-const PRESS_SCALE: f32 = 1.08;
-const HOVER_SCALE: f32 = 1.04;
-const HOVER_GROW: f32 = 0.08;
-const MAX_GROW_PX: f32 = 6.0;
+pub(crate) const PRESS_SCALE: f32 = 1.08;
+pub(crate) const HOVER_SCALE: f32 = 1.04;
+pub(crate) const HOVER_GROW: f32 = 0.08;
+pub(crate) const MAX_GROW_PX: f32 = 6.0;
 
 /// LIGHT: how the light of a press comes up and fades.
 const LIGHT_RISE: f32 = 0.24;
@@ -22,15 +22,15 @@ const LIGHT_FADE: f32 = 0.42;
 
 /// GLOW, and GLOW_SMALL for glass not much wider than tall.
 #[derive(Clone, Copy)]
-struct Glow {
-    amount: f32,
-    stack: f32,
-    reach: f32,
-    spread: f32,
-    hold: f32,
-    rise_speed: f32,
-    fade_speed: f32,
-    spread_speed: f32,
+pub(crate) struct Glow {
+    pub amount: f32,
+    pub stack: f32,
+    pub reach: f32,
+    pub spread: f32,
+    pub hold: f32,
+    pub rise_speed: f32,
+    pub fade_speed: f32,
+    pub spread_speed: f32,
 }
 const GLOW: Glow = Glow {
     amount: 3.55,
@@ -68,13 +68,29 @@ mod pull {
     pub const STRETCH_MAX: f32 = 0.12;
 }
 
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
+pub(crate) fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn smooth(a: f32, b: f32, v: f32) -> f32 {
+pub(crate) fn smooth(a: f32, b: f32, v: f32) -> f32 {
     let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+pub(crate) fn step_press_light(light: &mut Spring, down: bool, dt: f32) -> bool {
+    let light_to = if down { 1.0 } else { 0.0 };
+    let motion = if down {
+        Motion {
+            omega: 2.0 * std::f32::consts::PI / LIGHT_RISE,
+            zeta: (1.0 - LIGHT_RISE_BOUNCE).clamp(0.05, 1.0),
+        }
+    } else {
+        Motion {
+            omega: 2.0 * std::f32::consts::PI / LIGHT_FADE,
+            zeta: 1.0,
+        }
+    };
+    light.step(light_to, motion, dt)
 }
 
 /// `rubberBand`: an offset that gives less and less the further it goes, never past `limit`.
@@ -96,10 +112,188 @@ pub struct Pointer {
 
 /// A pull: where the press began, where the glass rested then, and where the pointer is.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Held {
-    from: [f32; 2],
-    rest: [f32; 2],
-    now: [f32; 2],
+pub(crate) struct Held {
+    pub from: [f32; 2],
+    pub rest: [f32; 2],
+    pub now: [f32; 2],
+}
+
+/// The flash of a press (GLOW): how bright, how far spread, where, how long it holds, how many
+/// presses' worth, and whether a press still holds it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Flash {
+    pub flash: Spring,
+    pub spread: Spring,
+    pub at: [f32; 2],
+    pub hold: f32,
+    pub level: f32,
+    pub lit: bool,
+}
+
+impl Flash {
+    pub fn tune(w: f32, h: f32) -> Glow {
+        let small = 1.0 - smooth(2.0, 2.4, w / h.max(1.0));
+        let mix = |a: f32, b: f32| lerp(a, b, small);
+        Glow {
+            amount: mix(GLOW.amount, GLOW_SMALL.amount),
+            stack: mix(GLOW.stack, GLOW_SMALL.stack),
+            reach: mix(GLOW.reach, GLOW_SMALL.reach),
+            spread: mix(GLOW.spread, GLOW_SMALL.spread),
+            hold: mix(GLOW.hold, GLOW_SMALL.hold),
+            rise_speed: mix(GLOW.rise_speed, GLOW_SMALL.rise_speed),
+            fade_speed: mix(GLOW.fade_speed, GLOW_SMALL.fade_speed),
+            spread_speed: mix(GLOW.spread_speed, GLOW_SMALL.spread_speed),
+        }
+    }
+
+    pub fn start(&mut self, at: [f32; 2], lit: bool, w: f32, h: f32) {
+        let tune = Self::tune(w, h);
+        if self.flash.x < 0.08 {
+            self.spread = Spring::default();
+        }
+        self.at = at;
+        self.level = (self.flash.x.max(0.0) + 1.0).min(tune.stack);
+        self.hold = tune.hold;
+        self.lit = lit;
+    }
+
+    pub fn release(&mut self) {
+        self.lit = false;
+    }
+
+    pub fn step(&mut self, w: f32, h: f32, dt: f32) -> bool {
+        let tune = Self::tune(w, h);
+        let lit = self.lit || self.hold > 0.0;
+        let holding = self.hold > 0.0;
+        self.hold = (self.hold - dt).max(0.0);
+        let a = self.flash.step(
+            if lit { self.level } else { 0.0 },
+            Motion {
+                omega: if lit {
+                    tune.rise_speed
+                } else {
+                    tune.fade_speed
+                },
+                zeta: 1.0,
+            },
+            dt,
+        );
+        let b = self.spread.step(
+            if lit || self.flash.x > 0.004 {
+                1.0
+            } else {
+                0.0
+            },
+            Motion {
+                omega: tune.spread_speed,
+                zeta: 1.0,
+            },
+            dt,
+        );
+        holding || a || (b && self.flash.x > 0.004)
+    }
+
+    pub fn glow(&self, w: f32, h: f32, s: f32) -> Option<[f32; 4]> {
+        if self.flash.x <= 0.004 {
+            return None;
+        }
+        let tune = Self::tune(w, h);
+        let reach = tune.reach + tune.spread * self.spread.x.clamp(0.0, 1.0);
+        Some([
+            self.at[0],
+            self.at[1],
+            h * reach * s,
+            self.flash.x.max(0.0) * tune.amount,
+        ])
+    }
+}
+
+/// Pull motion of a held pointer (PULL).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Puller {
+    pub x: Spring,
+    pub y: Spring,
+    pub held: Option<Held>,
+}
+
+impl Puller {
+    pub fn begin(&mut self, from: [f32; 2], rest: [f32; 2]) {
+        self.held = Some(Held {
+            from,
+            rest,
+            now: from,
+        });
+    }
+
+    pub fn update(&mut self, at: [f32; 2]) {
+        if let Some(held) = self.held.as_mut() {
+            held.now = at;
+        }
+    }
+
+    pub fn release(&mut self) {
+        self.held = None;
+    }
+
+    pub fn step(&mut self, w: f32, h: f32, dt: f32) -> bool {
+        let size = w.max(h);
+        let small = size <= pull::SMALL_UNTIL;
+        let (mut tx, mut ty) = (0.0, 0.0);
+        if let Some(held) = self.held {
+            let at = held.rest;
+            let (dx, dy) = if small {
+                (held.now[0] - held.from[0], held.now[1] - held.from[1])
+            } else {
+                (
+                    held.now[0] - held.now[0].clamp(at[0] - w / 2.0, at[0] + w / 2.0),
+                    held.now[1] - held.now[1].clamp(at[1] - h / 2.0, at[1] + h / 2.0),
+                )
+            };
+            let limit = if small {
+                pull::SMALL_REACH + pull::SMALL_REACH_PER_PX * size
+            } else {
+                pull::REACH_MAX.min(pull::REACH + pull::REACH_PER_PX * size)
+            };
+            tx = rubber_band(dx, limit, pull::RESISTANCE);
+            ty = rubber_band(dy, limit, pull::RESISTANCE);
+        }
+        let motion = if self.held.is_some() {
+            Motion {
+                omega: 2.0 * std::f32::consts::PI / (pull::FOLLOW + pull::FOLLOW_PER_PX * size),
+                zeta: 1.0,
+            }
+        } else {
+            Motion {
+                omega: 2.0 * std::f32::consts::PI / pull::RELEASE,
+                zeta: 1.0 - pull::RELEASE_BOUNCE,
+            }
+        };
+        let a = self.x.step(tx, motion, dt);
+        let b = self.y.step(ty, motion, dt);
+        self.held.is_some() || a || b
+    }
+
+    /// The pull's offset and its stretch along each axis (`sx`, `sy`).
+    pub fn pulled(&self, w: f32, h: f32) -> ([f32; 2], [f32; 2]) {
+        let small = w.max(h) <= pull::SMALL_UNTIL;
+        let most = if small {
+            pull::SMALL_STRETCH_MAX
+        } else {
+            pull::STRETCH_MAX
+        };
+        let along = |s: Spring, length: f32| {
+            most.min(pull::STRETCH * s.x.abs() / length + pull::STRETCH_PER_SPEED * s.v.abs())
+        };
+        let kx = along(self.x, w);
+        let ky = along(self.y, h);
+        (
+            [self.x.x, self.y.x],
+            [
+                (1.0 + kx) / (1.0 + ky).sqrt(),
+                (1.0 + ky) / (1.0 + kx).sqrt(),
+            ],
+        )
+    }
 }
 
 /// One glass button's springs.
@@ -112,17 +306,8 @@ pub struct Button {
     /// The light of a press, and where it landed from the button's centre.
     light: Spring,
     light_at: [f32; 2],
-    /// The flash of a press: how bright, how far spread, where, how long it holds, how many
-    /// presses' worth, and whether a press still holds it.
-    flash: Spring,
-    spread: Spring,
-    flash_at: [f32; 2],
-    hold: f32,
-    level: f32,
-    lit: bool,
-    pull_x: Spring,
-    pull_y: Spring,
-    held: Option<Held>,
+    flash: Flash,
+    puller: Puller,
     hovered: bool,
     pressed: bool,
     /// Whether dragging while pressed pulls and stretches the glass (`pull` prop in `glass-button.tsx`).
@@ -168,29 +353,26 @@ impl Button {
             let at = pointer.at.expect("over the glass");
             self.pressed = true;
             if self.pull {
-                self.held = Some(Held {
-                    from: at,
-                    rest: centre,
-                    now: at,
-                });
+                self.puller.begin(at, centre);
             }
             self.light_at = [at[0] - centre[0], at[1] - centre[1]];
-            self.start_flash(
+            self.flash.start(
                 [
                     (at[0] - centre[0]).clamp(-w / 2.0, w / 2.0),
                     (at[1] - centre[1]).clamp(-h / 2.0, h / 2.0),
                 ],
+                true,
                 w,
                 h,
             );
         }
         if !pointer.down && self.pressed {
             self.pressed = false;
-            self.held = None;
-            self.lit = false;
+            self.puller.release();
+            self.flash.release();
         }
-        if let (Some(held), Some(at)) = (self.held.as_mut(), pointer.at) {
-            held.now = at;
+        if let Some(at) = pointer.at {
+            self.puller.update(at);
         }
         self.hovered = over;
         let max_scale = 1.0 + (2.0 * MAX_GROW_PX) / w.max(1.0);
@@ -209,147 +391,17 @@ impl Button {
         moving |= self.grow_x.step(hov, springs::HOVER_X, dt);
         moving |= self.grow_y.step(hov, springs::HOVER_Y, dt);
         moving |= self.scale.step(target, springs::PRESS, dt);
-        let light_to = if down { 1.0 } else { 0.0 };
-        let motion = if down {
-            Motion {
-                omega: 2.0 * std::f32::consts::PI / LIGHT_RISE,
-                zeta: (1.0 - LIGHT_RISE_BOUNCE).clamp(0.05, 1.0),
-            }
-        } else {
-            Motion {
-                omega: 2.0 * std::f32::consts::PI / LIGHT_FADE,
-                zeta: 1.0,
-            }
-        };
-        moving |= self.light.step(light_to, motion, dt);
-        moving |= self.step_flash(w, h, dt);
-        moving |= self.step_pull(w, h, dt);
+        moving |= step_press_light(&mut self.light, down, dt);
+        moving |= self.flash.step(w, h, dt);
+        moving |= self.puller.step(w, h, dt);
         moving
-    }
-
-    fn tune(w: f32, h: f32) -> Glow {
-        let small = 1.0 - smooth(2.0, 2.4, w / h.max(1.0));
-        let mix = |a: f32, b: f32| lerp(a, b, small);
-        Glow {
-            amount: mix(GLOW.amount, GLOW_SMALL.amount),
-            stack: mix(GLOW.stack, GLOW_SMALL.stack),
-            reach: mix(GLOW.reach, GLOW_SMALL.reach),
-            spread: mix(GLOW.spread, GLOW_SMALL.spread),
-            hold: mix(GLOW.hold, GLOW_SMALL.hold),
-            rise_speed: mix(GLOW.rise_speed, GLOW_SMALL.rise_speed),
-            fade_speed: mix(GLOW.fade_speed, GLOW_SMALL.fade_speed),
-            spread_speed: mix(GLOW.spread_speed, GLOW_SMALL.spread_speed),
-        }
-    }
-
-    fn start_flash(&mut self, at: [f32; 2], w: f32, h: f32) {
-        let tune = Button::tune(w, h);
-        if self.flash.x < 0.08 {
-            self.spread = Spring::default();
-        }
-        self.flash_at = at;
-        self.level = (self.flash.x.max(0.0) + 1.0).min(tune.stack);
-        self.hold = tune.hold;
-        self.lit = true;
-    }
-
-    fn step_flash(&mut self, w: f32, h: f32, dt: f32) -> bool {
-        let tune = Button::tune(w, h);
-        let lit = self.lit || self.hold > 0.0;
-        let holding = self.hold > 0.0;
-        self.hold = (self.hold - dt).max(0.0);
-        let a = self.flash.step(
-            if lit { self.level } else { 0.0 },
-            Motion {
-                omega: if lit {
-                    tune.rise_speed
-                } else {
-                    tune.fade_speed
-                },
-                zeta: 1.0,
-            },
-            dt,
-        );
-        let b = self.spread.step(
-            if lit || self.flash.x > 0.004 {
-                1.0
-            } else {
-                0.0
-            },
-            Motion {
-                omega: tune.spread_speed,
-                zeta: 1.0,
-            },
-            dt,
-        );
-        holding || a || (b && self.flash.x > 0.004)
-    }
-
-    fn step_pull(&mut self, w: f32, h: f32, dt: f32) -> bool {
-        let size = w.max(h);
-        let small = size <= pull::SMALL_UNTIL;
-        let (mut tx, mut ty) = (0.0, 0.0);
-        if let Some(held) = self.held {
-            let at = held.rest;
-            let (dx, dy) = if small {
-                (held.now[0] - held.from[0], held.now[1] - held.from[1])
-            } else {
-                (
-                    held.now[0] - held.now[0].clamp(at[0] - w / 2.0, at[0] + w / 2.0),
-                    held.now[1] - held.now[1].clamp(at[1] - h / 2.0, at[1] + h / 2.0),
-                )
-            };
-            let limit = if small {
-                pull::SMALL_REACH + pull::SMALL_REACH_PER_PX * size
-            } else {
-                pull::REACH_MAX.min(pull::REACH + pull::REACH_PER_PX * size)
-            };
-            tx = rubber_band(dx, limit, pull::RESISTANCE);
-            ty = rubber_band(dy, limit, pull::RESISTANCE);
-        }
-        let motion = if self.held.is_some() {
-            Motion {
-                omega: 2.0 * std::f32::consts::PI / (pull::FOLLOW + pull::FOLLOW_PER_PX * size),
-                zeta: 1.0,
-            }
-        } else {
-            Motion {
-                omega: 2.0 * std::f32::consts::PI / pull::RELEASE,
-                zeta: 1.0 - pull::RELEASE_BOUNCE,
-            }
-        };
-        let a = self.pull_x.step(tx, motion, dt);
-        let b = self.pull_y.step(ty, motion, dt);
-        self.held.is_some() || a || b
-    }
-
-    /// The pull's offset and its stretch along each axis (`sx`, `sy`).
-    fn pulled(&self, w: f32, h: f32) -> ([f32; 2], [f32; 2]) {
-        let small = w.max(h) <= pull::SMALL_UNTIL;
-        let most = if small {
-            pull::SMALL_STRETCH_MAX
-        } else {
-            pull::STRETCH_MAX
-        };
-        let along = |s: Spring, length: f32| {
-            most.min(pull::STRETCH * s.x.abs() / length + pull::STRETCH_PER_SPEED * s.v.abs())
-        };
-        let kx = along(self.pull_x, w);
-        let ky = along(self.pull_y, h);
-        (
-            [self.pull_x.x, self.pull_y.x],
-            [
-                (1.0 + kx) / (1.0 + ky).sqrt(),
-                (1.0 + ky) / (1.0 + kx).sqrt(),
-            ],
-        )
     }
 
     /// The content's translation (logical px) and scale (`[sx, sy]`) around the button's centre,
     /// matching the host's CSS `translate` and `scale` in the kit.
     pub fn transform(&self, body: [f32; 4]) -> ([f32; 2], [f32; 2]) {
         let [_, _, w, h] = body;
-        let ([ox, oy], [sx, sy]) = self.pulled(w, h);
+        let ([ox, oy], [sx, sy]) = self.puller.pulled(w, h);
         let grow = self.scale.x.max(0.5);
         ([ox, oy], [grow * sx, grow * sy])
     }
@@ -363,7 +415,7 @@ impl Button {
         let max_scale = 1.0 + (2.0 * MAX_GROW_PX) / w.max(1.0);
         let k = lerp(1.0, PRESS_SCALE.min(max_scale), p);
         let grow = h * HOVER_GROW;
-        let ([ox, oy], [sx, sy]) = self.pulled(w, h);
+        let ([ox, oy], [sx, sy]) = self.puller.pulled(w, h);
         let hy = (h / 2.0) * k + grow * self.grow_y.x;
         let base_hx = (w / 2.0) * k + grow * self.grow_x.x;
         let hx = base_hx * sx;
@@ -412,16 +464,7 @@ impl Button {
             lens.light = Some(lens.press_light(self.light_at[0], self.light_at[1], shine));
         }
         // The flash (`flashOf`).
-        if self.flash.x > 0.004 {
-            let tune = Button::tune(w, h);
-            let reach = tune.reach + tune.spread * self.spread.x.clamp(0.0, 1.0);
-            lens.glow = Some([
-                self.flash_at[0],
-                self.flash_at[1],
-                h * reach * s,
-                self.flash.x.max(0.0) * tune.amount,
-            ]);
-        }
+        lens.glow = self.flash.glow(w, h, s);
         lens
     }
 }

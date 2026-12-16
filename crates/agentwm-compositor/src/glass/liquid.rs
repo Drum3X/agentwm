@@ -198,6 +198,7 @@ pub struct LiquidElement {
     /// none for tinted glass, or before it is known).
     index: usize,
     light: Option<f32>,
+    page_dark: Option<bool>,
 }
 
 impl LiquidElement {
@@ -218,6 +219,11 @@ impl LiquidElement {
     /// Whether it came out black glass, as on a dark page.
     pub fn dark(&self) -> bool {
         self.lens.color[0] < 0.5
+    }
+
+    /// Whether the backdrop probed under this lens is dark, even for tinted glass.
+    pub fn page_dark(&self) -> Option<bool> {
+        self.page_dark
     }
 
     /// The glass of `lenses` on a screen of `screen` physical size (as drawn) and `scale`; the
@@ -272,6 +278,7 @@ impl LiquidElement {
             let s = scale as f32;
             snap_to_canvas(&mut lens, canvas.loc, s);
             let mut light = None;
+            let mut page_dark = None;
             let probe = lens
                 .tone_of
                 .is_none()
@@ -283,6 +290,7 @@ impl LiquidElement {
             }) {
                 tones[i] = Some((seen[0], shade));
                 apply_tone(&mut lens, seen[0], shade);
+                page_dark = Some(shade < 0.5);
                 if lens.kind != agentwm_gfx::liquid::Kind::Tinted {
                     light = Some(shade);
                 }
@@ -317,6 +325,7 @@ impl LiquidElement {
                 probe: probe.map(|p| (p, body, radius, scale)),
                 index: i,
                 light,
+                page_dark,
             });
         }
         // Lenses that inherit another lens's tone (e.g. a detached popup surface taking its
@@ -326,6 +335,7 @@ impl LiquidElement {
                 && let Some((seen, shade)) = tones.get(owner).copied().flatten()
             {
                 apply_tone(&mut e.lens, seen, shade);
+                e.page_dark = Some(shade < 0.5);
                 if e.lens.kind != agentwm_gfx::liquid::Kind::Tinted {
                     e.light = Some(shade);
                 }

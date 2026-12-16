@@ -7,6 +7,7 @@
 //! terms of that copy: where a pixel lies in the glass's canvas, the picture of what is behind,
 //! and the picture of what surrounds the glass (the same copy).
 
+pub mod action;
 pub mod button;
 pub mod controls;
 pub mod field;
@@ -16,6 +17,7 @@ pub mod popup;
 pub mod tabs;
 pub mod tokens;
 
+pub use action::{ActionButton, DropletMode};
 pub use button::{Button, Pointer};
 pub use controls::ControlSnapshot;
 pub use field::{BudPlacement, Field};

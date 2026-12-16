@@ -5,8 +5,11 @@
 
 use std::collections::HashMap;
 
+mod action_button;
 mod icons;
 
+use action_button::{ActionButtonSpec, ActionButtonState, ActionResetState, action_metrics};
+pub use action_button::{ActionState, ActionWork, action_button, action_reset};
 use agentwm_gfx::liquid::{
     AccordionMotion, Button, ControlSnapshot, DialogMotion, Field, Lens, Motion, Opening, Pointer,
     Popup, Spring, SurfaceLight, SwipeOutcome, Tabs, ToasterMotion,
@@ -309,6 +312,27 @@ pub enum Node {
         title: String,
         presets: Vec<ToastSpec>,
         canvas: [f32; 2],
+    },
+    /// The kit's GlassActionButton: async action button whose icon droplet melts into the body.
+    ActionButton {
+        id: u32,
+        label: String,
+        pending_label: Option<String>,
+        success_label: Option<String>,
+        error_label: Option<String>,
+        icon: Option<Icon>,
+        size: Size,
+        material: Material,
+        text: Colour,
+        reset_after: Option<f32>,
+        disabled: bool,
+        work: ActionWork,
+    },
+    /// Plain reset trigger ("Start over") wired to a [`Node::ActionButton`] by `target` id.
+    ActionReset {
+        id: u32,
+        target: u32,
+        label: String,
     },
     Space {
         size: [f32; 2],
@@ -757,6 +781,30 @@ pub enum Item {
         overlay_dark: f32,
         text_colour: Rgb,
         overlay_text_colour: Rgb,
+    },
+    ActionButton {
+        id: u32,
+        rect: [f32; 4],
+        label: String,
+        pending_label: Option<String>,
+        success_label: Option<String>,
+        error_label: Option<String>,
+        icon: Option<Icon>,
+        size: Size,
+        material: Material,
+        text: Colour,
+        reset_after: Option<f32>,
+        disabled: bool,
+        work: ActionWork,
+        dark: f32,
+        text_colour: Rgb,
+    },
+    ActionReset {
+        id: u32,
+        target: u32,
+        rect: [f32; 4],
+        label: String,
+        dark: f32,
     },
 }
 
@@ -1296,6 +1344,8 @@ pub struct Ui {
     dialogs: HashMap<u32, DialogState>,
     accordions: HashMap<u32, AccordionState>,
     toasters: HashMap<u32, ToasterState>,
+    actions: HashMap<u32, ActionButtonState>,
+    action_resets: HashMap<u32, ActionResetState>,
     /// Currently focused Input or Search id.
     focused: Option<u32>,
     /// Control id currently grabbed by a held pointer, and accumulated seconds for switch flicks.
@@ -1338,6 +1388,8 @@ impl Ui {
             dialogs: HashMap::new(),
             accordions: HashMap::new(),
             toasters: HashMap::new(),
+            actions: HashMap::new(),
+            action_resets: HashMap::new(),
             focused: None,
             grabbed_control: None,
             grabbed_button: None,
@@ -1521,6 +1573,21 @@ impl Ui {
                     0.0
                 };
                 [(icon_w + run.width + 44.0).max(112.0), 48.0]
+            }
+            Node::ActionButton {
+                id, label, size, ..
+            } => {
+                if let Some(st) = self.actions.get(id) {
+                    st.current_size()
+                } else {
+                    let m = action_metrics(*size);
+                    let w = self.fonts.shape(label, &Style::new(m.font, 600)).width;
+                    [m.pl + w + m.apart, m.h]
+                }
+            }
+            Node::ActionReset { label, .. } => {
+                let run = self.fonts.shape(label, &Style::new(14.0, 400));
+                [14.0 + 6.0 + run.width, run.height().max(20.0)]
             }
         }
     }
@@ -2148,6 +2215,71 @@ impl Ui {
                     overlay_text_colour,
                 });
             }
+            Node::ActionButton {
+                id,
+                label,
+                pending_label,
+                success_label,
+                error_label,
+                icon,
+                size: sz,
+                material,
+                text,
+                reset_after,
+                disabled,
+                work,
+            } => {
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                let text_colour = text.pick(dark);
+                let spec = ActionButtonSpec {
+                    label: label.clone(),
+                    pending_label: pending_label.clone(),
+                    success_label: success_label.clone(),
+                    error_label: error_label.clone(),
+                    icon: *icon,
+                    size: *sz,
+                    material: *material,
+                    text: *text,
+                    reset_after: *reset_after,
+                    disabled: *disabled,
+                    work: *work,
+                };
+                if let Some(st) = self.actions.get_mut(id) {
+                    st.sync_spec(&mut self.fonts, spec);
+                } else {
+                    self.actions
+                        .insert(*id, ActionButtonState::new(&mut self.fonts, spec));
+                }
+                out.push(Item::ActionButton {
+                    id: *id,
+                    rect: [at[0], at[1], size[0], size[1]],
+                    label: label.clone(),
+                    pending_label: pending_label.clone(),
+                    success_label: success_label.clone(),
+                    error_label: error_label.clone(),
+                    icon: *icon,
+                    size: *sz,
+                    material: *material,
+                    text: *text,
+                    reset_after: *reset_after,
+                    disabled: *disabled,
+                    work: *work,
+                    dark,
+                    text_colour,
+                });
+            }
+            Node::ActionReset { id, target, label } => {
+                self.action_resets
+                    .entry(*id)
+                    .or_insert_with(ActionResetState::new);
+                out.push(Item::ActionReset {
+                    id: *id,
+                    target: *target,
+                    rect: [at[0], at[1], size[0], size[1]],
+                    label: label.clone(),
+                    dark,
+                });
+            }
             Node::Icon {
                 icon,
                 size,
@@ -2325,7 +2457,9 @@ impl Ui {
             self.grabbed_control = None;
             self.grabbed_button = None;
         }
-        let active_drag_grab = self.grabbed_control.is_some() || self.grabbed_button.is_some();
+        let active_drag_grab = self.grabbed_control.is_some()
+            || self.grabbed_button.is_some()
+            || self.actions.values().any(|s| s.pressed);
         let modal_dialog_open = items.iter().any(|it| {
             matches!(it, Item::Dialog { id, .. }
                 if self.dialogs.get(id).is_some_and(|s| s.motion.is_open()))
@@ -3366,6 +3500,64 @@ impl Ui {
                 st.corner_alpha.retain(|k, _| st.motion.contains(*k));
                 st.toast_lights.retain(|k, _| st.motion.contains(*k));
             }
+            if let Item::ActionButton {
+                id,
+                rect,
+                label,
+                pending_label,
+                success_label,
+                error_label,
+                icon,
+                size,
+                material,
+                text,
+                reset_after,
+                disabled,
+                work,
+                ..
+            } = item
+            {
+                let spec = ActionButtonSpec {
+                    label: label.clone(),
+                    pending_label: pending_label.clone(),
+                    success_label: success_label.clone(),
+                    error_label: error_label.clone(),
+                    icon: *icon,
+                    size: *size,
+                    material: *material,
+                    text: *text,
+                    reset_after: *reset_after,
+                    disabled: *disabled,
+                    work: *work,
+                };
+                if let Some(st) = self.actions.get_mut(id) {
+                    let a_ptr = if st.pressed { pointer } else { bg_pointer };
+                    let (a_moving, clicked_focus) =
+                        st.step(&mut self.fonts, *rect, &spec, a_ptr, self.was_down, dt);
+                    moving |= a_moving;
+                    if clicked_focus {
+                        self.focused = Some(*id);
+                    } else if began && self.focused == Some(*id) && !point_in(bg_pointer.at, *rect)
+                    {
+                        self.focused = None;
+                    }
+                }
+            }
+            if let Item::ActionReset {
+                id, target, rect, ..
+            } = item
+            {
+                let triggered = if let Some(st) = self.action_resets.get_mut(id) {
+                    let (r_moving, triggered) = st.step(*rect, bg_pointer, self.was_down);
+                    moving |= r_moving;
+                    triggered
+                } else {
+                    false
+                };
+                if triggered {
+                    moving |= self.reset_action(*target);
+                }
+            }
         }
         moving |= self.step_parts(bg_pointer, dt);
         self.was_down = pointer.down;
@@ -3460,10 +3652,55 @@ impl Ui {
                 return true;
             }
         }
+        if key == Key::Tab {
+            let search_consumes_tab = self.focused.is_some_and(|fid| {
+                items.iter().any(|it| {
+                    matches!(it, Item::Search { id, .. } if *id == fid)
+                        && self
+                            .searches
+                            .get(&fid)
+                            .is_some_and(|s| !s.buf.text.is_empty())
+                })
+            });
+            if !search_consumes_tab {
+                let ids: Vec<u32> = items
+                    .iter()
+                    .filter_map(|it| match it {
+                        Item::ActionButton { id, disabled, .. } if !*disabled => Some(*id),
+                        _ => None,
+                    })
+                    .collect();
+                if !ids.is_empty() {
+                    let next = match self
+                        .focused
+                        .and_then(|f| ids.iter().position(|&id| id == f))
+                    {
+                        Some(pos) => ids[(pos + 1) % ids.len()],
+                        None => ids[0],
+                    };
+                    self.focused = Some(next);
+                    if let Some(st) = self.actions.get_mut(&next) {
+                        st.keyboard_focused = true;
+                    }
+                    return true;
+                }
+            }
+        }
         let Some(fid) = self.focused else {
             return false;
         };
         for item in items {
+            if let Item::ActionButton { id, rect, .. } = item
+                && *id == fid
+                && matches!(key, Key::Enter | Key::Char(' '))
+                && let Some(st) = self.actions.get_mut(id)
+            {
+                if st.activate(&mut self.fonts) {
+                    st.motion.flash_center(*rect);
+                    return true;
+                }
+                return false;
+            }
             if let Item::Input { id, .. } = item
                 && *id == fid
                 && let Some(st) = self.inputs.get_mut(id)
@@ -3625,6 +3862,58 @@ impl Ui {
         self.toasters
             .get(&id)
             .and_then(|s| s.last_action.as_deref())
+    }
+
+    /// Programmatically resets a [`Node::ActionButton`] to `Idle`, clearing any failure and
+    /// smoothly splitting the droplet back out without remounting.
+    pub fn reset_action(&mut self, id: u32) -> bool {
+        self.actions
+            .get_mut(&id)
+            .is_some_and(|st| st.reset(&mut self.fonts))
+    }
+
+    /// Completes a running [`Node::ActionButton`] if `run_id` still matches the active run.
+    pub fn complete_action(&mut self, id: u32, run_id: u64) -> bool {
+        self.actions
+            .get_mut(&id)
+            .is_some_and(|st| st.succeed(&mut self.fonts, run_id))
+    }
+
+    /// Fails a running [`Node::ActionButton`] if `run_id` still matches the active run.
+    pub fn fail_action(&mut self, id: u32, run_id: u64) -> bool {
+        self.actions
+            .get_mut(&id)
+            .is_some_and(|st| st.fail(&mut self.fonts, run_id))
+    }
+
+    /// Current lifecycle state of a [`Node::ActionButton`].
+    pub fn action_state(&self, id: u32) -> Option<ActionState> {
+        self.actions.get(&id).map(|st| st.state)
+    }
+
+    /// Whether a [`Node::ActionButton`] is currently displaying its failure state.
+    pub fn action_failed(&self, id: u32) -> bool {
+        self.actions.get(&id).is_some_and(|st| st.failed)
+    }
+
+    /// Current monotonically increasing run id of a [`Node::ActionButton`].
+    pub fn action_run_id(&self, id: u32) -> Option<u64> {
+        self.actions.get(&id).map(|st| st.run_id)
+    }
+
+    /// Sets the focused widget id (e.g. for keyboard activation of a [`Node::ActionButton`]).
+    pub fn set_focus(&mut self, id: Option<u32>) {
+        self.focused = id;
+        if let Some(fid) = id
+            && let Some(st) = self.actions.get_mut(&fid)
+        {
+            st.keyboard_focused = true;
+        }
+    }
+
+    /// Currently focused widget id.
+    pub fn focused(&self) -> Option<u32> {
+        self.focused
     }
 
     /// The GPU control snapshots of `items` (Switch, Checkbox, Slider), for `agentwm-glass-v1`.
@@ -3877,6 +4166,22 @@ impl Ui {
                         }
                     }
                 }
+                Item::ActionButton {
+                    id,
+                    rect,
+                    material,
+                    disabled,
+                    ..
+                } => {
+                    if let Some(st) = self.actions.get(id) {
+                        let base = st.motion.lens(*rect, None, surface);
+                        let mut lens = apply_material(base, *material);
+                        if *disabled {
+                            lens = lens.with_opacity(0.4);
+                        }
+                        out.push((*id, lens));
+                    }
+                }
                 _ => {}
             }
         }
@@ -3932,33 +4237,13 @@ impl Ui {
         let [x, y, w, h] = body;
         match material {
             Material::Card => Lens::card(x, y, w, h, radius.unwrap_or(h.min(w) / 2.0), surface),
-            Material::Clear { tint } => {
-                let mut lens = self
+            Material::Clear { .. } | Material::Tinted { .. } => {
+                let base = self
                     .buttons
                     .entry(id)
                     .or_insert_with(resting)
                     .lens(body, radius, surface);
-                if let Some(r) = lens.refraction.as_mut() {
-                    r.frost = tint.clamp(0.0, 1.0);
-                }
-                lens
-            }
-            Material::Tinted { fill, border } => {
-                let mut lens = self
-                    .buttons
-                    .entry(id)
-                    .or_insert_with(resting)
-                    .lens(body, radius, surface);
-                lens.kind = agentwm_gfx::liquid::Kind::Tinted;
-                lens.refraction = None;
-                lens.reflection = None;
-                lens.color = fill;
-                if let Some([r, g, b, a]) = border {
-                    lens.border = Some([0, 1, 2].map(|i| fill[i] + ([r, g, b][i] - fill[i]) * a));
-                    lens.border_alpha = 1.0;
-                    lens.border_width = 1.0;
-                }
-                lens
+                apply_material(base, material)
             }
         }
     }
@@ -5960,6 +6245,75 @@ impl Ui {
                             );
                         }
                     }
+                    Item::ActionButton {
+                        id,
+                        rect,
+                        dark,
+                        text_colour,
+                        ..
+                    } => {
+                        if let Some(st) = self.actions.get(id) {
+                            let shifted =
+                                [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]];
+                            st.paint(
+                                &mut self.fonts,
+                                &mut self.icons,
+                                shifted,
+                                *text_colour,
+                                *dark,
+                                self.focused == Some(*id),
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                    }
+                    Item::ActionReset {
+                        id,
+                        rect,
+                        label,
+                        dark,
+                        ..
+                    } => {
+                        let hovered = self.action_resets.get(id).is_some_and(|s| s.hovered);
+                        let t = dark.clamp(0.0, 1.0);
+                        let light_col = if hovered {
+                            [23.0 / 255.0; 3]
+                        } else {
+                            [82.0 / 255.0; 3]
+                        };
+                        let dark_col = if hovered {
+                            [1.0; 3]
+                        } else {
+                            [163.0 / 255.0; 3]
+                        };
+                        let col =
+                            [0, 1, 2].map(|c| light_col[c] + (dark_col[c] - light_col[c]) * t);
+                        let sx = rect[0] - shift[0];
+                        let sy = rect[1] - shift[1];
+                        self.icons.paint(
+                            Icon::RotateCcw,
+                            sx,
+                            sy + (rect[3] - 14.0) / 2.0,
+                            14.0,
+                            col,
+                            false,
+                            scale,
+                            layer,
+                            width,
+                        );
+                        let run = self.fonts.shape(label, &Style::new(14.0, 400));
+                        self.fonts.paint(
+                            &run,
+                            sx + 14.0 + 6.0,
+                            sy + (rect[3] - run.height()) / 2.0 + run.ascent,
+                            scale,
+                            col,
+                            1.0,
+                            layer,
+                            width,
+                        );
+                    }
                 }
                 i += 1;
             }
@@ -6579,7 +6933,7 @@ const TOAST_W: f32 = 360.0;
 const TOAST_H: f32 = 72.0;
 const TOAST_TOP: f32 = 16.0;
 
-fn point_in(pt: Option<[f32; 2]>, r: [f32; 4]) -> bool {
+pub(crate) fn point_in(pt: Option<[f32; 2]>, r: [f32; 4]) -> bool {
     pt.is_some_and(|[x, y]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3])
 }
 
@@ -7474,7 +7828,7 @@ fn fill(
 /// Composites a local content buffer onto `layer`, translated by `offset` and scaled by `stretch`
 /// about `body`'s centre using bilinear sampling (premultiplied RGBA).
 #[allow(clippy::too_many_arguments)]
-fn blit_transformed(
+pub(crate) fn blit_transformed(
     src: &[[f32; 4]],
     sw: usize,
     sh: usize,
@@ -7666,6 +8020,31 @@ fn erf(x: f32) -> f32 {
             * t
             * (-x * x).exp();
     y.copysign(x)
+}
+
+/// Applies a [`Material`] to a base button lens.
+fn apply_material(mut lens: Lens, material: Material) -> Lens {
+    match material {
+        Material::Card => lens,
+        Material::Clear { tint } => {
+            if let Some(r) = lens.refraction.as_mut() {
+                r.frost = tint.clamp(0.0, 1.0);
+            }
+            lens
+        }
+        Material::Tinted { fill, border } => {
+            lens.kind = agentwm_gfx::liquid::Kind::Tinted;
+            lens.refraction = None;
+            lens.reflection = None;
+            lens.color = fill;
+            if let Some([r, g, b, a]) = border {
+                lens.border = Some([0, 1, 2].map(|i| fill[i] + ([r, g, b][i] - fill[i]) * a));
+                lens.border_alpha = 1.0;
+                lens.border_width = 1.0;
+            }
+            lens
+        }
+    }
 }
 
 /// A button at rest (its `Default` has no scale yet: `new` gives it one).
@@ -9099,5 +9478,236 @@ mod tests {
         );
         assert!(!ui.dialog_open(213));
         assert_eq!(ui.dialog_confirmed_count(213), 1);
+    }
+
+    #[test]
+    fn action_button_sizes_and_touched_mount_guard() {
+        let mut ui = ui();
+        for (sz, exp_h, exp_pl, exp_apart, exp_merged) in [
+            (Size::Small, 32.0, 16.0, 52.0, 30.0),
+            (Size::Medium, 40.0, 20.0, 65.0, 36.0),
+            (Size::Large, 48.0, 24.0, 78.0, 42.0),
+        ] {
+            let id = 500 + exp_h as u32;
+            let node = action_button(
+                id,
+                "Deploy",
+                Some("Deploying"),
+                Some("Deployed"),
+                None,
+                None,
+                sz,
+                Material::CLEAR,
+                Colour::TEXT,
+                None,
+                false,
+                ActionWork::Manual,
+            );
+            let m = action_metrics(sz);
+            assert_eq!(m.h, exp_h);
+            assert_eq!(m.pl, exp_pl);
+            assert_eq!(m.apart, exp_apart);
+            assert_eq!(m.merged, exp_merged);
+            assert_eq!(m.spacer, exp_apart - exp_merged);
+
+            let items = ui.layout(&node, [20.0, 20.0], 0.0);
+            let st = ui.actions.get(&id).unwrap();
+            assert_eq!(st.state, ActionState::Idle);
+            assert!(!st.touched, "animations must stay off on initial mount");
+            assert_eq!(st.motion.drop_x(), 1.0, "droplet mounts apart");
+            assert_eq!(items.len(), 1);
+            let label_w = ui.fonts.shape("Deploy", &Style::new(m.font, 600)).width;
+            let measured = ui.measure(&node);
+            assert!((measured[0] - (exp_pl + label_w + exp_apart)).abs() < 0.01);
+            assert_eq!(measured[1], exp_h);
+        }
+    }
+
+    #[test]
+    fn action_button_state_machine_pulse_reset_after_and_paint() {
+        let mut ui = ui();
+        let node = action_button(
+            550,
+            "Add to cart",
+            Some("Adding"),
+            Some("Added"),
+            None,
+            Some(Icon::Plus),
+            Size::Large,
+            Material::Tinted {
+                fill: [0.1, 0.4, 0.9],
+                border: None,
+            },
+            Colour::Fixed([1.0; 3]),
+            Some(2.4),
+            false,
+            ActionWork::SucceedAfter(0.9),
+        );
+        let items = ui.layout(&node, [40.0, 40.0], 0.0);
+        let Item::ActionButton { rect, .. } = items[0] else {
+            panic!("expected ActionButton item");
+        };
+        let center = [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0];
+
+        // Pointer down melts droplet immediately; release inside activates Pending.
+        ui.step(
+            &items,
+            Pointer {
+                at: Some(center),
+                down: true,
+            },
+            1.0 / 60.0,
+        );
+        assert_eq!(ui.action_state(550), Some(ActionState::Idle));
+        ui.step(
+            &items,
+            Pointer {
+                at: Some(center),
+                down: false,
+            },
+            1.0 / 60.0,
+        );
+        assert_eq!(ui.action_state(550), Some(ActionState::Pending));
+        assert!(ui.actions.get(&550).unwrap().touched);
+        assert_eq!(ui.action_run_id(550), Some(1));
+
+        // Step 0.95 s -> transitions to Success and triggers pulse.
+        for _ in 0..60 {
+            let cur = ui.layout(&node, [40.0, 40.0], 0.0);
+            ui.step(&cur, Pointer::default(), 1.0 / 60.0);
+        }
+        assert_eq!(ui.action_state(550), Some(ActionState::Success));
+        let items = ui.layout(&node, [40.0, 40.0], 0.0);
+        let lenses = ui.lenses_with_ids(&items, [1.0; 3]);
+        assert_eq!(lenses.len(), 1);
+        assert!(
+            lenses[0].1.glow.is_some(),
+            "success pulse lights center flash"
+        );
+
+        // Paint during entrance animation exercises letter blur, check draw, and bend_scale.
+        let cur = ui.layout(&node, [40.0, 40.0], 0.0);
+        let mut layer = vec![[0.0f32; 4]; 320 * 120];
+        ui.paint(&cur, 1.0, &mut layer, 320);
+        assert!(layer.iter().any(|p| p[3] > 0.1));
+
+        // Wait past resetAfter = 2.4 s and allow DROPLET_OUT (omega = 5) to settle back to 1.0.
+        for _ in 0..240 {
+            let cur = ui.layout(&node, [40.0, 40.0], 0.0);
+            ui.step(&cur, Pointer::default(), 1.0 / 60.0);
+        }
+        assert_eq!(ui.action_state(550), Some(ActionState::Idle));
+        assert!((ui.actions.get(&550).unwrap().motion.drop_x() - 1.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn action_button_error_recovery_and_stale_completion_drop_and_reset_action() {
+        let mut ui = ui();
+        let node = action_button(
+            560,
+            "Deploy to production",
+            Some("Deploying"),
+            Some("Deployed"),
+            Some("Not sent, retry"),
+            None,
+            Size::Large,
+            Material::CLEAR,
+            Colour::TEXT,
+            None,
+            false,
+            ActionWork::Manual,
+        );
+        let reset_node = action_reset(561, 560, "Start over");
+        let tree = Node::Column {
+            children: vec![node.clone(), reset_node],
+            gap: 24.0,
+            pad: [0.0; 4],
+            align: Align::Center,
+        };
+
+        let items = ui.layout(&tree, [40.0, 40.0], 0.0);
+        let (btn_rect, reset_rect) = match (&items[0], &items[1]) {
+            (Item::ActionButton { rect: b, .. }, Item::ActionReset { rect: r, .. }) => (*b, *r),
+            _ => panic!("unexpected layout"),
+        };
+
+        // Focus via Tab and activate via Space.
+        assert!(ui.key(&items, Key::Tab));
+        assert_eq!(ui.focused(), Some(560));
+        assert!(ui.key(&items, Key::Char(' ')));
+        assert_eq!(ui.action_state(560), Some(ActionState::Pending));
+        let run1 = ui.action_run_id(560).unwrap();
+
+        // Click "Start over" -> resets immediately, bumps run_id, drops stale completion.
+        let r_pt = [reset_rect[0] + 5.0, reset_rect[1] + 5.0];
+        ui.step(
+            &items,
+            Pointer {
+                at: Some(r_pt),
+                down: true,
+            },
+            1.0 / 60.0,
+        );
+        ui.step(
+            &items,
+            Pointer {
+                at: Some(r_pt),
+                down: false,
+            },
+            1.0 / 60.0,
+        );
+        assert_eq!(ui.action_state(560), Some(ActionState::Idle));
+        assert!(
+            !ui.complete_action(560, run1),
+            "stale run1 completion must be dropped"
+        );
+        assert_eq!(ui.action_state(560), Some(ActionState::Idle));
+
+        // Activate again with Enter and fail it -> shows error_label until next press.
+        let items = ui.layout(&tree, [40.0, 40.0], 0.0);
+        ui.set_focus(Some(560));
+        assert!(ui.key(&items, Key::Enter));
+        let run2 = ui.action_run_id(560).unwrap();
+        assert_ne!(run2, run1);
+        assert!(ui.fail_action(560, run2));
+        assert_eq!(ui.action_state(560), Some(ActionState::Idle));
+        assert!(ui.action_failed(560));
+        let st = ui.actions.get(&560).unwrap();
+        let spec = ActionButtonSpec {
+            label: "Deploy to production".into(),
+            pending_label: Some("Deploying".into()),
+            success_label: Some("Deployed".into()),
+            error_label: Some("Not sent, retry".into()),
+            icon: None,
+            size: Size::Large,
+            material: Material::CLEAR,
+            text: Colour::TEXT,
+            reset_after: None,
+            disabled: false,
+            work: ActionWork::Manual,
+        };
+        assert_eq!(st.displayed_label(&spec), "Not sent, retry");
+
+        // Next press clears `failed`.
+        let b_pt = [btn_rect[0] + 10.0, btn_rect[1] + 10.0];
+        let items = ui.layout(&tree, [40.0, 40.0], 0.0);
+        ui.step(
+            &items,
+            Pointer {
+                at: Some(b_pt),
+                down: true,
+            },
+            1.0 / 60.0,
+        );
+        ui.step(
+            &items,
+            Pointer {
+                at: Some(b_pt),
+                down: false,
+            },
+            1.0 / 60.0,
+        );
+        assert_eq!(ui.action_state(560), Some(ActionState::Pending));
+        assert!(!ui.action_failed(560));
     }
 }
