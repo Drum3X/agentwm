@@ -18,6 +18,8 @@ pub struct Style {
     pub families: Vec<String>,
     /// Room added after each letter, in ems (CSS's letter-spacing).
     pub tracking: f32,
+    /// Use OpenType `tnum` (tabular figures) so all digits share the same advance width.
+    pub tabular_nums: bool,
 }
 
 impl Style {
@@ -27,6 +29,7 @@ impl Style {
             weight,
             families: vec![FAMILY.into()],
             tracking: 0.0,
+            tabular_nums: false,
         }
     }
 }
@@ -233,7 +236,16 @@ impl Fonts {
             let mut buffer = rustybuzz::UnicodeBuffer::new();
             buffer.push_str(&part);
             buffer.guess_segment_properties();
-            let shaped = rustybuzz::shape(&rb, &[], buffer);
+            let features = if style.tabular_nums {
+                vec![rustybuzz::Feature::new(
+                    rustybuzz::ttf_parser::Tag::from_bytes(b"tnum"),
+                    1,
+                    ..,
+                )]
+            } else {
+                Vec::new()
+            };
+            let shaped = rustybuzz::shape(&rb, &features, buffer);
             for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
                 glyphs.push(Glyph {
                     face: id,
@@ -503,6 +515,22 @@ mod tests {
         assert!(inked.iter().all(|&(x, y)| x >= 20 && y <= 50));
         assert!(inked.iter().any(|&(_, y)| y < 30));
         assert!(layer.iter().all(|p| p[1] == 0.0 && p[2] == 0.0));
+    }
+
+    #[test]
+    fn tabular_nums_gives_equal_advance_widths_for_all_digits() {
+        let mut f = fonts();
+        let mut s = Style::new(18.0, 500);
+        s.tabular_nums = true;
+        let w11 = f.shape("11", &s).width;
+        let w88 = f.shape("88", &s).width;
+        assert!((w11 - w88).abs() < 1e-4, "11 ({w11}) != 88 ({w88})");
+        let w00 = f.shape("00", &s).width;
+        for d in 0..=9 {
+            let pair = format!("{d}{d}");
+            let w = f.shape(&pair, &s).width;
+            assert!((w - w00).abs() < 1e-4, "{pair} ({w}) != 00 ({w00})");
+        }
     }
 }
 

@@ -10,6 +10,7 @@
 pub mod action;
 pub mod button;
 pub mod controls;
+pub mod date_reel;
 pub mod field;
 pub mod lens;
 pub mod overlay;
@@ -21,6 +22,10 @@ pub mod tokens;
 pub use action::{ActionButton, DropletMode};
 pub use button::{Button, Pointer};
 pub use controls::ControlSnapshot;
+pub use date_reel::{
+    DateReel, DateReelConfig, DateReelKey, DateReelLocale, DateReelMode, DateTimeParts, HourCycle,
+    MinuteStep, ReelMotion, SegmentKind, VisibleRow,
+};
 pub use field::{BudPlacement, Field};
 pub use lens::{Blob, BlobMaterial, Frame, Kind, Lens, Refraction, Rgb, Tune, Value, cohere};
 pub use overlay::{

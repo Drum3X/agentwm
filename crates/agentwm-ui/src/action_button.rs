@@ -2,6 +2,7 @@
 //! `src/components/liquid-glass/glass-action-button.tsx` and `glass-layer.tsx` of
 //! github.com/bilalgursen/liquid-glass at ce60ac1, MIT.
 
+pub(crate) use agentwm_gfx::liquid::tokens::cubic_bezier;
 use agentwm_gfx::liquid::{ActionButton, Button, DropletMode, Pointer};
 use agentwm_text::{Fonts, Run, Style};
 
@@ -153,51 +154,6 @@ pub fn action_reset(id: u32, target: u32, label: &str) -> Node {
         target,
         label: label.into(),
     }
-}
-
-/// Evaluates CSS `cubic-bezier(x1, y1, x2, y2)` at progress `x` in `0..=1`.
-pub(crate) fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    if x <= 0.0 || x >= 1.0 {
-        return x;
-    }
-    let cx = 3.0 * x1;
-    let bx = 3.0 * (x2 - x1) - cx;
-    let ax = 1.0 - cx - bx;
-    let cy = 3.0 * y1;
-    let by = 3.0 * (y2 - y1) - cy;
-    let ay = 1.0 - cy - by;
-
-    let sample_x = |t: f32| ((ax * t + bx) * t + cx) * t;
-    let sample_dx = |t: f32| (3.0 * ax * t + 2.0 * bx) * t + cx;
-    let sample_y = |t: f32| ((ay * t + by) * t + cy) * t;
-
-    let mut lo = 0.0f32;
-    let mut hi = 1.0f32;
-    let mut t = x;
-    for _ in 0..8 {
-        let err = sample_x(t) - x;
-        if err.abs() < 1e-6 {
-            return sample_y(t);
-        }
-        if err < 0.0 {
-            lo = t;
-        } else {
-            hi = t;
-        }
-        let d = sample_dx(t);
-        let next = if d.abs() > 1e-6 {
-            t - err / d
-        } else {
-            0.5 * (lo + hi)
-        };
-        t = if next > lo && next < hi {
-            next
-        } else {
-            0.5 * (lo + hi)
-        };
-    }
-    sample_y(t)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1106,15 +1062,25 @@ fn paint_check(
 }
 
 pub(crate) fn paint_focus_ring(rect: [f32; 4], scale: f32, layer: &mut [[f32; 4]], width: usize) {
+    paint_focus_ring_rounded(rect, (rect[3] + 6.0) / 2.0, 2.0, scale, layer, width);
+}
+
+pub(crate) fn paint_focus_ring_rounded(
+    rect: [f32; 4],
+    radius: f32,
+    offset: f32,
+    scale: f32,
+    layer: &mut [[f32; 4]],
+    width: usize,
+) {
     let [x, y, w, h] = rect;
     let height = layer.len() / width.max(1);
-    let offset = 2.0;
     let stroke = 2.0;
     let rx = x - offset - stroke * 0.5;
     let ry = y - offset - stroke * 0.5;
     let rw = w + 2.0 * offset + stroke;
     let rh = h + 2.0 * offset + stroke;
-    let rad = rh / 2.0;
+    let rad = radius.min(rw / 2.0).min(rh / 2.0);
     let half_s = stroke * 0.5;
 
     let x0 = ((rx - 2.0) * scale).floor().max(0.0) as usize;

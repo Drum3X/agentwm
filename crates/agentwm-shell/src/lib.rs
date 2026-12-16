@@ -76,6 +76,8 @@ struct Shell {
     pending_blur: bool,
     /// Queued primary-button press/release snapshots so a fast click within one frame is never dropped.
     pending_pointer_edges: Vec<Pointer>,
+    pending_wheel: Vec<(Option<[f32; 2]>, f32)>,
+    date_reel_default: String,
     repeat_rate: i32,
     repeat_delay: i32,
     held_key: Option<(u32, Key, Instant)>,
@@ -147,6 +149,7 @@ pub fn run(options: Options) {
             "toast" => 100.0,
             "action" => 60.0,
             "slide" => 180.0,
+            "date-reel" => 60.0,
             _ => 40.0,
         };
         let pad_top = match name.as_str() {
@@ -154,6 +157,7 @@ pub fn run(options: Options) {
             "dialog" | "toast" => 180.0,
             "action" => 60.0,
             "slide" => 110.0,
+            "date-reel" => 60.0,
             _ => 40.0,
         };
         let corner = [
@@ -166,6 +170,7 @@ pub fn run(options: Options) {
             "popover" | "dialog" | "toast" => 260.0,
             "action" => 160.0,
             "slide" => 200.0,
+            "date-reel" => 120.0,
             _ => 120.0,
         };
         size = match name.as_str() {
@@ -200,6 +205,7 @@ pub fn run(options: Options) {
                 | "grow-menu"
                 | "action"
                 | "slide"
+                | "date-reel"
         )
     });
     layer.set_keyboard_interactivity(if takes_keys {
@@ -227,6 +233,8 @@ pub fn run(options: Options) {
         pending_keys: Vec::new(),
         pending_blur: false,
         pending_pointer_edges: Vec::new(),
+        pending_wheel: Vec::new(),
+        date_reel_default: at_days_09(1),
         repeat_rate: 25,
         repeat_delay: 400,
         held_key: None,
@@ -382,7 +390,14 @@ impl Shell {
         self.last_draw = Some(now_inst);
         self.shown = clock();
         let (node, at) = match &self.gallery {
-            Some((name, at)) => (gallery(name), *at),
+            Some((name, at)) => (
+                gallery_with_readout(
+                    name,
+                    &self.date_reel_default,
+                    self.ui.date_reel_readout(160),
+                ),
+                *at,
+            ),
             None => {
                 let node = island(&self.shown);
                 let size = self.ui.measure(&node);
@@ -420,6 +435,12 @@ impl Shell {
                 self.ui.key_up(&probed, k)
             };
         }
+        let mut wheeled = false;
+        for (wheel_at, dy) in self.pending_wheel.drain(..) {
+            if let Some(pt) = wheel_at.or(self.pointer.at) {
+                wheeled |= self.ui.wheel(&probed, pt, dy);
+            }
+        }
         let mut stepped = false;
         if !self.plain {
             let edges = std::mem::take(&mut self.pending_pointer_edges);
@@ -434,9 +455,29 @@ impl Shell {
         } else {
             self.pending_pointer_edges.clear();
         }
-        let moving = stepped || keyed || mix != target;
-        // Re-lay out after stepping so revealed items, badges and resting frames match the
-        // glass on the very same commit rather than trailing by one frame.
+        let mut preset_clicked = false;
+        for bid in self.ui.take_clicked_buttons() {
+            let iso = match bid {
+                161 => Some(in_an_hour()),
+                162 => Some(at_days_09(1)),
+                163 => Some(next_monday_09()),
+                _ => None,
+            };
+            if let Some(iso) = iso {
+                preset_clicked |= self.ui.set_date_reel_value(160, &iso);
+            }
+        }
+        let moving = stepped || keyed || wheeled || preset_clicked || mix != target;
+        // Re-lay out after stepping so revealed items, badges, readouts and resting frames match
+        // the glass on the very same commit rather than trailing by one frame.
+        let node = match &self.gallery {
+            Some((name, _)) => gallery_with_readout(
+                name,
+                &self.date_reel_default,
+                self.ui.date_reel_readout(160),
+            ),
+            None => node,
+        };
         let items = self.ui.layout(&node, at, mix);
         let lenses = self.ui.lenses_with_ids(&items, PAGE);
         let controls = self.ui.controls(&items);
@@ -776,6 +817,7 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for Quiet {
                 let code = Keycode::new(key + 8);
                 let sym = st.key_get_one_sym(code);
                 let ctrl = st.mod_name_is_active(xkb::MOD_NAME_CTRL, xkb::STATE_MODS_EFFECTIVE);
+                let shift = st.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE);
                 let mapped = if ctrl {
                     match sym {
                         Keysym::a | Keysym::A => Some(Key::SelectAll),
@@ -794,6 +836,8 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for Quiet {
                         Keysym::End => Some(Key::End),
                         Keysym::Return | Keysym::KP_Enter => Some(Key::Enter),
                         Keysym::Escape => Some(Key::Escape),
+                        Keysym::ISO_Left_Tab => Some(Key::ShiftTab),
+                        Keysym::Tab if shift => Some(Key::ShiftTab),
                         Keysym::Tab => Some(Key::Tab),
                         Keysym::Up => Some(Key::Up),
                         Keysym::Down => Some(Key::Down),
@@ -915,6 +959,14 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for Quiet {
                     shell.pending_pointer_edges.push(shell.pointer);
                 }
             }
+            wl_pointer::Event::Axis {
+                axis: WEnum::Value(wl_pointer::Axis::VerticalScroll),
+                value,
+                ..
+            } => {
+                let dy = value as f32 * (100.0 / 15.0);
+                shell.pending_wheel.push((shell.pointer.at, dy));
+            }
             _ => return,
         }
         let _ = qh;
@@ -926,9 +978,51 @@ fn rgb(r: u8, g: u8, b: u8) -> [f32; 3] {
     [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]
 }
 
+fn local_now() -> (i32, u8, u8, u8, u8) {
+    // SAFETY: time and localtime_r only write into the struct given.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        (
+            tm.tm_year + 1900,
+            (tm.tm_mon + 1) as u8,
+            tm.tm_mday as u8,
+            tm.tm_hour as u8,
+            tm.tm_min as u8,
+        )
+    }
+}
+
+fn at_days_09(days: i32) -> String {
+    let (y, m, d, _, _) = local_now();
+    let (y, m, d) = agentwm_gfx::liquid::date_reel::add_days(y, m, d, days);
+    format!("{y:04}-{m:02}-{d:02}T09:00")
+}
+
+fn in_an_hour() -> String {
+    let (y, m, d, h, _) = local_now();
+    let hh = h.saturating_add(1).min(23);
+    format!("{y:04}-{m:02}-{d:02}T{hh:02}:00")
+}
+
+fn next_monday_09() -> String {
+    let (y, m, d, _, _) = local_now();
+    let wday = agentwm_gfx::liquid::date_reel::weekday_sun0(y, m, d) as i32;
+    let delta = match (8 - wday) % 7 {
+        0 => 7,
+        n => n,
+    };
+    at_days_09(delta)
+}
+
 /// A gallery of components as the kit's site shows them: `buttons`, its Button page's props
 /// demo (material, tint and size rows).
 fn gallery(name: &str) -> Node {
+    gallery_with_readout(name, &at_days_09(1), None)
+}
+
+fn gallery_with_readout(name: &str, date_reel_default: &str, readout: Option<String>) -> Node {
     use agentwm_ui::{Material, Size, button};
     let white = Colour::Fixed([1.0; 3]);
     let ink = Colour::Fixed(rgb(23, 23, 23));
@@ -1431,6 +1525,7 @@ fn gallery(name: &str) -> Node {
                 weight: 600,
                 families: vec!["Cal Sans".into(), "Geist".into()],
                 tracking: 0.0,
+                tabular_nums: false,
             };
             let mut clock_style = Style::new(72.0, 600);
             clock_style.tracking = -0.025;
@@ -1547,6 +1642,73 @@ fn gallery(name: &str) -> Node {
             Node::Column {
                 children: vec![mirror_demo, compact_demo],
                 gap: 48.0,
+                pad: [0.0; 4],
+                align: Align::Center,
+            }
+        }
+        "date-reel" => {
+            use agentwm_ui::{DateReelLocale, DateReelMode, MinuteStep, date_reel};
+            let mut readout_style = Style::new(14.0, 400);
+            readout_style.tabular_nums = true;
+            let readout_col = Colour::OnGlass {
+                light: rgb(115, 115, 115),
+                dark: rgb(161, 161, 161),
+            };
+            Node::Column {
+                children: vec![
+                    date_reel(
+                        160,
+                        DateReelMode::DateTime,
+                        Some(date_reel_default),
+                        None,
+                        None,
+                        None,
+                        DateReelLocale::EnUs,
+                        MinuteStep::Five,
+                        Vec::new(),
+                        true,
+                        false,
+                        false,
+                    ),
+                    Node::Row {
+                        children: vec![
+                            button(
+                                161,
+                                "In an hour",
+                                Size::Small,
+                                tinted(255, 105, 0),
+                                white,
+                                None,
+                            ),
+                            button(
+                                162,
+                                "Tomorrow, 9:00",
+                                Size::Small,
+                                Material::CLEAR,
+                                Colour::TEXT,
+                                None,
+                            ),
+                            button(
+                                163,
+                                "Monday, 9:00",
+                                Size::Small,
+                                tinted(152, 16, 250),
+                                white,
+                                None,
+                            ),
+                        ],
+                        gap: 8.0,
+                        pad: [0.0; 4],
+                        align: Align::Center,
+                    },
+                    Node::Line {
+                        text: readout.unwrap_or_default(),
+                        style: readout_style,
+                        colour: readout_col,
+                        height: 20.0,
+                    },
+                ],
+                gap: 20.0,
                 pad: [0.0; 4],
                 align: Align::Center,
             }

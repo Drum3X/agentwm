@@ -129,6 +129,51 @@ pub mod light {
 /// The height the shading is designed for, in design units (`DESIGN_HEIGHT`).
 pub const DESIGN_HEIGHT: f32 = 120.0;
 
+/// Evaluates CSS `cubic-bezier(x1, y1, x2, y2)` at progress `x` in `0..=1`.
+pub fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if x <= 0.0 || x >= 1.0 {
+        return x;
+    }
+    let cx = 3.0 * x1;
+    let bx = 3.0 * (x2 - x1) - cx;
+    let ax = 1.0 - cx - bx;
+    let cy = 3.0 * y1;
+    let by = 3.0 * (y2 - y1) - cy;
+    let ay = 1.0 - cy - by;
+
+    let sample_x = |t: f32| ((ax * t + bx) * t + cx) * t;
+    let sample_dx = |t: f32| (3.0 * ax * t + 2.0 * bx) * t + cx;
+    let sample_y = |t: f32| ((ay * t + by) * t + cy) * t;
+
+    let mut lo = 0.0f32;
+    let mut hi = 1.0f32;
+    let mut t = x;
+    for _ in 0..8 {
+        let err = sample_x(t) - x;
+        if err.abs() < 1e-6 {
+            return sample_y(t);
+        }
+        if err < 0.0 {
+            lo = t;
+        } else {
+            hi = t;
+        }
+        let d = sample_dx(t);
+        let next = if d.abs() > 1e-6 {
+            t - err / d
+        } else {
+            0.5 * (lo + hi)
+        };
+        t = if next > lo && next < hi {
+            next
+        } else {
+            0.5 * (lo + hi)
+        };
+    }
+    sample_y(t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

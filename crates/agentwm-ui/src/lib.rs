@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 mod action_button;
+mod date_reel;
 mod icons;
 mod slide_to_confirm;
 
@@ -14,13 +15,18 @@ use action_button::{
 };
 pub use action_button::{ActionState, ActionWork, action_button, action_reset};
 use agentwm_gfx::liquid::{
-    AccordionMotion, Button, ControlSnapshot, DialogMotion, Field, Lens, Motion, Opening, Pointer,
-    Popup, SlideKey, Spring, SurfaceLight, SwipeOutcome, Tabs, ToasterMotion,
+    AccordionMotion, Button, ControlSnapshot, DateReel, DateReelConfig, DateReelKey, DialogMotion,
+    Field, Lens, Motion, Opening, Pointer, Popup, SlideKey, Spring, SurfaceLight, SwipeOutcome,
+    Tabs, ToasterMotion,
     controls::{Checkbox, Control, Slider, Switch, Touch},
+    date_reel::params as date_reel_params,
     field::search_tune,
     overlay::{accordion as accordion_tune, dialog as dialog_tune, toast as toast_tune},
 };
+pub use agentwm_gfx::liquid::{DateReelLocale, DateReelMode, HourCycle, MinuteStep, SegmentKind};
 pub use agentwm_text::{Fonts, Run, Style};
+pub use date_reel::date_reel;
+use date_reel::{DateReelState, measure_columns};
 pub use icons::{Icon, Icons};
 pub use slide_to_confirm::{SlideIcon, SlideSize, SlideState, SlideWork, slide_to_confirm};
 use slide_to_confirm::{SlideSpec, SlideToConfirmState, slide_metrics};
@@ -44,6 +50,7 @@ pub enum Key {
     Enter,
     Escape,
     Tab,
+    ShiftTab,
     Up,
     Down,
     PageUp,
@@ -370,6 +377,21 @@ pub enum Node {
         fill: Rgb,
         text: Rgb,
         style: Style,
+    },
+    /// The kit's GlassDateReel: date/time wheel picker with a flat selection band (no glass lens).
+    DateReel {
+        id: u32,
+        mode: DateReelMode,
+        default_value: Option<String>,
+        min: Option<String>,
+        max: Option<String>,
+        hour_cycle: Option<HourCycle>,
+        locale: DateReelLocale,
+        minute_step: MinuteStep,
+        unavailable: Vec<String>,
+        intro: bool,
+        disabled: bool,
+        read_only: bool,
     },
     Space {
         size: [f32; 2],
@@ -890,6 +912,13 @@ pub enum Item {
         fill: Rgb,
         text: Rgb,
         style: Style,
+    },
+    DateReel {
+        id: u32,
+        rect: [f32; 4],
+        columns: Vec<f32>,
+        disabled: bool,
+        dark: f32,
     },
 }
 
@@ -1473,7 +1502,10 @@ pub struct Ui {
     action_resets: HashMap<u32, ActionResetState>,
     slides: HashMap<u32, SlideToConfirmState>,
     plain_buttons: HashMap<u32, PlainButtonState>,
-    /// Currently focused Input or Search id.
+    date_reels: HashMap<u32, DateReelState>,
+    clicked_buttons: Vec<u32>,
+    glass_keyboard_focused: Option<u32>,
+    /// Currently focused widget id.
     focused: Option<u32>,
     /// Control id currently grabbed by a held pointer, and accumulated seconds for switch flicks.
     grabbed_control: Option<u32>,
@@ -1519,6 +1551,9 @@ impl Ui {
             action_resets: HashMap::new(),
             slides: HashMap::new(),
             plain_buttons: HashMap::new(),
+            date_reels: HashMap::new(),
+            clicked_buttons: Vec::new(),
+            glass_keyboard_focused: None,
             focused: None,
             grabbed_control: None,
             grabbed_button: None,
@@ -1720,6 +1755,43 @@ impl Ui {
             }
             Node::SlideToConfirm { size, width, .. } => [*width, slide_metrics(*size).h],
             Node::PlainButton { size, .. } => *size,
+            Node::DateReel {
+                id,
+                mode,
+                default_value,
+                min,
+                max,
+                hour_cycle,
+                locale,
+                minute_step,
+                unavailable,
+                intro,
+                disabled,
+                read_only,
+            } => {
+                let cfg = DateReelConfig {
+                    mode: *mode,
+                    default_value: default_value.clone(),
+                    min: min.clone(),
+                    max: max.clone(),
+                    hour_cycle: *hour_cycle,
+                    locale: *locale,
+                    minute_step: *minute_step,
+                    unavailable: unavailable.clone(),
+                    intro: *intro,
+                    disabled: *disabled,
+                    read_only: *read_only,
+                };
+                let w: f32 = if let Some(st) = self.date_reels.get(id)
+                    && st.reel.config() == &cfg
+                {
+                    st.total_width()
+                } else {
+                    let reel = DateReel::new(cfg);
+                    measure_columns(&mut self.fonts, &reel).into_iter().sum()
+                };
+                [w, date_reel_params::HEIGHT]
+            }
         }
     }
 
@@ -2498,6 +2570,51 @@ impl Ui {
                     style: style.clone(),
                 });
             }
+            Node::DateReel {
+                id,
+                mode,
+                default_value,
+                min,
+                max,
+                hour_cycle,
+                locale,
+                minute_step,
+                unavailable,
+                intro,
+                disabled,
+                read_only,
+            } => {
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                let cfg = DateReelConfig {
+                    mode: *mode,
+                    default_value: default_value.clone(),
+                    min: min.clone(),
+                    max: max.clone(),
+                    hour_cycle: *hour_cycle,
+                    locale: *locale,
+                    minute_step: *minute_step,
+                    unavailable: unavailable.clone(),
+                    intro: *intro,
+                    disabled: *disabled,
+                    read_only: *read_only,
+                };
+                let cols = if let Some(st) = self.date_reels.get_mut(id) {
+                    st.sync_config(&mut self.fonts, cfg);
+                    st.col_widths.clone()
+                } else {
+                    let st = DateReelState::new(&mut self.fonts, cfg);
+                    let cols = st.col_widths.clone();
+                    self.date_reels.insert(*id, st);
+                    cols
+                };
+                out.push(Item::DateReel {
+                    id: *id,
+                    rect: [at[0], at[1], size[0], size[1]],
+                    columns: cols,
+                    disabled: *disabled,
+                    dark,
+                });
+            }
             Node::Icon {
                 icon,
                 size,
@@ -2671,6 +2788,11 @@ impl Ui {
     pub fn step(&mut self, items: &[Item], pointer: Pointer, dt: f32) -> bool {
         self.clock += dt;
         let mut moving = false;
+        let released_button = if !pointer.down && self.was_down {
+            self.grabbed_button
+        } else {
+            None
+        };
         if !pointer.down {
             self.grabbed_control = None;
             self.grabbed_button = None;
@@ -2678,7 +2800,8 @@ impl Ui {
         let active_drag_grab = self.grabbed_control.is_some()
             || self.grabbed_button.is_some()
             || self.actions.values().any(|s| s.pressed)
-            || self.slides.values().any(|s| s.is_dragging());
+            || self.slides.values().any(|s| s.is_dragging())
+            || self.date_reels.values().any(|s| s.dragging_col.is_some());
         let modal_dialog_open = items.iter().any(|it| {
             matches!(it, Item::Dialog { id, .. }
                 if self.dialogs.get(id).is_some_and(|s| s.motion.is_open()))
@@ -2805,6 +2928,7 @@ impl Ui {
                         let r = radius.unwrap_or(body[2].min(body[3]) / 2.0);
                         if Button::over(*body, r, at) {
                             self.grabbed_button = Some(*id);
+                            self.glass_keyboard_focused = None;
                             break;
                         }
                     }
@@ -2822,6 +2946,12 @@ impl Ui {
                 && *material != Material::Card
             {
                 let r = radius.unwrap_or(body[2].min(body[3]) / 2.0);
+                if released_button == Some(*id)
+                    && let Some(at) = pointer.at
+                    && Button::over(*body, r, at)
+                {
+                    self.clicked_buttons.push(*id);
+                }
                 let btn_ptr = if self.grabbed_button == Some(*id) {
                     pointer
                 } else {
@@ -3859,10 +3989,78 @@ impl Ui {
                     st.keyboard_focused = false;
                 }
             }
+            if let Item::DateReel {
+                id, rect, disabled, ..
+            } = item
+                && let Some(st) = self.date_reels.get_mut(id)
+            {
+                let d_ptr = if st.dragging_col.is_some() {
+                    pointer
+                } else {
+                    bg_pointer
+                };
+                if let Some(drag_col) = st.dragging_col {
+                    if !d_ptr.down {
+                        let y = d_ptr.at.map_or(0.0, |p| p[1]);
+                        let cancel = d_ptr.at.is_none();
+                        moving |= st.reel.pointer_up(drag_col, y, rect[1], rect[3], cancel);
+                        st.dragging_col = None;
+                    } else if let Some([_, py]) = d_ptr.at {
+                        moving |= st.reel.pointer_move(drag_col, py);
+                    }
+                } else if began {
+                    if let Some([px, py]) = bg_pointer.at
+                        && let Some(col_idx) = st.column_at(*rect, px, py)
+                    {
+                        if !*disabled {
+                            if self.focused == Some(*id) && st.focused_col != Some(col_idx) {
+                                st.reel.snap_minute_on_blur();
+                            }
+                            self.focused = Some(*id);
+                            self.glass_keyboard_focused = None;
+                            st.focused_col = Some(col_idx);
+                            st.pressed = true;
+                            if st.reel.pointer_down(col_idx, py) {
+                                st.dragging_col = Some(col_idx);
+                                moving = true;
+                            }
+                        }
+                    } else if self.focused == Some(*id) {
+                        st.blur();
+                        self.focused = None;
+                        moving = true;
+                    }
+                }
+                moving |= st.reel.step(dt);
+            }
         }
         moving |= self.step_parts(bg_pointer, dt);
         self.was_down = pointer.down;
         moving
+    }
+
+    /// Delivers a vertical wheel event (`dy` in browser pixels, positive scrolls forward/down)
+    /// to any [`Node::DateReel`] column under `at`.
+    pub fn wheel(&mut self, items: &[Item], at: [f32; 2], dy: f32) -> bool {
+        let modal_dialog_open = items.iter().any(|it| {
+            matches!(it, Item::Dialog { id, .. }
+                if self.dialogs.get(id).is_some_and(|s| s.motion.is_open()))
+        });
+        if modal_dialog_open {
+            return false;
+        }
+        for item in items {
+            if let Item::DateReel {
+                id, rect, disabled, ..
+            } = item
+                && !*disabled
+                && let Some(st) = self.date_reels.get_mut(id)
+                && let Some(col_idx) = st.column_at(*rect, at[0], at[1])
+            {
+                return st.reel.wheel(col_idx, dy);
+            }
+        }
+        false
     }
 
     /// Delivers a keyboard event to the focused [`Node::Input`], [`Node::Search`], or open [`Node::Dialog`].
@@ -3953,34 +4151,82 @@ impl Ui {
                 return true;
             }
         }
-        if key == Key::Tab {
-            let search_consumes_tab = self.focused.is_some_and(|fid| {
-                items.iter().any(|it| {
-                    matches!(it, Item::Search { id, .. } if *id == fid)
-                        && self
-                            .searches
-                            .get(&fid)
-                            .is_some_and(|s| !s.buf.text.is_empty())
-                })
-            });
-            if !search_consumes_tab {
-                let ids: Vec<u32> = items
-                    .iter()
-                    .filter_map(|it| match it {
-                        Item::ActionButton { id, disabled, .. } if !*disabled => Some(*id),
-                        Item::SlideToConfirm { id, disabled, .. } if !*disabled => Some(*id),
-                        Item::PlainButton { id, .. } => Some(*id),
-                        _ => None,
+        if matches!(key, Key::Tab | Key::ShiftTab) {
+            let search_consumes_tab = key == Key::Tab
+                && self.focused.is_some_and(|fid| {
+                    items.iter().any(|it| {
+                        matches!(it, Item::Search { id, .. } if *id == fid)
+                            && self
+                                .searches
+                                .get(&fid)
+                                .is_some_and(|s| !s.buf.text.is_empty())
                     })
-                    .collect();
-                if !ids.is_empty() {
-                    let prev = self.focused;
-                    let next = match prev.and_then(|f| ids.iter().position(|&id| id == f)) {
-                        Some(pos) => ids[(pos + 1) % ids.len()],
-                        None => ids[0],
+                });
+            if !search_consumes_tab {
+                #[derive(Clone, Copy, PartialEq, Eq)]
+                enum FocusTarget {
+                    Widget(u32),
+                    DateReelCol(u32, usize),
+                }
+                let mut targets = Vec::new();
+                for it in items {
+                    match it {
+                        Item::ActionButton { id, disabled, .. } if !*disabled => {
+                            targets.push(FocusTarget::Widget(*id));
+                        }
+                        Item::SlideToConfirm { id, disabled, .. } if !*disabled => {
+                            targets.push(FocusTarget::Widget(*id));
+                        }
+                        Item::PlainButton { id, .. } => {
+                            targets.push(FocusTarget::Widget(*id));
+                        }
+                        Item::Glass { id, material, .. } if *material != Material::Card => {
+                            targets.push(FocusTarget::Widget(*id));
+                        }
+                        Item::DateReel {
+                            id,
+                            columns,
+                            disabled,
+                            ..
+                        } if !*disabled => {
+                            for col in 0..columns.len() {
+                                targets.push(FocusTarget::DateReelCol(*id, col));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if !targets.is_empty() {
+                    let prev_id = self.focused;
+                    let current = prev_id.map(|fid| {
+                        if let Some(col) = self.date_reels.get(&fid).and_then(|s| s.focused_col) {
+                            FocusTarget::DateReelCol(fid, col)
+                        } else {
+                            FocusTarget::Widget(fid)
+                        }
+                    });
+                    let next = match current.and_then(|cur| targets.iter().position(|&t| t == cur))
+                    {
+                        Some(pos) => {
+                            if key == Key::ShiftTab {
+                                targets[(pos + targets.len() - 1) % targets.len()]
+                            } else {
+                                targets[(pos + 1) % targets.len()]
+                            }
+                        }
+                        None => {
+                            if key == Key::ShiftTab {
+                                targets[targets.len() - 1]
+                            } else {
+                                targets[0]
+                            }
+                        }
                     };
-                    if let Some(p) = prev
-                        && p != next
+                    let next_id = match next {
+                        FocusTarget::Widget(id) | FocusTarget::DateReelCol(id, _) => id,
+                    };
+                    if let Some(p) = prev_id
+                        && p != next_id
                     {
                         if let Some(st) = self.slides.get_mut(&p) {
                             st.blur();
@@ -3991,16 +4237,33 @@ impl Ui {
                         if let Some(st) = self.plain_buttons.get_mut(&p) {
                             st.keyboard_focused = false;
                         }
+                        if let Some(st) = self.date_reels.get_mut(&p) {
+                            st.blur();
+                        }
                     }
-                    self.focused = Some(next);
-                    if let Some(st) = self.actions.get_mut(&next) {
-                        st.keyboard_focused = true;
-                    }
-                    if let Some(st) = self.slides.get_mut(&next) {
-                        st.keyboard_focused = true;
-                    }
-                    if let Some(st) = self.plain_buttons.get_mut(&next) {
-                        st.keyboard_focused = true;
+                    self.focused = Some(next_id);
+                    self.glass_keyboard_focused = None;
+                    match next {
+                        FocusTarget::Widget(id) => {
+                            if let Some(st) = self.actions.get_mut(&id) {
+                                st.keyboard_focused = true;
+                            } else if let Some(st) = self.slides.get_mut(&id) {
+                                st.keyboard_focused = true;
+                            } else if let Some(st) = self.plain_buttons.get_mut(&id) {
+                                st.keyboard_focused = true;
+                            } else {
+                                self.glass_keyboard_focused = Some(id);
+                            }
+                        }
+                        FocusTarget::DateReelCol(id, col) => {
+                            if let Some(st) = self.date_reels.get_mut(&id) {
+                                if prev_id == Some(id) && st.focused_col != Some(col) {
+                                    st.reel.snap_minute_on_blur();
+                                }
+                                st.focused_col = Some(col);
+                                st.pressed = false;
+                            }
+                        }
                     }
                     return true;
                 }
@@ -4148,6 +4411,39 @@ impl Ui {
                     }
                 }
             }
+            if let Item::Glass { id, material, .. } = item
+                && *id == fid
+                && *material != Material::Card
+                && matches!(key, Key::Enter | Key::Char(' '))
+            {
+                self.clicked_buttons.push(*id);
+                return true;
+            }
+            if let Item::DateReel { id, .. } = item
+                && *id == fid
+                && let Some(st) = self.date_reels.get_mut(id)
+            {
+                st.pressed = false;
+                let col = st.focused_col.unwrap_or(0);
+                let dk = match key {
+                    Key::Left => Some(DateReelKey::Left),
+                    Key::Right => Some(DateReelKey::Right),
+                    Key::Up => Some(DateReelKey::Up),
+                    Key::Down => Some(DateReelKey::Down),
+                    Key::PageUp => Some(DateReelKey::PageUp),
+                    Key::PageDown => Some(DateReelKey::PageDown),
+                    Key::Home => Some(DateReelKey::Home),
+                    Key::End => Some(DateReelKey::End),
+                    Key::Char(c) => Some(DateReelKey::Char(c)),
+                    _ => None,
+                };
+                if let Some(dk) = dk {
+                    let (handled, next_col) = st.reel.key(col, dk);
+                    st.focused_col = Some(next_col);
+                    return handled;
+                }
+                return false;
+            }
         }
         false
     }
@@ -4178,12 +4474,16 @@ impl Ui {
         for st in self.slides.values_mut() {
             changed |= st.blur();
         }
+        self.glass_keyboard_focused = None;
         if let Some(fid) = self.focused.take() {
             if let Some(st) = self.actions.get_mut(&fid) {
                 st.keyboard_focused = false;
             }
             if let Some(st) = self.plain_buttons.get_mut(&fid) {
                 st.keyboard_focused = false;
+            }
+            if let Some(st) = self.date_reels.get_mut(&fid) {
+                st.blur();
             }
             changed = true;
         }
@@ -4312,6 +4612,32 @@ impl Ui {
         self.slides.get(&id).map(|st| st.run_id)
     }
 
+    /// Programmatically sets the ISO value of a [`Node::DateReel`] by `id`.
+    pub fn set_date_reel_value(&mut self, id: u32, iso: &str) -> bool {
+        self.date_reels
+            .get_mut(&id)
+            .is_some_and(|st| st.reel.set_value(iso))
+    }
+
+    /// Current ISO value of a [`Node::DateReel`] by `id`.
+    pub fn date_reel_value(&self, id: u32) -> Option<String> {
+        self.date_reels
+            .get(&id)
+            .map(|st| st.reel.value().to_string())
+    }
+
+    /// Formatted readout of a [`Node::DateReel`] once settled or set externally.
+    pub fn date_reel_readout(&self, id: u32) -> Option<String> {
+        self.date_reels
+            .get(&id)
+            .and_then(|st| st.reel.formatted_readout())
+    }
+
+    /// Drains the IDs of [`Node::Glass`] buttons clicked (or keyboard-activated) since the last call.
+    pub fn take_clicked_buttons(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.clicked_buttons)
+    }
+
     /// Sets the focused widget id (e.g. for keyboard activation of [`Node::ActionButton`] or [`Node::SlideToConfirm`]).
     pub fn set_focus(&mut self, id: Option<u32>) {
         if let Some(prev) = self.focused
@@ -4326,17 +4652,22 @@ impl Ui {
             if let Some(st) = self.plain_buttons.get_mut(&prev) {
                 st.keyboard_focused = false;
             }
+            if let Some(st) = self.date_reels.get_mut(&prev) {
+                st.blur();
+            }
         }
         self.focused = id;
+        self.glass_keyboard_focused = None;
         if let Some(fid) = id {
             if let Some(st) = self.actions.get_mut(&fid) {
                 st.keyboard_focused = true;
-            }
-            if let Some(st) = self.slides.get_mut(&fid) {
+            } else if let Some(st) = self.slides.get_mut(&fid) {
                 st.keyboard_focused = true;
-            }
-            if let Some(st) = self.plain_buttons.get_mut(&fid) {
+            } else if let Some(st) = self.plain_buttons.get_mut(&fid) {
                 st.keyboard_focused = true;
+            } else if let Some(st) = self.date_reels.get_mut(&fid) {
+                st.focused_col.get_or_insert(0);
+                st.pressed = false;
             }
         }
     }
@@ -6871,8 +7202,51 @@ impl Ui {
                             paint_focus_ring([bx, by, bw, bh], scale, layer, width);
                         }
                     }
+                    Item::DateReel {
+                        id,
+                        rect,
+                        disabled,
+                        dark,
+                        ..
+                    } => {
+                        let focused = self.focused == Some(*id);
+                        if let Some(st) = self.date_reels.get_mut(id) {
+                            let shifted =
+                                [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]];
+                            st.paint(
+                                &mut self.fonts,
+                                shifted,
+                                *dark,
+                                focused,
+                                *disabled,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                    }
                 }
                 i += 1;
+            }
+            if pass == 0
+                && let Some(fid) = self.focused
+                && self.glass_keyboard_focused == Some(fid)
+            {
+                for item in items {
+                    if let Item::Glass {
+                        id, body, material, ..
+                    } = item
+                        && *id == fid
+                        && *material != Material::Card
+                    {
+                        paint_focus_ring(
+                            [body[0] - shift[0], body[1] - shift[1], body[2], body[3]],
+                            scale,
+                            layer,
+                            width,
+                        );
+                    }
+                }
             }
         }
         if !overlays {
@@ -8193,7 +8567,7 @@ pub fn badge(id: u32, word: &str, fill: Rgb, ink: Rgb) -> Node {
 }
 
 /// A box of `colour` at `opacity` with corners of `radius`, smoothed at its edge, painted over `layer`.
-fn fill_alpha(
+pub(crate) fn fill_alpha(
     rect: [f32; 4],
     radius: f32,
     colour: Rgb,
@@ -8405,7 +8779,7 @@ pub(crate) fn blit_transformed(
 /// As [`blit_transformed`], with an overall `opacity` (0..1) and optional rounded-rectangle `clip`
 /// `(rect, radius)` in destination coordinates.
 #[allow(clippy::too_many_arguments)]
-fn blit_transformed_clipped(
+pub(crate) fn blit_transformed_clipped(
     src: &[[f32; 4]],
     sw: usize,
     sh: usize,
@@ -8420,13 +8794,13 @@ fn blit_transformed_clipped(
     width: usize,
 ) {
     let opacity = opacity.clamp(0.0, 1.0);
-    if opacity <= 0.0 {
+    if opacity <= 0.0 || stretch[0] < 0.01 || stretch[1] < 0.01 {
         return;
     }
     let height = layer.len() / width.max(1);
     let [bx, by, bw, bh] = body;
     let (cx, cy) = (bx + bw / 2.0, by + bh / 2.0);
-    let (sx, sy) = (stretch[0].max(0.1), stretch[1].max(0.1));
+    let (sx, sy) = (stretch[0].max(0.01), stretch[1].max(0.01));
     let half_w = (bw / 2.0 + pad) * sx;
     let half_h = (bh / 2.0 + pad) * sy;
     let mut x0 = ((cx + offset[0] - half_w) * scale).floor().max(0.0) as usize;
@@ -10481,5 +10855,262 @@ mod tests {
         assert_eq!(ui.slide_state(620), Some(SlideState::Idle));
         assert!(ui.slide_failed(620));
         assert!(!ui.complete_slide(620, run1));
+    }
+
+    #[test]
+    fn date_reel_layout_columns_zero_lenses_and_interaction() {
+        let mut ui = ui();
+        let en = date_reel(
+            700,
+            DateReelMode::DateTime,
+            Some("2026-12-18T09:00"),
+            None,
+            None,
+            None,
+            DateReelLocale::EnUs,
+            MinuteStep::Five,
+            Vec::new(),
+            false,
+            false,
+            false,
+        );
+        let size_en = ui.measure(&en);
+        assert!((size_en[1] - 241.92).abs() < 1e-3);
+        let items_en = ui.layout(&en, [20.0, 20.0], 0.0);
+        let Item::DateReel { rect, columns, .. } = &items_en[0] else {
+            panic!("expected DateReel");
+        };
+        assert_eq!(columns.len(), 6);
+        assert!((rect[3] - 241.92).abs() < 1e-3);
+        assert!(
+            ui.lenses(&items_en, [1.0; 3]).is_empty(),
+            "DateReel emits zero lenses"
+        );
+
+        // tr-TR DateTime defaults to 5 columns (24h).
+        let tr = date_reel(
+            701,
+            DateReelMode::DateTime,
+            Some("2026-12-18T09:00"),
+            None,
+            None,
+            None,
+            DateReelLocale::TrTr,
+            MinuteStep::Five,
+            Vec::new(),
+            false,
+            false,
+            false,
+        );
+        let items_tr = ui.layout(&tr, [20.0, 20.0], 0.0);
+        let Item::DateReel {
+            columns: cols_tr, ..
+        } = &items_tr[0]
+        else {
+            panic!("expected DateReel");
+        };
+        assert_eq!(cols_tr.len(), 5);
+
+        // Readout is empty initially, then populates on tap / wheel / drag / preset.
+        assert_eq!(ui.date_reel_readout(700), None);
+        // Wheel on minute column (col 4).
+        let min_x = rect[0] + columns[..4].iter().sum::<f32>() + columns[4] * 0.5;
+        let center_y = rect[1] + rect[3] / 2.0;
+        assert!(ui.wheel(&items_en, [min_x, center_y], 60.0));
+        for _ in 0..180 {
+            ui.step(&items_en, Pointer::default(), 1.0 / 60.0);
+        }
+        assert_eq!(ui.date_reel_value(700).as_deref(), Some("2026-12-18T09:05"));
+        assert_eq!(
+            ui.date_reel_readout(700).as_deref(),
+            Some("Friday, December 18 at 9:05 AM")
+        );
+
+        // Drag Month (col 0) even outside column rect (grabbed pointer capture).
+        let mon_x = rect[0] + columns[0] * 0.5;
+        ui.step(
+            &items_en,
+            Pointer {
+                at: Some([mon_x, center_y]),
+                down: true,
+            },
+            1.0 / 60.0,
+        );
+        ui.step(
+            &items_en,
+            Pointer {
+                at: Some([mon_x + 200.0, center_y - 42.0]),
+                down: true,
+            },
+            1.0 / 60.0,
+        );
+        // Pause briefly while held so velocity decays past FLICK_WINDOW (clean drag, not flick).
+        for _ in 0..5 {
+            ui.step(
+                &items_en,
+                Pointer {
+                    at: Some([mon_x + 200.0, center_y - 42.0]),
+                    down: true,
+                },
+                1.0 / 60.0,
+            );
+        }
+        ui.step(
+            &items_en,
+            Pointer {
+                at: Some([mon_x + 200.0, center_y - 42.0]),
+                down: false,
+            },
+            1.0 / 60.0,
+        );
+        for _ in 0..180 {
+            ui.step(&items_en, Pointer::default(), 1.0 / 60.0);
+        }
+        assert_eq!(ui.date_reel_value(700).as_deref(), Some("2026-01-18T09:05"));
+
+        // Tap 1 row below center on Day (col 1) -> Jan 19.
+        let day_x = rect[0] + columns[0] + columns[1] * 0.5;
+        let tap_y = center_y + 120.96 * (20.0 * std::f32::consts::PI / 180.0).sin();
+        ui.step(
+            &items_en,
+            Pointer {
+                at: Some([day_x, tap_y]),
+                down: true,
+            },
+            1.0 / 60.0,
+        );
+        ui.step(
+            &items_en,
+            Pointer {
+                at: Some([day_x, tap_y]),
+                down: false,
+            },
+            1.0 / 60.0,
+        );
+        for _ in 0..180 {
+            ui.step(&items_en, Pointer::default(), 1.0 / 60.0);
+        }
+        assert_eq!(ui.date_reel_value(700).as_deref(), Some("2026-01-19T09:05"));
+    }
+
+    #[test]
+    fn date_reel_focus_ring_pressed_suppression_presets_and_invalid_color() {
+        let mut ui = ui();
+        let tree = Node::Column {
+            children: vec![
+                date_reel(
+                    710,
+                    DateReelMode::DateTime,
+                    Some("2026-12-18T09:00"),
+                    Some("2026-12-18T09:00"),
+                    Some("2026-12-20T23:59"),
+                    None,
+                    DateReelLocale::EnUs,
+                    MinuteStep::Five,
+                    Vec::new(),
+                    false,
+                    false,
+                    false,
+                ),
+                button(
+                    711,
+                    "Tomorrow, 9:00",
+                    Size::Small,
+                    Material::CLEAR,
+                    Colour::TEXT,
+                    None,
+                ),
+            ],
+            gap: 20.0,
+            pad: [0.0; 4],
+            align: Align::Center,
+        };
+        let items = ui.layout(&tree, [40.0, 20.0], 0.0);
+        let Item::DateReel { rect, columns, .. } = &items[0] else {
+            panic!("expected DateReel");
+        };
+        let Item::Glass { body: btn_body, .. } = &items[1] else {
+            panic!("expected GlassButton");
+        };
+
+        // Pointer press focuses DateReel without drawing the #3291FF focus ring (`pressed = true`).
+        let col0_pt = [rect[0] + columns[0] * 0.5, rect[1] + rect[3] / 2.0];
+        ui.step(
+            &items,
+            Pointer {
+                at: Some(col0_pt),
+                down: true,
+            },
+            1.0 / 60.0,
+        );
+        ui.step(
+            &items,
+            Pointer {
+                at: Some(col0_pt),
+                down: false,
+            },
+            1.0 / 60.0,
+        );
+        assert_eq!(ui.focused(), Some(710));
+        let (w, h) = (440usize, 360usize);
+        let mut pressed_layer = vec![[0.0f32; 4]; w * h];
+        ui.paint(&items, 1.0, &mut pressed_layer, w);
+        let has_ring = |buf: &[[f32; 4]]| {
+            buf.iter()
+                .any(|p| p[3] > 0.3 && p[2] > 0.7 && p[0] < 0.35 && p[1] > 0.35)
+        };
+        assert!(!has_ring(&pressed_layer), "pressed suppresses focus ring");
+
+        // Any non-Shift keydown (e.g. Right) clears `pressed` and shows the blue focus ring.
+        assert!(ui.key(&items, Key::Right));
+        let mut key_layer = vec![[0.0f32; 4]; w * h];
+        ui.paint(&items, 1.0, &mut key_layer, w);
+        assert!(
+            has_ring(&key_layer),
+            "keyboard focus ring must paint in #3291FF"
+        );
+
+        // ShiftTab moves back to col 0; Up changes Day to Dec 19; Down below min triggers invalid red.
+        assert!(ui.key(&items, Key::ShiftTab));
+        assert_eq!(ui.date_reels.get(&710).unwrap().focused_col, Some(0));
+        assert!(ui.key(&items, Key::Right));
+        assert!(ui.key(&items, Key::Down)); // Dec 17 < min Dec 18 -> invalid
+        for _ in 0..120 {
+            ui.step(&items, Pointer::default(), 1.0 / 60.0);
+        }
+        let mut invalid_layer = vec![[0.0f32; 4]; w * h];
+        ui.paint(&items, 1.0, &mut invalid_layer, w);
+        let has_red = invalid_layer
+            .iter()
+            .any(|p| p[3] > 0.4 && p[0] > 0.8 && p[1] < 0.3 && p[2] < 0.3);
+        assert!(has_red, "invalid value must draw sharp window in #FF3B30");
+
+        // Clicking GlassButton emits clicked button id, drives set_date_reel_value & readout.
+        let btn_pt = [
+            btn_body[0] + btn_body[2] / 2.0,
+            btn_body[1] + btn_body[3] / 2.0,
+        ];
+        ui.step(
+            &items,
+            Pointer {
+                at: Some(btn_pt),
+                down: true,
+            },
+            1.0 / 60.0,
+        );
+        ui.step(
+            &items,
+            Pointer {
+                at: Some(btn_pt),
+                down: false,
+            },
+            1.0 / 60.0,
+        );
+        assert_eq!(ui.take_clicked_buttons(), vec![711]);
+        assert!(ui.set_date_reel_value(710, "2026-12-18T09:00"));
+        assert_eq!(
+            ui.date_reel_readout(710).as_deref(),
+            Some("Friday, December 18 at 9:00 AM")
+        );
     }
 }
