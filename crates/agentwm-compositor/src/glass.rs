@@ -1221,11 +1221,9 @@ pub fn surface_elements<R: AsGles>(
         })
         .collect();
     let out = LiquidElement::of(renderer, &frames, scale, screen, first, turned);
-    // (Tinted glass keeps its own colour: the tone is that of the first glass that takes one,
-    // falling back to the probed backdrop tone when a surface has only tinted glass.)
-    if let Some(first) = out.iter().find(|e| !e.tinted()) {
-        surface::tell_tone(surface, first.dark());
-    } else if let Some(dark) = out.iter().find_map(LiquidElement::page_dark) {
+    // (Tinted and fixed-color lenses keep their own colour: the tone is that of the first glass
+    // that adapts to the page, falling back to the probed backdrop tone otherwise.)
+    if let Some(dark) = liquid::surface_tone(&out) {
         surface::tell_tone(surface, dark);
     }
     let lights: Vec<(usize, f32)> = out.iter().filter_map(LiquidElement::light).collect();

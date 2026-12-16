@@ -94,6 +94,10 @@ pub struct Lens {
     /// (light) rather than black and white.
     #[serde(default)]
     pub tabs_lens: bool,
+    /// True for a `Kind::Surface` lens whose tint colour is fixed (e.g. SlideToConfirm's frosted
+    /// white thumb dissolving into `fill_bg`) rather than adapting to light/dark page tone.
+    #[serde(default)]
+    pub fixed_color: bool,
     /// Opacity multiplier (0..=1, default 1) set by [`Lens::with_opacity`] so `on_page_eased`
     /// preserves surface fade-in/fade-out on `border_alpha`.
     #[serde(default = "default_one")]
@@ -353,6 +357,7 @@ impl Lens {
             tone_of: None,
             popup_surface: false,
             tabs_lens: false,
+            fixed_color: false,
             surface_opacity: 1.0,
         }
     }
@@ -487,11 +492,13 @@ impl Lens {
         match self.kind {
             Kind::Button => self.color = [t; 3],
             Kind::Surface => {
-                self.color = if self.tabs_lens {
-                    [mix(64.0 / 255.0, 1.0); 3]
-                } else {
-                    [t; 3]
-                };
+                if !self.fixed_color {
+                    self.color = if self.tabs_lens {
+                        [mix(64.0 / 255.0, 1.0); 3]
+                    } else {
+                        [t; 3]
+                    };
+                }
                 if self.popup_surface {
                     self.border = Some([1.0 - t; 3]);
                     self.border_alpha = mix(0.79, 0.08) * self.surface_opacity;
@@ -1239,5 +1246,20 @@ mod tests {
             (faded.tune.saturation - 1.0).abs() < 1e-5,
             "saturation should interpolate to 1.0 at opacity 0"
         );
+    }
+
+    #[test]
+    fn fixed_color_surface_preserves_tint_while_adapting_surface_and_light() {
+        let mut lens = Lens::button(0.0, 0.0, 88.0, 88.0, None, [1.0; 3]);
+        lens.kind = Kind::Surface;
+        lens.fixed_color = true;
+        lens.color = [0.2, 0.57, 1.0];
+        lens.light = Some(lens.press_light(0.0, 0.0, 1.0));
+        let light_before = lens.light.unwrap()[3];
+
+        lens.on_page_eased([0.08; 3], 0.0);
+        assert_eq!(lens.color, [0.2, 0.57, 1.0]);
+        assert_eq!(lens.surface, [0.08; 3]);
+        assert!(lens.light.unwrap()[3] < light_before);
     }
 }

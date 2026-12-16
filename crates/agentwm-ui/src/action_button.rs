@@ -924,7 +924,7 @@ fn paint_action_icon(
     }
 }
 
-fn seg_dist(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+pub(crate) fn seg_dist(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let vx = b[0] - a[0];
     let vy = b[1] - a[1];
     let l2 = vx * vx + vy * vy;
@@ -985,7 +985,7 @@ fn paint_arrow(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_spinner(
+pub(crate) fn paint_spinner(
     x: f32,
     y: f32,
     size: f32,
@@ -1105,7 +1105,7 @@ fn paint_check(
     }
 }
 
-fn paint_focus_ring(rect: [f32; 4], scale: f32, layer: &mut [[f32; 4]], width: usize) {
+pub(crate) fn paint_focus_ring(rect: [f32; 4], scale: f32, layer: &mut [[f32; 4]], width: usize) {
     let [x, y, w, h] = rect;
     let height = layer.len() / width.max(1);
     let offset = 2.0;
@@ -1144,7 +1144,7 @@ fn paint_focus_ring(rect: [f32; 4], scale: f32, layer: &mut [[f32; 4]], width: u
     }
 }
 
-fn gaussian_blur(buf: &mut [[f32; 4]], w: usize, h: usize, sigma: f32) {
+pub(crate) fn gaussian_blur(buf: &mut [[f32; 4]], w: usize, h: usize, sigma: f32) {
     if sigma <= 0.05 || w == 0 || h == 0 {
         return;
     }
@@ -1196,7 +1196,7 @@ fn gaussian_blur(buf: &mut [[f32; 4]], w: usize, h: usize, sigma: f32) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn blend_buffer(
+pub(crate) fn blend_buffer(
     src: &[[f32; 4]],
     sw: usize,
     sh: usize,

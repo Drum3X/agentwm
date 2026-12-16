@@ -212,13 +212,21 @@ impl LiquidElement {
         self.lens.kind == agentwm_gfx::liquid::Kind::Tinted
     }
 
+    pub fn fixed_color(&self) -> bool {
+        self.lens.fixed_color
+    }
+
     pub fn over(&self) -> bool {
         self.lens.over
     }
 
     /// Whether it came out black glass, as on a dark page.
     pub fn dark(&self) -> bool {
-        self.lens.color[0] < 0.5
+        if self.lens.fixed_color {
+            self.page_dark.unwrap_or(false)
+        } else {
+            self.lens.color[0] < 0.5
+        }
     }
 
     /// Whether the backdrop probed under this lens is dark, even for tinted glass.
@@ -504,7 +512,12 @@ impl<R: AsGles> RenderElement<R> for LiquidElement {
                 (fbc.size.w as f64 / s) as f32,
                 (fbc.size.h as f64 / s) as f32,
             ];
-            (probe.clone(), size, vec![(rect, *radius)])
+            let shape = if self.lens.over && self.lens.fixed_color {
+                fixed_color_probe_shape(rect, size)
+            } else {
+                (rect, *radius)
+            };
+            (probe.clone(), size, vec![shape])
         });
         let made = self.program.clone();
         frame_gl
@@ -635,6 +648,23 @@ impl<R: AsGles> RenderElement<R> for LiquidElement {
     }
 }
 
+/// Picks the surface tone (`true` = dark) from rendered glass elements: first non-tinted,
+/// non-fixed-color lens, else any lens's probed backdrop tone.
+pub fn surface_tone(elements: &[LiquidElement]) -> Option<bool> {
+    elements
+        .iter()
+        .find(|e| !e.tinted() && !e.fixed_color())
+        .map(LiquidElement::dark)
+        .or_else(|| elements.iter().find_map(LiquidElement::page_dark))
+}
+
+/// Computes the backdrop probe strip `[x, y, w, h]` below a `fixed_color` + `over` track
+/// (`SlideToConfirm`) so its own coloured fill never overrides the page tone.
+fn fixed_color_probe_shape(rect: [f32; 4], size: [f32; 2]) -> ([f32; 4], f32) {
+    let py = (rect[1] + rect[3] + 24.0).min((size[1] - 4.0).max(0.0));
+    ([rect[0], py, rect[2], size[1].min(4.0)], 0.0)
+}
+
 /// Applies a probed page colour and eased lightness to `lens`, keeping custom button/surface frost.
 fn apply_tone(lens: &mut Lens, seen: [f32; 3], shade: f32) {
     let frost = lens.refraction.map(|r| r.frost);
@@ -673,5 +703,25 @@ mod tests {
         assert!((after.0 - before.0).abs() < 1e-5, "{after:?} != {before:?}");
         assert!((after.1 - before.1).abs() < 1e-5, "{after:?} != {before:?}");
         assert_eq!((lens.left, lens.top), (loc.x as f32, loc.y as f32));
+    }
+
+    #[test]
+    fn fixed_color_lens_keeps_white_color_and_probes_below_track() {
+        let mut lens = Lens::button(40.0, 20.0, 256.0, 96.0, None, [1.0; 3]);
+        lens.kind = agentwm_gfx::liquid::Kind::Surface;
+        lens.fixed_color = true;
+        lens.over = true;
+        apply_tone(&mut lens, [0.06; 3], 0.0);
+        assert_eq!(
+            lens.color, [1.0; 3],
+            "fixed_color thumb stays white on dark page"
+        );
+        assert_eq!(lens.surface, [0.06; 3]);
+
+        // At xl (d=88, pad_top=32, pad_bottom=105), body sits at y=36..124 in a 233px copy.
+        let (probe_rect, radius) =
+            fixed_color_probe_shape([166.0, 36.0, 88.0, 88.0], [422.0, 233.0]);
+        assert_eq!(radius, 0.0);
+        assert!(probe_rect[1] >= 128.0 + 20.0 && probe_rect[1] + probe_rect[3] <= 233.0);
     }
 }

@@ -72,7 +72,8 @@ struct Shell {
     ui: Ui,
     pointer: Pointer,
     xkb: Option<xkbcommon::xkb::State>,
-    pending_keys: Vec<Key>,
+    pending_keys: Vec<(Key, bool)>,
+    pending_blur: bool,
     /// Queued primary-button press/release snapshots so a fast click within one frame is never dropped.
     pending_pointer_edges: Vec<Pointer>,
     repeat_rate: i32,
@@ -145,12 +146,14 @@ pub fn run(options: Options) {
             "dialog" => 260.0,
             "toast" => 100.0,
             "action" => 60.0,
+            "slide" => 180.0,
             _ => 40.0,
         };
         let pad_top = match name.as_str() {
             "popover" => 160.0,
             "dialog" | "toast" => 180.0,
             "action" => 60.0,
+            "slide" => 110.0,
             _ => 40.0,
         };
         let corner = [
@@ -162,6 +165,7 @@ pub fn run(options: Options) {
             "select" | "menu" | "grow-menu" | "search" => 320.0,
             "popover" | "dialog" | "toast" => 260.0,
             "action" => 160.0,
+            "slide" => 200.0,
             _ => 120.0,
         };
         size = match name.as_str() {
@@ -187,7 +191,15 @@ pub fn run(options: Options) {
     let takes_keys = gallery.as_ref().is_some_and(|(name, _)| {
         matches!(
             name.as_str(),
-            "input" | "search" | "dialog" | "select" | "menu" | "popover" | "grow-menu" | "action"
+            "input"
+                | "search"
+                | "dialog"
+                | "select"
+                | "menu"
+                | "popover"
+                | "grow-menu"
+                | "action"
+                | "slide"
         )
     });
     layer.set_keyboard_interactivity(if takes_keys {
@@ -213,6 +225,7 @@ pub fn run(options: Options) {
         pointer: Pointer::default(),
         xkb: None,
         pending_keys: Vec::new(),
+        pending_blur: false,
         pending_pointer_edges: Vec::new(),
         repeat_rate: 25,
         repeat_delay: 400,
@@ -241,7 +254,7 @@ pub fn run(options: Options) {
             let now = Instant::now();
             if now >= *next_at {
                 let step = Duration::from_secs_f64(1.0 / shell.repeat_rate as f64);
-                shell.pending_keys.push(*key);
+                shell.pending_keys.push((*key, true));
                 *next_at = (*next_at + step).max(now + step / 2);
                 shell.dirty = true;
             }
@@ -397,8 +410,15 @@ impl Shell {
         }
         let probed = self.ui.layout(&node, at, mix);
         let mut keyed = false;
-        for k in self.pending_keys.drain(..) {
-            keyed |= self.ui.key(&probed, k);
+        if std::mem::take(&mut self.pending_blur) {
+            keyed |= self.ui.blur(&probed);
+        }
+        for (k, down) in self.pending_keys.drain(..) {
+            keyed |= if down {
+                self.ui.key(&probed, k)
+            } else {
+                self.ui.key_up(&probed, k)
+            };
         }
         let mut stepped = false;
         if !self.plain {
@@ -463,6 +483,10 @@ impl Shell {
         }
         self.ui
             .paint(&items, scale as f32, &mut canvas.pixels, w as usize);
+        if self.plain {
+            self.ui
+                .paint_slide_plain(&items, scale as f32, &mut canvas.pixels, w as usize);
+        }
         if let Some(glass) = &self.glass {
             glass.reset();
             if !self.plain {
@@ -737,15 +761,13 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for Quiet {
             }
             wl_keyboard::Event::Leave { .. } => {
                 shell.held_key = None;
+                shell.pending_blur = true;
+                shell.dirty = true;
             }
             wl_keyboard::Event::Key { key, state, .. } => {
-                if state == WEnum::Value(wl_keyboard::KeyState::Released) {
-                    if shell.held_key.is_some_and(|(k, _, _)| k == key) {
-                        shell.held_key = None;
-                    }
-                    return;
-                }
-                if state != WEnum::Value(wl_keyboard::KeyState::Pressed) {
+                let pressed = state == WEnum::Value(wl_keyboard::KeyState::Pressed);
+                let released = state == WEnum::Value(wl_keyboard::KeyState::Released);
+                if !pressed && !released {
                     return;
                 }
                 let Some(st) = shell.xkb.as_ref() else {
@@ -775,6 +797,8 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for Quiet {
                         Keysym::Tab => Some(Key::Tab),
                         Keysym::Up => Some(Key::Up),
                         Keysym::Down => Some(Key::Down),
+                        Keysym::Page_Up | Keysym::KP_Page_Up => Some(Key::PageUp),
+                        Keysym::Page_Down | Keysym::KP_Page_Down => Some(Key::PageDown),
                         _ => st
                             .key_get_utf8(code)
                             .chars()
@@ -782,8 +806,18 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for Quiet {
                             .map(Key::Char),
                     }
                 };
+                if released {
+                    if shell.held_key.is_some_and(|(k, _, _)| k == key) {
+                        shell.held_key = None;
+                    }
+                    if let Some(k) = mapped {
+                        shell.pending_keys.push((k, false));
+                        shell.dirty = true;
+                    }
+                    return;
+                }
                 if let Some(k) = mapped {
-                    shell.pending_keys.push(k);
+                    shell.pending_keys.push((k, true));
                     shell.dirty = true;
                     if shell.repeat_rate > 0
                         && matches!(
@@ -798,6 +832,8 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for Quiet {
                                 | Key::WordRight
                                 | Key::Up
                                 | Key::Down
+                                | Key::PageUp
+                                | Key::PageDown
                         )
                     {
                         let delay = Duration::from_millis(shell.repeat_delay as u64);
@@ -1378,6 +1414,139 @@ fn gallery(name: &str) -> Node {
             Node::Column {
                 children: vec![basic, reset_row],
                 gap: 40.0,
+                pad: [0.0; 4],
+                align: Align::Center,
+            }
+        }
+        "slide" => {
+            use agentwm_ui::{
+                ActionWork, Icon, SlideIcon, SlideSize, plain_button, slide_to_confirm,
+            };
+            let muted = Colour::OnGlass {
+                light: rgb(82, 82, 82),
+                dark: rgb(163, 163, 163),
+            };
+            let display_style = Style {
+                size: 18.0,
+                weight: 600,
+                families: vec!["Cal Sans".into(), "Geist".into()],
+                tracking: 0.0,
+            };
+            let mut clock_style = Style::new(72.0, 600);
+            clock_style.tracking = -0.025;
+            let clock_col = Node::Column {
+                children: vec![
+                    Node::Row {
+                        children: vec![
+                            Node::Icon {
+                                icon: Icon::AlarmClock,
+                                size: 20.0,
+                                colour: muted,
+                                filled: false,
+                            },
+                            Node::Row {
+                                children: vec![
+                                    Node::Text {
+                                        text: "Time to ".into(),
+                                        style: Style::new(18.0, 300),
+                                        colour: muted,
+                                    },
+                                    Node::Text {
+                                        text: "wake up".into(),
+                                        style: display_style,
+                                        colour: muted,
+                                    },
+                                ],
+                                gap: 0.0,
+                                pad: [0.0; 4],
+                                align: Align::Baseline,
+                            },
+                        ],
+                        gap: 8.0,
+                        pad: [0.0; 4],
+                        align: Align::Center,
+                    },
+                    Node::Line {
+                        text: clock(),
+                        style: clock_style,
+                        colour: Colour::TEXT,
+                        height: 72.0,
+                    },
+                ],
+                gap: 4.0,
+                pad: [0.0; 4],
+                align: Align::Start,
+            };
+            let right_col = Node::Column {
+                children: vec![
+                    plain_button(
+                        150,
+                        "Snooze",
+                        [288.0, 96.0],
+                        rgb(249, 115, 22),
+                        [1.0; 3],
+                        Style::new(20.0, 600),
+                    ),
+                    slide_to_confirm(
+                        151,
+                        "Slide to stop",
+                        None,
+                        Some("Stopped"),
+                        None,
+                        SlideIcon::RoundedSquare,
+                        SlideSize::ExtraLarge,
+                        288.0,
+                        false,
+                        true,
+                        true,
+                        true,
+                        0.9,
+                        Some(2.6),
+                        Colour::OnGlass {
+                            light: rgb(23, 23, 23),
+                            dark: [1.0; 3],
+                        },
+                        Colour::OnGlass {
+                            light: [1.0; 3],
+                            dark: rgb(23, 23, 23),
+                        },
+                        false,
+                        ActionWork::SucceedAfter(0.0),
+                    ),
+                ],
+                gap: 12.0,
+                pad: [0.0; 4],
+                align: Align::Center,
+            };
+            let mirror_demo = Node::Apart {
+                children: vec![clock_col, right_col],
+                length: 672.0,
+                vertical: false,
+                align: Align::Center,
+            };
+            let compact_demo = slide_to_confirm(
+                152,
+                "Send",
+                Some("Sending"),
+                Some("Sent"),
+                None,
+                SlideIcon::Chevron,
+                SlideSize::ExtraLarge,
+                256.0,
+                true,
+                false,
+                true,
+                true,
+                0.9,
+                Some(2.6),
+                Colour::Fixed(rgb(50, 145, 255)),
+                Colour::Fixed([1.0; 3]),
+                false,
+                ActionWork::SucceedAfter(1.4),
+            );
+            Node::Column {
+                children: vec![mirror_demo, compact_demo],
+                gap: 48.0,
                 pad: [0.0; 4],
                 align: Align::Center,
             }

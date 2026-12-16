@@ -7,18 +7,23 @@ use std::collections::HashMap;
 
 mod action_button;
 mod icons;
+mod slide_to_confirm;
 
-use action_button::{ActionButtonSpec, ActionButtonState, ActionResetState, action_metrics};
+use action_button::{
+    ActionButtonSpec, ActionButtonState, ActionResetState, action_metrics, paint_focus_ring,
+};
 pub use action_button::{ActionState, ActionWork, action_button, action_reset};
 use agentwm_gfx::liquid::{
     AccordionMotion, Button, ControlSnapshot, DialogMotion, Field, Lens, Motion, Opening, Pointer,
-    Popup, Spring, SurfaceLight, SwipeOutcome, Tabs, ToasterMotion,
+    Popup, SlideKey, Spring, SurfaceLight, SwipeOutcome, Tabs, ToasterMotion,
     controls::{Checkbox, Control, Slider, Switch, Touch},
     field::search_tune,
     overlay::{accordion as accordion_tune, dialog as dialog_tune, toast as toast_tune},
 };
 pub use agentwm_text::{Fonts, Run, Style};
 pub use icons::{Icon, Icons};
+pub use slide_to_confirm::{SlideIcon, SlideSize, SlideState, SlideWork, slide_to_confirm};
+use slide_to_confirm::{SlideSpec, SlideToConfirmState, slide_metrics};
 
 pub type Rgb = [f32; 3];
 
@@ -41,6 +46,8 @@ pub enum Key {
     Tab,
     Up,
     Down,
+    PageUp,
+    PageDown,
 }
 
 /// One searchable item inside a [`SearchLayer`].
@@ -334,9 +341,58 @@ pub enum Node {
         target: u32,
         label: String,
     },
+    /// The kit's GlassSlideToConfirm: slide-to-confirm track with a liquid glass thumb.
+    SlideToConfirm {
+        id: u32,
+        label: String,
+        pending_label: Option<String>,
+        success_label: Option<String>,
+        error_label: Option<String>,
+        icon: SlideIcon,
+        size: SlideSize,
+        width: f32,
+        fill: bool,
+        mirror: bool,
+        hint: bool,
+        shimmer: bool,
+        threshold: f32,
+        reset_after: Option<f32>,
+        fill_bg: Colour,
+        fill_ink: Colour,
+        disabled: bool,
+        work: ActionWork,
+    },
+    /// Flat non-glass pill button (e.g. Snooze above a mirrored SlideToConfirm).
+    PlainButton {
+        id: u32,
+        label: String,
+        size: [f32; 2],
+        fill: Rgb,
+        text: Rgb,
+        style: Style,
+    },
     Space {
         size: [f32; 2],
     },
+}
+
+/// Convenience constructor for a flat non-glass pill button.
+pub fn plain_button(
+    id: u32,
+    label: &str,
+    size: [f32; 2],
+    fill: Rgb,
+    text: Rgb,
+    style: Style,
+) -> Node {
+    Node::PlainButton {
+        id,
+        label: label.into(),
+        size,
+        fill,
+        text,
+        style,
+    }
 }
 
 /// Convenience constructor for the kit's GlassDialog.
@@ -805,6 +861,35 @@ pub enum Item {
         rect: [f32; 4],
         label: String,
         dark: f32,
+    },
+    SlideToConfirm {
+        id: u32,
+        rect: [f32; 4],
+        label: String,
+        pending_label: Option<String>,
+        success_label: Option<String>,
+        error_label: Option<String>,
+        icon: SlideIcon,
+        size: SlideSize,
+        fill: bool,
+        mirror: bool,
+        hint: bool,
+        shimmer: bool,
+        threshold: f32,
+        reset_after: Option<f32>,
+        fill_bg: Colour,
+        fill_ink: Colour,
+        disabled: bool,
+        work: ActionWork,
+        dark: f32,
+    },
+    PlainButton {
+        id: u32,
+        label: String,
+        rect: [f32; 4],
+        fill: Rgb,
+        text: Rgb,
+        style: Style,
     },
 }
 
@@ -1328,6 +1413,46 @@ impl ToasterState {
     }
 }
 
+struct PlainButtonState {
+    pressed: bool,
+    scale: f32,
+    keyboard_focused: bool,
+}
+
+impl PlainButtonState {
+    fn new() -> Self {
+        Self {
+            pressed: false,
+            scale: 1.0,
+            keyboard_focused: false,
+        }
+    }
+
+    fn step(&mut self, rect: [f32; 4], pointer: Pointer, was_down: bool, dt: f32) -> (bool, bool) {
+        let began = pointer.down && !was_down;
+        let over = point_in(pointer.at, rect);
+        let mut clicked = false;
+        if began && over {
+            self.pressed = true;
+            clicked = true;
+            self.keyboard_focused = false;
+        } else if !pointer.down && self.pressed {
+            self.pressed = false;
+        }
+        let target = if self.pressed && over { 0.97 } else { 1.0 };
+        let step = dt * 0.03 / 0.15;
+        let moving = if (self.scale - target).abs() <= step {
+            let changed = (self.scale - target).abs() > 1e-4;
+            self.scale = target;
+            changed
+        } else {
+            self.scale += (target - self.scale).signum() * step;
+            true
+        };
+        (moving || clicked, clicked)
+    }
+}
+
 /// Lays out trees, and keeps the glass's motion between frames.
 pub struct Ui {
     pub fonts: Fonts,
@@ -1346,6 +1471,8 @@ pub struct Ui {
     toasters: HashMap<u32, ToasterState>,
     actions: HashMap<u32, ActionButtonState>,
     action_resets: HashMap<u32, ActionResetState>,
+    slides: HashMap<u32, SlideToConfirmState>,
+    plain_buttons: HashMap<u32, PlainButtonState>,
     /// Currently focused Input or Search id.
     focused: Option<u32>,
     /// Control id currently grabbed by a held pointer, and accumulated seconds for switch flicks.
@@ -1390,6 +1517,8 @@ impl Ui {
             toasters: HashMap::new(),
             actions: HashMap::new(),
             action_resets: HashMap::new(),
+            slides: HashMap::new(),
+            plain_buttons: HashMap::new(),
             focused: None,
             grabbed_control: None,
             grabbed_button: None,
@@ -1589,6 +1718,8 @@ impl Ui {
                 let run = self.fonts.shape(label, &Style::new(14.0, 400));
                 [14.0 + 6.0 + run.width, run.height().max(20.0)]
             }
+            Node::SlideToConfirm { size, width, .. } => [*width, slide_metrics(*size).h],
+            Node::PlainButton { size, .. } => *size,
         }
     }
 
@@ -2280,6 +2411,93 @@ impl Ui {
                     dark,
                 });
             }
+            Node::SlideToConfirm {
+                id,
+                label,
+                pending_label,
+                success_label,
+                error_label,
+                icon,
+                size: sz,
+                width,
+                fill,
+                mirror,
+                hint,
+                shimmer,
+                threshold,
+                reset_after,
+                fill_bg,
+                fill_ink,
+                disabled,
+                work,
+            } => {
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                let spec = SlideSpec {
+                    label: label.clone(),
+                    pending_label: pending_label.clone(),
+                    success_label: success_label.clone(),
+                    error_label: error_label.clone(),
+                    icon: *icon,
+                    size: *sz,
+                    width: *width,
+                    fill: *fill,
+                    mirror: *mirror,
+                    hint: *hint,
+                    shimmer: *shimmer,
+                    threshold: *threshold,
+                    reset_after: *reset_after,
+                    fill_bg: *fill_bg,
+                    fill_ink: *fill_ink,
+                    disabled: *disabled,
+                    work: *work,
+                };
+                if let Some(st) = self.slides.get_mut(id) {
+                    st.sync_spec(spec);
+                } else {
+                    self.slides.insert(*id, SlideToConfirmState::new(spec));
+                }
+                out.push(Item::SlideToConfirm {
+                    id: *id,
+                    rect: [at[0], at[1], size[0], size[1]],
+                    label: label.clone(),
+                    pending_label: pending_label.clone(),
+                    success_label: success_label.clone(),
+                    error_label: error_label.clone(),
+                    icon: *icon,
+                    size: *sz,
+                    fill: *fill,
+                    mirror: *mirror,
+                    hint: *hint,
+                    shimmer: *shimmer,
+                    threshold: *threshold,
+                    reset_after: *reset_after,
+                    fill_bg: *fill_bg,
+                    fill_ink: *fill_ink,
+                    disabled: *disabled,
+                    work: *work,
+                    dark,
+                });
+            }
+            Node::PlainButton {
+                id,
+                label,
+                fill,
+                text,
+                style,
+                ..
+            } => {
+                self.plain_buttons
+                    .entry(*id)
+                    .or_insert_with(PlainButtonState::new);
+                out.push(Item::PlainButton {
+                    id: *id,
+                    label: label.clone(),
+                    rect: [at[0], at[1], size[0], size[1]],
+                    fill: *fill,
+                    text: *text,
+                    style: style.clone(),
+                });
+            }
             Node::Icon {
                 icon,
                 size,
@@ -2459,7 +2677,8 @@ impl Ui {
         }
         let active_drag_grab = self.grabbed_control.is_some()
             || self.grabbed_button.is_some()
-            || self.actions.values().any(|s| s.pressed);
+            || self.actions.values().any(|s| s.pressed)
+            || self.slides.values().any(|s| s.is_dragging());
         let modal_dialog_open = items.iter().any(|it| {
             matches!(it, Item::Dialog { id, .. }
                 if self.dialogs.get(id).is_some_and(|s| s.motion.is_open()))
@@ -3558,6 +3777,88 @@ impl Ui {
                     moving |= self.reset_action(*target);
                 }
             }
+            if let Item::SlideToConfirm {
+                id,
+                rect,
+                label,
+                pending_label,
+                success_label,
+                error_label,
+                icon,
+                size,
+                fill,
+                mirror,
+                hint,
+                shimmer,
+                threshold,
+                reset_after,
+                fill_bg,
+                fill_ink,
+                disabled,
+                work,
+                ..
+            } = item
+            {
+                let spec = SlideSpec {
+                    label: label.clone(),
+                    pending_label: pending_label.clone(),
+                    success_label: success_label.clone(),
+                    error_label: error_label.clone(),
+                    icon: *icon,
+                    size: *size,
+                    width: rect[2],
+                    fill: *fill,
+                    mirror: *mirror,
+                    hint: *hint,
+                    shimmer: *shimmer,
+                    threshold: *threshold,
+                    reset_after: *reset_after,
+                    fill_bg: *fill_bg,
+                    fill_ink: *fill_ink,
+                    disabled: *disabled,
+                    work: *work,
+                };
+                let mut focus_prev_slide = None;
+                if let Some(st) = self.slides.get_mut(id) {
+                    let s_ptr = if st.is_dragging() {
+                        pointer
+                    } else {
+                        bg_pointer
+                    };
+                    moving |= st.step(*rect, &spec, s_ptr, dt);
+                    if began && !*disabled && point_in(bg_pointer.at, *rect) {
+                        st.keyboard_focused = false;
+                        focus_prev_slide = self.focused.replace(*id).filter(|&p| p != *id);
+                    } else if began && self.focused == Some(*id) && !point_in(bg_pointer.at, *rect)
+                    {
+                        self.focused = None;
+                        st.blur();
+                    }
+                }
+                if let Some(prev) = focus_prev_slide
+                    && let Some(prev_s) = self.slides.get_mut(&prev)
+                {
+                    prev_s.blur();
+                }
+            }
+            if let Item::PlainButton { id, rect, .. } = item
+                && let Some(st) = self.plain_buttons.get_mut(id)
+            {
+                let p_ptr = if st.pressed { pointer } else { bg_pointer };
+                let (p_moving, clicked) = st.step(*rect, p_ptr, self.was_down, dt);
+                moving |= p_moving;
+                if clicked {
+                    if let Some(prev) = self.focused.replace(*id)
+                        && prev != *id
+                        && let Some(prev_s) = self.slides.get_mut(&prev)
+                    {
+                        prev_s.blur();
+                    }
+                } else if began && self.focused == Some(*id) && !point_in(bg_pointer.at, *rect) {
+                    self.focused = None;
+                    st.keyboard_focused = false;
+                }
+            }
         }
         moving |= self.step_parts(bg_pointer, dt);
         self.was_down = pointer.down;
@@ -3667,19 +3968,38 @@ impl Ui {
                     .iter()
                     .filter_map(|it| match it {
                         Item::ActionButton { id, disabled, .. } if !*disabled => Some(*id),
+                        Item::SlideToConfirm { id, disabled, .. } if !*disabled => Some(*id),
+                        Item::PlainButton { id, .. } => Some(*id),
                         _ => None,
                     })
                     .collect();
                 if !ids.is_empty() {
-                    let next = match self
-                        .focused
-                        .and_then(|f| ids.iter().position(|&id| id == f))
-                    {
+                    let prev = self.focused;
+                    let next = match prev.and_then(|f| ids.iter().position(|&id| id == f)) {
                         Some(pos) => ids[(pos + 1) % ids.len()],
                         None => ids[0],
                     };
+                    if let Some(p) = prev
+                        && p != next
+                    {
+                        if let Some(st) = self.slides.get_mut(&p) {
+                            st.blur();
+                        }
+                        if let Some(st) = self.actions.get_mut(&p) {
+                            st.keyboard_focused = false;
+                        }
+                        if let Some(st) = self.plain_buttons.get_mut(&p) {
+                            st.keyboard_focused = false;
+                        }
+                    }
                     self.focused = Some(next);
                     if let Some(st) = self.actions.get_mut(&next) {
+                        st.keyboard_focused = true;
+                    }
+                    if let Some(st) = self.slides.get_mut(&next) {
+                        st.keyboard_focused = true;
+                    }
+                    if let Some(st) = self.plain_buttons.get_mut(&next) {
                         st.keyboard_focused = true;
                     }
                     return true;
@@ -3698,6 +4018,27 @@ impl Ui {
                 if st.activate(&mut self.fonts) {
                     st.motion.flash_center(*rect);
                     return true;
+                }
+                return false;
+            }
+            if let Item::SlideToConfirm { id, rect, .. } = item
+                && *id == fid
+                && let Some(st) = self.slides.get_mut(id)
+            {
+                let sk = match key {
+                    Key::Left => Some(SlideKey::Left),
+                    Key::Right => Some(SlideKey::Right),
+                    Key::Up => Some(SlideKey::Up),
+                    Key::Down => Some(SlideKey::Down),
+                    Key::PageUp => Some(SlideKey::PageUp),
+                    Key::PageDown => Some(SlideKey::PageDown),
+                    Key::Home => Some(SlideKey::Home),
+                    Key::End => Some(SlideKey::End),
+                    Key::Enter | Key::Char(' ') => Some(SlideKey::Hold),
+                    _ => None,
+                };
+                if let Some(sk) = sk {
+                    return st.key_down(*rect, sk);
                 }
                 return false;
             }
@@ -3811,6 +4152,44 @@ impl Ui {
         false
     }
 
+    /// Delivers a key-release event to the focused widget (e.g. cancels Space/Enter hold glide
+    /// on a [`Node::SlideToConfirm`]). Returns `true` if state changed.
+    pub fn key_up(&mut self, items: &[Item], key: Key) -> bool {
+        let Some(fid) = self.focused else {
+            return false;
+        };
+        if !matches!(key, Key::Enter | Key::Char(' ')) {
+            return false;
+        }
+        for item in items {
+            if let Item::SlideToConfirm { id, .. } = item
+                && *id == fid
+                && let Some(st) = self.slides.get_mut(id)
+            {
+                return st.key_up(SlideKey::Hold);
+            }
+        }
+        false
+    }
+
+    /// Cancels active keyboard hold/step state and clears focus on window/keyboard blur.
+    pub fn blur(&mut self, _items: &[Item]) -> bool {
+        let mut changed = false;
+        for st in self.slides.values_mut() {
+            changed |= st.blur();
+        }
+        if let Some(fid) = self.focused.take() {
+            if let Some(st) = self.actions.get_mut(&fid) {
+                st.keyboard_focused = false;
+            }
+            if let Some(st) = self.plain_buttons.get_mut(&fid) {
+                st.keyboard_focused = false;
+            }
+            changed = true;
+        }
+        changed
+    }
+
     /// Current text of a [`Node::Input`] by `id`.
     pub fn input_value(&self, id: u32) -> Option<&str> {
         self.inputs.get(&id).map(|s| s.buf.text.as_str())
@@ -3901,13 +4280,64 @@ impl Ui {
         self.actions.get(&id).map(|st| st.run_id)
     }
 
-    /// Sets the focused widget id (e.g. for keyboard activation of a [`Node::ActionButton`]).
+    /// Programmatically resets a [`Node::SlideToConfirm`] to `Idle`, unlocking the track.
+    pub fn reset_slide(&mut self, id: u32) -> bool {
+        self.slides.get_mut(&id).is_some_and(|st| st.reset())
+    }
+
+    /// Completes a running [`Node::SlideToConfirm`] if `run_id` still matches the active run.
+    pub fn complete_slide(&mut self, id: u32, run_id: u64) -> bool {
+        self.slides
+            .get_mut(&id)
+            .is_some_and(|st| st.succeed(run_id))
+    }
+
+    /// Fails a running [`Node::SlideToConfirm`] if `run_id` still matches the active run.
+    pub fn fail_slide(&mut self, id: u32, run_id: u64) -> bool {
+        self.slides.get_mut(&id).is_some_and(|st| st.fail(run_id))
+    }
+
+    /// Current lifecycle state of a [`Node::SlideToConfirm`].
+    pub fn slide_state(&self, id: u32) -> Option<SlideState> {
+        self.slides.get(&id).map(|st| st.state)
+    }
+
+    /// Whether a [`Node::SlideToConfirm`] is currently displaying its failure state.
+    pub fn slide_failed(&self, id: u32) -> bool {
+        self.slides.get(&id).is_some_and(|st| st.failed)
+    }
+
+    /// Current monotonically increasing run id of a [`Node::SlideToConfirm`].
+    pub fn slide_run_id(&self, id: u32) -> Option<u64> {
+        self.slides.get(&id).map(|st| st.run_id)
+    }
+
+    /// Sets the focused widget id (e.g. for keyboard activation of [`Node::ActionButton`] or [`Node::SlideToConfirm`]).
     pub fn set_focus(&mut self, id: Option<u32>) {
-        self.focused = id;
-        if let Some(fid) = id
-            && let Some(st) = self.actions.get_mut(&fid)
+        if let Some(prev) = self.focused
+            && Some(prev) != id
         {
-            st.keyboard_focused = true;
+            if let Some(st) = self.slides.get_mut(&prev) {
+                st.blur();
+            }
+            if let Some(st) = self.actions.get_mut(&prev) {
+                st.keyboard_focused = false;
+            }
+            if let Some(st) = self.plain_buttons.get_mut(&prev) {
+                st.keyboard_focused = false;
+            }
+        }
+        self.focused = id;
+        if let Some(fid) = id {
+            if let Some(st) = self.actions.get_mut(&fid) {
+                st.keyboard_focused = true;
+            }
+            if let Some(st) = self.slides.get_mut(&fid) {
+                st.keyboard_focused = true;
+            }
+            if let Some(st) = self.plain_buttons.get_mut(&fid) {
+                st.keyboard_focused = true;
+            }
         }
     }
 
@@ -4182,6 +4612,25 @@ impl Ui {
                         out.push((*id, lens));
                     }
                 }
+                Item::SlideToConfirm {
+                    id,
+                    rect,
+                    fill_bg,
+                    mirror,
+                    disabled,
+                    dark,
+                    ..
+                } => {
+                    if let Some(st) = self.slides.get(id) {
+                        let mut lens =
+                            st.motion
+                                .lens(*rect, surface, fill_bg.pick(*dark), st.state, *mirror);
+                        if *disabled {
+                            lens = lens.with_opacity(0.4);
+                        }
+                        out.push((*id, lens));
+                    }
+                }
                 _ => {}
             }
         }
@@ -4279,6 +4728,12 @@ impl Ui {
         let mut drew = false;
         let height = layer.len() / width.max(1);
         for item in items {
+            if let Item::SlideToConfirm { id, rect, dark, .. } = item
+                && let Some(st) = self.slides.get(id)
+            {
+                drew |= st.paint_front(&mut self.icons, *rect, *dark, scale, layer, width);
+                continue;
+            }
             let Item::Tabs {
                 id,
                 track,
@@ -4379,6 +4834,25 @@ impl Ui {
             drew = true;
         }
         drew
+    }
+
+    /// Plain-mode fallback for [`Item::SlideToConfirm`]: draws the flat white thumb disc, soft
+    /// drop shadow, success colour disc, and thumb icon directly onto the main `layer`.
+    pub fn paint_slide_plain(
+        &mut self,
+        items: &[Item],
+        scale: f32,
+        layer: &mut [[f32; 4]],
+        width: usize,
+    ) {
+        for item in items {
+            if let Item::SlideToConfirm { id, rect, dark, .. } = item
+                && let Some(st) = self.slides.get(id)
+            {
+                st.paint_plain_thumb(*rect, *dark, scale, layer, width);
+                st.paint_front(&mut self.icons, *rect, *dark, scale, layer, width);
+            }
+        }
     }
 
     fn paint_shifted(
@@ -6313,6 +6787,89 @@ impl Ui {
                             layer,
                             width,
                         );
+                    }
+                    Item::SlideToConfirm { id, rect, dark, .. } => {
+                        if let Some(st) = self.slides.get(id) {
+                            let shifted =
+                                [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]];
+                            st.paint(
+                                &mut self.fonts,
+                                shifted,
+                                *dark,
+                                self.focused == Some(*id),
+                                true,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                    }
+                    Item::PlainButton {
+                        id,
+                        label,
+                        rect,
+                        fill: btn_fill,
+                        text,
+                        style,
+                    } => {
+                        let [bx, by, bw, bh] =
+                            [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]];
+                        let (btn_scale, kf) = self
+                            .plain_buttons
+                            .get(id)
+                            .map_or((1.0, false), |s| (s.scale, s.keyboard_focused));
+                        let run = self.fonts.shape(label, style);
+                        if (btn_scale - 1.0).abs() > 1e-4 {
+                            let pad = 8.0;
+                            let lw = ((bw + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let lh = ((bh + 2.0 * pad) * scale).ceil().max(1.0) as usize;
+                            let mut local = vec![[0.0f32; 4]; lw * lh];
+                            fill(
+                                [pad, pad, bw, bh],
+                                bh / 2.0,
+                                *btn_fill,
+                                scale,
+                                &mut local,
+                                lw,
+                            );
+                            self.fonts.paint(
+                                &run,
+                                pad + (bw - run.width) / 2.0,
+                                pad + (bh - run.height()) / 2.0 + run.ascent,
+                                scale,
+                                *text,
+                                1.0,
+                                &mut local,
+                                lw,
+                            );
+                            blit_transformed(
+                                &local,
+                                lw,
+                                lh,
+                                pad,
+                                [bx, by, bw, bh],
+                                [0.0, 0.0],
+                                [btn_scale, btn_scale],
+                                scale,
+                                layer,
+                                width,
+                            );
+                        } else {
+                            fill([bx, by, bw, bh], bh / 2.0, *btn_fill, scale, layer, width);
+                            self.fonts.paint(
+                                &run,
+                                bx + (bw - run.width) / 2.0,
+                                by + (bh - run.height()) / 2.0 + run.ascent,
+                                scale,
+                                *text,
+                                1.0,
+                                layer,
+                                width,
+                            );
+                        }
+                        if self.focused == Some(*id) && kf {
+                            paint_focus_ring([bx, by, bw, bh], scale, layer, width);
+                        }
                     }
                 }
                 i += 1;
@@ -9709,5 +10266,220 @@ mod tests {
         );
         assert_eq!(ui.action_state(560), Some(ActionState::Pending));
         assert!(!ui.action_failed(560));
+    }
+
+    #[test]
+    fn slide_to_confirm_sizes_match_reference_heights() {
+        let mut ui = ui();
+        let cases = [
+            (SlideSize::Small, 40.0),
+            (SlideSize::Medium, 48.0),
+            (SlideSize::Large, 56.0),
+            (SlideSize::ExtraLarge, 96.0),
+        ];
+        for (size, expected_h) in cases {
+            let node = slide_to_confirm(
+                600,
+                "Slide",
+                None,
+                None,
+                None,
+                SlideIcon::Chevron,
+                size,
+                256.0,
+                true,
+                false,
+                false,
+                true,
+                0.9,
+                None,
+                Colour::Fixed([0.2, 0.57, 1.0]),
+                Colour::Fixed([1.0; 3]),
+                false,
+                ActionWork::Manual,
+            );
+            assert_eq!(ui.measure(&node), [256.0, expected_h]);
+        }
+    }
+
+    #[test]
+    fn slide_to_confirm_drag_outside_bounds_async_reset_and_paint_layers() {
+        let mut ui = ui();
+        let node = slide_to_confirm(
+            610,
+            "Send",
+            Some("Sending"),
+            Some("Sent"),
+            Some("Failed"),
+            SlideIcon::Chevron,
+            SlideSize::ExtraLarge,
+            256.0,
+            true,
+            true,
+            false,
+            true,
+            0.9,
+            Some(2.6),
+            Colour::Fixed([0x32 as f32 / 255.0, 0x91 as f32 / 255.0, 1.0]),
+            Colour::Fixed([1.0; 3]),
+            false,
+            ActionWork::SucceedAfter(0.5),
+        );
+        let items = ui.layout(&node, [120.0, 40.0], 0.0);
+        let Item::SlideToConfirm { rect, .. } = items[0] else {
+            panic!("expected SlideToConfirm item");
+        };
+        assert_eq!(rect, [120.0, 40.0, 256.0, 96.0]);
+
+        // Initial lens is over=true, fixed_color=true, Kind::Surface, reflection=Some(88.0).
+        let lenses = ui.lenses_with_ids(&items, [1.0; 3]);
+        assert_eq!(lenses.len(), 1);
+        assert!(lenses[0].1.over);
+        assert!(lenses[0].1.fixed_color);
+        assert_eq!(lenses[0].1.reflection, Some(88.0));
+
+        // Grab thumb (center x = 120 + 4 + 44 = 168, y = 88) and drag slightly,
+        // even leaving the vertical track bounds, to verify drag grab capture.
+        ui.step(
+            &items,
+            Pointer {
+                at: Some([168.0, 88.0]),
+                down: true,
+            },
+            1.0 / 60.0,
+        );
+        assert!(ui.slides.get(&610).unwrap().is_dragging());
+        ui.step(
+            &items,
+            Pointer {
+                at: Some([220.0, 10.0]),
+                down: true,
+            },
+            1.0 / 60.0,
+        );
+        assert!(ui.slides.get(&610).unwrap().is_dragging());
+        // Release early -> springs back, remains Idle.
+        ui.step(
+            &items,
+            Pointer {
+                at: Some([220.0, 10.0]),
+                down: false,
+            },
+            1.0 / 60.0,
+        );
+        assert_eq!(ui.slide_state(610), Some(SlideState::Idle));
+
+        // Settle back, then drag to end (travel = 160 px -> x >= 328) -> Pending.
+        for _ in 0..90 {
+            ui.step(&items, Pointer::default(), 1.0 / 60.0);
+        }
+        ui.step(
+            &items,
+            Pointer {
+                at: Some([168.0, 88.0]),
+                down: true,
+            },
+            1.0 / 60.0,
+        );
+        for i in 1..=20 {
+            let px = (168.0 + i as f32 * 18.0).min(168.0 + 180.0);
+            ui.step(
+                &items,
+                Pointer {
+                    at: Some([px, 88.0]),
+                    down: true,
+                },
+                1.0 / 60.0,
+            );
+        }
+        ui.step(&items, Pointer::default(), 1.0 / 60.0);
+        assert_eq!(ui.slide_state(610), Some(SlideState::Pending));
+
+        // Paint during pending/shimmer exercises bed, label/fill, status, and front glyph.
+        let mut base = vec![[0.0f32; 4]; 440 * 200];
+        let mut front = vec![[0.0f32; 4]; 440 * 200];
+        ui.paint(&items, 1.0, &mut base, 440);
+        assert!(ui.paint_front(&items, 1.0, &mut front, 440));
+        assert!(base.iter().any(|p| p[3] > 0.1));
+        assert!(front.iter().any(|p| p[3] > 0.1));
+
+        // Advance past 0.5 s -> Success.
+        for _ in 0..40 {
+            ui.step(&items, Pointer::default(), 1.0 / 60.0);
+        }
+        assert_eq!(ui.slide_state(610), Some(SlideState::Success));
+
+        // Advance past resetAfter = 2.6 s -> returns to Idle.
+        for _ in 0..170 {
+            ui.step(&items, Pointer::default(), 1.0 / 60.0);
+        }
+        assert_eq!(ui.slide_state(610), Some(SlideState::Idle));
+    }
+
+    #[test]
+    fn slide_to_confirm_keyboard_step_hold_and_error_recovery() {
+        let mut ui = ui();
+        let node = slide_to_confirm(
+            620,
+            "Slide to stop",
+            None,
+            Some("Stopped"),
+            Some("Try again"),
+            SlideIcon::RoundedSquare,
+            SlideSize::ExtraLarge,
+            288.0,
+            false,
+            true,
+            false,
+            true,
+            0.9,
+            None,
+            Colour::Fixed([23.0 / 255.0; 3]),
+            Colour::Fixed([1.0; 3]),
+            false,
+            ActionWork::Manual,
+        );
+        let items = ui.layout(&node, [40.0, 40.0], 0.0);
+        assert!(ui.key(&items, Key::Tab));
+        assert_eq!(ui.focused(), Some(620));
+
+        // PageUp steps +25%, key_up releases hold.
+        assert!(ui.key(&items, Key::PageUp));
+        for _ in 0..30 {
+            ui.step(&items, Pointer::default(), 1.0 / 60.0);
+        }
+        assert!((ui.slides.get(&620).unwrap().motion.thumb_x() - 48.0).abs() < 2.0);
+
+        // Hold Space briefly then key_up cancels; then hold for 0.9s commits.
+        assert!(ui.key(&items, Key::Char(' ')));
+        for _ in 0..15 {
+            ui.step(&items, Pointer::default(), 1.0 / 60.0);
+        }
+        assert!(ui.key_up(&items, Key::Char(' ')));
+        assert_eq!(ui.slide_state(620), Some(SlideState::Idle));
+
+        // Hold Enter, then blur cancels active hold and clears focus.
+        assert!(ui.key(&items, Key::Enter));
+        for _ in 0..20 {
+            ui.step(&items, Pointer::default(), 1.0 / 60.0);
+        }
+        assert!(ui.blur(&items));
+        assert_eq!(ui.focused(), None);
+        for _ in 0..60 {
+            ui.step(&items, Pointer::default(), 1.0 / 60.0);
+        }
+        assert_eq!(ui.slide_state(620), Some(SlideState::Idle));
+
+        assert!(ui.key(&items, Key::Tab));
+        assert!(ui.key(&items, Key::Enter));
+        for _ in 0..70 {
+            ui.step(&items, Pointer::default(), 1.0 / 60.0);
+        }
+        assert_eq!(ui.slide_state(620), Some(SlideState::Pending));
+        let run1 = ui.slide_run_id(620).unwrap();
+        assert!(ui.fail_slide(620, run1));
+        assert_eq!(ui.slide_state(620), Some(SlideState::Idle));
+        assert!(ui.slide_failed(620));
+        assert!(!ui.complete_slide(620, run1));
     }
 }

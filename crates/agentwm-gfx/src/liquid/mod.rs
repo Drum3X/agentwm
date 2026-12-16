@@ -14,6 +14,7 @@ pub mod field;
 pub mod lens;
 pub mod overlay;
 pub mod popup;
+pub mod slide;
 pub mod tabs;
 pub mod tokens;
 
@@ -27,6 +28,7 @@ pub use overlay::{
     ToasterMotion,
 };
 pub use popup::{ContentView, Opening, Popup};
+pub use slide::{SlideInput, SlideKey, SlideLayout, SlideState, SlideStep, SlideToConfirm};
 pub use tabs::Tabs;
 pub use tokens::{Motion, Spring};
 
