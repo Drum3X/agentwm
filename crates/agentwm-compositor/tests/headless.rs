@@ -6566,3 +6566,45 @@ fn the_shell_shows_the_time_on_a_glass_island_at_the_top() {
     assert_ne!(shot.rgb(612, 26), WALL, "glass under the time");
     assert_eq!(shot.rgb(500, 26), WALL, "nothing far beside the island");
 }
+
+/// A program turns the page behind Sweep's wave: agentwm takes the old page, then the new one,
+/// draws the wave over the whole screen while it crosses, and nothing of it once it has gone.
+#[test]
+#[cfg(feature = "glass")]
+fn a_sweep_turns_the_page_behind_a_wave_over_the_whole_screen() {
+    let clock = std::env::temp_dir().join(format!("agentwm-sweep-clock-{}", std::process::id()));
+    std::fs::write(&clock, "0").unwrap();
+    let agentwm = Agentwm::start_with_env(
+        "sweep",
+        "[animations]\nenabled = false\n",
+        &[
+            ("AGENTWM_SWEEP_PLAY", "0,2"),
+            ("AGENTWM_SWEEP_CLOCK", clock.to_str().unwrap()),
+        ],
+    );
+    agentwm.action(&format!("spawn {SHELL} --gallery sweep 352,100"));
+    let corner = |s: &Image| s.rgb(20, 10);
+    agentwm.wait_for(|s| s.rgb(764, 272) != corner(s), "the demo");
+    std::thread::sleep(Duration::from_millis(800));
+    let page = corner(&agentwm.screenshot());
+    std::fs::write(&clock, "0.3").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::write(&clock, "1.05").unwrap();
+    // The wave's front is mid-screen, coloured; the top corner, which it has passed, carries it.
+    agentwm.wait_for(
+        |s| {
+            let c = corner(s);
+            c.iter()
+                .zip(page)
+                .map(|(a, b)| (*a as i32 - b as i32).abs())
+                .sum::<i32>()
+                > 40
+        },
+        "the wave over the screen",
+    );
+    keep_shot(&agentwm, "sweep-mid");
+    std::fs::write(&clock, "20").unwrap();
+    agentwm.wait_for(|s| corner(s) == page, "the screen without the wave");
+    keep_shot(&agentwm, "sweep-done");
+    let _ = std::fs::remove_file(&clock);
+}

@@ -82,6 +82,17 @@
       <arg name="control" type="array"/>
     </request>
 
+    <request name="set_sweep">
+      <description summary="a frame of a page turning behind a wave">
+        One frame of Liquid Glass UI's Sweep, as agentwm_gfx::liquid::sweep::SweepFrame holds
+        it, written as JSON in UTF-8: the old page is taken from the screen, then the new one,
+        and the wave is drawn over the whole screen the surface is on, over everything. Applied
+        with the next wl_surface.commit, for that commit alone: a commit without it ends the
+        turn. Reset does not touch it.
+      </description>
+      <arg name="frame" type="array"/>
+    </request>
+
     <enum name="state">
       <entry name="plain" value="0" summary="glass is off: draw a plain surface"/>
       <entry name="glass" value="1" summary="glass is drawn under the surface"/>

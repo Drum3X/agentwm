@@ -111,6 +111,7 @@ render_elements! {
     Glass=crate::glass::GlassElement,
     Liquid=crate::glass::LiquidElement,
     Control=crate::glass::ControlElement,
+    Sweep=crate::glass::SweepElement,
     PreviewRounded=CropRenderElement<RescaleRenderElement<Rounded<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>>,
     PreviewShader=CropRenderElement<RescaleRenderElement<ShaderElement>>,
     Blur=Rounded<MemoryRenderBufferRenderElement<R>>,
@@ -309,6 +310,12 @@ where
                 Err(e) => tracing::warn!("cannot draw the wallpaper: {e:?}"),
             }
         }
+    }
+    // A page a program turns behind a wave lies over everything on the screen.
+    if let (Some(output), true) = (output, overlay.glass_ui)
+        && let Some(sweep) = crate::glass::sweep_on(renderer, output, output_scale, screen)
+    {
+        out.insert(0, OutputElement::Sweep(sweep));
     }
     out
 }

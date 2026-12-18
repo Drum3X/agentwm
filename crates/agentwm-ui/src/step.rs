@@ -1205,6 +1205,7 @@ impl Ui {
                 let (p_moving, clicked) = st.step(*rect, p_ptr, self.was_down, dt);
                 moving |= p_moving;
                 if clicked {
+                    self.clicked_buttons.push(*id);
                     if let Some(prev) = self.focused.replace(*id)
                         && prev != *id
                         && let Some(prev_s) = self.slides.get_mut(&prev)

@@ -746,6 +746,7 @@ pub(crate) fn gallery_with_readout(
                 align: Align::Center,
             }
         }
+        "sweep" => agentwm_ui::sweep_demo(0, 2, false, true),
         _ => Node::Space { size: [0.0, 0.0] },
     }
 }

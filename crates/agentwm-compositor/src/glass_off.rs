@@ -39,6 +39,16 @@ pub const PANELS: usize = 0;
 pub type Lenses = Vec<()>;
 pub enum LiquidElement {}
 pub enum ControlElement {}
+pub enum SweepElement {}
+
+pub fn sweep_on<R: AsGles>(
+    _renderer: &mut R,
+    _output: &smithay::output::Output,
+    _scale: f64,
+    _screen: Size<i32, Physical>,
+) -> Option<SweepElement> {
+    None
+}
 pub type ControlView = ();
 
 impl ControlElement {
@@ -212,4 +222,37 @@ pub fn surface_elements<R>(
     _turned: bool,
 ) -> (Vec<LiquidElement>, Vec<LiquidElement>, Vec<ControlElement>) {
     (Vec::new(), Vec::new(), Vec::new())
+}
+
+impl Element for SweepElement {
+    fn id(&self) -> &Id {
+        match *self {}
+    }
+    fn current_commit(&self) -> CommitCounter {
+        match *self {}
+    }
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        match *self {}
+    }
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        match *self {}
+    }
+}
+
+impl<R: AsGles> RenderElement<R> for SweepElement {
+    fn draw(
+        &self,
+        _frame: &mut R::Frame<'_, '_>,
+        _src: Rectangle<f64, Buffer>,
+        _dst: Rectangle<i32, Physical>,
+        _damage: &[Rectangle<i32, Physical>],
+        _opaque_regions: &[Rectangle<i32, Physical>],
+        _cache: Option<&smithay::utils::user_data::UserDataMap>,
+    ) -> Result<(), R::Error> {
+        match *self {}
+    }
+
+    fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
+        match *self {}
+    }
 }

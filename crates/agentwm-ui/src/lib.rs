@@ -31,6 +31,10 @@ pub use date_reel::date_reel;
 pub use icons::{Icon, Icons};
 use slide_to_confirm::SlideToConfirmState;
 pub use slide_to_confirm::{SlideIcon, SlideSize, SlideState, SlideWork, slide_to_confirm};
+pub use widgets::sweep::{
+    PageTurn, SWEEP_FROM, SWEEP_KIT, SWEEP_PLAY, SWEEP_SET, SWEEP_SETS, SWEEP_TABS, SWEEP_WORK,
+    sweep_demo, sweep_from,
+};
 
 pub type Rgb = [f32; 3];
 
@@ -872,6 +876,11 @@ impl Ui {
     }
 
     /// Drains the IDs of [`Node::Glass`] buttons clicked (or keyboard-activated) since the last call.
+    /// The option a Tabs has chosen.
+    pub fn tabs_selected(&self, id: u32) -> Option<usize> {
+        self.tabs.get(&id).map(|t| t.selected)
+    }
+
     pub fn take_clicked_buttons(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.clicked_buttons)
     }

@@ -36,6 +36,8 @@ mod liquid;
 pub mod surface;
 pub use controls::{ControlElement, View as ControlView};
 mod probe;
+mod sweep;
+pub use sweep::SweepElement;
 
 pub use liquid::LiquidElement;
 
@@ -1184,6 +1186,21 @@ fn aim_at(pointer: Option<[f32; 2]>, lens: &agentwm_gfx::liquid::Lens) -> [f32; 
     }
     let a = (dy.atan2(dx) * (360.0 / std::f32::consts::PI)).round();
     [a * std::f32::consts::PI / 360.0, 1.0]
+}
+
+/// The page a program is turning on `output` (agentwm-glass-v1 `set_sweep`), drawn over all of it.
+pub fn sweep_on<R: AsGles>(
+    renderer: &mut R,
+    output: &smithay::output::Output,
+    scale: f64,
+    screen: Size<i32, Physical>,
+) -> Option<SweepElement> {
+    let map = smithay::desktop::layer_map_for_output(output);
+    let frame = map
+        .layers()
+        .find_map(|layer| surface::sweep_of(layer.wl_surface()))?;
+    drop(map);
+    SweepElement::of(renderer, frame, scale, screen)
 }
 
 /// The glass and controls a program put on `surface` (agentwm-glass-v1), with the surface's

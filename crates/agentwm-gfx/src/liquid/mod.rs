@@ -16,8 +16,10 @@ pub mod lens;
 pub mod overlay;
 pub mod popup;
 pub mod slide;
+pub mod sweep;
 pub mod tabs;
 pub mod tokens;
+pub mod wave;
 
 pub use action::{ActionButton, DropletMode};
 pub use button::{Button, Pointer};

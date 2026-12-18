@@ -68,6 +68,33 @@ impl Cacheable for SurfaceControls {
     }
 }
 
+/// A surface's Sweep frame: each commit brings its own, or none.
+#[derive(Debug, Default, Clone)]
+pub struct SurfaceSweep(Option<agentwm_gfx::liquid::sweep::SweepFrame>);
+
+impl Cacheable for SurfaceSweep {
+    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
+        SurfaceSweep(self.0.take())
+    }
+
+    fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
+        into.0 = self.0;
+    }
+}
+
+/// The Sweep frame `surface` committed last, if any.
+pub fn sweep_of(surface: &WlSurface) -> Option<agentwm_gfx::liquid::sweep::SweepFrame> {
+    with_states(surface, |states| {
+        states.data_map.get::<Taken>()?;
+        states
+            .cached_state
+            .get::<SurfaceSweep>()
+            .current()
+            .0
+            .clone()
+    })
+}
+
 type ControlKey = (ControlSnapshot, [i32; 2], Option<[i32; 2]>, i32);
 
 /// Cached GPU slot for one control on a surface.
@@ -399,6 +426,18 @@ impl Dispatch2<AgentwmGlassV1, State> for GlassData {
                     glass.post_error(agentwm_glass_v1::Error::TooMany, "more than 16 controls");
                 }
             }
+            agentwm_glass_v1::Request::SetSweep { frame } => {
+                let Ok(frame) = serde_json::from_slice(&frame) else {
+                    glass.post_error(
+                        agentwm_glass_v1::Error::BadLens,
+                        "a sweep could not be read",
+                    );
+                    return;
+                };
+                with_states(&surface, |states| {
+                    states.cached_state.get::<SurfaceSweep>().pending().0 = Some(frame);
+                });
+            }
             agentwm_glass_v1::Request::Destroy => {
                 with_states(&surface, |states| {
                     let mut cache = states.cached_state.get::<Lenses>();
@@ -407,6 +446,7 @@ impl Dispatch2<AgentwmGlassV1, State> for GlassData {
                     let mut ccache = states.cached_state.get::<SurfaceControls>();
                     ccache.pending().0 = None;
                     ccache.current().0 = None;
+                    states.cached_state.get::<SurfaceSweep>().current().0 = None;
                     if let Some(taken) = states.data_map.get::<Taken>() {
                         *taken.0.lock().unwrap() = None;
                     }

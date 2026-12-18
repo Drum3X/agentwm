@@ -3,6 +3,7 @@
 //! of each screen's middle.
 
 mod gallery;
+mod sweep;
 
 use std::{
     io::Write,
@@ -63,6 +64,7 @@ pub struct Options {
 
 struct Shell {
     gallery: Option<(String, [f32; 2])>,
+    sweep: Option<sweep::SweepDemo>,
     size: (u32, u32),
     registry: RegistryState,
     outputs: OutputState,
@@ -86,6 +88,12 @@ struct Shell {
     repeat_delay: i32,
     held_key: Option<(u32, Key, Instant)>,
     dark: bool,
+    /// agentwm has said whether the glass came out light or dark.
+    toned: bool,
+    /// The sweep demo's page as last painted, and what it was painted for.
+    painted: Option<(String, Vec<u8>)>,
+    /// The lenses last sent, as sent.
+    sent_lenses: Vec<Vec<u8>>,
     /// How dark the text is now, fading toward `dark`.
     dark_mix: Option<f32>,
     /// How light the page under each lens is, as agentwm last told (by the lens's index), and
@@ -188,8 +196,13 @@ pub fn run(options: Options) {
         layer.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer.set_margin(corner[1] as i32, 0, 0, corner[0] as i32);
         layer.set_exclusive_zone(-1);
-        (name, [at[0] - corner[0], at[1] - corner[1]])
+        (name, [at[0] - corner[0], at[1] - corner[1]], corner)
     });
+    let sweep = gallery
+        .as_ref()
+        .filter(|g| g.0 == "sweep")
+        .map(|g| sweep::SweepDemo::new(g.2));
+    let gallery = gallery.map(|(name, at, _)| (name, at));
     if gallery.is_some() {
         layer.set_size(size.0, size.1);
     } else {
@@ -221,6 +234,7 @@ pub fn run(options: Options) {
     let pool = SlotPool::new((SURFACE.0 * SURFACE.1 * 4) as usize, &shm).expect("shm pool");
     let mut shell = Shell {
         gallery,
+        sweep,
         size,
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -244,6 +258,9 @@ pub fn run(options: Options) {
         repeat_delay: 400,
         held_key: None,
         dark: false,
+        toned: false,
+        painted: None,
+        sent_lenses: Vec::new(),
         dark_mix: None,
         lights: std::collections::HashMap::new(),
         lens_ids: Vec::new(),
@@ -369,6 +386,79 @@ fn island(time: &str) -> Node {
 }
 
 impl Shell {
+    /// The screen the shell is on, logical px.
+    fn screen(&self) -> [f32; 2] {
+        self.outputs
+            .outputs()
+            .find_map(|o| self.outputs.info(&o)?.logical_size)
+            .map_or([1280.0, 720.0], |(w, h)| [w as f32, h as f32])
+    }
+
+    /// While the sweep demo's wave crosses and nothing else moves, the page and its glass are
+    /// what they were: only the wave's frame is new, sent with the same picture. False when the
+    /// whole frame must be drawn (`swept`: the turn has been moved on already).
+    fn fast_sweep(
+        &mut self,
+        qh: &QueueHandle<Self>,
+        dt: f32,
+        began: Instant,
+        swept: &mut bool,
+    ) -> bool {
+        let Some(sweep) = &mut self.sweep else {
+            return false;
+        };
+        let scale = self.scale.max(1);
+        let (w, h) = (self.size.0 as i32 * scale, self.size.1 as i32 * scale);
+        let quiet = sweep.playing()
+            && self.pending_keys.is_empty()
+            && self.pending_pointer_edges.is_empty()
+            && self.pending_wheel.is_empty()
+            && !self.plain
+            && self
+                .painted
+                .as_ref()
+                .is_some_and(|(_, b)| b.len() == (w * h * 4) as usize);
+        if !quiet {
+            return false;
+        }
+        let was = sweep.turned();
+        let playing = sweep.step(dt);
+        *swept = true;
+        if sweep.turned() != was || !playing {
+            return false;
+        }
+        let frame = sweep.frame();
+        let Some(glass) = &self.glass else {
+            return false;
+        };
+        let Ok((buffer, bytes)) = self
+            .pool
+            .create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
+        else {
+            return false;
+        };
+        bytes.copy_from_slice(&self.painted.as_ref().expect("checked").1);
+        glass.reset();
+        for lens in &self.sent_lenses {
+            glass.add_lens(lens.clone());
+        }
+        if let Some(frame) = frame {
+            glass.set_sweep(serde_json::to_vec(&frame).expect("a sweep is JSON"));
+        }
+        let surface = self.layer.wl_surface().clone();
+        if buffer.attach_to(&surface).is_err() {
+            return false;
+        }
+        surface.set_buffer_scale(scale);
+        surface.damage_buffer(0, 0, w, h);
+        self.waiting = true;
+        surface.frame(qh, FrameCallbackData(surface.clone()));
+        self.layer.commit();
+        let paint = began.elapsed().as_secs_f64() * 1000.0;
+        self.write(format_args!("drawn sweep paint={paint:.2}ms"));
+        true
+    }
+
     fn write(&mut self, line: std::fmt::Arguments) {
         if let Some(file) = &mut self.log {
             let _ = writeln!(file, "{line}");
@@ -394,7 +484,18 @@ impl Shell {
         self.last = time.or(self.last);
         self.last_draw = Some(now_inst);
         self.shown = clock();
+        let mut swept = false;
+        if self.fast_sweep(qh, dt, now_inst, &mut swept) {
+            return;
+        }
         let (node, at) = match &self.gallery {
+            Some((_, at)) if self.sweep.is_some() => (
+                self.sweep
+                    .as_ref()
+                    .expect("checked")
+                    .node(&self.ui, self.dark || self.plain),
+                *at,
+            ),
             Some((name, at)) => (
                 gallery_with_readout(
                     name,
@@ -461,7 +562,25 @@ impl Shell {
             self.pending_pointer_edges.clear();
         }
         let mut preset_clicked = false;
-        for bid in self.ui.take_clicked_buttons() {
+        let screen = self.screen();
+        let light = !(self.dark || self.plain);
+        let clicked = self.ui.take_clicked_buttons();
+        if let Some(sweep) = &mut self.sweep {
+            for &bid in &clicked {
+                sweep.clicked(bid, &probed, &self.ui, screen, light);
+            }
+            // (Played from outside only once agentwm has said how light the page is.)
+            if self.toned {
+                sweep.autoplay(&probed, &self.ui, screen, light);
+            }
+            preset_clicked |= !clicked.is_empty();
+            preset_clicked |= if swept {
+                sweep.playing()
+            } else {
+                sweep.step(dt)
+            };
+        }
+        for bid in clicked {
             let iso = match bid {
                 161 => Some(in_an_hour()),
                 162 => Some(at_days_09(1)),
@@ -472,10 +591,16 @@ impl Shell {
                 preset_clicked |= self.ui.set_date_reel_value(160, &iso);
             }
         }
+        let quiet = self.sweep.is_some() && !(stepped || keyed || wheeled || mix != target);
         let moving = stepped || keyed || wheeled || preset_clicked || mix != target;
         // Re-lay out after stepping so revealed items, badges, readouts and resting frames match
         // the glass on the very same commit rather than trailing by one frame.
         let node = match &self.gallery {
+            Some(_) if self.sweep.is_some() => self
+                .sweep
+                .as_ref()
+                .expect("checked")
+                .node(&self.ui, self.dark || self.plain),
             Some((name, _)) => gallery_with_readout(
                 name,
                 &self.date_reel_default,
@@ -489,8 +614,15 @@ impl Shell {
         self.lens_ids = lenses.iter().map(|(id, _)| *id).collect();
         let scale = self.scale.max(1);
         let (w, h) = (self.size.0 as i32 * scale, self.size.1 as i32 * scale);
-        let mut canvas = Canvas::new(w as usize, h as usize, scale as f32);
-        if self.plain {
+        // While only a sweep moves, the page is the same picture each frame: it is not painted again.
+        let key = format!("{w}x{h} {node:?}");
+        let reuse = quiet && self.painted.as_ref().is_some_and(|(k, _)| *k == key);
+        let mut canvas = Canvas::new(
+            if reuse { 0 } else { w as usize },
+            if reuse { 0 } else { h as usize },
+            scale as f32,
+        );
+        if self.plain && !reuse {
             use agentwm_ui::{ActionState, Material};
             // Without glass: a plain pill fallback, as the kit falls back to.
             for item in &items {
@@ -527,20 +659,29 @@ impl Shell {
                 }
             }
         }
-        self.ui
-            .paint(&items, scale as f32, &mut canvas.pixels, w as usize);
-        if self.plain {
+        if !reuse {
+            self.ui
+                .paint(&items, scale as f32, &mut canvas.pixels, w as usize);
+        }
+        if self.plain && !reuse {
             self.ui
                 .paint_slide_plain(&items, scale as f32, &mut canvas.pixels, w as usize);
         }
         if let Some(glass) = &self.glass {
             glass.reset();
             if !self.plain {
+                let mut sent = Vec::new();
                 for (_, lens) in lenses {
-                    glass.add_lens(serde_json::to_vec(&lens).expect("a lens is JSON"));
+                    let json = serde_json::to_vec(&lens).expect("a lens is JSON");
+                    glass.add_lens(json.clone());
+                    sent.push(json);
                 }
+                self.sent_lenses = sent;
                 for control in controls {
                     glass.add_control(serde_json::to_vec(&control).expect("a control is JSON"));
+                }
+                if let Some(frame) = self.sweep.as_ref().and_then(sweep::SweepDemo::frame) {
+                    glass.set_sweep(serde_json::to_vec(&frame).expect("a sweep is JSON"));
                 }
             }
         }
@@ -550,9 +691,16 @@ impl Shell {
         else {
             return;
         };
-        for (out, p) in bytes.chunks_exact_mut(4).zip(&canvas.pixels) {
-            let [r, g, b, a] = p.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
-            out.copy_from_slice(&[b, g, r, a]);
+        if let (true, Some((_, kept))) = (reuse, &self.painted) {
+            bytes.copy_from_slice(kept);
+        } else {
+            for (out, p) in bytes.chunks_exact_mut(4).zip(&canvas.pixels) {
+                let [r, g, b, a] = p.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+                out.copy_from_slice(&[b, g, r, a]);
+            }
+            if self.sweep.is_some() {
+                self.painted = Some((key, bytes.to_vec()));
+            }
         }
         let surface = self.layer.wl_surface().clone();
         if buffer.attach_to(&surface).is_err() {
@@ -560,7 +708,7 @@ impl Shell {
         }
         surface.set_buffer_scale(scale);
         surface.damage_buffer(0, 0, w, h);
-        if let Some((front_surface, _)) = &self.front {
+        if let (false, Some((front_surface, _))) = (reuse, &self.front) {
             let mut front_canvas = Canvas::new(w as usize, h as usize, scale as f32);
             let drew_front = !self.plain
                 && self
@@ -598,7 +746,10 @@ impl Shell {
         self.layer.commit();
         let shown = self.shown.clone();
         let plain = self.plain;
-        self.write(format_args!("drawn {shown} dark={dark} plain={plain}"));
+        let paint = now_inst.elapsed().as_secs_f64() * 1000.0;
+        self.write(format_args!(
+            "drawn {shown} dark={dark} plain={plain} paint={paint:.2}ms"
+        ));
     }
 }
 
@@ -726,6 +877,7 @@ impl Dispatch2<AgentwmGlassV1, Shell> for Quiet {
             }
             agentwm_glass_v1::Event::Tone { tone } => {
                 shell.dark = tone == WEnum::Value(agentwm_glass_v1::Tone::Dark);
+                shell.toned = true;
             }
             agentwm_glass_v1::Event::LensLight { index, light } => {
                 if let Some(&id) = shell.lens_ids.get(index as usize) {

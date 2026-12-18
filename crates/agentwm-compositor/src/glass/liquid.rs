@@ -394,28 +394,28 @@ impl Element for LiquidElement {
 }
 
 /// The affine map through three points: where (0, 0), (1, 0) and (0, 1) go.
-fn affine(o: [f64; 2], x: [f64; 2], y: [f64; 2]) -> [[f64; 3]; 2] {
+pub(super) fn affine(o: [f64; 2], x: [f64; 2], y: [f64; 2]) -> [[f64; 3]; 2] {
     [
         [x[0] - o[0], y[0] - o[0], o[0]],
         [x[1] - o[1], y[1] - o[1], o[1]],
     ]
 }
 
-fn apply(m: [[f64; 3]; 2], p: [f64; 2]) -> [f64; 2] {
+pub(super) fn apply(m: [[f64; 3]; 2], p: [f64; 2]) -> [f64; 2] {
     [
         m[0][0] * p[0] + m[0][1] * p[1] + m[0][2],
         m[1][0] * p[0] + m[1][1] * p[1] + m[1][2],
     ]
 }
 
-fn invert(m: [[f64; 3]; 2]) -> [[f64; 3]; 2] {
+pub(super) fn invert(m: [[f64; 3]; 2]) -> [[f64; 3]; 2] {
     let [[a, b, c], [d, e, f]] = m;
     let det = a * e - b * d;
     let (ia, ib, id, ie) = (e / det, -b / det, -d / det, a / det);
     [[ia, ib, -(ia * c + ib * f)], [id, ie, -(id * c + ie * f)]]
 }
 
-fn rows(m: [[f64; 3]; 2]) -> ([f32; 3], [f32; 3]) {
+pub(super) fn rows(m: [[f64; 3]; 2]) -> ([f32; 3], [f32; 3]) {
     (m[0].map(|v| v as f32), m[1].map(|v| v as f32))
 }
 
