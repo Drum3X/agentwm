@@ -15,6 +15,14 @@ impl Ui {
     pub fn step(&mut self, items: &[Item], pointer: Pointer, dt: f32) -> bool {
         self.clock += dt;
         let mut moving = false;
+        self.counter_clock += dt as f64 * 1000.0;
+        for item in items {
+            if let Item::Counter { id, .. } = item
+                && let Some(st) = self.counters.get_mut(id)
+            {
+                moving |= st.counter.step(self.counter_clock);
+            }
+        }
         let released_button = if !pointer.down && self.was_down {
             self.grabbed_button
         } else {

@@ -19,13 +19,15 @@ mod widgets;
 pub use builders::*;
 pub(crate) use paint::{blit_transformed, blit_transformed_clipped, fill_alpha};
 use state::*;
-use widgets::{action_button, date_reel, slide_to_confirm};
+use widgets::{action_button, counter as counter_widget, date_reel, slide_to_confirm};
 
 use action_button::{ActionButtonState, ActionResetState};
 pub use action_button::{ActionState, ActionWork, action_button, action_reset};
 use agentwm_gfx::liquid::{Button, Tabs};
 pub use agentwm_gfx::liquid::{DateReelLocale, DateReelMode, HourCycle, MinuteStep, SegmentKind};
 pub use agentwm_text::{Fonts, Run, Style};
+use counter_widget::CounterState;
+pub use counter_widget::counter;
 use date_reel::DateReelState;
 pub use date_reel::date_reel;
 pub use icons::{Icon, Icons};
@@ -367,6 +369,15 @@ pub enum Node {
         disabled: bool,
         read_only: bool,
     },
+    /// The kit's GlassCounter: `value` as `Intl.NumberFormat("en-US")` writes it, each digit
+    /// rolling on a drum to its new value; with `follow` the way the value went.
+    Counter {
+        id: u32,
+        value: f64,
+        follow: bool,
+        style: Style,
+        colour: Colour,
+    },
     Space {
         size: [f32; 2],
     },
@@ -628,6 +639,11 @@ pub enum Item {
         disabled: bool,
         dark: f32,
     },
+    Counter {
+        id: u32,
+        at: [f32; 2],
+        colour: Rgb,
+    },
 }
 
 /// One laid-out row of a [`Item::DropdownMenu`].
@@ -674,6 +690,9 @@ pub struct Ui {
     pub(crate) slides: HashMap<u32, SlideToConfirmState>,
     pub(crate) plain_buttons: HashMap<u32, PlainButtonState>,
     pub(crate) date_reels: HashMap<u32, DateReelState>,
+    pub(crate) counters: HashMap<u32, CounterState>,
+    /// Milliseconds stepped so far, the counters' clock.
+    pub(crate) counter_clock: f64,
     pub(crate) clicked_buttons: Vec<u32>,
     pub(crate) glass_keyboard_focused: Option<u32>,
     /// Currently focused widget id.
@@ -723,6 +742,8 @@ impl Ui {
             slides: HashMap::new(),
             plain_buttons: HashMap::new(),
             date_reels: HashMap::new(),
+            counters: HashMap::new(),
+            counter_clock: 0.0,
             clicked_buttons: Vec::new(),
             glass_keyboard_focused: None,
             focused: None,

@@ -51,6 +51,26 @@ pub(crate) fn gallery(name: &str) -> Node {
     gallery_with_readout(name, &at_days_09(1), None)
 }
 
+/// What a gallery shows that comes from its own state: the date reel's readout, or the
+/// counter demo's range (the tab picked).
+pub(crate) fn readout(name: &str, ui: &agentwm_ui::Ui) -> Option<String> {
+    match name {
+        "counter" => ui
+            .tabs_selected(COUNTER_TABS)
+            .and_then(|i| RANGES.get(i))
+            .map(|r| r.0.to_string()),
+        _ => ui.date_reel_readout(160),
+    }
+}
+
+const COUNTER_TABS: u32 = 170;
+const RANGES: [(&str, &str, f64); 4] = [
+    ("day", "Day", 8.4),
+    ("week", "Week", 52.1),
+    ("month", "Month", 214.0),
+    ("year", "Year", 2480.0),
+];
+
 pub(crate) fn gallery_with_readout(
     name: &str,
     date_reel_default: &str,
@@ -746,6 +766,7 @@ pub(crate) fn gallery_with_readout(
                 align: Align::Center,
             }
         }
+        "counter" => counter_demo(readout.as_deref().unwrap_or("week")),
         "sweep" => agentwm_ui::sweep_demo(0, 2, false, true),
         _ => Node::Space { size: [0.0, 0.0] },
     }
@@ -896,6 +917,73 @@ fn cards() -> Node {
     Node::Row {
         children: vec![weather, calendar],
         gap: 20.0,
+        pad: [0.0; 4],
+        align: Align::Center,
+    }
+}
+
+/// The kit's first Tabs example (`glass-tabs-basic.tsx`), the one GlassCounter ships with: the
+/// distance for the range picked, rolling to its new value.
+fn counter_demo(range: &str) -> Node {
+    use agentwm_ui::Size;
+    let (pick, value) = RANGES
+        .iter()
+        .enumerate()
+        .find(|(_, r)| r.0 == range)
+        .map_or((1, 52.1), |(i, r)| (i, r.2));
+    // `tracking-tight` on the paragraph: -0.025em of its 60 px, inherited as px.
+    let tight = -0.025 * 60.0;
+    let mut figure = Style::new(60.0, 600);
+    figure.tabular_nums = true;
+    figure.tracking = tight / 60.0;
+    let mut unit = Style::new(24.0, 500);
+    unit.tabular_nums = true;
+    unit.tracking = tight / 24.0;
+    let label = Style::new(14.0, 400);
+    Node::Column {
+        children: vec![
+            Node::Column {
+                children: vec![
+                    Node::Row {
+                        children: vec![
+                            agentwm_ui::counter(171, value, false, figure, Colour::TEXT),
+                            Node::Space { size: [6.0, 0.0] },
+                            Node::Line {
+                                text: "km".into(),
+                                style: unit,
+                                colour: Colour::OnGlass {
+                                    light: rgb(115, 115, 115),
+                                    dark: rgb(115, 115, 115),
+                                },
+                                height: 32.0,
+                            },
+                        ],
+                        gap: 0.0,
+                        pad: [0.0; 4],
+                        align: Align::Baseline,
+                    },
+                    Node::Line {
+                        text: format!("Distance this {range}"),
+                        style: label,
+                        colour: Colour::OnGlass {
+                            light: rgb(82, 82, 82),
+                            dark: rgb(161, 161, 161),
+                        },
+                        height: 20.0,
+                    },
+                ],
+                gap: 8.0,
+                pad: [0.0; 4],
+                align: Align::Center,
+            },
+            agentwm_ui::tabs(
+                COUNTER_TABS,
+                RANGES.iter().map(|r| r.1).collect(),
+                pick,
+                Size::Large,
+            ),
+        ],
+        gap: 32.0,
         pad: [0.0; 4],
         align: Align::Center,
     }

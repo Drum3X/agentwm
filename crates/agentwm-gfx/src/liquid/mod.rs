@@ -10,6 +10,7 @@
 pub mod action;
 pub mod button;
 pub mod controls;
+pub mod counter;
 pub mod date_reel;
 pub mod field;
 pub mod lens;
@@ -24,6 +25,7 @@ pub mod wave;
 pub use action::{ActionButton, DropletMode};
 pub use button::{Button, Pointer};
 pub use controls::ControlSnapshot;
+pub use counter::Counter;
 pub use date_reel::{
     DateReel, DateReelConfig, DateReelKey, DateReelLocale, DateReelMode, DateTimeParts, HourCycle,
     MinuteStep, ReelMotion, SegmentKind, VisibleRow,

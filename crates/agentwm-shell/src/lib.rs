@@ -108,6 +108,9 @@ struct Shell {
     waiting: bool,
     last: Option<u32>,
     last_draw: Option<Instant>,
+    /// `AGENTWM_SHELL_CLOCK=PATH`: the interface's clock (seconds) read from PATH each frame
+    /// instead of the frame times, for frame-by-frame comparisons; and its last reading.
+    outside_clock: Option<(String, Option<f64>)>,
     shown: String,
     log: Option<std::fs::File>,
 }
@@ -271,6 +274,7 @@ pub fn run(options: Options) {
         last: None,
         last_draw: None,
         shown: String::new(),
+        outside_clock: std::env::var("AGENTWM_SHELL_CLOCK").ok().map(|p| (p, None)),
         log: options.log.map(|p| std::fs::File::create(p).expect("log")),
     };
     // Wakes at each new minute for the clock, and whenever agentwm says something.
@@ -481,6 +485,20 @@ impl Shell {
                 .map_or(0.0, |t| now_inst.duration_since(t).as_secs_f32())
                 .clamp(0.0, 1.0 / 30.0),
         };
+        let dt = match &mut self.outside_clock {
+            Some((path, last)) => {
+                let t = std::fs::read_to_string(&*path)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<f64>().ok());
+                let step = match (*last, t) {
+                    (Some(a), Some(b)) => (b - a).max(0.0) as f32,
+                    _ => 0.0,
+                };
+                *last = t.or(*last);
+                step
+            }
+            None => dt,
+        };
         self.last = time.or(self.last);
         self.last_draw = Some(now_inst);
         self.shown = clock();
@@ -500,7 +518,7 @@ impl Shell {
                 gallery_with_readout(
                     name,
                     &self.date_reel_default,
-                    self.ui.date_reel_readout(160),
+                    gallery::readout(name, &self.ui),
                 ),
                 *at,
             ),
@@ -592,7 +610,12 @@ impl Shell {
             }
         }
         let quiet = self.sweep.is_some() && !(stepped || keyed || wheeled || mix != target);
-        let moving = stepped || keyed || wheeled || preset_clicked || mix != target;
+        let moving = stepped
+            || keyed
+            || wheeled
+            || preset_clicked
+            || mix != target
+            || self.outside_clock.is_some();
         // Re-lay out after stepping so revealed items, badges, readouts and resting frames match
         // the glass on the very same commit rather than trailing by one frame.
         let node = match &self.gallery {
@@ -604,7 +627,7 @@ impl Shell {
             Some((name, _)) => gallery_with_readout(
                 name,
                 &self.date_reel_default,
-                self.ui.date_reel_readout(160),
+                gallery::readout(name, &self.ui),
             ),
             None => node,
         };
@@ -659,10 +682,12 @@ impl Shell {
                 }
             }
         }
+        let painting = Instant::now();
         if !reuse {
             self.ui
                 .paint(&items, scale as f32, &mut canvas.pixels, w as usize);
         }
+        let ui_paint = painting.elapsed().as_secs_f64() * 1000.0;
         if self.plain && !reuse {
             self.ui
                 .paint_slide_plain(&items, scale as f32, &mut canvas.pixels, w as usize);
@@ -748,7 +773,7 @@ impl Shell {
         let plain = self.plain;
         let paint = now_inst.elapsed().as_secs_f64() * 1000.0;
         self.write(format_args!(
-            "drawn {shown} dark={dark} plain={plain} paint={paint:.2}ms"
+            "drawn {shown} dark={dark} plain={plain} paint={paint:.2}ms ui={ui_paint:.2}ms"
         ));
     }
 }

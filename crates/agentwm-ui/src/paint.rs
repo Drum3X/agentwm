@@ -2169,6 +2169,18 @@ impl Ui {
                             paint_focus_ring([bx, by, bw, bh], scale, layer, width);
                         }
                     }
+                    Item::Counter { id, at, colour } => {
+                        if let Some(st) = self.counters.get_mut(id) {
+                            st.paint(
+                                &mut self.fonts,
+                                [at[0] - shift[0], at[1] - shift[1]],
+                                *colour,
+                                scale,
+                                layer,
+                                width,
+                            );
+                        }
+                    }
                     Item::DateReel {
                         id,
                         rect,

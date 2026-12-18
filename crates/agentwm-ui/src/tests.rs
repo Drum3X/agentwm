@@ -2134,3 +2134,66 @@ fn date_reel_focus_ring_pressed_suppression_presets_and_invalid_color() {
         Some("Friday, December 18 at 9:00 AM")
     );
 }
+
+fn counter_demo(value: f64) -> Node {
+    let mut style = Style::new(60.0, 600);
+    style.tabular_nums = true;
+    style.tracking = -0.025;
+    crate::counter(7, value, false, style, Colour::TEXT)
+}
+
+/// A new value starts the drums at the frame it is laid out, they keep the interface moving
+/// while they turn, and the number takes the width of its new text at once.
+#[test]
+fn a_counter_rolls_to_a_new_value_and_comes_to_rest() {
+    let mut ui = ui();
+    let w52 = ui.measure(&counter_demo(52.1))[0];
+    let w2480 = ui.measure(&counter_demo(2480.0))[0];
+    assert!(w2480 > w52);
+    assert_eq!(ui.measure(&counter_demo(52.1))[1], 72.0);
+    let items = ui.layout(&counter_demo(52.1), [10.0, 10.0], 0.0);
+    assert!(!ui.step(&items, Pointer::default(), 1.0 / 144.0));
+    let items = ui.layout(&counter_demo(2480.0), [10.0, 10.0], 0.0);
+    let (w, h) = (360, 100);
+    let mut frames = 0;
+    let mut inked = Vec::new();
+    while ui.step(&items, Pointer::default(), 1.0 / 144.0) {
+        frames += 1;
+        let mut layer = vec![[0.0f32; 4]; w * h];
+        ui.paint(&items, 1.0, &mut layer, w);
+        inked.push(layer.iter().filter(|p| p[3] > 0.1).count());
+        assert!(frames < 144 * 4, "still rolling after 4 s");
+    }
+    // 4 columns, 90 ms apart; the last turns up to 9 numbers: under 3 s at 144 Hz.
+    assert!(frames > 144, "{frames}");
+    assert!(inked.iter().all(|&n| n > 0));
+}
+
+/// How long painting the counter takes mid-roll (release build, --ignored --nocapture).
+#[test]
+#[ignore]
+fn counter_paint_time() {
+    let mut ui = ui();
+    let items = ui.layout(&counter_demo(52.1), [10.0, 10.0], 0.0);
+    ui.step(&items, Pointer::default(), 0.0);
+    let items = ui.layout(&counter_demo(2480.0), [10.0, 10.0], 0.0);
+    let (w, h) = (360, 100);
+    let mut worst = 0.0f64;
+    let mut total = 0.0;
+    let mut n = 0;
+    while ui.step(&items, Pointer::default(), 1.0 / 144.0) {
+        let mut layer = vec![[0.0f32; 4]; w * h];
+        let t = std::time::Instant::now();
+        ui.paint(&items, 1.0, &mut layer, w);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        if n > 0 {
+            worst = worst.max(ms);
+        }
+        total += ms;
+        n += 1;
+    }
+    eprintln!(
+        "frames {n} mean {:.3} ms worst {worst:.3} ms",
+        total / n as f64
+    );
+}

@@ -249,6 +249,9 @@ impl Ui {
                 };
                 [w, date_reel_params::HEIGHT]
             }
+            Node::Counter { value, style, .. } => {
+                crate::widgets::counter::measure(&mut self.fonts, *value, style)
+            }
         }
     }
 
@@ -1072,6 +1075,28 @@ impl Ui {
                     dark,
                 });
             }
+            Node::Counter {
+                id,
+                value,
+                follow,
+                style,
+                colour,
+            } => {
+                let now = self.counter_clock;
+                match self.counters.get_mut(id) {
+                    Some(st) => {
+                        st.sync(*value, *follow, style, now);
+                    }
+                    None => {
+                        self.counters.insert(*id, CounterState::new(*value, style));
+                    }
+                }
+                out.push(Item::Counter {
+                    id: *id,
+                    at,
+                    colour: colour.pick(dark),
+                });
+            }
             Node::Icon {
                 icon,
                 size,
@@ -1190,6 +1215,9 @@ impl Ui {
                 Some((height - run.height()) / 2.0 + run.ascent)
             }
             Node::Dim { child, .. } => self.baseline(child),
+            Node::Counter { style, .. } => {
+                Some(crate::widgets::counter::baseline(&mut self.fonts, style))
+            }
             _ => None,
         }
     }

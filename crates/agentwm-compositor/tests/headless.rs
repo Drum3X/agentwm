@@ -6648,3 +6648,64 @@ fn a_sweep_turns_the_page_behind_a_wave_over_the_whole_screen() {
     keep_shot(&agentwm, "sweep-done");
     let _ = std::fs::remove_file(&clock);
 }
+
+/// The counter demo: picking another range rolls the figure's digits on their drums (blurred,
+/// half-seen neighbours while they turn) and lands them on the new number, which then stays.
+#[test]
+#[cfg(feature = "glass")]
+fn a_counter_rolls_its_digits_to_the_new_range() {
+    const LIGHT: [u8; 3] = [235, 235, 238];
+    let wall = wallpaper("counter", |_, _| LIGHT);
+    let agentwm = Agentwm::start(
+        "counter",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            wall.display()
+        ),
+    );
+    agentwm.wait_for(|s| s.rgb(5, 5) == LIGHT, "the wallpaper");
+    agentwm.action(&format!("spawn {SHELL} --gallery counter 100,100"));
+    // The figure's row: 72 px tall from the top of the demo, centred in its 284 px.
+    let figure = |s: &Image, f: fn([u8; 3]) -> bool| {
+        (110..380u32)
+            .flat_map(|x| (100..172u32).map(move |y| (x, y)))
+            .filter(|&(x, y)| f(s.rgb(x, y)))
+            .count()
+    };
+    let ink = |c: [u8; 3]| c[0] < 60;
+    let haze = |c: [u8; 3]| (120..215).contains(&c[0]);
+    agentwm.wait_for(|s| figure(s, ink) > 400, "52.1 km");
+    std::thread::sleep(Duration::from_millis(300));
+    let before = agentwm.screenshot();
+    let rest_haze = figure(&before, haze);
+    // "Year", the last tab.
+    agentwm.send(Request::PointerMotion { x: 350.0, y: 256.0 });
+    for pressed in [true, false] {
+        agentwm.send(Request::PointerButton {
+            button: 272,
+            pressed,
+        });
+    }
+    agentwm.wait_for(
+        |s| figure(s, haze) > rest_haze + 300,
+        "blurred digits turning",
+    );
+    keep_shot(&agentwm, "counter-rolling");
+    let settled = wait_for(Duration::from_secs(10), || {
+        let a = agentwm.screenshot();
+        std::thread::sleep(Duration::from_millis(250));
+        let b = agentwm.screenshot();
+        let same = (110..380u32)
+            .flat_map(|x| (100..172u32).map(move |y| (x, y)))
+            .all(|(x, y)| a.rgb(x, y) == b.rgb(x, y));
+        (same && figure(&b, haze) < rest_haze + 300).then_some(b)
+    })
+    .expect("the figure never came to rest");
+    keep_shot(&agentwm, "counter-landed");
+    assert!(figure(&settled, ink) > 400);
+    let changed = (110..380u32)
+        .flat_map(|x| (100..172u32).map(move |y| (x, y)))
+        .filter(|&(x, y)| settled.rgb(x, y) != before.rgb(x, y))
+        .count();
+    assert!(changed > 500, "the figure did not change: {changed}");
+}
