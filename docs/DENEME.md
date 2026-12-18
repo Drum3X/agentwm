@@ -909,3 +909,8 @@ Beğenmediğin her şeyi (renk, boyut, hız, his) yazman yeterli.
   - Elle denemen gereken (compositor ve protokol değişti, oturumu yeniden açtıktan sonra):
     1. `agentwm-shell --gallery sweep 500,150`: Yön sekmelerinden birini ve bir renk setini seç, `Play`'e bas. Dalga gerçek 144 Hz ekranda takılmadan ekranı geçiyor, arkasında `Page two` görünüyor mu? `Button` yönünde halka düğmenin altından açılıyor mu?
     2. Bir kez açık, bir kez koyu duvar kâğıdında dene: açık sayfada dalga daha soluk ve koyu kenar çizgili, koyu sayfada parlak beyaz çekirdekli mi?
+- Cam görünümü: rust-glass malzemesi (`MasterKPG/rust-glass` `92ca11a`). Kitin bileşenleri ve hareketleri aynı; yalnızca camın malzemesi (kırılma, yüz, kenar ışığı, koyu kenar çizgisi) değişti. Karşılaştırma görüntüleri: `target/karsilastirma/glass-look/`.
+  - Ajan gösterdi: başsız render'da önce/sonra/rust-glass yan yana, kenar yakın çekimlerinde parlak çizgiyle dış çizgi arasındaki şerit yok; basma, sürükleme ve damla hâlleri çiziliyor; tüm testler geçti.
+  - Elle denemen gereken:
+    1. Gerçek ekranda `agentwm-shell --gallery buttons 200,150` ve `--gallery controls 400,200` aç: kenar ışığı tam kenarda mı, arada ince şerit kalmadı mı, cam rust-glass'ın önizlemelerine (`preview/buttons.jpg`) benziyor mu?
+    2. Açık ve koyu duvar kağıdında bir düğmeye bas, Switch'i çek: cam doğal görünüyor mu, bir yerde fazla parlak ya da fazla koyu kalıyor mu?

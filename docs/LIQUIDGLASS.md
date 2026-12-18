@@ -114,3 +114,11 @@ Projedeki sırayla, her biri ayrı denenir. Her bileşen için davranış (klavy
 - Apple'a göre ayarlanmış cam (lens, clear, regular, WWDC karşılaştırmaları) `main`'in geçmişinde kalır; yeni motor onun yerini alır.
 - Cam kapatılabilir kalır (`[glass] enabled`, `glass` özelliği).
 - Yeni Alt-Tab (macOS Tahoe şeridi) ve duvar kağıdı slaytı yerinde kalır; Alt-Tab L6'da yeni bileşenlerle yeniden çizilir.
+
+## 6. Cam görünümü: rust-glass
+
+- Camın malzemesi artık [rust-glass](https://github.com/MasterKPG/rust-glass)'tan (commit `92ca11a`, MIT/Apache-2.0) alındı: kenardaki kırılma eğrisi (çeyrek daire eğim, kenarda ince dışa bükülen halka), renk ayrışması, yüz (canlılık ve açık/koyu cama göre parlaklık aralığı), iç gölge ve iç parıltı, dış çizginin hemen içindeki koyu çizgi, yüzeyin kıvrıldığı yumuşak bant ve kenar ışığı.
+- Kenar ışığı artık tam dış çizgide başlıyor. Eski camda parlak çizgi kenardan yaklaşık 2 px içerideydi; arada ışıksız (üstelik iç gölgeyle koyulaşan) ince bir şerit kalıyordu. O şerit kalktı.
+- Bileşenler, şekilleri, yerleşim ve hareketler (yaylar, basma, sürükleme, erime, damlalar) hâlâ kitten (`bilalgursen/liquid-glass` `ce60ac1`). Buzlu cam rust-glass'ın `REGULAR`, berrak cam `CLEAR` malzemesini alıyor; arası buzlanmaya göre karışıyor. Açık/koyu ton, camın altındaki yüzeyin renginden.
+- Kitin üst yansıması, iç halkaları, kostik ışığı ve çerçeve parıltısı çıkarıldı; gölge, basma ışığı, imleç ışığı, komşu yansıması ve kenar çizgileri (outline düğmeler) kitteki gibi kaldı.
+- Aynı malzeme Switch, Checkbox ve Slider'ın kendi gölgelendiricisinde de var.

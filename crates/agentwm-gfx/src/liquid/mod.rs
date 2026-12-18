@@ -39,7 +39,7 @@ pub use slide::{SlideInput, SlideKey, SlideLayout, SlideState, SlideStep, SlideT
 pub use tabs::Tabs;
 pub use tokens::{Motion, Spring};
 
-/// The kit's fragment shader, untouched.
+/// The kit's fragment shader, with rust-glass's glass material in place of its own.
 pub const FRAGMENT: &str = include_str!("../shaders/liquid_glass.frag");
 
 /// A vertex shader for one quad whose corners come in as `a`, in clip space.
