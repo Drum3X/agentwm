@@ -3,6 +3,7 @@
 //! of each screen's middle.
 
 mod gallery;
+mod kept;
 mod sweep;
 
 use std::{
@@ -92,6 +93,9 @@ struct Shell {
     toned: bool,
     /// The sweep demo's page as last painted, and what it was painted for.
     painted: Option<(String, Vec<u8>)>,
+    /// The canvases drawn into, kept from frame to frame: the page, and what lies over its glass.
+    main: kept::Kept,
+    front_kept: kept::Kept,
     /// The lenses last sent, as sent.
     sent_lenses: Vec<Vec<u8>>,
     /// How dark the text is now, fading toward `dark`.
@@ -263,6 +267,8 @@ pub fn run(options: Options) {
         dark: false,
         toned: false,
         painted: None,
+        main: kept::Kept::new(),
+        front_kept: kept::Kept::new(),
         sent_lenses: Vec::new(),
         dark_mix: None,
         lights: std::collections::HashMap::new(),
@@ -329,6 +335,11 @@ pub fn run(options: Options) {
             shell.draw(&qh, None);
         }
     }
+}
+
+/// Damages `area` (device pixels) of `surface`.
+fn damage_area(surface: &wl_surface::WlSurface, [x0, y0, x1, y1]: kept::Area) {
+    surface.damage_buffer(x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32);
 }
 
 /// The local time as the clock shows it, "HH:MM".
@@ -547,7 +558,9 @@ impl Shell {
             let light = self.lights.get(&id).copied().filter(|_| !self.plain);
             self.ui.set_dark(id, light.map(|l| 1.0 - l));
         }
+        let t_pre = now_inst.elapsed();
         let probed = self.ui.layout(&node, at, mix);
+        let t_layout1 = now_inst.elapsed();
         let mut keyed = false;
         if std::mem::take(&mut self.pending_blur) {
             keyed |= self.ui.blur(&probed);
@@ -579,6 +592,7 @@ impl Shell {
         } else {
             self.pending_pointer_edges.clear();
         }
+        let t_step = now_inst.elapsed();
         let mut preset_clicked = false;
         let screen = self.screen();
         let light = !(self.dark || self.plain);
@@ -631,20 +645,24 @@ impl Shell {
             ),
             None => node,
         };
+        let t_mid = now_inst.elapsed();
         let items = self.ui.layout(&node, at, mix);
+        let t_layout2 = now_inst.elapsed();
         let lenses = self.ui.lenses_with_ids(&items, PAGE);
         let controls = self.ui.controls(&items);
+        let t_lenses = now_inst.elapsed();
         self.lens_ids = lenses.iter().map(|(id, _)| *id).collect();
         let scale = self.scale.max(1);
         let (w, h) = (self.size.0 as i32 * scale, self.size.1 as i32 * scale);
         // While only a sweep moves, the page is the same picture each frame: it is not painted again.
         let key = format!("{w}x{h} {node:?}");
         let reuse = quiet && self.painted.as_ref().is_some_and(|(k, _)| *k == key);
-        let mut canvas = Canvas::new(
-            if reuse { 0 } else { w as usize },
-            if reuse { 0 } else { h as usize },
-            scale as f32,
-        );
+        let mut unused = Canvas::new(0, 0, scale as f32);
+        let canvas = if reuse {
+            &mut unused
+        } else {
+            self.main.begin(w as usize, h as usize, scale as f32)
+        };
         if self.plain && !reuse {
             use agentwm_ui::{ActionState, Material};
             // Without glass: a plain pill fallback, as the kit falls back to.
@@ -692,6 +710,7 @@ impl Shell {
             self.ui
                 .paint_slide_plain(&items, scale as f32, &mut canvas.pixels, w as usize);
         }
+        let t_paint = now_inst.elapsed();
         if let Some(glass) = &self.glass {
             glass.reset();
             if !self.plain {
@@ -710,47 +729,53 @@ impl Shell {
                 }
             }
         }
+        let t_send = now_inst.elapsed();
         let Ok((buffer, bytes)) = self
             .pool
             .create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
         else {
             return;
         };
-        if let (true, Some((_, kept))) = (reuse, &self.painted) {
+        let damage = if let (true, Some((_, kept))) = (reuse, &self.painted) {
             bytes.copy_from_slice(kept);
+            None
         } else {
-            for (out, p) in bytes.chunks_exact_mut(4).zip(&canvas.pixels) {
-                let [r, g, b, a] = p.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
-                out.copy_from_slice(&[b, g, r, a]);
-            }
+            let damage = self.main.write(bytes);
             if self.sweep.is_some() {
                 self.painted = Some((key, bytes.to_vec()));
             }
-        }
+            damage
+        };
+        let t_upload = now_inst.elapsed();
+        let mut front_paint = t_upload;
         let surface = self.layer.wl_surface().clone();
         if buffer.attach_to(&surface).is_err() {
             return;
         }
         surface.set_buffer_scale(scale);
-        surface.damage_buffer(0, 0, w, h);
+        if reuse {
+            surface.damage_buffer(0, 0, w, h);
+        } else if let Some(area) = damage {
+            damage_area(&surface, area);
+        }
         if let (false, Some((front_surface, _))) = (reuse, &self.front) {
-            let mut front_canvas = Canvas::new(w as usize, h as usize, scale as f32);
+            let front_canvas = self.front_kept.begin(w as usize, h as usize, scale as f32);
             let drew_front = !self.plain
                 && self
                     .ui
                     .paint_front(&items, scale as f32, &mut front_canvas.pixels, w as usize);
+            front_paint = now_inst.elapsed();
             if drew_front {
                 if let Ok((fbuf, fbytes)) =
                     self.pool
                         .create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
                 {
-                    for (out, p) in fbytes.chunks_exact_mut(4).zip(&front_canvas.pixels) {
-                        let [r, g, b, a] = p.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
-                        out.copy_from_slice(&[b, g, r, a]);
-                    }
+                    let damage = self.front_kept.write(fbytes);
                     if fbuf.attach_to(front_surface).is_ok() {
                         front_surface.set_buffer_scale(scale);
-                        front_surface.damage_buffer(0, 0, w, h);
+                        if let Some(area) = damage {
+                            damage_area(front_surface, area);
+                        }
                         front_surface.commit();
                         self.front_shown = true;
                     }
@@ -759,8 +784,10 @@ impl Shell {
                 front_surface.attach(None, 0, 0);
                 front_surface.commit();
                 self.front_shown = false;
+                self.front_kept.blank();
             }
         }
+        let t_front = now_inst.elapsed();
         self.waiting = moving;
         if moving {
             surface.frame(qh, FrameCallbackData(surface.clone()));
@@ -771,9 +798,25 @@ impl Shell {
         self.layer.commit();
         let shown = self.shown.clone();
         let plain = self.plain;
-        let paint = now_inst.elapsed().as_secs_f64() * 1000.0;
+        let t_end = now_inst.elapsed();
+        let paint = t_end.as_secs_f64() * 1000.0;
+        let ms = |a: Duration, b: Duration| (b.saturating_sub(a)).as_secs_f64() * 1000.0;
         self.write(format_args!(
-            "drawn {shown} dark={dark} plain={plain} paint={paint:.2}ms ui={ui_paint:.2}ms"
+            "drawn {shown} dark={dark} plain={plain} paint={paint:.2}ms ui={ui_paint:.2}ms \
+             phases pre={:.3} layout={:.3} step={:.3} mid={:.3} layout2={:.3} lenses={:.3} \
+             paint={:.3} send={:.3} upload={:.3} fpaint={:.3} front={:.3} commit={:.3} moving={moving}",
+            ms(Duration::ZERO, t_pre),
+            ms(t_pre, t_layout1),
+            ms(t_layout1, t_step),
+            ms(t_step, t_mid),
+            ms(t_mid, t_layout2),
+            ms(t_layout2, t_lenses),
+            ms(t_lenses, t_paint),
+            ms(t_paint, t_send),
+            ms(t_send, t_upload),
+            ms(t_upload, front_paint),
+            ms(front_paint, t_front),
+            ms(t_front, t_end),
         ));
     }
 }

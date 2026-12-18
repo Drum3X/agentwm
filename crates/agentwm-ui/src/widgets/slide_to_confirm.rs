@@ -630,7 +630,9 @@ fn paint_bed(
             for px in x0..x1 {
                 let lx = (px as f32 + 0.5) / scale;
                 let qx = (lx - cx).abs() - in_x;
-                let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r) * scale;
+                let d = (crate::paint::corner_len(qx.max(0.0), qy.max(0.0)) + qx.max(qy).min(0.0)
+                    - r)
+                    * scale;
                 let cov = (0.5 - d).clamp(0.0, 1.0);
                 if cov <= 0.0 {
                     continue;
@@ -890,7 +892,7 @@ fn paint_fill_and_copy(
                 let cx_pill = g.fill_width / 2.0;
                 let qx = (xr - cx_pill).abs() - (cx_pill - r);
                 let qy = dy.abs() - 0.0;
-                qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+                crate::paint::corner_len(qx.max(0.0), qy.max(0.0)) + qx.max(qy).min(0.0) - r
             } else if xr < r {
                 ellipse_sd(xr - r, dy, r, r + rise_first)
             } else if xr > end {
@@ -1231,7 +1233,8 @@ fn paint_pill_alpha(
         for px in x0..x1 {
             let lx = (px as f32 + 0.5) / scale;
             let qx = (lx - cx).abs() - in_x;
-            let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r) * scale;
+            let d = (crate::paint::corner_len(qx.max(0.0), qy.max(0.0)) + qx.max(qy).min(0.0) - r)
+                * scale;
             let a = (0.5 - d).clamp(0.0, 1.0) * alpha;
             if a <= 0.0 {
                 continue;

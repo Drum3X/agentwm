@@ -2197,3 +2197,16 @@ fn counter_paint_time() {
         total / n as f64
     );
 }
+
+#[test]
+fn corner_len_is_hypot() {
+    let xs = [0.0f32, 1e-30, 0.3, 1.0, 7.25, 1e4];
+    for a in xs {
+        for b in xs {
+            assert_eq!(
+                crate::paint::corner_len(a, b).to_bits(),
+                a.hypot(b).to_bits()
+            );
+        }
+    }
+}

@@ -1095,7 +1095,7 @@ pub(crate) fn paint_focus_ring_rounded(
         for px in x0..x1 {
             let lx = (px as f32 + 0.5) / scale;
             let qx = (lx - cx).abs() - in_x;
-            let sd = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - rad;
+            let sd = crate::paint::corner_len(qx.max(0.0), qy.max(0.0)) + qx.max(qy).min(0.0) - rad;
             let cov = (0.5 - (sd.abs() - half_s) * scale).clamp(0.0, 1.0);
             if cov <= 0.0 {
                 continue;

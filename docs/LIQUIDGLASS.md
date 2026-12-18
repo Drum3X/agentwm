@@ -123,3 +123,34 @@ Projedeki sırayla, her biri ayrı denenir. Her bileşen için davranış (klavy
 - Bileşenler, şekilleri, yerleşim ve hareketler (yaylar, basma, sürükleme, erime, damlalar) hâlâ kitten (`bilalgursen/liquid-glass` `ce60ac1`). Buzlu cam rust-glass'ın `REGULAR`, berrak cam `CLEAR` malzemesini alıyor; arası buzlanmaya göre karışıyor. Açık/koyu ton, camın altındaki yüzeyin renginden.
 - Kitin üst yansıması, iç halkaları, kostik ışığı ve çerçeve parıltısı çıkarıldı; gölge, basma ışığı, imleç ışığı, komşu yansıması ve kenar çizgileri (outline düğmeler) kitteki gibi kaldı.
 - Aynı malzeme Switch, Checkbox ve Slider'ın kendi gölgelendiricisinde de var.
+
+## 7. Shell karesinin süresi
+
+- Shell her karenin her aşamasını ölçüp günlüğe yazıyor (`phases pre= layout= step= ... upload= fpaint= front= commit=`). `shell_frame_bench` testi (elle, `--ignored`) her galeri sayfasını başsız agentwm'de açıp imleçle gezdiriyor, tıklıyor, yazı yazıyor ve her aşamanın ortalama/p95/en büyük süresini basıyor. `shell_gallery_shots` aynı sayfaların ekran görüntülerini adımlı saatle alıp öncekilerle karşılaştırıyor.
+- Zamanın çoğu çizime değil, her karede yeni tuval açıp bütün yüzeyi baytlara çevirmeye gidiyordu (her karede megabaytlarca yeni bellek), bir de yazıları her karede iki kez baştan şekillendirmeye.
+- Yapılanlar: tuvaller (sayfa ve camın üstündeki katman) kareden kareye saklanıyor, yalnız boyalı yer siliniyor ve baytlara çevriliyor; compositor'a yalnız değişen alan bildiriliyor. Şekillendirilmiş yazılar önbellekte. Bayta yuvarlama `round` çağrısı yerine aynı sonucu veren hızlı yoldan. Köşe uzaklığı düz kenarlarda `hypot` çağırmıyor. Çıkan pikseller değişmedi (birim testleri eski yolla bire bir aynı çıktığını gösteriyor).
+- Ölçüm (başsız, release, tüm kare ms, ortalama/p95; aynı makinede compositor da çalışırken):
+
+| sayfa | önce | sonra |
+|---|---|---|
+| buttons | 8,65 / 11,27 | 1,47 / 1,83 |
+| group | 6,37 / 7,52 | 0,86 / 1,31 |
+| cards | 10,60 / 10,79 | 4,37 / 6,71 |
+| select | 7,90 / 9,03 | 2,03 / 6,25 |
+| menu | 6,78 / 8,38 | 1,82 / 6,29 |
+| tabs | 5,29 / 8,19 | 1,23 / 1,80 |
+| popover | 7,04 / 12,28 | 3,46 / 8,09 |
+| controls | 5,59 / 8,57 | 3,98 / 5,34 |
+| input | 4,04 / 5,47 | 0,49 / 0,67 |
+| search | 5,27 / 8,55 | 0,99 / 1,28 |
+| dialog | 9,46 / 17,01 | 4,84 / 11,87 |
+| accordion | 6,00 / 8,81 | 1,63 / 1,98 |
+| toast | 8,98 / 12,00 | 4,47 / 5,35 |
+| action | 8,17 / 9,00 | 1,96 / 2,94 |
+| slide | 18,98 / 20,32 | 6,27 / 7,04 |
+| date-reel | 7,23 / 11,42 | 3,50 / 4,40 |
+| counter | 4,83 / 8,12 | 1,44 / 1,73 |
+| sweep | 3,95 / 5,11 | 0,69 / 0,93 |
+
+- Dinlenirken shell çizmiyor (`the_shell_draws_nothing_at_rest` testi). Badge (akan yazı) ve slide (parıltı) sürekli hareket ettiği için dinlenmede de çiziyor; bu tasarım gereği.
+- Kalan: cards, controls, slide ve date-reel'de piksel boyama (gölgeler, büyük alanlar), select/menu/popover/dialog/toast'ta açılan katmanın boyanması hâlâ 3 ms'yi aşabiliyor. Bunlar boyama kodunun kendisinde; sıradaki iş.

@@ -6709,3 +6709,298 @@ fn a_counter_rolls_its_digits_to_the_new_range() {
         .count();
     assert!(changed > 500, "the figure did not change: {changed}");
 }
+
+/// A page's frames (each its phases by name) and how many frames it drew at rest before and after.
+type BenchPage = (String, Vec<Vec<(String, f64)>>, usize, usize);
+
+const BENCH_PAGES: &[&str] = &[
+    "buttons",
+    "group",
+    "badge",
+    "cards",
+    "select",
+    "menu",
+    "tabs",
+    "popover",
+    "grow-menu",
+    "controls",
+    "input",
+    "search",
+    "dialog",
+    "accordion",
+    "toast",
+    "action",
+    "slide",
+    "date-reel",
+    "counter",
+    "sweep",
+];
+
+/// Points over a gallery laid out from (100, 100) that most pages have something under.
+const BENCH_POINTS: &[(f64, f64)] = &[(140.0, 125.0), (230.0, 140.0), (330.0, 160.0)];
+
+fn bench_glide(agentwm: &Agentwm, from: (f64, f64), to: (f64, f64), steps: u32, pause: u64) {
+    for i in 1..=steps {
+        let t = i as f64 / steps as f64;
+        agentwm.send(Request::PointerMotion {
+            x: from.0 + (to.0 - from.0) * t,
+            y: from.1 + (to.1 - from.1) * t,
+        });
+        if pause > 0 {
+            std::thread::sleep(Duration::from_millis(pause));
+        }
+    }
+}
+
+fn bench_click(agentwm: &Agentwm) {
+    for pressed in [true, false] {
+        agentwm.send(Request::PointerButton {
+            button: 272,
+            pressed,
+        });
+    }
+}
+
+fn bench_type(agentwm: &Agentwm) {
+    // "a", then Escape.
+    for code in [30, 1] {
+        agentwm.key(code, true);
+        agentwm.key(code, false);
+    }
+}
+
+/// The shell's per-frame phase timings over every gallery page while it rests and while a
+/// pointer glides, clicks and types over it. Run in release with `--ignored --nocapture`.
+#[test]
+#[ignore]
+#[cfg(feature = "glass")]
+fn shell_frame_bench() {
+    const WALL: [u8; 3] = [200, 202, 210];
+    let wall = wallpaper("shell-bench", |x, y| {
+        [(x % 256) as u8, (y % 256) as u8, WALL[2]]
+    });
+    let only = std::env::var("AGENTWM_BENCH_PAGES").ok();
+    let mut all: Vec<BenchPage> = Vec::new();
+    for page in BENCH_PAGES {
+        if only
+            .as_ref()
+            .is_some_and(|o| !o.split(',').any(|p| p == *page))
+        {
+            continue;
+        }
+        let agentwm = Agentwm::start(
+            &format!("bench-{page}"),
+            &format!(
+                "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+                wall.display()
+            ),
+        );
+        agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
+        let log = agentwm.dir.join("shell.log");
+        agentwm.action(&format!(
+            "spawn {SHELL} --gallery {page} 100,100 --log {}",
+            log.display()
+        ));
+        let lines = || {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        wait_for(Duration::from_secs(10), || {
+            (!lines().is_empty()).then_some(())
+        })
+        .expect("the shell never drew");
+        std::thread::sleep(Duration::from_millis(2500));
+        let l0 = lines().len();
+        std::thread::sleep(Duration::from_millis(1000));
+        let rest_before = lines().len() - l0;
+        let mut at = (5.0, 700.0);
+        for &p in BENCH_POINTS {
+            bench_glide(&agentwm, at, p, 20, 7);
+            bench_click(&agentwm);
+            std::thread::sleep(Duration::from_millis(400));
+            at = p;
+        }
+        bench_type(&agentwm);
+        bench_glide(&agentwm, at, (600.0, 200.0), 60, 7);
+        bench_glide(&agentwm, (600.0, 200.0), (120.0, 150.0), 60, 7);
+        bench_glide(&agentwm, (120.0, 150.0), (5.0, 700.0), 10, 7);
+        std::thread::sleep(Duration::from_millis(3000));
+        let l1 = lines().len();
+        std::thread::sleep(Duration::from_millis(1000));
+        let rest_after = lines().len() - l1;
+        let frames = lines()[l0..]
+            .iter()
+            .filter_map(|l| {
+                let total = l.split("paint=").nth(1)?.split("ms").next()?.parse().ok()?;
+                let mut v = vec![("total".to_string(), total)];
+                for kv in l.split(" phases ").nth(1)?.split(' ') {
+                    if let Some((k, x)) = kv.split_once('=')
+                        && let Ok(x) = x.parse::<f64>()
+                    {
+                        v.push((k.to_string(), x));
+                    }
+                }
+                Some(v)
+            })
+            .collect::<Vec<_>>();
+        all.push((page.to_string(), frames, rest_before, rest_after));
+    }
+    println!(
+        "{:<10} {:>5} {:>6} {:>6} | phase mean/p95/max (ms)",
+        "page", "n", "restA", "restB"
+    );
+    for (page, frames, ra, rb) in &all {
+        let mut out = format!("{page:<10} {:>5} {ra:>6} {rb:>6} |", frames.len());
+        let Some(first) = frames.first() else {
+            println!("{out} no frames");
+            continue;
+        };
+        for (i, (name, _)) in first.iter().enumerate() {
+            let mut xs: Vec<f64> = frames
+                .iter()
+                .filter_map(|f| f.get(i))
+                .map(|p| p.1)
+                .collect();
+            xs.sort_by(f64::total_cmp);
+            let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+            let p95 = xs[((xs.len() as f64 * 0.95) as usize).min(xs.len() - 1)];
+            let max = xs[xs.len() - 1];
+            if name == "total" || max >= 0.2 {
+                out += &format!(" {name}={mean:.2}/{p95:.2}/{max:.2}");
+            }
+        }
+        println!("{out}");
+    }
+}
+
+/// Screenshots of every gallery page at rest and at fixed steps of a stepped clock after a
+/// click, written to `AGENTWM_BENCH_OUT`, and compared with `AGENTWM_BENCH_REF` if given.
+#[test]
+#[ignore]
+#[cfg(feature = "glass")]
+fn shell_gallery_shots() {
+    let wall = wallpaper("shell-shots", |x, y| {
+        [(x % 256) as u8, (y % 256) as u8, 210]
+    });
+    let out = PathBuf::from(std::env::var("AGENTWM_BENCH_OUT").expect("AGENTWM_BENCH_OUT"));
+    std::fs::create_dir_all(&out).unwrap();
+    let reference = std::env::var("AGENTWM_BENCH_REF").ok().map(PathBuf::from);
+    let only = std::env::var("AGENTWM_BENCH_PAGES").ok();
+    let mut worst = Vec::new();
+    for page in BENCH_PAGES {
+        if only
+            .as_ref()
+            .is_some_and(|o| !o.split(',').any(|p| p == *page))
+        {
+            continue;
+        }
+        let clock =
+            std::env::temp_dir().join(format!("agentwm-shots-clock-{page}-{}", std::process::id()));
+        std::fs::write(&clock, "0").unwrap();
+        let agentwm = Agentwm::start_with_env(
+            &format!("shots-{page}"),
+            &format!(
+                "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+                wall.display()
+            ),
+            &[("AGENTWM_SHELL_CLOCK", clock.to_str().unwrap())],
+        );
+        agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
+        let log = agentwm.dir.join("shell.log");
+        agentwm.action(&format!(
+            "spawn {SHELL} --gallery {page} 100,100 --log {}",
+            log.display()
+        ));
+        wait_for(Duration::from_secs(10), || {
+            std::fs::metadata(&log).ok().filter(|m| m.len() > 0)
+        })
+        .expect("the shell never drew");
+        let mut t = 0.0f64;
+        let mut advance = |dt: f64, settle: u64| {
+            t += dt;
+            std::fs::write(&clock, format!("{t}")).unwrap();
+            std::thread::sleep(Duration::from_millis(settle));
+        };
+        advance(5.0, 1500);
+        let mut shots = vec![("rest".to_string(), agentwm.screenshot())];
+        let mut at = (5.0, 700.0);
+        for (i, &p) in BENCH_POINTS.iter().enumerate() {
+            bench_glide(&agentwm, at, p, 1, 0);
+            std::thread::sleep(Duration::from_millis(150));
+            advance(0.05, 150);
+            bench_click(&agentwm);
+            std::thread::sleep(Duration::from_millis(150));
+            for k in 1..=4 {
+                advance(1.0 / 144.0 * k as f64, 200);
+                shots.push((format!("p{i}-f{k}"), agentwm.screenshot()));
+            }
+            advance(0.3, 200);
+            shots.push((format!("p{i}-mid"), agentwm.screenshot()));
+            at = p;
+        }
+        bench_type(&agentwm);
+        std::thread::sleep(Duration::from_millis(150));
+        advance(0.1, 200);
+        shots.push(("typed".into(), agentwm.screenshot()));
+        bench_glide(&agentwm, at, (5.0, 700.0), 1, 0);
+        std::thread::sleep(Duration::from_millis(150));
+        advance(10.0, 1000);
+        shots.push(("rest-end".into(), agentwm.screenshot()));
+        for (name, img) in shots {
+            let file = out.join(format!("{page}-{name}.rgba"));
+            std::fs::write(&file, &img.data).unwrap();
+            if let Some(r) = &reference {
+                let old = std::fs::read(r.join(format!("{page}-{name}.rgba"))).unwrap();
+                let (mut n, mut max) = (0usize, 0u8);
+                for (a, b) in old.iter().zip(&img.data) {
+                    let d = a.abs_diff(*b);
+                    if d > 0 {
+                        n += 1;
+                        max = max.max(d);
+                    }
+                }
+                println!("{page}-{name}: {n} differing channels, max {max}");
+                if max > 1 {
+                    worst.push(format!("{page}-{name} max {max} n {n}"));
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&clock);
+    }
+    assert!(worst.is_empty(), "differences above 1/255: {worst:#?}");
+}
+
+/// Once nothing moves, the shell stops drawing: no frame is drawn or committed at rest, and a
+/// pointer passing over it wakes it again.
+#[test]
+#[cfg(feature = "glass")]
+fn the_shell_draws_nothing_at_rest() {
+    let agentwm = Agentwm::start("shell-rest", "[animations]\nenabled = false\n");
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
+    let log = agentwm.dir.join("shell.log");
+    agentwm.action(&format!(
+        "spawn {SHELL} --gallery buttons 100,100 --log {}",
+        log.display()
+    ));
+    let drawn = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("drawn"))
+            .count()
+    };
+    let rested = wait_for(Duration::from_secs(15), || {
+        let a = drawn();
+        std::thread::sleep(Duration::from_millis(1000));
+        (a > 0 && drawn() == a).then_some(a)
+    })
+    .expect("the shell never came to rest");
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(drawn(), rested, "frames drawn at rest");
+    bench_glide(&agentwm, (5.0, 700.0), (140.0, 125.0), 10, 10);
+    wait_for(Duration::from_secs(5), || (drawn() > rested).then_some(()))
+        .expect("the pointer did not wake the shell");
+}

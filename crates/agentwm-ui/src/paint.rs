@@ -3059,7 +3059,8 @@ pub(crate) fn paint_badge(
             let (lx, ly) = ((px as f32 + 0.5) / scale, (py as f32 + 0.5) / scale);
             let qx = (lx - (x + w / 2.0)).abs() - (w / 2.0 - r);
             let qy = (ly - (y + h / 2.0)).abs() - (h / 2.0 - r);
-            let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r) * scale;
+            let d = (crate::paint::corner_len(qx.max(0.0), qy.max(0.0)) + qx.max(qy).min(0.0) - r)
+                * scale;
             let cover = (0.5 - d).clamp(0.0, 1.0);
             if cover <= 0.0 {
                 continue;
@@ -3107,7 +3108,8 @@ pub(crate) fn fill_alpha(
             let (lx, ly) = ((px as f32 + 0.5) / scale, (py as f32 + 0.5) / scale);
             let qx = (lx - (x + w / 2.0)).abs() - (w / 2.0 - r);
             let qy = (ly - (y + h / 2.0)).abs() - (h / 2.0 - r);
-            let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r) * scale;
+            let d = (crate::paint::corner_len(qx.max(0.0), qy.max(0.0)) + qx.max(qy).min(0.0) - r)
+                * scale;
             let a = (0.5 - d).clamp(0.0, 1.0) * opacity;
             if a <= 0.0 {
                 continue;
@@ -3447,7 +3449,8 @@ pub(crate) fn card_shadow(
         for (xi, px) in (x0..x1).enumerate() {
             let lx = (px as f32 + 0.5) / scale;
             let qx = (lx - (x + w / 2.0)).abs() - (w / 2.0 - r);
-            let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r) * scale;
+            let d = (crate::paint::corner_len(qx.max(0.0), qy.max(0.0)) + qx.max(qy).min(0.0) - r)
+                * scale;
             let outside = (0.5 + d).clamp(0.0, 1.0);
             if outside <= 0.0 {
                 continue;
@@ -3471,4 +3474,17 @@ pub(crate) fn erf(x: f32) -> f32 {
             * t
             * (-x * x).exp();
     y.copysign(x)
+}
+
+/// `a.hypot(b)` for lengths that are 0 or more, without calling `hypot` along the straight
+/// edges, where it is just the other length.
+#[inline]
+pub(crate) fn corner_len(a: f32, b: f32) -> f32 {
+    if a == 0.0 {
+        b
+    } else if b == 0.0 {
+        a
+    } else {
+        a.hypot(b)
+    }
 }

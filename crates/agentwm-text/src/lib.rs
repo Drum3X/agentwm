@@ -97,7 +97,36 @@ pub struct Fonts {
     chosen: HashMap<(Vec<String>, u16), Option<fontdb::ID>>,
     fallback: HashMap<char, Option<fontdb::ID>>,
     glyphs: HashMap<GlyphKey, Option<Bitmap>>,
+    /// Runs shaped so far: a frame lays out the same words again and again.
+    shaped: HashMap<ShapeKey, Run>,
 }
+
+/// Everything a run's shaping depends on.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ShapeKey {
+    text: String,
+    size: u32,
+    weight: u16,
+    families: Vec<String>,
+    tracking: u32,
+    tabular_nums: bool,
+}
+
+impl ShapeKey {
+    fn of(text: &str, style: &Style) -> ShapeKey {
+        ShapeKey {
+            text: text.into(),
+            size: style.size.to_bits(),
+            weight: style.weight,
+            families: style.families.clone(),
+            tracking: style.tracking.to_bits(),
+            tabular_nums: style.tabular_nums,
+        }
+    }
+}
+
+/// Past this many runs the cache starts over (typing can make endless new ones).
+const SHAPED_MAX: usize = 4096;
 
 impl Fonts {
     /// The system's fonts and those in $AGENTWM_FONT_DIRS (colon separated).
@@ -125,6 +154,7 @@ impl Fonts {
             chosen: HashMap::new(),
             fallback: HashMap::new(),
             glyphs: HashMap::new(),
+            shaped: HashMap::new(),
         }
     }
 
@@ -200,6 +230,19 @@ impl Fonts {
 
     /// `text` on one line in `style`.
     pub fn shape(&mut self, text: &str, style: &Style) -> Run {
+        let key = ShapeKey::of(text, style);
+        if let Some(run) = self.shaped.get(&key) {
+            return run.clone();
+        }
+        let run = self.shape_uncached(text, style);
+        if self.shaped.len() >= SHAPED_MAX {
+            self.shaped.clear();
+        }
+        self.shaped.insert(key, run.clone());
+        run
+    }
+
+    fn shape_uncached(&mut self, text: &str, style: &Style) -> Run {
         let Some(primary) = self.primary(style) else {
             return Run {
                 text: text.into(),
@@ -441,6 +484,39 @@ mod tests {
             "run the tests in the dev shell: it gives them their fonts"
         );
         Fonts::from_env_dirs()
+    }
+
+    #[test]
+    fn a_cached_run_is_the_run_shaped_afresh_for_each_style() {
+        let mut f = fonts();
+        let base = Style::new(14.0, 400);
+        let mut variants = vec![base.clone()];
+        variants.push(Style::new(15.0, 400));
+        variants.push(Style::new(14.0, 700));
+        variants.push(Style {
+            tracking: 0.05,
+            ..base.clone()
+        });
+        variants.push(Style {
+            tabular_nums: true,
+            ..base.clone()
+        });
+        variants.push(Style {
+            families: vec!["DejaVu Sans".into()],
+            ..base.clone()
+        });
+        for text in ["1.11", "Week", "ığüş", ""] {
+            for style in &variants {
+                let first = f.shape(text, style);
+                assert_eq!(first, f.shape_uncached(text, style), "{text} {style:?}");
+                assert_eq!(f.shape(text, style), first, "{text} {style:?}");
+            }
+        }
+        for i in 0..SHAPED_MAX + 10 {
+            f.shape(&i.to_string(), &base);
+        }
+        assert!(f.shaped.len() <= SHAPED_MAX);
+        assert_eq!(f.shape("Week", &base), f.shape_uncached("Week", &base));
     }
 
     #[test]
