@@ -1,6 +1,8 @@
-// Liquid Glass UI's glass shader, as it is: src/components/liquid-glass/engine.ts (FRAGMENT)
-// of github.com/bilalgursen/liquid-glass at ce60ac1, MIT. Do not edit it; see liquid/mod.rs for
-// the few lines agentwm puts in its place when it compiles it.
+// Liquid Glass UI's glass shader: src/components/liquid-glass/engine.ts (FRAGMENT) of
+// github.com/bilalgursen/liquid-glass at ce60ac1, MIT, for the shapes, melting, shadow, frost and
+// press light. Its material (bend, face, rim and edge light) is rust-glass's instead, from
+// github.com/MasterKPG/rust-glass at 92ca11a (the rg* functions). See liquid/mod.rs for the few
+// lines agentwm puts in its place when it compiles it.
 #version 300 es
 precision highp float;
 uniform vec2 uSize, uCenter, uHalf, uLightDir, uRoom;
@@ -191,6 +193,81 @@ float field(vec2 p) {
 // The reference darkens linear colour; on sRGB values the same factor is k^(1/2.2).
 float dim(float k) { return pow(clamp(k, 0.0, 1.0), 1.0 / 2.2); }
 vec3 dim(vec3 k) { return pow(clamp(k, 0.0, 1.0), vec3(1.0 / 2.2)); }
+// The glass material of rust-glass (github.com/MasterKPG/rust-glass at 92ca11a, MIT OR Apache-2.0:
+// `shade` in crates/rust-glass/src/gpu/glass.wgsl, the numbers of Material::CLEAR and
+// Material::REGULAR in material.rs). Lengths that are pixels there are design units here.
+float rgFrosted;
+float rgDark;
+float rgInnerH, rgOuterA, rgOuterH;
+void rgMaterial(float frosted, float halfMin, vec3 surface) {
+  rgFrosted = clamp(frosted, 0.0, 1.0);
+  rgDark = 1.0 - smoothstep(0.22, 0.62, dot(surface, vec3(0.299, 0.587, 0.114)));
+  float depth = mix(18.0, 13.0, rgFrosted);
+  float k = min(max(halfMin, 0.5) * 0.98 / depth, 1.0);
+  rgInnerH = depth * k;
+  rgOuterA = mix(4.0, 3.0, rgFrosted) * k;
+  rgOuterH = 4.0 * k;
+}
+float rgBevel(float t) {
+  float u = 1.0 - clamp(t, 0.0, 1.0);
+  return 1.0 - sqrt(max(1.0 - u * u, 0.0));
+}
+// Displacement along the outward normal at `depth` below the outline; `amount` is the inward bend.
+float rgLens(float depth, float amount) {
+  return rgOuterA * step(1e-4, amount) * rgBevel(depth / max(rgOuterH, 0.5))
+    - amount * rgBevel(depth / max(rgInnerH, 0.5));
+}
+float rgDispersion() { return mix(0.20, 0.10, rgFrosted); }
+float rgLuma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+vec3 rgVibrance(vec3 c, float s) { return max(mix(vec3(rgLuma(c)), c, s), vec3(0.0)); }
+float rgGauss(float x) { return exp(-x * x); }
+// Face: vibrancy and the backdrop's range remapped for light or dark glass.
+vec3 rgFace(vec3 c) {
+  c = rgVibrance(c, mix(1.25, 1.45, rgFrosted));
+  float lo = mix(mix(0.10, 0.62, rgFrosted), mix(0.04, 0.06, rgFrosted), rgDark);
+  float hi = mix(1.0, mix(0.92, 0.52, rgFrosted), rgDark);
+  return vec3(lo) + c * (hi - lo);
+}
+// Light on the glass: inner shade and glow, the dark line just inside the outline, the band where
+// the surface curves away, and the specular rim, which starts right on the outline. `sd`: design
+// units inside the outline; `n`: outward normal; `light`: towards the light; `bodyC`: the colour
+// of the whole body behind (for the dark line); `rimK`, `innerK`: the widget's strengths, 1 =
+// rust-glass's; `px`: one device pixel. Returns the colour and, in .w, the rim's profile.
+vec4 rgLight(vec3 c, float sd, vec2 n, vec2 light, float halfMin, vec3 bodyC, float rimK, float innerK, float px, float op) {
+  float depth = max(sd, 0.0);
+  float facing = dot(n, light);
+  float near = max(facing, 0.0);
+  float far = max(-facing, 0.0);
+  float innerGlow = mix(0.12, 0.16, rgFrosted) * mix(1.0, 0.6, rgDark) * innerK;
+  float innerShadow = mix(0.07, 0.05, rgFrosted) * innerK;
+  float darkEdge = 0.22;
+  float rimBase = 0.34;
+  float rim = min(mix(0.85, 0.75, rgFrosted) * mix(1.0, 0.72, rgDark), 1.0) * rimK;
+
+  float body = max(min(halfMin * 0.95, 34.0), 1.0);
+  float e = 1.0 - smoothstep(0.0, body, depth);
+  c = c * (1.0 - innerShadow * e * e * near * op);
+  c = mix(c, vec3(1.0), clamp(innerGlow * e * e * far * op, 0.0, 1.0));
+
+  float edge = rgGauss(max(sd - 0.18, 0.0) / max(0.40, 0.7 * px));
+  float k = darkEdge * edge * op * (1.0 - 0.92 * smoothstep(0.1, 0.8, far)) * min(rimK, 1.0);
+  c = mix(c, bodyC * 0.5, k);
+
+  float bandW = max(min(rgInnerH * 0.55, halfMin * 0.5), 2.0);
+  float band = 1.0 - smoothstep(0.0, bandW, depth);
+  c = mix(c, vec3(rgDark), band * band * mix(0.05, 0.0, rgDark) * op);
+
+  float rw = max(0.8, 0.9 * px);
+  float line = rgGauss((sd - rw * 0.55) / (rw * 0.68));
+  float soft = exp(-depth / (rw * 3.2));
+  float profile = 0.55 * line + 0.45 * soft * (1.0 - 0.5 * rgDark);
+  float halo = exp(-depth / 2.0) * min(innerGlow * 2.4, 0.6) * smoothstep(0.0, 0.5, far);
+  float dir = (1.0 - 0.9 * darkEdge) * pow(near, 1.6) + pow(far, 1.2);
+  float key = rimBase + (1.0 - rimBase) * min(dir, 1.0);
+  vec3 rimRgb = mix(vec3(1.0), min(rgVibrance(c, 1.4) * 1.5 + 0.15, vec3(1.0)), 0.25);
+  float rimA = clamp(rim * (key * profile + dir * halo), 0.0, 1.0) * op;
+  return vec4(mix(c, rimRgb, rimA), profile);
+}
 float height(vec2 p, float bevel) {
   float t = pow(clamp(-shape(p) / bevel, 0.0, 1.0), 1.0 / 1.4);
   return sqrt(1.0 - (1.0 - t) * (1.0 - t));
@@ -448,6 +525,8 @@ void main() {
   float frostBlur = mix(uFrostBlur, uBlobMat.y, own);
   float bendCurve = mix(uBendCurve, uBlobMat.z, own);
   float edgeBand = mix(uEdgeBand, uBlobMat.w, own);
+  float halfMin = min(uHalf.x, uHalf.y) * scale;
+  rgMaterial(max(frostCover, frostBlur / 4.0), halfMin, uSurface);
 
   // Surface normal from the bevel height field.
   float e = 1.25 * scale;
@@ -538,9 +617,14 @@ void main() {
       bendEdge = 1.0 - smoothstep(0.0, uBand, -fd);
     }
     vec2 magnified = local / (uMag * h + 1.0);
-    vec2 bend = -bendDir * refract * pow(bendEdge, bendCurve);
-    float split = uDisp * 0.35 * (1.0 - own);
-    float lod = max(mix(uBlurCenter, uBlurEdge, pow(bendEdge, 1.3)) + blurShift, 0.0);
+    // rust-glass's lens: a quarter circle bevel bending inwards, a thin outward ring at the very
+    // edge, and the colours bent apart by the material's dispersion.
+    float bendDepth = uBand > 0.0 ? max(-field(local), 0.0) : max(-dist, 0.0);
+    float shift = rgLens(bendDepth, refract);
+    vec2 bend = bendDir * shift;
+    float split = uDisp > 0.0 ? rgDispersion() * (1.0 - own) : 0.0;
+    float lod = max(mix(uBlurCenter, uBlurEdge, pow(bendEdge, 1.3)) + blurShift, 0.0)
+      + clamp(log2(max(abs(shift - rgLens(bendDepth + uDevicePx, refract)) / uDevicePx, 1.0)), 0.0, 3.0);
     vec2 at = uCenter + magnified;
     if (frostBlur > 0.0 && dist < frostReach) {
       // Frosted (inside the glass only: outside, nothing of it shows). The frost hides the
@@ -570,10 +654,8 @@ void main() {
     return;
   }
 
-  // Top reflection.
-  float top = ((1.0 - smoothstep(-0.05, 0.75, ny)) * (1.0 - nx * 0.12) * uTopRefl * 0.6 + uTopBase) * lit;
-  vec3 topDim = dim(1.0 - vec3(1.0, 1.0, 0.72) * top);
-  glass *= topDim;
+  // Face (rust-glass): vibrancy and the backdrop's range remapped for light or dark glass.
+  if (uTextured > 0.5) glass = mix(glass, rgFace(glass), lit);
   vec3 seenThrough = glass;
 
   // Frosted resting state: a still lens is the flat highlight colour.
@@ -591,7 +673,7 @@ void main() {
       bool clearNear = uNearLook[i].y > 0.5;
       float t = clearNear == (uTextured > 0.5) ? nearT[i] : (clearNear ? 0.0 : min(1.0, 2.0 * nearT[i]));
       float w = t / max(1.0 - t, 1e-4);
-      vec3 look = clearNear ? mix(seenThrough, uNearTint[i].rgb, uNearTint[i].a) : mix(uSurface, uNearTint[i].rgb, 1.0 - edge * uEdgeClear) * topDim;
+      vec3 look = clearNear ? mix(seenThrough, uNearTint[i].rgb, uNearTint[i].a) : mix(uSurface, uNearTint[i].rgb, 1.0 - edge * uEdgeClear);
       sumLook += w * look;
       sumW += w;
       sumMirrors += w * uNearMirror[i].w;
@@ -607,34 +689,16 @@ void main() {
     }
   }
 
-  // Inner shading: just inside the rim, a wide band on the left, a deep ring.
-  float up = clamp(-dir.y, 0.0, 1.0);
-  float right = clamp(dir.x, 0.0, 1.0);
-  float left = clamp(-dir.x, 0.0, 1.0);
-  float down = clamp(dir.y, 0.0, 1.0);
-  float inner = uInner * lit;
-  float innerBand = smoothstep(bevel * -0.19, bevel * -0.024, dist);
-  glass *= dim(1.0 - innerBand * (up + left * 0.6 + right * 0.3 + down * 0.15) * inner * 2.2);
-  float deepBand = smoothstep(bevel * -0.73, bevel * -0.13, dist);
-  glass *= dim(1.0 - deepBand * left * inner * 2.0);
-  float hx = (dist + bevel * 0.45) / (bevel * 0.26);
-  float ring = exp(-hx * hx);
-  glass *= dim(1.0 - ring * (right * 0.9 + up * 0.5 + left * 0.4 + down * 0.3) * inner * 1.5);
-
-  // Rim light + fresnel; leans a little towards the cursor when there is one.
-  float fresnel = pow(clamp(1.0 - normal.z, 0.0, 1.0), 6.0);
+  // Light (rust-glass). Its brightest rim is the side away from the light, where the light focused
+  // through the body comes out; with a cursor that side turns towards the cursor.
+  vec2 lightV = normalize(mix(vec2(0.0, -1.0), -lightDir, uLightMix * 0.6) + vec2(0.0, -1e-4));
+  vec2 bodyAt = mix(local - dir * halfMin, vec2(uBodyX, 0.0), 0.8);
+  vec3 bodyC = rgVibrance(backdrop(toUv(uCenter + bodyAt), log2(1.0 + max(halfMin * 0.85, 6.0) * 0.75 * uUnit)), 10.0);
+  if (uTextured < 0.5) bodyC = glass;
+  vec4 lightOut = rgLight(glass, -dist / scale, dir, lightV, halfMin / scale, bodyC, uRim / 0.55, uInner / 0.1, uDevicePx / scale, lit);
+  glass = lightOut.rgb;
   float rimW = max(uDevicePx * 1.1, scale) * uRimWidth;
-  float rimLine = 1.0 - smoothstep(0.0, rimW * 1.6, abs(dist + rimW * 1.8));
-  float fall = exp(-(ly / (30.0 * scale)) * (ly / (30.0 * scale)));
-  float studio = right * right * fall * 0.9 + down * down * 0.2 + left * left * 0.55;
-  float lightCos = dot(dir, lightDir);
-  float facing = clamp(lightCos, 0.0, 1.0);
-  float away = clamp(-lightCos, 0.0, 1.0);
-  float aimed = facing * facing * 0.9 + away * away * 0.55;
-  float lean = uLightMix * 0.4;
-  float rimDir = mix(studio, aimed, lean);
-  float front = mix(right, facing, lean);
-  float back = mix(left, away, lean);
+  float rimLine = lightOut.w;
   // What this point of the glass mirrors. The bevel is a curved mirror: its very edge looks far
   // out, the way the rim faces there, and the look shortens with depth, down to nothing at the
   // band's inner end (uMirror.z). So a neighbour's picture is squeezed into the rim, deepest
@@ -665,13 +729,6 @@ void main() {
   }
   vec3 lies = abs(under - uSurface);
   under = mix(uSurface, under, smoothstep(uUnder.x, uUnder.y, max(max(lies.r, lies.g), lies.b)));
-  // The light is white where it lands; the far side and the bottom are lit by what bounces back
-  // from the surroundings, and take their colour (white from anything dark or grey).
-  float seenMax = max(max(seen.r, seen.g), seen.b);
-  vec3 bounce = mix(vec3(1.0), seen / max(seenMax, 1e-3), smoothstep(0.08, 0.5, seenMax) * uBounce.y);
-  vec3 rimCol = mix(vec3(1.0), bounce, down * 0.6);
-  rimCol = mix(rimCol, bounce * uBounce.x, back * 0.85);
-  glass += rimCol * (rimLine * rimDir * uRim + fresnel * front * uFresnel * step(0.001, uRim)) * lit;
 
   // Reflection: the rim mirrors what differs from what the glass lies on (the page's surface, or
   // the picture under it). A neighbour of another colour shows on the rim that faces it; a darker
@@ -706,22 +763,10 @@ void main() {
   if (uNearCount > 0.0) white = white * ownLight + lightNear;
   if (white > 0.0) glass = mix(glass, vec3(1.0), min(white, 1.0));
 
-  // Caustic: warm light gathering inside the bottom edge.
-  glass += vec3(1.0, 0.92, 0.86) * smoothstep(0.72, 0.98, depth) * down * uCaustic * lit;
-
   // Bordered body (outline buttons): a flat line just inside the edge.
   glass = mix(glass, lineColor, smoothstep(-lineWidth - aa, -lineWidth + aa, dist) * lineAlpha);
   // An outline on the very edge, over that line: what is left of the line shows just inside it.
   if (uOutlineWidth > 0.0) glass = mix(glass, uOutline.rgb, smoothstep(-uOutlineWidth - aa, -uOutlineWidth + aa, dist) * uOutline.a);
-  // The light on a bezel's rim (Glisse's, as iOS draws it): a line brightest at the very edge
-  // and gone 1.22px in, slightly bowed. A light from the upper left lights the left side and the
-  // top, its echo the right side and the bottom; it fades out over the corners between and is a
-  // little wider on the two it faces.
-  if (uBezelShine > 0.0) {
-    float toLight = abs(dir.x + dir.y);
-    float along = max(-dist, 0.0) / (1.22 * uCssPx * sqrt(max(1.0, toLight)));
-    if (along < 1.0) glass = mix(glass, vec3(1.0), uBezelShine * pow(min(1.0, toLight), 1.5) * (1.0 - pow(along, 1.5)));
-  }
   // ...and the line of a blob with its own glass, in its own shade.
   glass = mix(glass, vec3(uBlobLine.w), smoothstep(-uBlobLine.x - aa, -uBlobLine.x + aa, dist) * uBlobLine.y * own);
   vec4 col = mix(outsideCol, vec4(clamp(glass, 0.0, 1.0), 1.0), mask * cover);

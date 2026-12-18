@@ -904,3 +904,8 @@ Beğenmediğin her şeyi (renk, boyut, hız, his) yazman yeterli.
     1. `agentwm-shell --gallery date-reel 300,80`: Açılışta makara sütunları sırayla dönüp netleşiyor mu, ortadaki seçim bandı düz dolgu olarak keskin yazıyı arkadaki soluk silindirden ayırıyor mu?
     2. Herhangi bir sütunu yukarı/aşağı sürükle, fare tekerleğiyle çevir, merkez dışındaki bir satıra tıkla ve `AM/PM` ya da yıl sütununu sınırından öteye çek — akıcı dönüp oturuyor, `AM/PM` sınırda lastik gibi esneyip geri dönüyor ve alttaki tarih özeti durunca güncelleniyor mu?
     3. Alttaki `In an hour`, `Tomorrow, 9:00` ve `Monday, 9:00` cam düğmelerine sırayla bas — sütunlar basamaklı dönerek hedefe oturup özet yazısını güncelliyor mu? (`Tab` + ok tuşlarıyla da gezebilirsin.)
+- Cam görünümü: rust-glass malzemesi (`MasterKPG/rust-glass` `92ca11a`). Kitin bileşenleri ve hareketleri aynı; yalnızca camın malzemesi (kırılma, yüz, kenar ışığı, koyu kenar çizgisi) değişti. Karşılaştırma görüntüleri: `target/karsilastirma/glass-look/`.
+  - Ajan gösterdi: başsız render'da önce/sonra/rust-glass yan yana, kenar yakın çekimlerinde parlak çizgiyle dış çizgi arasındaki şerit yok; basma, sürükleme ve damla hâlleri çiziliyor; tüm testler geçti.
+  - Elle denemen gereken:
+    1. Gerçek ekranda `agentwm-shell --gallery buttons 200,150` ve `--gallery controls 400,200` aç: kenar ışığı tam kenarda mı, arada ince şerit kalmadı mı, cam rust-glass'ın önizlemelerine (`preview/buttons.jpg`) benziyor mu?
+    2. Açık ve koyu duvar kağıdında bir düğmeye bas, Switch'i çek: cam doğal görünüyor mu, bir yerde fazla parlak ya da fazla koyu kalıyor mu?

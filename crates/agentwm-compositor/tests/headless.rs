@@ -5395,6 +5395,45 @@ fn glass_on_a_screen_turned_on_its_side_shows_what_is_behind_it_upright() {
 }
 
 #[test]
+fn the_rim_light_of_glass_starts_on_its_outline_with_no_darker_band_outside_it() {
+    let wall = wallpaper("glass-rim", |_, _| [30, 32, 40]);
+    let agentwm = Agentwm::start(
+        "glass-rim",
+        &format!(
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            wall.display()
+        ),
+    );
+    agentwm.wait_for(|s| s.rgb(5, 5) == [30, 32, 40], "the wallpaper");
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 5.0 });
+    let groups = serde_json::from_value(serde_json::json!(
+        [{ "shapes": [[490, 290, 300, 140, 70]], "blend": 0, "lens": true }]
+    ))
+    .unwrap();
+    agentwm.send(Request::DebugGlass {
+        slow: None,
+        output: None,
+        groups,
+    });
+    std::thread::sleep(Duration::from_millis(800));
+    let shot = agentwm.screenshot();
+    // Inwards from the top edge, down the middle: the brightest pixel is the first or second
+    // inside the outline, and none between it and the outline is darker than the glass further in.
+    let light = |y: u32| shot.rgb(640, y).iter().map(|c| *c as u32).sum::<u32>();
+    let column: Vec<u32> = (288..306).map(light).collect();
+    let brightest = (0..column.len()).max_by_key(|i| column[*i]).unwrap();
+    assert!(
+        (2..=4).contains(&brightest),
+        "the rim's brightest pixel lies {} px below the outline: {column:?}",
+        brightest as i32 - 2
+    );
+    assert!(
+        column[2..=brightest].iter().all(|v| *v >= column[12]),
+        "a band darker than the glass between the rim light and the outline: {column:?}"
+    );
+}
+
+#[test]
 fn the_rim_light_of_glass_leans_toward_the_pointer() {
     let wall = wallpaper("glass-lamp", |_, _| [30, 32, 40]);
     let agentwm = Agentwm::start(
@@ -5582,8 +5621,8 @@ fn glass_shows_what_is_under_it_bent_at_its_rim_and_keeps_shapes_at_rest_as_they
         );
     }
 
-    // Real glass, clear: in the middle what is under it, a little shaded from above as the
-    // kit's glass is, and at its rim what lies further in.
+    // Real glass, clear: in the middle what is under it, a little brighter and more vivid as
+    // rust-glass's clear glass is, and at its rim what lies further in.
     glass(serde_json::json!([{
         "shapes": [[260, 200, 400, 120, 40]],
         "thickness": 20, "bezel": 10, "frost": 0, "highlight": 0, "tint": 0
@@ -5592,7 +5631,7 @@ fn glass_shows_what_is_under_it_bent_at_its_rim_and_keeps_shapes_at_rest_as_they
     let middle = shot.rgb(460, 260);
     let under = base.rgb(460, 260);
     assert!(
-        middle.iter().zip(under).all(|(a, b)| a.abs_diff(b) <= 30),
+        middle.iter().zip(under).all(|(a, b)| a.abs_diff(b) <= 40),
         "untinted glass changed its middle: {middle:?} over {under:?}"
     );
     // Two pixels inside the left edge, the red (x) comes from well over ten pixels further
@@ -6313,11 +6352,12 @@ fn held_glass_melts_into_its_neighbour_and_comes_apart_again() {
     drag(330.0, 485.0);
     let back = agentwm.screenshot();
     keep_shot(&agentwm, "melt-back");
-    // Still held, Snooze is swollen and opens its word, so only a sliver of the wallpaper shows.
+    // Still held, Snooze is swollen and opens its word, so the two nearly touch in the middle: the
+    // wallpaper shows between them a little above it, where a bridge would fill the gap.
     assert!(
-        (350..370).any(|x| back.rgb(x, 121)[0] < 225),
+        (350..370).any(|x| back.rgb(x, 113)[0] < 225),
         "apart once pulled the other way: {:?}",
-        (350..370).map(|x| back.rgb(x, 121)).collect::<Vec<_>>()
+        (350..370).map(|x| back.rgb(x, 113)).collect::<Vec<_>>()
     );
     drag(485.0, 330.0);
     agentwm.send(Request::PointerButton {
