@@ -1293,14 +1293,10 @@ where
     out
 }
 
-/// Ids for the switcher's plain-colour fills when it has no glass: the band and the label's.
-fn switcher_ids() -> &'static [Id; 2] {
-    static IDS: std::sync::OnceLock<[Id; 2]> = std::sync::OnceLock::new();
-    IDS.get_or_init(|| std::array::from_fn(|_| Id::new()))
-}
-
-/// The recent windows switcher, front to back, drawn by the compositor's own interface on the
-/// kit's clear glass: the label, the app icons, the selection, the label's glass and the panel's.
+/// The recent windows switcher, front to back, drawn by the compositor's own interface: the
+/// label on its plain panel, the selection's glass, the app icons, the plain panel under them,
+/// and the hidden glass that reads the page behind the panel. Without glass the selection is a
+/// flat rounded square behind the icon.
 fn switcher_elements<R>(
     renderer: &mut R,
     view: &crate::switcher::SwitcherView,
@@ -1341,6 +1337,23 @@ where
     if let Some((buffer, rect)) = &view.label {
         texture(renderer, &mut out, buffer, *rect, frame.alpha);
     }
+    if let Some((buffer, rect)) = &view.label_panel {
+        texture(renderer, &mut out, buffer, *rect, frame.alpha);
+    }
+    let mut light = None;
+    let mut lensed = false;
+    if let (Some((screen, turned)), Some(lens)) = (glass, &view.selector) {
+        let (made, _) = crate::glass::own_elements(
+            renderer,
+            lens,
+            crate::glass::OWN_UI + 1,
+            output_scale,
+            screen,
+            turned,
+        );
+        lensed = !made.is_empty();
+        out.extend(made.into_iter().map(OutputElement::Liquid));
+    }
     for (rect, image) in &frame.icons {
         let r = [rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32];
         match image {
@@ -1354,61 +1367,31 @@ where
             ),
         }
     }
-    if let Some((rect, _, alpha)) = frame.highlight {
+    if !lensed && let Some((rect, _, alpha)) = frame.highlight {
         let size = (rect[3] / frame.scale.max(0.01) * output_scale as f32).round() as i32;
         let kind = Square::Highlight {
             dark: frame.dark > 0.5,
         };
         texture(renderer, &mut out, &rounded(size, kind), rect, alpha);
     }
+    let (buffer, rect) = &view.panel;
+    texture(renderer, &mut out, buffer, *rect, frame.alpha);
     if let Some((screen, turned)) = glass {
-        let mut light = None;
-        if let Some(lens) = &view.label_glass {
-            let (made, seen) = crate::glass::own_elements(
-                renderer,
-                lens,
-                crate::glass::OWN_UI + 1,
-                output_scale,
-                screen,
-                turned,
-            );
-            light = seen;
-            out.extend(made.into_iter().map(OutputElement::Liquid));
-        }
         let (made, seen) = crate::glass::own_elements(
             renderer,
-            &view.strip,
+            &view.probe,
             crate::glass::OWN_UI,
             output_scale,
             screen,
             turned,
         );
-        if let Some(l) = light.or(seen) {
-            view.light
-                .store(l.to_bits(), std::sync::atomic::Ordering::Relaxed);
-        }
-        if !made.is_empty() {
-            out.extend(made.into_iter().map(OutputElement::Liquid));
-            return out;
-        }
+        light = light.or(seen);
+        out.extend(made.into_iter().map(OutputElement::Liquid));
     }
-    let [ids0, ids1] = switcher_ids().clone();
-    let fill = |id: Id, r: [f32; 4]| {
-        OutputElement::Fill(SolidColorRenderElement::new(
-            id,
-            Rectangle::new(
-                Point::from((px(r[0]), px(r[1]))),
-                Size::from((px(r[2]), px(r[3]))),
-            ),
-            0,
-            [0.1, 0.1, 0.11, 0.88].map(|c| c * frame.alpha),
-            Kind::Unspecified,
-        ))
-    };
-    if let Some((_, rect)) = &view.label {
-        out.push(fill(ids1, *rect));
+    if let Some(l) = light {
+        view.light
+            .store(l.to_bits(), std::sync::atomic::Ordering::Relaxed);
     }
-    out.push(fill(ids0, frame.strip));
     out
 }
 

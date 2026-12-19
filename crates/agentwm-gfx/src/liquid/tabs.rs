@@ -612,6 +612,57 @@ impl Tabs {
     }
 }
 
+/// The Tabs lens fully pressed (clear: no frost, bending and magnifying what is under it) as a
+/// selection that keeps one size: its body is `rect` with corners of `corner`, without the
+/// travel stretch, the press light or the landing glow. For a selection that only slides.
+pub fn selection_lens(rect: [f32; 4], corner: f32, surface: Rgb) -> Lens {
+    let [x, y, w, h] = rect;
+    let pad = 16.0;
+    let unit = h / OPTION_UNITS;
+    let mut lens = Lens::button(x, y, w, h, Some(corner), surface);
+    lens.kind = Kind::Surface;
+    lens.tabs_lens = true;
+    lens.over = true;
+    lens.left = x - pad;
+    lens.top = y - pad;
+    lens.width = w + 2.0 * pad;
+    lens.height = h + 2.0 * pad;
+    lens.unit = unit.max(1e-3);
+    lens.cx = pad + w / 2.0;
+    lens.cy = pad + h / 2.0;
+    lens.hx = w / 2.0;
+    lens.hy = h / 2.0;
+    lens.radius = corner;
+    lens.bevel = OPTION_UNITS * 0.42;
+    lens.band = None;
+    lens.shadow = 0.0;
+    lens.shadow_softness = 34.0 * OPTICS;
+    lens.shadow_offset = 22.0 * OPTICS;
+    lens.strength = 1.0;
+    lens.color = if luminance(surface) > 0.5 {
+        [1.0; 3]
+    } else {
+        [64.0 / 255.0; 3]
+    };
+    lens.surface = surface;
+    lens.edge_clear = 0.0;
+    lens.cursor_light = false;
+    lens.reflection = Some(h);
+    lens.tune = Tune::default();
+    lens.refraction = Some(Refraction {
+        refract: 37.0 * OPTICS * 0.5,
+        magnify: 0.06,
+        dispersion: 0.06,
+        blur_center: 0.35,
+        blur_edge: 2.2,
+        frost: 0.0,
+        blur: 0.0,
+        blur_mix: 1.0,
+        radial: 0.0,
+    });
+    lens
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

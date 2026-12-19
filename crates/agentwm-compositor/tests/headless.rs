@@ -4640,16 +4640,16 @@ fn alt_tab_goes_through_windows_in_the_order_they_were_used() {
     .expect("q closed nothing");
 }
 
-/// The switcher drawn by the compositor's own interface on the kit's glass: it opens over
+/// The switcher drawn by the compositor's own interface (a plain panel, a glass selector): it opens over
 /// light and dark windows, its selection moves to the next icon and it goes again. Saves the
-/// frames under target/karsilastirma/l6/alttab/.
+/// frames under target/karsilastirma/l6/alttab3/.
 #[test]
 fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
     const ALT: u32 = 56;
     const TAB: u32 = 15;
     const ESC: u32 = 1;
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/karsilastirma/l6/alttab2");
+        .join("../../target/karsilastirma/l6/alttab3");
     std::fs::create_dir_all(&out).unwrap();
     let strip_of = |n: u64| {
         agentwm_layout::switcher::Switcher::new(
@@ -4677,9 +4677,9 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
             let c = shot.rgb((r.x + r.w / 2.) as u32, (r.y + r.h / 2.) as u32);
             assert_ne!(c, rgb, "{tone}: no icon at {r:?}");
         }
-        assert_eq!(shot.rgb(s.band.x as u32 - 6, y), rgb, "{tone}: {n} apps");
+        assert_eq!(shot.rgb(s.band.x as u32 - 90, y), rgb, "{tone}: {n} apps");
         assert_eq!(
-            shot.rgb(s.band.right() as u32 + 6, y),
+            shot.rgb(s.band.right() as u32 + 90, y),
             rgb,
             "{tone}: {n} apps"
         );
@@ -4745,14 +4745,15 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
         save("moving");
         std::thread::sleep(Duration::from_millis(1000));
         let moved = save("moved");
-        // The resting selection is lighter than the glass around it (white on light glass, grey
-        // on dark): it left icon 1 and rests by icon 2.
+        // The selection's glass bends the icon under it out to its rim, so beside the icon its
+        // room looks different from the plain panel: it left icon 1 and rests by icon 2.
         let light = |shot: &Image, i: usize| {
             let (x, y) = beside(i);
             shot.rgb(x, y).iter().map(|c| *c as i32).sum::<i32>()
         };
         assert!(
-            light(&open, 1) >= light(&moved, 1) + 6 && light(&moved, 2) >= light(&open, 2) + 6,
+            light(&open, 1).abs_diff(light(&moved, 1)) > 30
+                && light(&moved, 2).abs_diff(light(&open, 2)) > 30,
             "{tone}: the selection never moved from icon 1 to icon 2: {} {} then {} {}",
             light(&open, 1),
             light(&open, 2),
@@ -5539,6 +5540,89 @@ fn glass_on_a_screen_turned_on_its_side_shows_what_is_behind_it_upright() {
 }
 
 #[test]
+fn glass_bends_its_rim_by_the_same_logical_amount_at_scale_one_and_two() {
+    // A thin dark line on a light wallpaper, and glass whose left rim lies `k` logical px left
+    // of it: how deep inside the glass the line shows (logical px from the rim). The rim bends
+    // what lies further in towards its edge, so the line shows nearer the rim than it is; it
+    // must do so by the same logical amount at scale 1 and 2.
+    let seen = |scale: u32| {
+        let wall = wallpaper(&format!("glass-scale-{scale}"), |x, _| {
+            if (300..302).contains(&x) {
+                [20, 20, 24]
+            } else {
+                [235, 235, 240]
+            }
+        });
+        let agentwm = Agentwm::start_full(
+            &format!("glass-scale-{scale}"),
+            &format!(
+                "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n\
+                 [outputs.\"HEADLESS-1\"]\nscale = {scale}\n",
+                wall.display()
+            ),
+            &[],
+            &format!("{}x{}", 1280 * scale, 720 * scale),
+        );
+        agentwm.send(Request::PointerMotion { x: 5.0, y: 5.0 });
+        let row = 160 * scale;
+        let darkest = |img: &Image, from: u32, to: u32| {
+            (from..to)
+                .min_by_key(|x| img.rgb(*x, row).iter().map(|c| *c as u32).sum::<u32>())
+                .unwrap()
+        };
+        agentwm.wait_for(
+            |s| s.rgb(5, row)[0] > 200 && s.rgb(darkest(s, 0, 1280 * scale), row)[0] < 100,
+            "the wallpaper",
+        );
+        let base = agentwm.screenshot();
+        let line = darkest(&base, 0, 1280 * scale) as f32 / scale as f32;
+        let mut depths = Vec::new();
+        for k in [3.0f32, 6.0, 10.0, 16.0, 24.0] {
+            let left = (line - k).round();
+            let groups = serde_json::from_value(serde_json::json!([{
+                "shapes": [[left, 100, 300, 120, 40]],
+                "thickness": 20, "bezel": 10, "frost": 0, "highlight": 0, "tint": 0
+            }]))
+            .unwrap();
+            agentwm.send(Request::DebugGlass {
+                slow: None,
+                output: None,
+                groups,
+            });
+            std::thread::sleep(Duration::from_millis(700));
+            let shot = agentwm.screenshot();
+            let at = darkest(
+                &shot,
+                (left * scale as f32) as u32,
+                ((left + 60.0) * scale as f32) as u32,
+            );
+            // Where the bend squeezes it thinner than a pixel it fades out; then it is not read.
+            let dark = shot.rgb(at, row).iter().map(|c| *c as u32).sum::<u32>();
+            depths.push((dark < 620).then(|| (at as f32 + 0.5) / scale as f32 - left));
+        }
+        let _ = std::fs::remove_file(&wall);
+        depths
+    };
+    let one = seen(1);
+    let two = seen(2);
+    let both: Vec<(f32, f32)> = one
+        .iter()
+        .zip(&two)
+        .filter_map(|(a, b)| Some(((*a)?, (*b)?)))
+        .collect();
+    assert!(
+        both.len() >= 2,
+        "the line shows too rarely: {one:?} {two:?}"
+    );
+    for (a, b) in both {
+        assert!(
+            (a - b).abs() <= 1.5,
+            "the rim bends differently at scale 2: {one:?} against {two:?}"
+        );
+    }
+}
+
+#[test]
 fn the_rim_light_of_glass_starts_on_its_outline_with_no_darker_band_outside_it() {
     let wall = wallpaper("glass-rim", |_, _| [30, 32, 40]);
     let agentwm = Agentwm::start(
@@ -5923,8 +6007,12 @@ fn glass_shot() {
     let agentwm = Agentwm::start_full(
         "glass-shot",
         &format!(
-            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
-            var("AGENTWM_SHOT_WALL")
+            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n{}",
+            var("AGENTWM_SHOT_WALL"),
+            // AGENTWM_SHOT_SCALE gives the screen that scale.
+            std::env::var("AGENTWM_SHOT_SCALE").map_or(String::new(), |s| format!(
+                "[outputs.\"HEADLESS-1\"]\nscale = {s}\n"
+            ))
         ),
         &[],
         &size,

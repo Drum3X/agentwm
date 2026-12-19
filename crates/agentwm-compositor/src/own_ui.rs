@@ -22,6 +22,8 @@ use smithay::{
 pub struct OwnUi {
     ui: Option<Ui>,
     sheets: HashMap<&'static str, Sheet>,
+    /// Plain panels, by name: what they were painted for and their picture.
+    panels: HashMap<&'static str, (String, MemoryRenderBuffer)>,
     /// How long each paint took, newest last, for the frame-time bench.
     pub paints: Vec<Duration>,
 }
@@ -142,7 +144,166 @@ impl OwnUi {
     /// Lets a sheet go, as when its piece closes.
     pub fn forget(&mut self, name: &str) {
         self.sheets.remove(name);
+        self.panels.remove(name);
     }
+
+    /// Paints a plain (not glass) panel `size` big with corners of `radius` as sheet `name`, in
+    /// the kit's popover look for a page `dark` of the way from light (0) to dark (1), with its
+    /// shadow around it. The picture is [`PANEL_MARGIN`] bigger on every side than the panel.
+    pub fn paint_panel(
+        &mut self,
+        name: &'static str,
+        size: [f32; 2],
+        radius: f32,
+        scale: i32,
+        dark: f32,
+    ) -> Painted {
+        let scale = scale.max(1);
+        let key = format!("{scale} {:.3} {radius} {size:?}", dark);
+        let full = [size[0] + 2.0 * PANEL_MARGIN, size[1] + 2.0 * PANEL_MARGIN];
+        if let Some((had, buffer)) = self.panels.get(name)
+            && *had == key
+        {
+            return Painted {
+                buffer: buffer.clone(),
+                size: full,
+                lenses: Vec::new(),
+                fresh: false,
+            };
+        }
+        let began = std::time::Instant::now();
+        let w = (full[0] * scale as f32).ceil().max(1.0) as usize;
+        let h = (full[1] * scale as f32).ceil().max(1.0) as usize;
+        let pixels = panel_pixels(size, radius, scale as f32, dark, w, h);
+        let buffer = MemoryRenderBuffer::from_slice(
+            &to_argb(&pixels),
+            Fourcc::Argb8888,
+            (w as i32, h as i32),
+            scale,
+            Transform::Normal,
+            None,
+        );
+        self.panels.insert(name, (key, buffer.clone()));
+        if self.paints.len() >= 4096 {
+            self.paints.drain(..2048);
+        }
+        self.paints.push(began.elapsed());
+        Painted {
+            buffer,
+            size: full,
+            lenses: Vec::new(),
+            fresh: true,
+        }
+    }
+}
+
+/// Room around a plain panel's picture for its shadow, logical pixels.
+pub const PANEL_MARGIN: f32 = 72.0;
+
+/// The kit's solid popover (`bg-popover` = `--background`, `border-border`, and the popover's
+/// `shadow-[0_16px_48px_-12px_rgba(0,0,0,0.25),0_2px_6px_rgba(0,0,0,0.05)]` in
+/// `ui/navigation-menu.tsx`; colours from `styles.css`), light and dark.
+pub mod popover {
+    /// `--background`: #fbfbfc light, #08090a dark.
+    pub const FILL_LIGHT: [f32; 3] = [
+        0xfb as f32 / 255.0,
+        0xfb as f32 / 255.0,
+        0xfc as f32 / 255.0,
+    ];
+    pub const FILL_DARK: [f32; 3] = [
+        0x08 as f32 / 255.0,
+        0x09 as f32 / 255.0,
+        0x0a as f32 / 255.0,
+    ];
+    /// `--border`: black at 8 % light, white at 7.5 % dark; one pixel inside the edge.
+    pub const BORDER_LIGHT: [f32; 4] = [0.0, 0.0, 0.0, 0.08];
+    pub const BORDER_DARK: [f32; 4] = [1.0, 1.0, 1.0, 0.075];
+    /// The shadow's layers: y offset, blur, spread, alpha.
+    pub const SHADOW: [[f32; 4]; 2] = [[16.0, 48.0, -12.0, 0.25], [2.0, 6.0, 0.0, 0.05]];
+
+    /// The panel's fill on a page `dark` of the way to dark.
+    pub fn fill(dark: f32) -> [f32; 3] {
+        let t = dark.clamp(0.0, 1.0);
+        [0, 1, 2].map(|i| FILL_LIGHT[i] + (FILL_DARK[i] - FILL_LIGHT[i]) * t)
+    }
+
+    pub fn border(dark: f32) -> [f32; 4] {
+        let t = dark.clamp(0.0, 1.0);
+        [0, 1, 2, 3].map(|i| BORDER_LIGHT[i] + (BORDER_DARK[i] - BORDER_LIGHT[i]) * t)
+    }
+}
+
+/// Premultiplied pixels of a plain panel `size` with corners of `radius`, [`PANEL_MARGIN`] in
+/// from the corner of a `w` by `h` picture at `scale`.
+fn panel_pixels(
+    size: [f32; 2],
+    radius: f32,
+    scale: f32,
+    dark: f32,
+    w: usize,
+    h: usize,
+) -> Vec<[f32; 4]> {
+    let fill = popover::fill(dark);
+    let border = popover::border(dark);
+    let r = radius.min(size[0] / 2.0).min(size[1] / 2.0);
+    // Signed distance (logical) from a rounded box of half size `half` and corner `r`.
+    let sdf = |px: f32, py: f32, half: [f32; 2], r: f32| {
+        let qx = px.abs() - (half[0] - r);
+        let qy = py.abs() - (half[1] - r);
+        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+    };
+    let half = [size[0] / 2.0, size[1] / 2.0];
+    let centre = [PANEL_MARGIN + half[0], PANEL_MARGIN + half[1]];
+    let span = |t: f32, a: f32, b: f32, sigma: f32| {
+        let k = 1.0 / (sigma * std::f32::consts::SQRT_2);
+        0.5 * (erf((b - t) * k) - erf((a - t) * k))
+    };
+    let shadow_x: Vec<[f32; 2]> = (0..w)
+        .map(|px| {
+            let x = (px as f32 + 0.5) / scale - PANEL_MARGIN;
+            popover::SHADOW
+                .map(|[_, blur, spread, _]| span(x, -spread, size[0] + spread, blur / 2.0))
+        })
+        .collect();
+    let mut out = Vec::with_capacity(w * h);
+    for py in 0..h {
+        let y = (py as f32 + 0.5) / scale;
+        let ly = y - PANEL_MARGIN;
+        let shadow_y = popover::SHADOW.map(|[dy, blur, spread, a]| {
+            a * span(ly, dy - spread, dy + size[1] + spread, blur / 2.0)
+        });
+        for (px, sx) in shadow_x.iter().enumerate() {
+            let x = (px as f32 + 0.5) / scale;
+            let d = sdf(x - centre[0], y - centre[1], half, r) * scale;
+            let outer = (0.5 - d).clamp(0.0, 1.0);
+            let inner = (0.5 - d - scale).clamp(0.0, 1.0);
+            let shade = 1.0 - (1.0 - shadow_y[0] * sx[0]) * (1.0 - shadow_y[1] * sx[1]);
+            // The shadow (black), then the fill over it, then the hairline over the fill.
+            let mut p = [0.0, 0.0, 0.0, shade.clamp(0.0, 1.0) * (1.0 - outer)];
+            for i in 0..3 {
+                p[i] += fill[i] * outer;
+            }
+            p[3] += outer;
+            let ba = border[3] * (outer - inner);
+            for i in 0..3 {
+                p[i] = border[i] * ba + p[i] * (1.0 - ba);
+            }
+            p[3] = ba + p[3] * (1.0 - ba);
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The error function (Abramowitz and Stegun 7.1.26, error under 1.5e-7).
+fn erf(x: f32) -> f32 {
+    let t = 1.0 / (1.0 + 0.327_591_1 * x.abs());
+    let y = 1.0
+        - (((((1.061_405_4 * t - 1.453_152_1) * t) + 1.421_413_7) * t - 0.284_496_74) * t
+            + 0.254_829_6)
+            * t
+            * (-x * x).exp();
+    y.copysign(x)
 }
 
 /// Premultiplied RGBA floats as ARGB8888 bytes (B, G, R, A in memory).
@@ -214,6 +375,33 @@ mod tests {
         let sheet = &own.sheets["t"];
         let inked: Vec<_> = sheet.bytes.chunks_exact(4).filter(|p| p[3] > 200).collect();
         assert!(inked.iter().all(|p| p[0] > 180), "white text on dark glass");
+    }
+
+    #[test]
+    fn a_plain_panel_is_the_kits_popover_with_its_shadow_painted_once() {
+        let mut own = OwnUi::default();
+        let (w, h) = (200.0, 100.0);
+        let first = own.paint_panel("p", [w, h], 26.0, 1, 0.0);
+        assert!(first.fresh);
+        assert!(!own.paint_panel("p", [w, h], 26.0, 1, 0.0).fresh, "kept");
+        let m = PANEL_MARGIN as usize;
+        let pw = (w as usize) + 2 * m;
+        let pixels = panel_pixels([w, h], 26.0, 1.0, 0.0, pw, h as usize + 2 * m);
+        let at = |x: usize, y: usize| pixels[y * pw + x];
+        let mid = at(m + 100, m + 50);
+        assert_eq!(mid[3], 1.0, "opaque, not glass");
+        assert!((mid[0] - popover::FILL_LIGHT[0]).abs() < 1e-4);
+        // The hairline darkens the edge a little; the shadow falls mostly below.
+        assert!(at(m + 100, m)[0] < mid[0] && at(m + 100, m)[0] > 0.85);
+        let below = at(m + 100, m + 100 + 20)[3];
+        let above = at(m + 100, m - 20)[3];
+        assert!(
+            below > above && below > 0.05 && below < 0.3,
+            "{below} {above}"
+        );
+        assert!(at(0, 0)[3] < 0.005, "nothing far out");
+        let dark = panel_pixels([w, h], 26.0, 1.0, 1.0, pw, h as usize + 2 * m);
+        assert!((dark[(m + 50) * pw + m + 100][0] - popover::FILL_DARK[0]).abs() < 1e-4);
     }
 
     #[test]

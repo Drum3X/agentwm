@@ -106,8 +106,9 @@ pub struct Look {
 
 /// One frame of the switcher, logical from the screen's corner.
 pub struct LookFrame {
-    /// The panel's glass body, grown with the opening.
+    /// The panel, grown with the opening; and where it rests.
     pub strip: [f32; 4],
+    pub panel: [f32; 4],
     pub icons: Vec<(Rect, Option<Picture>)>,
     pub icon: f64,
     /// How far it has come in (opacity) and how big it is.
@@ -252,6 +253,7 @@ impl Look {
             });
         Some(LookFrame {
             strip,
+            panel: band,
             icons,
             icon: shown.icon * scale as f64,
             alpha,
@@ -270,9 +272,15 @@ pub struct SwitcherView {
     pub frame: LookFrame,
     /// The label painted by the compositor's own interface, and its place (logical).
     pub label: Option<(Picture, [f32; 4])>,
-    /// Its glass, behind everything else of it: the strip, then the label's.
-    pub strip: agentwm_gfx::liquid::Lens,
-    pub label_glass: Option<agentwm_gfx::liquid::Lens>,
+    /// The plain panels painted by the compositor's own interface, shadow room included, and
+    /// their places (logical): the icons' and the label's.
+    pub panel: (Picture, [f32; 4]),
+    pub label_panel: Option<(Picture, [f32; 4])>,
+    /// The selection's glass, in front of the icon it is on.
+    pub selector: Option<agentwm_gfx::liquid::Lens>,
+    /// Clear glass behind the panel that is never seen: it reads how light the page under the
+    /// panel is, for the panel's tone.
+    pub probe: agentwm_gfx::liquid::Lens,
     pub light: std::sync::Arc<std::sync::atomic::AtomicU32>,
     pub glass: bool,
 }
@@ -632,19 +640,77 @@ impl State {
         if label.is_none() {
             self.own_ui.forget("switcher-label");
         }
-        let strip = clear_glass(frame.strip, PANEL_RADIUS * frame.scale, frame.alpha);
-        let label_glass = label
-            .as_ref()
-            .map(|(_, r)| clear_glass(*r, r[3] / 2.0, frame.alpha));
+        let panel = self.paint_plain(
+            "switcher-panel",
+            frame.panel,
+            PANEL_RADIUS,
+            &frame,
+            scale,
+            dark,
+        );
+        let label_panel = label.as_ref().map(|(_, r)| {
+            let s = frame.scale.max(0.01);
+            let rest = [
+                frame.label_at[0] - r[2] / s / 2.0,
+                frame.label_at[1],
+                r[2] / s,
+                r[3] / s,
+            ];
+            self.paint_plain(
+                "switcher-label-panel",
+                rest,
+                rest[3] / 2.0,
+                &frame,
+                scale,
+                dark,
+            )
+        });
+        if label_panel.is_none() {
+            self.own_ui.forget("switcher-label-panel");
+        }
+        let selector = frame
+            .highlight
+            .map(|(r, corner, alpha)| selector_glass(r, corner, alpha, dark));
+        let probe = clear_glass(frame.strip, PANEL_RADIUS * frame.scale, 0.0);
         Some(SwitcherView {
             frame,
             label,
-            strip,
-            label_glass,
+            panel,
+            label_panel,
+            selector,
+            probe,
             light: self.switcher_look.light.clone(),
             glass,
         })
     }
+}
+
+impl State {
+    /// A plain panel resting at `rest` with corners of `radius`, painted on the CPU, and where
+    /// its picture goes this frame (grown with the opening).
+    fn paint_plain(
+        &mut self,
+        name: &'static str,
+        rest: [f32; 4],
+        radius: f32,
+        frame: &LookFrame,
+        scale: i32,
+        dark: f32,
+    ) -> (Picture, [f32; 4]) {
+        let painted = self
+            .own_ui
+            .paint_panel(name, [rest[2], rest[3]], radius, scale, dark);
+        let m = crate::own_ui::PANEL_MARGIN;
+        let at = [rest[0] - m, rest[1] - m, painted.size[0], painted.size[1]];
+        (painted.buffer, grow(at, frame.centre, frame.scale))
+    }
+}
+
+/// The selection's glass over `r`: the kit's Tabs lens, clear, in the tone of the panel under
+/// it, faded in by `alpha`.
+fn selector_glass(r: [f32; 4], corner: f32, alpha: f32, dark: f32) -> agentwm_gfx::liquid::Lens {
+    agentwm_gfx::liquid::tabs::selection_lens(r, corner, crate::own_ui::popover::fill(dark))
+        .with_opacity(alpha)
 }
 
 /// The page colour the switcher's glass is made for before it reads what is really under it,
@@ -768,7 +834,7 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_follows_the_number_of_apps_and_its_glass_is_clear() {
+    fn the_panel_follows_the_number_of_apps_and_is_not_glass() {
         let mut look = Look::default();
         let two = look.step(Some(shown_of(2, 0, None)), 0.0, true).unwrap();
         let five = look.step(Some(shown_of(5, 0, None)), 0.0, true).unwrap();
@@ -777,9 +843,58 @@ mod tests {
             assert!((s[0] + s[2] / 2.0 - 640.0).abs() <= 1.0);
             assert!((s[1] + s[3] / 2.0 - 360.0).abs() <= 1.0);
         }
-        let glass = clear_glass(five.strip, PANEL_RADIUS, 1.0);
-        let r = glass.refraction.unwrap();
-        assert_eq!((r.frost, r.blur, glass.radius), (0.0, 0.0, PANEL_RADIUS));
+        // The panel is the kit's plain popover, painted on the CPU: opaque fill, no glass.
+        let mut own = crate::own_ui::OwnUi::default();
+        let size = [five.panel[2], five.panel[3]];
+        let painted = own.paint_panel("p", size, PANEL_RADIUS, 1, 0.0);
+        assert!(painted.lenses.is_empty(), "the panel is not glass");
+        let m = crate::own_ui::PANEL_MARGIN;
+        assert_eq!(painted.size, [size[0] + 2.0 * m, size[1] + 2.0 * m]);
+    }
+
+    #[test]
+    fn the_selector_is_clear_glass_of_one_size_that_only_moves_across() {
+        let mut look = Look::default();
+        let rest = look.step(Some(shown_of(5, 1, None)), 0.0, true).unwrap();
+        let (r, corner, alpha) = rest.highlight.unwrap();
+        let first = selector_glass(r, corner, alpha, 0.0);
+        let refr = first.refraction.unwrap();
+        assert_eq!((refr.frost, refr.blur), (0.0, 0.0), "clear glass");
+        assert!(refr.refract > 0.0, "it bends what is under it");
+        assert!(first.over && first.tabs_lens);
+        assert_eq!(first.radius, corner);
+        let mut lefts = Vec::new();
+        for _ in 0..300 {
+            let f = look.step(Some(shown_of(5, 3, None)), DT, false).unwrap();
+            let (r, corner, alpha) = f.highlight.unwrap();
+            let lens = selector_glass(r, corner, alpha, 0.0);
+            assert_eq!(
+                (
+                    lens.top,
+                    lens.width,
+                    lens.height,
+                    lens.hx,
+                    lens.hy,
+                    lens.radius
+                ),
+                (
+                    first.top,
+                    first.width,
+                    first.height,
+                    first.hx,
+                    first.hy,
+                    first.radius
+                ),
+                "only its place across changes"
+            );
+            assert_eq!(lens.refraction.unwrap(), refr, "the material never changes");
+            lefts.push(lens.left);
+            if !look.moving {
+                break;
+            }
+        }
+        assert!(lefts.len() > 10, "it slides");
+        assert!(lefts.last().unwrap() > &(first.left + 100.0), "to icon 3");
     }
 
     #[test]
