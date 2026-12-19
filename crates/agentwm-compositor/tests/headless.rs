@@ -4522,23 +4522,23 @@ fn pure(c: [u8; 3]) -> bool {
     c.iter().all(|c| matches!(c, 0 | 170 | 255))
 }
 
-/// How many icons lie in the switcher's band across the middle of the screen: places along
-/// it that look unlike the band just above the icons.
+/// How many icons lie in the switcher's panel in the middle of the screen: runs along it, at
+/// least half an icon wide, that look unlike the panel just above the icons. Thinner runs are
+/// the panel's rim.
 fn icons_in_row(shot: &Image) -> usize {
     let icon = |x: u32| {
         let (a, b) = (shot.rgb(x, 360), shot.rgb(x, 312));
         a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > 40)
     };
-    // Runs of such places closer than a few pixels count once.
-    let mut count = 0;
-    let mut last: Option<u32> = None;
+    // Runs of such places closer than a few pixels count as one.
+    let mut runs: Vec<(u32, u32)> = Vec::new();
     for x in (0..shot.width).filter(|x| icon(*x)) {
-        if last.is_none_or(|l| x - l > 4) {
-            count += 1;
+        match runs.last_mut() {
+            Some((_, end)) if x - *end <= 4 => *end = x,
+            _ => runs.push((x, x)),
         }
-        last = Some(x);
     }
-    count
+    runs.iter().filter(|(a, b)| b - a >= 24).count()
 }
 
 #[test]
@@ -4585,14 +4585,17 @@ fn alt_tab_goes_through_windows_in_the_order_they_were_used() {
     agentwm.key(ALT, false);
     wait_focus(&agentwm, "blue");
 
-    // Held, it shows a band across the middle with an icon for each app; Tab twice selects the
+    // Held, it shows a panel in the middle with an icon for each app; Tab twice selects the
     // oldest.
     agentwm.key(ALT, true);
     tap(TAB);
     tap(TAB);
     std::thread::sleep(Duration::from_millis(400));
     let shot = agentwm.screenshot();
-    let band = shot.rgb(1270, 360);
+    let band = (600..680)
+        .map(|x| shot.rgb(x, 360))
+        .find(|c| !pure(*c))
+        .unwrap_or([0; 3]);
     if let Ok(dir) = std::env::var("AGENTWM_SHOT_DIR") {
         std::fs::copy(
             agentwm.dir.join("shot.png"),
@@ -4600,7 +4603,7 @@ fn alt_tab_goes_through_windows_in_the_order_they_were_used() {
         )
         .unwrap();
     }
-    assert!(!pure(band), "the band lies over the windows: {band:?}");
+    assert!(!pure(band), "the panel lies over the windows: {band:?}");
     assert_eq!(icons_in_row(&shot), 3);
     // Escape leaves it without switching.
     tap(ESC);
@@ -4646,22 +4649,41 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
     const TAB: u32 = 15;
     const ESC: u32 = 1;
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/karsilastirma/l6/alttab");
+        .join("../../target/karsilastirma/l6/alttab2");
     std::fs::create_dir_all(&out).unwrap();
-    let strip = agentwm_layout::switcher::Switcher::new(
-        (0..3)
-            .map(|i| agentwm_layout::switcher::Candidate {
-                id: agentwm_layout::WindowId(i),
-                stamp: Some(10 - i),
-                app_id: None,
-                on_workspace: true,
-                on_output: true,
-                width: 1.,
-                height: 1.,
-            })
-            .collect(),
-    )
-    .strip(agentwm_layout::Rect::new(0., 0., 1280., 720.));
+    let strip_of = |n: u64| {
+        agentwm_layout::switcher::Switcher::new(
+            (0..n)
+                .map(|i| agentwm_layout::switcher::Candidate {
+                    id: agentwm_layout::WindowId(i),
+                    stamp: Some(10 - i),
+                    app_id: Some(format!("app{i}")),
+                    on_workspace: true,
+                    on_output: true,
+                    width: 1.,
+                    height: 1.,
+                })
+                .collect(),
+        )
+        .strip(agentwm_layout::Rect::new(0., 0., 1280., 720.))
+    };
+    let strip = strip_of(5);
+    // The panel of n apps in the middle: an icon at each icon's centre, the windows just
+    // beside it on the left and right.
+    let panel = |shot: &Image, n: u64, rgb: [u8; 3], tone: &str| {
+        let s = strip_of(n);
+        let y = (s.band.y + s.band.h / 2.) as u32;
+        for (_, r) in &s.icons {
+            let c = shot.rgb((r.x + r.w / 2.) as u32, (r.y + r.h / 2.) as u32);
+            assert_ne!(c, rgb, "{tone}: no icon at {r:?}");
+        }
+        assert_eq!(shot.rgb(s.band.x as u32 - 6, y), rgb, "{tone}: {n} apps");
+        assert_eq!(
+            shot.rgb(s.band.right() as u32 + 6, y),
+            rgb,
+            "{tone}: {n} apps"
+        );
+    };
     // Beside each icon, inside its selection's room.
     let beside = |i: usize| {
         let r = strip.icons[i].1;
@@ -4688,7 +4710,23 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
             .unwrap();
             shot
         };
-        for app in ["red", "green", "blue"] {
+        for app in ["red", "green"] {
+            agentwm.spawn_client(app, colour);
+            agentwm.wait_for_window(app);
+        }
+        std::thread::sleep(Duration::from_millis(800));
+        agentwm.wait_for_pixels(&[((1270, 360), rgb)]);
+        agentwm.key(ALT, true);
+        tap(TAB);
+        std::thread::sleep(Duration::from_millis(900));
+        let two = save("open-2");
+        panel(&two, 2, rgb, tone);
+        assert_eq!(two.rgb(1270, 360), rgb, "{tone}: a panel, not a strip");
+        tap(ESC);
+        agentwm.key(ALT, false);
+        std::thread::sleep(Duration::from_millis(400));
+
+        for app in ["blue", "cyan", "pink"] {
             agentwm.spawn_client(app, colour);
             agentwm.wait_for_window(app);
         }
@@ -4698,18 +4736,14 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
         agentwm.key(ALT, true);
         tap(TAB);
         std::thread::sleep(Duration::from_millis(900));
-        let open = save("open");
-        assert_ne!(
-            open.rgb(1270, 360),
-            rgb,
-            "{tone}: the strip lies over the windows"
-        );
-        assert_eq!(icons_in_row(&open), 3, "{tone}");
+        let open = save("open-5");
+        assert_eq!(open.rgb(1270, 360), rgb, "{tone}: a panel, not a strip");
+        panel(&open, 5, rgb, tone);
 
         tap(TAB);
         std::thread::sleep(Duration::from_millis(60));
         save("moving");
-        std::thread::sleep(Duration::from_millis(1600));
+        std::thread::sleep(Duration::from_millis(1000));
         let moved = save("moved");
         // The resting selection is lighter than the glass around it (white on light glass, grey
         // on dark): it left icon 1 and rests by icon 2.
@@ -4781,8 +4815,8 @@ fn alt_tab_works_with_a_turkish_keyboard_that_switches_layouts_on_alt_shift() {
         agentwm.wait_for_window(app);
         wait_focus(&agentwm, app);
     }
-    // The test windows are of pure colours; under the switcher's veil they are not.
-    let dimmed = |agentwm: &Agentwm| !pure(agentwm.screenshot().rgb(1270, 360));
+    // While the switcher shows, its icons lie in the middle.
+    let dimmed = |agentwm: &Agentwm| icons_in_row(&agentwm.screenshot()) > 0;
 
     // Tab twice to the oldest, then Shift+Tab back one: Alt+Shift switching the layout must
     // not end the switcher, which stays until Alt is let go.

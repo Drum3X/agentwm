@@ -445,6 +445,17 @@ impl Lens {
         lens
     }
 
+    /// A surface pane of clear glass: the same shape, rim bend and hairline as `surface_pane`,
+    /// with no frost and no blur, so it only bends and shows what is behind it.
+    pub fn clear_pane(x: f32, y: f32, w: f32, h: f32, corner: f32, surface: Rgb) -> Lens {
+        let mut lens = Lens::surface_pane(x, y, w, h, corner, surface);
+        if let Some(r) = lens.refraction.as_mut() {
+            r.frost = 0.0;
+            r.blur = 0.0;
+        }
+        lens
+    }
+
     /// Fades a surface pane's frost, blur, rim bend, and hairline border by `opacity` (0..=1)
     /// so arriving and leaving surfaces (Dialog, Toast) dissolve smoothly into the page.
     pub fn with_opacity(mut self, opacity: f32) -> Lens {
@@ -1220,6 +1231,21 @@ mod tests {
         lens.room = [5.0, 3.0];
         let u = lens.uniforms(&Frame::new(2.0, [1280.0, 720.0]));
         assert_eq!(get(&u, "uRoom"), Value::F2([10.0, 6.0]));
+    }
+
+    #[test]
+    fn a_clear_pane_has_no_frost_or_blur_on_any_page() {
+        for page in [[1.0; 3], [0.05; 3]] {
+            let mut lens = Lens::clear_pane(0.0, 0.0, 300.0, 112.0, 26.0, page);
+            lens.on_page_eased(page, 0.0);
+            let r = lens.refraction.unwrap();
+            assert_eq!((r.frost, r.blur), (0.0, 0.0));
+            assert_eq!(
+                get(&lens.uniforms(&Frame::new(1.0, [800.0, 600.0])), "uFrost"),
+                Value::F1(0.0)
+            );
+            assert!(r.refract > 0.0, "it still bends");
+        }
     }
 
     #[test]

@@ -63,9 +63,8 @@ pub enum SwitcherOp {
 
 type Picture = smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 
-/// The kit's popover panel radius (`POPOVER_PANEL_RADIUS`); the strip's ends lie this far
-/// beyond the screen's sides, so only its long edges show, as macOS Tahoe's band.
-const STRIP_RADIUS: f32 = 26.0;
+/// The kit's popover panel radius (`POPOVER_PANEL_RADIUS`), the panel's corners.
+pub const PANEL_RADIUS: f32 = 26.0;
 /// The resting selection's corner, as a share of its size.
 const SELECTION_CORNER: f32 = 0.24;
 /// Room around an icon its selection takes, as a share of the icon.
@@ -74,7 +73,7 @@ const SELECTION_PAD: f64 = 0.14;
 /// shell's (seconds).
 const TONE_FADE: f32 = 0.12;
 
-/// What the switcher shows now, as laid out: on which screen, its band, its icons and which
+/// What the switcher shows now, as laid out: on which screen, its panel, its icons and which
 /// is selected, and the line under it.
 #[derive(Clone)]
 pub struct Shown {
@@ -86,13 +85,14 @@ pub struct Shown {
     pub label: Option<String>,
 }
 
-/// How the switcher's glass moves, with the kit's own motions: the strip comes and goes as
+/// How the switcher's glass moves, with the kit's own motions: the panel comes and goes as
 /// the kit's Dialog pane (`DialogMotion`: a spring from 0.92 up with a fade in, a short fade
-/// and shrink out), and the selection is a Tabs lens (`agentwm_gfx::liquid::Tabs`) that
-/// travels from icon to icon and rests as a flat highlight.
+/// and shrink out), and the selection keeps its resting shape and only slides from icon to
+/// icon on the kit's Tabs slide spring (`springs::SLIDE`).
 pub struct Look {
     motion: agentwm_gfx::liquid::DialogMotion,
-    tabs: Option<(Vec<WindowId>, agentwm_gfx::liquid::Tabs)>,
+    /// The icons the selection slides over, and where its left side is.
+    slide: Option<(Vec<WindowId>, agentwm_gfx::liquid::Spring)>,
     shown: Option<Shown>,
     last: Option<Duration>,
     /// Whether it still moves, so frames keep coming.
@@ -106,20 +106,15 @@ pub struct Look {
 
 /// One frame of the switcher, logical from the screen's corner.
 pub struct LookFrame {
-    /// The strip's glass body, grown with the opening.
+    /// The panel's glass body, grown with the opening.
     pub strip: [f32; 4],
     pub icons: Vec<(Rect, Option<Picture>)>,
     pub icon: f64,
     /// How far it has come in (opacity) and how big it is.
     pub alpha: f32,
     pub scale: f32,
-    /// The resting selection: its rect, corner and opacity.
+    /// The selection: its rect, corner and opacity.
     pub highlight: Option<([f32; 4], f32, f32)>,
-    /// The selection's lens while it travels.
-    pub selection: Option<agentwm_gfx::liquid::Lens>,
-    /// The selected icon drawn again over a frosted lens (the kit's front layer for the
-    /// selected label), and how strongly.
-    pub front: Option<(Rect, Option<Picture>, f32)>,
     pub label: Option<String>,
     /// Where the label's top centre is before growing, and the centre things grow around.
     pub label_at: [f32; 2],
@@ -145,7 +140,7 @@ impl Default for Look {
     fn default() -> Look {
         Look {
             motion: Default::default(),
-            tabs: None,
+            slide: None,
             shown: None,
             last: None,
             moving: false,
@@ -167,36 +162,21 @@ fn selection_rect(icon: Rect) -> [f32; 4] {
 
 impl Look {
     /// Moves on by `dt` seconds with the switcher showing `shown` (None once it closed), and
-    /// gives the frame to draw while it shows or goes. `surface` is the page colour its glass
-    /// is made for; `settle` jumps to the end of every motion, as with animations off.
-    pub fn step(
-        &mut self,
-        shown: Option<Shown>,
-        dt: f32,
-        settle: bool,
-        surface: [f32; 3],
-    ) -> Option<LookFrame> {
+    /// gives the frame to draw while it shows or goes. `settle` jumps to the end of every
+    /// motion, as with animations off.
+    pub fn step(&mut self, shown: Option<Shown>, dt: f32, settle: bool) -> Option<LookFrame> {
         match shown {
             Some(now) => {
                 let ids: Vec<WindowId> = now.icons.iter().map(|(id, _, _)| *id).collect();
-                let track = arr(now.band);
-                let rects: Vec<[f32; 4]> = now
+                let goal = now
                     .icons
-                    .iter()
-                    .map(|(_, r, _)| selection_rect(*r))
-                    .collect();
-                match &mut self.tabs {
-                    Some((had, tabs)) if *had == ids && self.motion.is_open() => {
-                        if tabs.selected != now.selected {
-                            tabs.choose(now.selected, track, &rects);
-                        }
-                    }
-                    _ => {
-                        self.tabs = Some((
-                            ids,
-                            agentwm_gfx::liquid::Tabs::new(now.selected, now.icons.len()),
-                        ))
-                    }
+                    .get(now.selected)
+                    .map_or(0.0, |(_, r, _)| selection_rect(*r)[0]);
+                // A new list (opened, or windows came or went) starts the selection in place.
+                if !(self.motion.is_open()
+                    && self.slide.as_ref().is_some_and(|(had, _)| *had == ids))
+                {
+                    self.slide = Some((ids, agentwm_gfx::liquid::Spring::at(goal)));
                 }
                 self.motion.open();
                 self.shown = Some(now);
@@ -204,18 +184,18 @@ impl Look {
             None => self.motion.close(),
         }
         let shown = self.shown.as_ref()?;
-        let track = arr(shown.band);
         let rects: Vec<[f32; 4]> = shown
             .icons
             .iter()
             .map(|(_, r, _)| selection_rect(*r))
             .collect();
+        let goal = rects.get(shown.selected).map_or(0.0, |r| r[0]);
         let light = f32::from_bits(self.light.load(std::sync::atomic::Ordering::Relaxed));
         let target = if light.is_nan() { 0.0 } else { 1.0 - light };
         let step = |look: &mut Look, dt: f32| {
             let mut moving = look.motion.step(dt);
-            if let Some((_, tabs)) = &mut look.tabs {
-                moving |= tabs.step(track, &rects, agentwm_gfx::liquid::Pointer::default(), dt);
+            if let Some((_, x)) = &mut look.slide {
+                moving |= x.step(goal, agentwm_gfx::liquid::tokens::springs::SLIDE, dt);
             }
             look.dark = if dt >= 1.0 {
                 target
@@ -241,7 +221,7 @@ impl Look {
         };
         if !self.motion.visible() {
             self.shown = None;
-            self.tabs = None;
+            self.slide = None;
             self.moving = false;
             return None;
         }
@@ -249,16 +229,7 @@ impl Look {
         let (alpha, scale) = (self.motion.opacity(), self.motion.scale());
         let band = arr(shown.band);
         let centre = [band[0] + band[2] / 2.0, band[1] + band[3] / 2.0];
-        let strip = grow(
-            [
-                band[0] - STRIP_RADIUS,
-                band[1],
-                band[2] + 2.0 * STRIP_RADIUS,
-                band[3],
-            ],
-            centre,
-            scale,
-        );
+        let strip = grow(band, centre, scale);
         let icons: Vec<(Rect, Option<Picture>)> = shown
             .icons
             .iter()
@@ -270,26 +241,15 @@ impl Look {
                 )
             })
             .collect();
-        let (highlight, selection, front) = match &self.tabs {
-            Some((_, tabs)) => {
-                let op = tabs.highlight_opacity() * alpha;
-                let highlight = rects.get(tabs.selected).filter(|_| op > 0.004).map(|r| {
-                    let r = grow(*r, centre, scale);
-                    (r, r[3] * SELECTION_CORNER, op)
-                });
-                let selection = tabs.lens(track, surface).map(|mut lens| {
-                    let size = rects.first().map_or(lens.hy * 2.0, |r| r[3]);
-                    lens.radius = size * SELECTION_CORNER;
-                    lens
-                });
-                let front = tabs
-                    .front_layer(track)
-                    .zip(icons.get(tabs.selected))
-                    .map(|((frost, _), (r, image))| (*r, image.clone(), frost * alpha));
-                (highlight, selection, front)
-            }
-            None => (None, None, None),
-        };
+        // The resting shape, only its left side sliding.
+        let highlight = self
+            .slide
+            .as_ref()
+            .zip(rects.get(shown.selected))
+            .map(|((_, x), r)| {
+                let r = grow([x.x, r[1], r[2], r[3]], centre, scale);
+                (r, r[3] * SELECTION_CORNER, alpha)
+            });
         Some(LookFrame {
             strip,
             icons,
@@ -297,8 +257,6 @@ impl Look {
             alpha,
             scale,
             highlight,
-            selection,
-            front,
             label: shown.label.clone(),
             label_at: [centre[0], band[1] + band[3] + 16.0],
             centre,
@@ -656,7 +614,7 @@ impl State {
             .map_or(0.0, |last| now.saturating_sub(last).as_secs_f32());
         self.switcher_look.last = Some(now);
         let settle = !self.config.animations.enabled;
-        let frame = self.switcher_look.step(shown, dt, settle, SURFACE)?;
+        let frame = self.switcher_look.step(shown, dt, settle)?;
         let glass = cfg!(feature = "glass") && self.config.glass.enabled;
         let dark = if glass { frame.dark } else { 1.0 };
         let label = frame.label.as_ref().map(|text| {
@@ -674,19 +632,10 @@ impl State {
         if label.is_none() {
             self.own_ui.forget("switcher-label");
         }
-        let strip = agentwm_gfx::liquid::Lens::surface_pane(
-            frame.strip[0],
-            frame.strip[1],
-            frame.strip[2],
-            frame.strip[3],
-            STRIP_RADIUS * frame.scale,
-            SURFACE,
-        )
-        .with_opacity(frame.alpha);
-        let label_glass = label.as_ref().map(|(_, [x, y, w, h])| {
-            agentwm_gfx::liquid::Lens::surface_pane(*x, *y, *w, *h, h / 2.0, SURFACE)
-                .with_opacity(frame.alpha)
-        });
+        let strip = clear_glass(frame.strip, PANEL_RADIUS * frame.scale, frame.alpha);
+        let label_glass = label
+            .as_ref()
+            .map(|(_, r)| clear_glass(*r, r[3] / 2.0, frame.alpha));
         Some(SwitcherView {
             frame,
             label,
@@ -701,6 +650,13 @@ impl State {
 /// The page colour the switcher's glass is made for before it reads what is really under it,
 /// as the islands'.
 const SURFACE: [f32; 3] = [0.87, 0.875, 0.886];
+
+/// The kit's clear glass over `r` with `corner`, faded in by `alpha`: no tint, it only bends
+/// what is behind it.
+fn clear_glass(r: [f32; 4], corner: f32, alpha: f32) -> agentwm_gfx::liquid::Lens {
+    agentwm_gfx::liquid::Lens::clear_pane(r[0], r[1], r[2], r[3], corner, SURFACE)
+        .with_opacity(alpha)
+}
 
 /// The line under the strip, as the kit's text on glass.
 fn label_node(text: &str) -> agentwm_ui::Node {
@@ -723,8 +679,12 @@ mod tests {
     const DT: f32 = 1.0 / 144.0;
 
     fn shown(selected: usize, label: Option<&str>) -> Shown {
+        shown_of(3, selected, label)
+    }
+
+    fn shown_of(n: u64, selected: usize, label: Option<&str>) -> Shown {
         let strip = Switcher::new(
-            (0..3)
+            (0..n)
                 .map(|i| Candidate {
                     id: WindowId(i),
                     stamp: Some(10 - i),
@@ -750,25 +710,25 @@ mod tests {
     #[test]
     fn the_strip_opens_as_the_kits_dialog_and_goes_after_it_closes() {
         let mut look = Look::default();
-        let first = look
-            .step(Some(shown(1, None)), 0.0, false, SURFACE)
-            .unwrap();
+        let first = look.step(Some(shown(1, None)), 0.0, false).unwrap();
         assert!(first.alpha < 0.05 && (first.scale - 0.92).abs() < 0.01);
         assert!(first.strip[2] < 1280.0, "it grows from smaller");
         let mut last = first;
         for _ in 0..200 {
-            last = look.step(Some(shown(1, None)), DT, false, SURFACE).unwrap();
+            last = look.step(Some(shown(1, None)), DT, false).unwrap();
         }
         assert!(!look.moving, "it comes to rest");
         assert!((last.alpha - 1.0).abs() < 1e-3 && (last.scale - 1.0).abs() < 1e-3);
-        // At rest the strip reaches past both sides of the screen, so only its long edges show.
-        assert!(last.strip[0] < 0.0 && last.strip[0] + last.strip[2] > 1280.0);
+        // At rest the panel lies in the middle of the screen, as wide as its icons need.
+        let [x, y, w, h] = last.strip;
+        assert!((x + w / 2.0 - 640.0).abs() <= 1.0 && (y + h / 2.0 - 360.0).abs() <= 1.0);
+        assert!(x > 0.0 && w < 600.0);
         let (rect, _, op) = last.highlight.expect("the selection rests as a highlight");
-        assert!(op > 0.99 && last.selection.is_none());
+        assert!(op > 0.99);
         let icon = last.icons[1].0;
         assert!(rect[0] < icon.x as f32 && rect[0] + rect[2] > icon.right() as f32);
         let mut frames = 0;
-        while look.step(None, DT, false, SURFACE).is_some() {
+        while look.step(None, DT, false).is_some() {
             frames += 1;
             assert!(frames < 100, "it never went");
         }
@@ -780,62 +740,68 @@ mod tests {
     }
 
     #[test]
-    fn a_new_selection_travels_there_as_a_lens_and_rests_again() {
+    fn a_new_selection_only_slides_there_keeping_its_size() {
         let mut look = Look::default();
-        look.step(Some(shown(1, None)), 0.0, true, SURFACE);
+        let rest = look.step(Some(shown(1, None)), 0.0, true).unwrap();
+        let (from, corner, _) = rest.highlight.unwrap();
         let mut xs = Vec::new();
         for i in 0..300 {
-            let f = look.step(Some(shown(2, None)), DT, false, SURFACE).unwrap();
-            if let Some(lens) = &f.selection {
-                assert!(lens.over, "the lens lies over the icons");
-                assert!(
-                    f.highlight.is_none(),
-                    "no flat highlight under a travelling lens"
-                );
-                xs.push(lens.left + lens.cx);
-            }
+            let f = look.step(Some(shown(2, None)), DT, false).unwrap();
+            let (r, c, op) = f.highlight.expect("the selection shows all the way");
+            assert_eq!(
+                (r[1], r[2], r[3], c, op),
+                (from[1], from[2], from[3], corner, 1.0)
+            );
+            assert_eq!(f.strip, rest.strip, "the panel stays still");
+            xs.push(r[0]);
             if i > 10 && !look.moving {
                 break;
             }
         }
-        assert!(xs.len() > 10, "the lens shows while it travels");
+        assert!(xs.len() > 10, "it slides rather than jumps");
+        assert!(xs.len() < 144, "and settles within a second: {}", xs.len());
         assert!(xs.windows(2).filter(|w| w[1] < w[0] - 0.5).count() < 3);
-        let f = look.step(Some(shown(2, None)), DT, false, SURFACE).unwrap();
+        let f = look.step(Some(shown(2, None)), DT, false).unwrap();
         let (rect, _, _) = f.highlight.expect("rests on the new icon");
         let icon = f.icons[2].0;
         assert!(rect[0] < icon.x as f32 && rect[0] + rect[2] > icon.right() as f32);
     }
 
     #[test]
+    fn the_panel_follows_the_number_of_apps_and_its_glass_is_clear() {
+        let mut look = Look::default();
+        let two = look.step(Some(shown_of(2, 0, None)), 0.0, true).unwrap();
+        let five = look.step(Some(shown_of(5, 0, None)), 0.0, true).unwrap();
+        assert!(five.strip[2] > two.strip[2] + 200.0, "wider with more apps");
+        for s in [two.strip, five.strip] {
+            assert!((s[0] + s[2] / 2.0 - 640.0).abs() <= 1.0);
+            assert!((s[1] + s[3] / 2.0 - 360.0).abs() <= 1.0);
+        }
+        let glass = clear_glass(five.strip, PANEL_RADIUS, 1.0);
+        let r = glass.refraction.unwrap();
+        assert_eq!((r.frost, r.blur, glass.radius), (0.0, 0.0, PANEL_RADIUS));
+    }
+
+    #[test]
     fn with_animations_off_everything_is_at_its_end_at_once() {
         let mut look = Look::default();
-        let f = look
-            .step(Some(shown(0, Some("x"))), 0.0, true, SURFACE)
-            .unwrap();
+        let f = look.step(Some(shown(0, Some("x"))), 0.0, true).unwrap();
         assert_eq!((f.alpha, f.scale), (1.0, 1.0));
-        let f = look
-            .step(Some(shown(2, Some("x"))), 0.0, true, SURFACE)
-            .unwrap();
-        assert!(f.selection.is_none() && f.highlight.is_some());
-        assert!(look.step(None, 0.0, true, SURFACE).is_none());
+        let f = look.step(Some(shown(2, Some("x"))), 0.0, true).unwrap();
+        assert!(f.highlight.is_some());
+        assert!(look.step(None, 0.0, true).is_none());
     }
 
     #[test]
     fn the_labels_text_follows_the_glass_it_came_out_on() {
         let mut look = Look::default();
-        let f = look
-            .step(Some(shown(0, Some("x"))), 0.0, true, SURFACE)
-            .unwrap();
+        let f = look.step(Some(shown(0, Some("x"))), 0.0, true).unwrap();
         assert_eq!(f.dark, 0.0, "dark text until the glass is read");
         look.light
             .store(0.1f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
-        let f = look
-            .step(Some(shown(0, Some("x"))), DT, false, SURFACE)
-            .unwrap();
+        let f = look.step(Some(shown(0, Some("x"))), DT, false).unwrap();
         assert!(f.dark > 0.0 && f.dark < 0.9 && look.moving, "it fades");
-        let f = look
-            .step(Some(shown(0, Some("x"))), 0.0, true, SURFACE)
-            .unwrap();
+        let f = look.step(Some(shown(0, Some("x"))), 0.0, true).unwrap();
         assert!((f.dark - 0.9).abs() < 1e-3);
     }
 
@@ -859,15 +825,10 @@ mod tests {
                     titles[0]
                 };
                 let began = std::time::Instant::now();
-                let f = look
-                    .step(Some(shown(sel, Some(title))), DT, false, SURFACE)
-                    .unwrap();
+                let f = look.step(Some(shown(sel, Some(title))), DT, false).unwrap();
                 let painted = own.paint("switcher-label", &label_node(title), 2, f.dark, SURFACE);
-                let _ = agentwm_gfx::liquid::Lens::surface_pane(
-                    f.strip[0], f.strip[1], f.strip[2], f.strip[3], 26.0, SURFACE,
-                )
-                .with_opacity(f.alpha);
-                std::hint::black_box((&painted.buffer, &f.selection));
+                let _ = clear_glass(f.strip, PANEL_RADIUS, f.alpha);
+                std::hint::black_box((&painted.buffer, &f.highlight));
                 times.push(began.elapsed().as_secs_f64() * 1000.0);
             }
             times.sort_by(f64::total_cmp);

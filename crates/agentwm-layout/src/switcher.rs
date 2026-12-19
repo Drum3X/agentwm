@@ -232,32 +232,38 @@ impl Switcher {
         }
     }
 
-    /// The icons on a screen of `screen` size: the band across it they lie on, their size, and
-    /// where each one is, as macOS Tahoe's app switcher. They shrink to fit when there are many.
+    /// The icons on a screen of `screen` size: the panel they lie on, centred on the screen and
+    /// as wide as its icons with their gaps and the same room at its sides as above and below
+    /// them, their size, and where each one is. When the panel would not fit the screen less a
+    /// margin at each side, the icons (and so the gaps and room) shrink until it does.
     pub fn strip(&self, screen: Rect) -> Strip {
         let count = self.shown().count() as f64;
         let room = (screen.w - 2. * ICON_GAP).max(1.);
-        let icon = ICON
-            .min(room / (count * (1. + GAP_SHARE)).max(1.))
-            .floor()
-            .max(16.);
-        let pitch = icon * (1. + GAP_SHARE);
+        // The panel's width in icons: the icons, the gaps between them and its two sides.
+        let units = count + (count - 1.).max(0.) * GAP_SHARE + (BAND_SHARE - 1.);
+        let icon = ICON.min(room / units.max(1.)).floor().max(16.);
+        let gap = icon * GAP_SHARE;
         let band_h = (icon * BAND_SHARE).round();
+        let side = ((band_h - icon) / 2.).round();
+        let band_w = (2. * side + count * icon + (count - 1.).max(0.) * gap).round();
         let band = Rect::new(
-            screen.x,
+            screen.x + ((screen.w - band_w) / 2.).round(),
             screen.y + ((screen.h - band_h) / 2.).round(),
-            screen.w,
+            band_w,
             band_h,
         );
-        let start = screen.x + ((screen.w - pitch * count) / 2.).round() + icon * GAP_SHARE / 2.;
-        let top = band.y + ((band_h - icon) / 2.).round();
         let icons = self
             .shown()
             .enumerate()
             .map(|(i, c)| {
                 (
                     c.id,
-                    Rect::new((start + pitch * i as f64).round(), top, icon, icon),
+                    Rect::new(
+                        (band.x + side + (icon + gap) * i as f64).round(),
+                        band.y + side,
+                        icon,
+                        icon,
+                    ),
                 )
             })
             .collect();
@@ -396,15 +402,31 @@ mod tests {
         assert_eq!(ids(&s), [1, 2], "the older window of a is left out");
         let strip = s.strip(screen);
         assert_eq!(strip.icon, ICON);
-        assert_eq!(
-            (strip.band.x, strip.band.w),
-            (0., 1920.),
-            "across the screen"
+        assert!(
+            (strip.band.x + strip.band.w / 2. - 960.).abs() <= 1.,
+            "centred"
         );
         assert!((strip.band.y + strip.band.h / 2. - 540.).abs() <= 1.);
         let [(a, ra), (b, rb)] = strip.icons[..] else {
             panic!("two icons: {strip:?}")
         };
+        // Two icons, one gap, and the same room at the sides as above and below.
+        let side = ra.y - strip.band.y;
+        assert_eq!(ra.x - strip.band.x, side);
+        assert_eq!(strip.band.right() - rb.right(), side);
+        assert_eq!(strip.band.bottom() - ra.bottom(), side);
+        assert!((strip.band.w - (2. * ICON + ICON * GAP_SHARE + 2. * side)).abs() <= 1.);
+        let five = Switcher::new(
+            (1..=5)
+                .map(|i| window(i, Some(i), &format!("app{i}"), true, true))
+                .collect(),
+        );
+        let wide = five.strip(screen);
+        assert!(
+            (wide.band.w - strip.band.w - 3. * ICON * (1. + GAP_SHARE)).abs() <= 1.,
+            "each app widens the panel by an icon and a gap"
+        );
+        assert!((wide.band.x + wide.band.w / 2. - 960.).abs() <= 1.);
         assert_eq!((a, b), (WindowId(1), WindowId(2)));
         assert!(
             (ra.x - (1920. - rb.right())).abs() <= 1.,
@@ -427,6 +449,7 @@ mod tests {
                 .iter()
                 .all(|(_, r)| r.x >= 0. && r.right() <= 1920.)
         );
+        assert!(strip.band.x >= ICON_GAP - 1. && strip.band.right() <= 1920. - ICON_GAP + 1.);
     }
 
     #[derive(Debug, Clone)]

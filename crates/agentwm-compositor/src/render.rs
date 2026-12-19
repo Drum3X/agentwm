@@ -1300,8 +1300,7 @@ fn switcher_ids() -> &'static [Id; 2] {
 }
 
 /// The recent windows switcher, front to back, drawn by the compositor's own interface on the
-/// kit's glass: the selection's lens while it travels (over the icons, bending them), the
-/// label, the app icons, the resting selection, the label's glass and the strip's.
+/// kit's clear glass: the label, the app icons, the selection, the label's glass and the panel's.
 fn switcher_elements<R>(
     renderer: &mut R,
     view: &crate::switcher::SwitcherView,
@@ -1339,28 +1338,6 @@ where
         }
     };
     let resting = (frame.icon / frame.scale.max(0.01) as f64 * output_scale).round() as i32;
-    if let (Some(_), Some((rect, image, alpha))) = (glass, &frame.front) {
-        let r = [rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32];
-        let placeholder = rounded(resting, Square::Placeholder);
-        texture(
-            renderer,
-            &mut out,
-            image.as_ref().unwrap_or(&placeholder),
-            r,
-            *alpha,
-        );
-    }
-    if let (Some((screen, turned)), Some(lens)) = (glass, &frame.selection) {
-        let (made, _) = crate::glass::own_elements(
-            renderer,
-            lens,
-            crate::glass::OWN_UI + 2,
-            output_scale,
-            screen,
-            turned,
-        );
-        out.extend(made.into_iter().map(OutputElement::Liquid));
-    }
     if let Some((buffer, rect)) = &view.label {
         texture(renderer, &mut out, buffer, *rect, frame.alpha);
     }
