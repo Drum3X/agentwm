@@ -1,7 +1,7 @@
 use agentwm_text::Style;
 use agentwm_ui::{Align, Colour, Node};
 
-use crate::{clock, today};
+use crate::{clock, today, wall_time};
 
 fn rgb(r: u8, g: u8, b: u8) -> [f32; 3] {
     [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]
@@ -10,7 +10,7 @@ fn rgb(r: u8, g: u8, b: u8) -> [f32; 3] {
 fn local_now() -> (i32, u8, u8, u8, u8) {
     // SAFETY: time and localtime_r only write into the struct given.
     unsafe {
-        let now = libc::time(std::ptr::null_mut());
+        let now = wall_time();
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&now, &mut tm);
         (

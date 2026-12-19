@@ -238,6 +238,8 @@ struct PopupGeometry {
     xs: [Vec<f32>; 2],
     ys: [Vec<f32>; 2],
     qxs: Vec<f32>,
+    /// Where `qxs` is least: it never rises before and never falls after.
+    mid: usize,
     r: f32,
     cy: f32,
     inner_y: f32,
@@ -293,9 +295,13 @@ impl PopupGeometry {
         let half_h = h / 2.0;
         let cx = x + half_w;
         let inner_x = half_w - r;
-        let qxs = (x0..x1)
+        let qxs: Vec<f32> = (x0..x1)
             .map(|px| ((px as f32 + 0.5) / scale - cx).abs() - inner_x)
             .collect();
+        let mid = qxs
+            .iter()
+            .enumerate()
+            .fold(0, |m, (i, q)| if *q < qxs[m] { i } else { m });
         Some(PopupGeometry {
             x0,
             y0,
@@ -304,6 +310,7 @@ impl PopupGeometry {
             xs,
             ys,
             qxs,
+            mid,
             r,
             cy: y + half_h,
             inner_y: half_h - r,
@@ -311,29 +318,54 @@ impl PopupGeometry {
         })
     }
 
-    /// The alpha of every pixel of row `yi` into `out`, `NaN` where nothing is drawn.
+    /// The alpha of every pixel of row `yi` into `out`, `NaN` where nothing is drawn. Returns
+    /// the columns `i0..i1` left all `NaN` (empty when there are none).
+    ///
+    /// Where `qx <= min(qy, 0)` the per-pixel formula always takes its flat branch with
+    /// `max(qx, qy) == qy`, so the edge coverage is the same for the whole run of columns and is
+    /// worked out once; elsewhere every pixel goes through the whole formula.
     #[inline(always)]
-    fn row(&self, yi: usize, out: &mut [f32]) {
+    fn row(&self, yi: usize, out: &mut [f32]) -> (usize, usize) {
         let ly = ((self.y0 + yi) as f32 + 0.5) / self.scale;
         let qy = (ly - self.cy).abs() - self.inner_y;
         let (y0v, y1v) = (self.ys[0][yi], self.ys[1][yi]);
         let (r, scale) = (self.r, self.scale);
-        for (o, ((&qx, &a0), &a1)) in out
-            .iter_mut()
-            .zip(self.qxs.iter().zip(&self.xs[0]).zip(&self.xs[1]))
-        {
-            let corner = (qx * qx + qy * qy).sqrt() - r;
-            let flat = qx.max(qy) - r;
-            let d = if qx > 0.0 && qy > 0.0 { corner } else { flat } * scale;
-            let outside = (0.5 + d).clamp(0.0, 1.0);
-            let raw = y0v * a0 + y1v * a1;
-            let a = (raw * outside).min(1.0);
-            *o = if outside > 0.0 && a > 0.0 {
-                a
-            } else {
-                f32::NAN
-            };
+        let (i0, i1) = crate::paint::inner_run(&self.qxs, self.mid, qy);
+        let full = |range: std::ops::Range<usize>, out: &mut [f32]| {
+            for (o, ((&qx, &a0), &a1)) in out[range.clone()].iter_mut().zip(
+                self.qxs[range.clone()]
+                    .iter()
+                    .zip(&self.xs[0][range.clone()])
+                    .zip(&self.xs[1][range]),
+            ) {
+                let corner = (qx * qx + qy * qy).sqrt() - r;
+                let flat = qx.max(qy) - r;
+                let d = if qx > 0.0 && qy > 0.0 { corner } else { flat } * scale;
+                let outside = (0.5 + d).clamp(0.0, 1.0);
+                let raw = y0v * a0 + y1v * a1;
+                let a = (raw * outside).min(1.0);
+                *o = if outside > 0.0 && a > 0.0 {
+                    a
+                } else {
+                    f32::NAN
+                };
+            }
+        };
+        full(0..i0, out);
+        full(i1..out.len(), out);
+        let outside = (0.5 + (qy - r) * scale).clamp(0.0, 1.0);
+        if outside <= 0.0 {
+            out[i0..i1].fill(f32::NAN);
+            return (i0, i1);
         }
+        for (o, (&a0, &a1)) in out[i0..i1]
+            .iter_mut()
+            .zip(self.xs[0][i0..i1].iter().zip(&self.xs[1][i0..i1]))
+        {
+            let a = ((y0v * a0 + y1v * a1) * outside).min(1.0);
+            *o = if a > 0.0 { a } else { f32::NAN };
+        }
+        (i0, i0)
     }
 
     fn mask(&self) -> Mask {
@@ -355,14 +387,17 @@ impl PopupGeometry {
     }
 
     fn paint(&self, layer: &mut [[f32; 4]], width: usize) {
-        let mut alpha = vec![0.0; self.x1 - self.x0];
-        for (yi, py) in (self.y0..self.y1).enumerate() {
-            self.row(yi, &mut alpha);
-            darken(
-                &alpha,
-                &mut layer[py * width + self.x0..py * width + self.x1],
-            );
-        }
+        let rows = &mut layer[self.y0 * width..self.y1 * width];
+        crate::par::rows(rows, width, 48, |first, band| {
+            let mut alpha = vec![0.0; self.x1 - self.x0];
+            for (i, line) in band.chunks_exact_mut(width).enumerate() {
+                let (h0, h1) = self.row(first + i, &mut alpha);
+                let out = &mut line[self.x0..self.x1];
+                let (left, rest) = out.split_at_mut(h0);
+                darken(&alpha[..h0], left);
+                darken(&alpha[h1..], &mut rest[h1 - h0..]);
+            }
+        });
     }
 }
 
@@ -404,12 +439,14 @@ mod tests {
     fn popup_shadow_matches_the_per_pixel_formula() {
         let (w, h) = (420, 330);
         for (i, body) in BODIES.iter().enumerate() {
-            for scale in [1.0, 2.0] {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
                 for (radius, opacity, dark) in [
                     (14.0, 1.0, 0.0),
                     (14.0, 0.37, 1.0),
                     (0.0, 0.8, 0.0),
                     (60.0, 0.002, 0.0),
+                    (7.3, 0.61, 0.0),
+                    (500.0, 0.9, 1.0),
                 ] {
                     let (lw, lh) = ((w as f32 * scale) as usize, (h as f32 * scale) as usize);
                     let mut a = noise(lw * lh, i as u32 + 3);
@@ -431,19 +468,22 @@ mod fill_tests {
     use super::tests_support::{bits, noise};
     use crate::{paint, paint_ref};
 
-    const RECTS: [[f32; 4]; 5] = [
+    const RECTS: [[f32; 4]; 8] = [
         [40.0, 30.0, 200.0, 120.0],
         [-30.5, 12.25, 90.0, 300.0],
         [120.3, 140.7, 33.0, 21.0],
         [0.0, 0.0, 400.0, 260.0],
         [300.0, 200.0, 180.0, 90.0],
+        [10.5, 250.25, 300.0, 44.0],
+        [500.0, 400.0, 50.0, 30.0],
+        [60.0, 60.0, 0.6, 3.0],
     ];
 
     #[test]
     fn fills_and_clears_match_the_per_pixel_formula() {
         let (w, h) = (420, 330);
         for (i, rect) in RECTS.iter().enumerate() {
-            for scale in [1.0, 1.25, 2.0] {
+            for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
                 for radius in [0.0, 9.5, 40.0, 500.0] {
                     for alpha in [1.0, 0.43] {
                         let (lw, lh) = ((w as f32 * scale) as usize, (h as f32 * scale) as usize);
@@ -457,6 +497,13 @@ mod fill_tests {
                         paint_ref::clear_rounded_rect(*rect, radius, alpha, scale, &mut a, lw);
                         paint::clear_rounded_rect(*rect, radius, alpha, scale, &mut b, lw);
                         assert!(bits(&a) == bits(&b), "clear {rect:?} {scale} {radius}");
+                        let (mut a, mut b) = (start.clone(), start.clone());
+                        let (base_a, rgb_p) = (0.08 * alpha, 0.031 * alpha);
+                        paint_ref::flat_bed(*rect, base_a, rgb_p, scale, &mut a, lw);
+                        crate::widgets::slide_to_confirm::flat_bed(
+                            *rect, base_a, rgb_p, scale, &mut b, lw,
+                        );
+                        assert!(bits(&a) == bits(&b), "bed {rect:?} {scale}");
                         let (mut a, mut b) = (start.clone(), start);
                         let canvas = [400.0, 300.0];
                         paint_ref::fill_backdrop_outside(
@@ -515,7 +562,7 @@ mod blit_tests {
             }
         }
         let width = 200;
-        for scale in [1.0f32, 2.0] {
+        for scale in [1.0f32, 1.5, 2.0] {
             let body = [40.0, 30.0, sw as f32 / scale - 4.0, sh as f32 / scale - 4.0];
             for offset in [[0.0, 0.0], [3.3, -7.1], [-20.0, 12.5]] {
                 for stretch in [[1.0, 1.0], [0.8, 0.35], [1.3, 1.1]] {

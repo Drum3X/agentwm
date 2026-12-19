@@ -12,6 +12,7 @@ mod lenses;
 mod paint;
 #[cfg(test)]
 mod paint_ref;
+pub mod par;
 mod shadow;
 mod state;
 mod step;

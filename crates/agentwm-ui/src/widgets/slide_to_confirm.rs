@@ -614,38 +614,14 @@ fn paint_bed(
     let rgb_p = 0.10 * t * alpha_scale;
 
     if g.amp <= 0.02 || g.track_width - h <= 1.0 {
-        let height = layer.len() / width.max(1);
-        let r = (h / 2.0).min(g.track_width / 2.0);
-        let x0 = (g.track_left * scale).floor().max(0.0) as usize;
-        let y0 = (ry * scale).floor().max(0.0) as usize;
-        let x1 = (((g.track_left + g.track_width) * scale).ceil().max(0.0) as usize).min(width);
-        let y1 = (((ry + h) * scale).ceil().max(0.0) as usize).min(height);
-        let cx = g.track_left + g.track_width / 2.0;
-        let cy = ry + h / 2.0;
-        let in_x = g.track_width / 2.0 - r;
-        let in_y = h / 2.0 - r;
-        for py in y0..y1 {
-            let ly = (py as f32 + 0.5) / scale;
-            let qy = (ly - cy).abs() - in_y;
-            for px in x0..x1 {
-                let lx = (px as f32 + 0.5) / scale;
-                let qx = (lx - cx).abs() - in_x;
-                let d = (crate::paint::corner_len(qx.max(0.0), qy.max(0.0)) + qx.max(qy).min(0.0)
-                    - r)
-                    * scale;
-                let cov = (0.5 - d).clamp(0.0, 1.0);
-                if cov <= 0.0 {
-                    continue;
-                }
-                let p = &mut layer[py * width + px];
-                let a = base_a * cov;
-                let inv = 1.0 - a;
-                for ch in p.iter_mut().take(3) {
-                    *ch = rgb_p * cov + *ch * inv;
-                }
-                p[3] = a + p[3] * inv;
-            }
-        }
+        flat_bed(
+            [g.track_left, ry, g.track_width, h],
+            base_a,
+            rgb_p,
+            scale,
+            layer,
+            width,
+        );
         return;
     }
 
@@ -1331,4 +1307,85 @@ fn paint_disc_shadow(
             p[3] = a + p[3] * inv;
         }
     }
+}
+
+/// The bed at rest: a plain capsule over `track` (`base_a`, `rgb_p` premultiplied).
+pub(crate) fn flat_bed(
+    track: [f32; 4],
+    base_a: f32,
+    rgb_p: f32,
+    scale: f32,
+    layer: &mut [[f32; 4]],
+    width: usize,
+) {
+    let [track_left, ry, track_width, h] = track;
+    let height = layer.len() / width.max(1);
+    let r = (h / 2.0).min(track_width / 2.0);
+    let x0 = (track_left * scale).floor().max(0.0) as usize;
+    let y0 = (ry * scale).floor().max(0.0) as usize;
+    let x1 = (((track_left + track_width) * scale).ceil().max(0.0) as usize).min(width);
+    let y1 = (((ry + h) * scale).ceil().max(0.0) as usize).min(height);
+    let cx = track_left + track_width / 2.0;
+    let cy = ry + h / 2.0;
+    let in_x = track_width / 2.0 - r;
+    let in_y = h / 2.0 - r;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let qxs: Vec<f32> = (x0..x1)
+        .map(|px| ((px as f32 + 0.5) / scale - cx).abs() - in_x)
+        .collect();
+    let mid = crate::paint::least(&qxs);
+    let blend = |cov: f32, p: &mut [f32; 4]| {
+        let a = base_a * cov;
+        let inv = 1.0 - a;
+        for ch in p.iter_mut().take(3) {
+            *ch = rgb_p * cov + *ch * inv;
+        }
+        p[3] = a + p[3] * inv;
+    };
+    crate::par::rows(
+        &mut layer[y0 * width..y1 * width],
+        width,
+        24,
+        |first, band| {
+            for (i, line) in band.chunks_exact_mut(width).enumerate() {
+                let py = y0 + first + i;
+                let ly = (py as f32 + 0.5) / scale;
+                let qy = (ly - cy).abs() - in_y;
+                let row = &mut line[x0..x1];
+                let (i0, i1) = crate::paint::inner_run(&qxs, mid, qy);
+                let edge = |qx: f32, p: &mut [f32; 4]| {
+                    let d = (crate::paint::corner_len(qx.max(0.0), qy.max(0.0))
+                        + qx.max(qy).min(0.0)
+                        - r)
+                        * scale;
+                    let cov = (0.5 - d).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        blend(cov, p);
+                    }
+                };
+                for (p, &qx) in row[..i0].iter_mut().zip(&qxs[..i0]) {
+                    edge(qx, p);
+                }
+                for (p, &qx) in row[i1..].iter_mut().zip(&qxs[i1..]) {
+                    edge(qx, p);
+                }
+                let d = (crate::paint::corner_len(0.0, qy.max(0.0)) + qy.min(0.0) - r) * scale;
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let (a, rgb) = (base_a * cov, rgb_p * cov);
+                    let inv = 1.0 - a;
+                    for p in &mut row[i0..i1] {
+                        *p = [
+                            rgb + p[0] * inv,
+                            rgb + p[1] * inv,
+                            rgb + p[2] * inv,
+                            a + p[3] * inv,
+                        ];
+                    }
+                }
+            }
+        },
+    );
 }

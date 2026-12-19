@@ -343,10 +343,21 @@ fn damage_area(surface: &wl_surface::WlSurface, [x0, y0, x1, y1]: kept::Area) {
 }
 
 /// The local time as the clock shows it, "HH:MM".
+/// Seconds since the epoch; under a stepped clock (`AGENTWM_SHELL_CLOCK`, for screenshots that
+/// must come out the same every run) a fixed moment instead of the real time.
+fn wall_time() -> libc::time_t {
+    if std::env::var_os("AGENTWM_SHELL_CLOCK").is_some() {
+        // 2026-01-05 09:41:00 UTC.
+        return 1_767_606_060;
+    }
+    // SAFETY: `time` with a null pointer only returns the time.
+    unsafe { libc::time(std::ptr::null_mut()) }
+}
+
 fn clock() -> String {
     // SAFETY: time and localtime_r only write into the struct given.
     unsafe {
-        let now = libc::time(std::ptr::null_mut());
+        let now = wall_time();
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&now, &mut tm);
         format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
@@ -366,7 +377,7 @@ fn today() -> (&'static str, i32) {
     ];
     // SAFETY: time and localtime_r only write into the struct given.
     unsafe {
-        let now = libc::time(std::ptr::null_mut());
+        let now = wall_time();
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&now, &mut tm);
         (DAYS[tm.tm_wday.clamp(0, 6) as usize], tm.tm_mday)

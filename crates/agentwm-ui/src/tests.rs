@@ -2209,6 +2209,29 @@ fn corner_len_is_hypot() {
             );
         }
     }
+    // Random lengths: any bits (finite or infinite), and the sizes a screen has.
+    let mut s = 12_345u64;
+    for i in 0..2_000_000u64 {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        let (a, b) = if i % 2 == 0 {
+            (
+                f32::from_bits(s as u32 & 0x7f80_0000 | (s as u32 >> 9) & 0x007f_ffff),
+                f32::from_bits((s >> 32) as u32 & 0x7fff_ffff),
+            )
+        } else {
+            (
+                (s as u32 % 2_000_000) as f32 / 1000.0,
+                ((s >> 32) as u32 % 2_000_000) as f32 / 777.0,
+            )
+        };
+        if a.is_nan() || b.is_nan() {
+            continue;
+        }
+        let got = crate::paint::corner_len(a, b);
+        assert_eq!(got.to_bits(), a.hypot(b).to_bits(), "{a} {b}");
+    }
 }
 
 #[test]

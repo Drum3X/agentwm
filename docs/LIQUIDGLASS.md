@@ -188,3 +188,40 @@ Projedeki sırayla, her biri ayrı denenir. Her bileşen için davranış (klavy
 | sweep | 0,68 / 0,81 | 0,68 / 0,92 |
 
 - Kalan: açılan yüzeylerin açılış karelerinde (select, menu, popover, grow-menu, dialog p95 5-8,6 ms) zamanın çoğu artık ön katmanın baytlara çevrilmesine ve her karede yeniden boyanan büyük gölgeye gidiyor; slide dinlenirken hâlâ ~4,6 ms (pist ve düğmeler her karede yeniden boyanıyor). Bunlar için kareler arasında değişmeyen parçaları (pist, düğme) saklamak ya da çevirmeyi hızlandırmak gerekiyor.
+
+### Üçüncü tur: çevirme, paylaştırma, iç satırlar
+
+- Ölçünce görülen: başsız testte shell iki kare arasında boşta beklediği için işlemci yavaş saatte çalışıyor; aynı iş sürekli çalışırken ölçülenden 3-4 kat uzun sürüyor. Asıl yük bellekte büyük alanları gezmek (tuval piksel başına 16 bayt).
+- Tuvalden baytlara çevirme derleyicinin vektörleştirdiği düz bir döngüyle yapılıyor (eski yolla bayt bayt aynı, test var). Önceki turdaki yavaş SIMD denemesinin yerine bu.
+- `agentwm-ui` içinde birkaç işçi iş parçacığı bir kez açılıp bekliyor (`par`); büyük işler satır bantlarına bölünüp aynı anda yapılıyor: tuvalin baytlara çevrilmesi ve silinmesi, hareket eden açılır yüzey gölgesi, köşeli silme, dialog karartması, taşıma (blit), slide pisti. Satırlar birbirinden bağımsız olduğu için sonuç aynı bitler.
+- Köşeli dolgu, silme, gölge ve slide pistinde her satırın köşeden uzak iç kısmı için uzaklık bir kez hesaplanıyor (orada formül sütundan bağımsız); yalnız köşelerde piksel başına hesap kalıyor.
+- Taşımada her sütunun örnekleme yeri satırdan bağımsız olduğu için bir kez hesaplanıyor.
+- `hypot` çağrısı, glibc'nin yaptığı gibi çift duyarlıkta karekökle satır içinde hesaplanıyor (bit bit aynı; test milyonlarca rastgele değerle karşılaştırıyor).
+- Hepsi `paint_ref.rs` içindeki eski yollarla rastgele girdilerle bayt bayt karşılaştırılıyor.
+- Ekran görüntüsü testi: slide sayfası saatin dakikasını (gerçek zaman) gösterdiği için iki çalışma arasında farklı çıkıyordu. Adımlı saatle (`AGENTWM_SHELL_CLOCK`) shell artık sabit bir an (2026-01-05 09:41 UTC) kullanıyor; slide her çalışmada aynı. Eski ve yeni kod arasında slide dahil her sayfa en fazla 3/255 farklı; bu, aynı kodun iki çalışması arasındaki farkla aynı. Action sayfası aynı kodla da iki çalışmada farklı çıkıyor (ilk tıklamadan sonra düğmede, 81/255'e kadar); shell'de gerçek zamana bağlı bir şey bulunamadı, compositor tarafındaki cam zamanlaması olabilir; açık kaldı.
+- Ölçüm (aynı test, release, tüm kare ms, ortalama/p95):
+
+| sayfa | önce | sonra |
+|---|---|---|
+| buttons | 1,16 / 1,46 | 1,04 / 1,40 |
+| group | 0,52 / 0,90 | 0,54 / 0,83 |
+| badge | 0,44 / 0,62 | 0,46 / 0,68 |
+| cards | 2,36 / 3,11 | 2,40 / 3,17 |
+| select | 1,40 / 5,20 | 0,85 / 2,21 |
+| menu | 1,37 / 4,99 | 0,78 / 2,17 |
+| tabs | 0,83 / 1,34 | 0,72 / 1,37 |
+| popover | 2,93 / 7,26 | 1,46 / 3,37 |
+| grow-menu | 1,38 / 5,03 | 0,85 / 2,58 |
+| controls | 1,51 / 2,02 | 1,35 / 1,73 |
+| input | 0,35 / 0,53 | 0,31 / 0,49 |
+| search | 0,58 / 0,87 | 0,49 / 0,73 |
+| dialog | 3,54 / 8,57 | 1,94 / 4,10 |
+| accordion | 1,21 / 1,81 | 0,94 / 1,48 |
+| toast | 2,31 / 4,03 | 1,76 / 2,34 |
+| action | 1,35 / 2,22 | 1,03 / 1,64 |
+| slide | 4,59 / 5,62 | 3,01 / 4,05 |
+| date-reel | 2,26 / 3,04 | 1,94 / 2,49 |
+| counter | 1,13 / 1,52 | 0,83 / 1,22 |
+| sweep | 0,68 / 0,92 | 0,70 / 1,01 |
+
+- Kalan (p95 3 ms üstü): dialog (~4,1; her karede bütün yüzeyi karartma ve büyük gölge), slide (~4,0; parıltı yüzünden sayfa her karede baştan boyanıyor), popover (~3,4), cards (~3,2). Slide için parıltı dışındaki her şeyi saklayıp yalnız parıltı bandını boyamak bit bit aynı sonucu garanti etmiyor (sonraki çizimlerin bandın üstüne düşmediğini bilmek gerekiyor), o yüzden yapılmadı.

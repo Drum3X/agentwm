@@ -2860,26 +2860,62 @@ pub(crate) fn clear_rounded_rect(
     let cx = (rect[0] * scale) + hx;
     let cy = (rect[1] * scale) + hy;
     let r = (radius * scale).min(hx).min(hy).max(0.0);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
     let dxs: Vec<f32> = (x0..x1)
         .map(|px| ((px as f32 + 0.5) - cx).abs() - (hx - r))
         .collect();
-    for py in y0..y1 {
-        let dy = ((py as f32 + 0.5) - cy).abs() - (hy - r);
-        for (px, &dx) in (x0..x1).zip(&dxs) {
-            let sd = corner_len(dx.max(0.0), dy.max(0.0)) + dx.max(dy).min(0.0) - r;
-            let inside = (0.5 - sd).clamp(0.0, 1.0);
-            let cov = a * inside;
-            if cov <= 0.0 {
-                continue;
+    // `dxs` never rises before its least value and never falls after it.
+    let mid = least(&dxs);
+    crate::par::rows(
+        &mut layer[y0 * width..y1 * width],
+        width,
+        64,
+        |first, band| {
+            for (i, line) in band.chunks_exact_mut(width).enumerate() {
+                let py = y0 + first + i;
+                let dy = ((py as f32 + 0.5) - cy).abs() - (hy - r);
+                let row = &mut line[x0..x1];
+                // Along `i0..i1` the distance is the same for every column (see `inner_run`).
+                let (i0, i1) = inner_run(&dxs, mid, dy);
+                let edge = |dx: f32, p: &mut [f32; 4]| {
+                    let sd = corner_len(dx.max(0.0), dy.max(0.0)) + dx.max(dy).min(0.0) - r;
+                    let inside = (0.5 - sd).clamp(0.0, 1.0);
+                    let cov = a * inside;
+                    if cov <= 0.0 {
+                        return;
+                    }
+                    let keep = 1.0 - cov;
+                    p[0] *= keep;
+                    p[1] *= keep;
+                    p[2] *= keep;
+                    p[3] *= keep;
+                };
+                for (p, &dx) in row[..i0].iter_mut().zip(&dxs[..i0]) {
+                    edge(dx, p);
+                }
+                for (p, &dx) in row[i1..].iter_mut().zip(&dxs[i1..]) {
+                    edge(dx, p);
+                }
+                let sd = corner_len(0.0, dy.max(0.0)) + dy.min(0.0) - r;
+                let cov = a * (0.5 - sd).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let keep = 1.0 - cov;
+                    for p in &mut row[i0..i1] {
+                        *p = p.map(|c| c * keep);
+                    }
+                }
             }
-            let keep = 1.0 - cov;
-            let p = &mut layer[py * width + px];
-            p[0] *= keep;
-            p[1] *= keep;
-            p[2] *= keep;
-            p[3] *= keep;
-        }
-    }
+        },
+    );
+}
+
+/// The first index of the least value of `xs` (0 when empty).
+pub(crate) fn least(xs: &[f32]) -> usize {
+    xs.iter()
+        .enumerate()
+        .fold(0, |m, (i, q)| if *q < xs[m] { i } else { m })
 }
 
 /// Paints a black dim backdrop of opacity `alpha` over `canvas`, leaving a clean rounded hole
@@ -2909,27 +2945,30 @@ pub(crate) fn fill_backdrop_outside(
     let dxs: Vec<f32> = (0..x1)
         .map(|px| ((px as f32 + 0.5) - cx).abs() - (hx - r))
         .collect();
-    for py in 0..y1 {
-        let row = &mut layer[py * width..py * width + x1];
-        let dy = ((py as f32 + 0.5) - cy).abs() - (hy - r);
-        // Far enough from the hole along a row or column, `outside` is 1 (`hypot(a, b) >= b`).
-        let row_full = far(dy);
-        for (px, &dx) in dxs.iter().enumerate() {
-            let outside = if row_full || far(dx) {
-                1.0
-            } else {
-                let sd = corner_len(dx.max(0.0), dy.max(0.0)) + dx.max(dy).min(0.0) - r;
-                (sd + 0.5).clamp(0.0, 1.0)
-            };
-            let cov = a * outside;
-            let p = &mut row[px];
-            let inv = 1.0 - cov;
-            let dimmed = [p[0] * inv, p[1] * inv, p[2] * inv, cov + p[3] * inv];
-            if cov > 0.0 {
-                *p = dimmed;
+    crate::par::rows(&mut layer[..y1 * width], width, 64, |first, band| {
+        for (i, line) in band.chunks_exact_mut(width).enumerate() {
+            let py = first + i;
+            let row = &mut line[..x1];
+            let dy = ((py as f32 + 0.5) - cy).abs() - (hy - r);
+            // Far enough from the hole along a row or column, `outside` is 1 (`hypot(a, b) >= b`).
+            let row_full = far(dy);
+            for (px, &dx) in dxs.iter().enumerate() {
+                let outside = if row_full || far(dx) {
+                    1.0
+                } else {
+                    let sd = corner_len(dx.max(0.0), dy.max(0.0)) + dx.max(dy).min(0.0) - r;
+                    (sd + 0.5).clamp(0.0, 1.0)
+                };
+                let cov = a * outside;
+                let p = &mut row[px];
+                let inv = 1.0 - cov;
+                let dimmed = [p[0] * inv, p[1] * inv, p[2] * inv, cov + p[3] * inv];
+                if cov > 0.0 {
+                    *p = dimmed;
+                }
             }
         }
-    }
+    });
 }
 
 /// Paints an anti-aliased chevron centred at `(cx, cy)` rotated by `angle` radians (0 = pointing down).
@@ -3113,24 +3152,59 @@ pub(crate) fn fill_alpha(
     );
     let x1 = (((x + w) * scale).ceil().max(0.0) as usize).min(width);
     let y1 = (((y + h) * scale).ceil().max(0.0) as usize).min(height);
+    if x0 >= x1 {
+        return;
+    }
     let qxs: Vec<f32> = (x0..x1)
         .map(|px| ((px as f32 + 0.5) / scale - (x + w / 2.0)).abs() - (w / 2.0 - r))
         .collect();
+    let mid = least(&qxs);
     for py in y0..y1 {
         let qy = ((py as f32 + 0.5) / scale - (y + h / 2.0)).abs() - (h / 2.0 - r);
-        for (px, &qx) in (x0..x1).zip(&qxs) {
+        let row = &mut layer[py * width + x0..py * width + x1];
+        let (i0, i1) = inner_run(&qxs, mid, qy);
+        let edge = |qx: f32, p: &mut [f32; 4]| {
             let d = (corner_len(qx.max(0.0), qy.max(0.0)) + qx.max(qy).min(0.0) - r) * scale;
             let a = (0.5 - d).clamp(0.0, 1.0) * opacity;
             if a <= 0.0 {
-                continue;
+                return;
             }
-            let p = &mut layer[py * width + px];
             for c in 0..3 {
                 p[c] = colour[c] * a + p[c] * (1.0 - a);
             }
             p[3] = a + p[3] * (1.0 - a);
+        };
+        for (p, &qx) in row[..i0].iter_mut().zip(&qxs[..i0]) {
+            edge(qx, p);
+        }
+        for (p, &qx) in row[i1..].iter_mut().zip(&qxs[i1..]) {
+            edge(qx, p);
+        }
+        let d = (corner_len(0.0, qy.max(0.0)) + qy.min(0.0) - r) * scale;
+        let a = (0.5 - d).clamp(0.0, 1.0) * opacity;
+        if a > 0.0 {
+            let ca = colour.map(|c| c * a);
+            let keep = 1.0 - a;
+            for p in &mut row[i0..i1] {
+                *p = [
+                    ca[0] + p[0] * keep,
+                    ca[1] + p[1] * keep,
+                    ca[2] + p[2] * keep,
+                    a + p[3] * keep,
+                ];
+            }
         }
     }
+}
+
+/// For `qxs` that never rise before index `mid` and never fall after it, the columns `i0..i1`
+/// where `qx <= min(qy, 0)`. There a rounded box's distance (`corner_len(qx.max(0),
+/// qy.max(0)) + qx.max(qy).min(0)`) no longer depends on `qx`: it is the same along the run.
+pub(crate) fn inner_run(qxs: &[f32], mid: usize, qy: f32) -> (usize, usize) {
+    let t = qy.min(0.0);
+    let i0 = qxs[..mid].partition_point(|&q| q > t);
+    let i1 = mid + qxs[mid..].partition_point(|&q| q <= t);
+    (i0, i1)
 }
 
 /// Paints the kit's chevron-down (`M6 9 l6 6 6 -6`, strokeWidth 2 in a 24×24 viewBox) with AA.
@@ -3275,71 +3349,86 @@ pub(crate) fn blit_transformed_clipped(
         }
     }
     let live = |flags: &[bool], i: i32| flags[(i + 1) as usize] || flags[(i + 2) as usize];
-    for py in y0..y1 {
-        let ly = (py as f32 + 0.5) / scale;
-        let src_ly = cy + (ly - cy - offset[1]) / sy;
-        let fy = (src_ly - origin_y) * scale - 0.5;
-        let iy = fy.floor() as i32;
-        let ty = fy - iy as f32;
-        if iy < -1 || iy >= sh as i32 {
-            continue;
-        }
-        if !live(&row_live, iy) {
-            continue;
-        }
-        let qy_clip = clip_info.map(|(_, ccy, _, in_y, _)| (ly - ccy).abs() - in_y);
-        for px in x0..x1 {
+    // What each column samples does not depend on the row: worked out once.
+    struct Column {
+        px: usize,
+        lx: f32,
+        ix: i32,
+        tx: f32,
+    }
+    let columns: Vec<Column> = (x0..x1)
+        .filter_map(|px| {
             let lx = (px as f32 + 0.5) / scale;
             let src_lx = cx + (lx - cx - offset[0]) / sx;
             let fx = (src_lx - origin_x) * scale - 0.5;
             let ix = fx.floor() as i32;
             let tx = fx - ix as f32;
-            if ix < -1 || ix >= sw as i32 {
-                continue;
-            }
-            if !live(&col_live, ix) {
-                continue;
-            }
-            let c00 = sample(ix, iy);
-            let c10 = sample(ix + 1, iy);
-            let c01 = sample(ix, iy + 1);
-            let c11 = sample(ix + 1, iy + 1);
-            if c00[3] == 0.0 && c10[3] == 0.0 && c01[3] == 0.0 && c11[3] == 0.0 {
-                continue;
-            }
-            let cover = if let (Some((ccx, _, in_x, _, r)), Some(qy)) = (clip_info, qy_clip) {
-                let qx = (lx - ccx).abs() - in_x;
-                let d = if qx > 0.0 && qy > 0.0 {
-                    (qx * qx + qy * qy).sqrt() - r
-                } else {
-                    qx.max(qy) - r
-                } * scale;
-                let c = (0.5 - d).clamp(0.0, 1.0) * opacity;
-                if c <= 0.0 {
+            (ix >= -1 && ix < sw as i32 && live(&col_live, ix)).then_some(Column { px, lx, ix, tx })
+        })
+        .collect();
+    crate::par::rows(
+        &mut layer[y0 * width..y1 * width],
+        width,
+        32,
+        |first, band| {
+            for (i, line) in band.chunks_exact_mut(width).enumerate() {
+                let py = y0 + first + i;
+                let ly = (py as f32 + 0.5) / scale;
+                let src_ly = cy + (ly - cy - offset[1]) / sy;
+                let fy = (src_ly - origin_y) * scale - 0.5;
+                let iy = fy.floor() as i32;
+                let ty = fy - iy as f32;
+                if iy < -1 || iy >= sh as i32 {
                     continue;
                 }
-                c
-            } else {
-                opacity
-            };
-            let mut s = [0.0f32; 4];
-            let w00 = (1.0 - tx) * (1.0 - ty);
-            let w10 = tx * (1.0 - ty);
-            let w01 = (1.0 - tx) * ty;
-            let w11 = tx * ty;
-            for c in 0..4 {
-                s[c] = (c00[c] * w00 + c10[c] * w10 + c01[c] * w01 + c11[c] * w11) * cover;
+                if !live(&row_live, iy) {
+                    continue;
+                }
+                let qy_clip = clip_info.map(|(_, ccy, _, in_y, _)| (ly - ccy).abs() - in_y);
+                for &Column { px, lx, ix, tx } in &columns {
+                    let c00 = sample(ix, iy);
+                    let c10 = sample(ix + 1, iy);
+                    let c01 = sample(ix, iy + 1);
+                    let c11 = sample(ix + 1, iy + 1);
+                    if c00[3] == 0.0 && c10[3] == 0.0 && c01[3] == 0.0 && c11[3] == 0.0 {
+                        continue;
+                    }
+                    let cover = if let (Some((ccx, _, in_x, _, r)), Some(qy)) = (clip_info, qy_clip)
+                    {
+                        let qx = (lx - ccx).abs() - in_x;
+                        let d = if qx > 0.0 && qy > 0.0 {
+                            (qx * qx + qy * qy).sqrt() - r
+                        } else {
+                            qx.max(qy) - r
+                        } * scale;
+                        let c = (0.5 - d).clamp(0.0, 1.0) * opacity;
+                        if c <= 0.0 {
+                            continue;
+                        }
+                        c
+                    } else {
+                        opacity
+                    };
+                    let mut s = [0.0f32; 4];
+                    let w00 = (1.0 - tx) * (1.0 - ty);
+                    let w10 = tx * (1.0 - ty);
+                    let w01 = (1.0 - tx) * ty;
+                    let w11 = tx * ty;
+                    for c in 0..4 {
+                        s[c] = (c00[c] * w00 + c10[c] * w10 + c01[c] * w01 + c11[c] * w11) * cover;
+                    }
+                    if s[3] <= 0.0 {
+                        continue;
+                    }
+                    let p = &mut line[px];
+                    let inv = 1.0 - s[3];
+                    for c in 0..4 {
+                        p[c] = s[c] + p[c] * inv;
+                    }
+                }
             }
-            if s[3] <= 0.0 {
-                continue;
-            }
-            let p = &mut layer[py * width + px];
-            let inv = 1.0 - s[3];
-            for c in 0..4 {
-                p[c] = s[c] + p[c] * inv;
-            }
-        }
-    }
+        },
+    );
 }
 
 /// The error function (Abramowitz and Stegun 7.1.26, within 1.5e-7).
@@ -3353,15 +3442,18 @@ pub(crate) fn erf(x: f32) -> f32 {
     y.copysign(x)
 }
 
-/// `a.hypot(b)` for lengths that are 0 or more, without calling `hypot` along the straight
-/// edges, where it is just the other length.
+/// `a.hypot(b)` for lengths that are 0 or more. glibc's `hypotf` is the square root of the sum of
+/// squares in double precision, rounded once to single: done here inline (and so in vector
+/// registers) instead of a call per pixel. `corner_len_is_hypot` checks it bit for bit.
 #[inline]
 pub(crate) fn corner_len(a: f32, b: f32) -> f32 {
+    let (x, y) = (f64::from(a), f64::from(b));
+    let h = (x * x + y * y).sqrt() as f32;
     if a == 0.0 {
         b
     } else if b == 0.0 {
         a
     } else {
-        a.hypot(b)
+        h
     }
 }

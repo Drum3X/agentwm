@@ -6858,6 +6858,10 @@ fn shell_frame_bench() {
                 Some(v)
             })
             .collect::<Vec<_>>();
+        // AGENTWM_BENCH_KEEP=dir keeps each page's shell log there, to look at frame by frame.
+        if let Ok(k) = std::env::var("AGENTWM_BENCH_KEEP") {
+            let _ = std::fs::copy(&log, format!("{k}/{page}.log"));
+        }
         all.push((page.to_string(), frames, rest_before, rest_after));
     }
     println!(

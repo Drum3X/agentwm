@@ -43,9 +43,11 @@ impl Kept {
             self.sent = Some([0, 0, w, h]);
             self.last = None;
         } else if let Some([x0, y0, x1, y1]) = self.inked.take() {
-            for y in y0..y1 {
-                c.pixels[y * w + x0..y * w + x1].fill([0.0; 4]);
-            }
+            agentwm_ui::par::rows(&mut c.pixels[y0 * w..y1 * w], w, 64, |_, band| {
+                for row in band.chunks_exact_mut(w) {
+                    row[x0..x1].fill([0.0; 4]);
+                }
+            });
         }
         &mut self.canvas
     }
@@ -66,20 +68,83 @@ impl Kept {
             last.bytes = vec![0; out.len()];
             last.spans = vec![None; h];
         }
-        let mut inked: Option<Area> = None;
-        let mut changed: Option<Area> = None;
-        for (y, (row, out)) in self
+        // Rows are independent, so bands of them are written at once on the shared workers.
+        let bands = bands_for(w * h);
+        let rows_per = h.div_ceil(bands).max(1);
+        let jobs: Vec<Band> = self
             .canvas
             .pixels
+            .chunks(rows_per * w)
+            .zip(out.chunks_mut(rows_per * w * 4))
+            .zip(last.pixels.chunks_mut(rows_per * w))
+            .zip(last.bytes.chunks_mut(rows_per * w * 4))
+            .zip(last.spans.chunks_mut(rows_per))
+            .enumerate()
+            .map(|(i, ((((px, out), old_px), old_bytes), spans))| Band {
+                y0: i * rows_per,
+                w,
+                fresh,
+                px,
+                out,
+                old_px,
+                old_bytes,
+                spans,
+            })
+            .collect();
+        let results = agentwm_ui::par::each(jobs, Band::write);
+        let (mut inked, mut changed) = (None, None);
+        for (i, c) in results {
+            inked = union(inked, i);
+            changed = union(changed, c);
+        }
+        self.inked = inked;
+        let sent = std::mem::replace(&mut self.sent, inked);
+        if fresh { union(sent, inked) } else { changed }
+    }
+
+    /// The canvas was left blank this frame and nothing of it is sent.
+    pub(crate) fn blank(&mut self) {
+        self.sent = None;
+        self.last = None;
+    }
+}
+
+/// How many bands a canvas of `pixels` is written in: one for a small one, where sharing the
+/// work out costs more than it saves.
+fn bands_for(pixels: usize) -> usize {
+    (pixels / 30_000).clamp(1, agentwm_ui::par::parts())
+}
+
+/// Rows `y0..` of a frame and of the frame before.
+struct Band<'a> {
+    y0: usize,
+    w: usize,
+    fresh: bool,
+    px: &'a [[f32; 4]],
+    out: &'a mut [u8],
+    old_px: &'a mut [[f32; 4]],
+    old_bytes: &'a mut [u8],
+    spans: &'a mut [Option<(usize, usize)>],
+}
+
+impl Band<'_> {
+    /// Writes the band's rows and returns where they have paint and where they changed.
+    fn write(self) -> (Option<Area>, Option<Area>) {
+        let w = self.w;
+        let mut inked: Option<Area> = None;
+        let mut changed: Option<Area> = None;
+        for (i, (row, out)) in self
+            .px
             .chunks_exact(w)
-            .zip(out.chunks_exact_mut(w * 4))
+            .zip(self.out.chunks_exact_mut(w * 4))
             .enumerate()
         {
-            let old_row = &mut last.pixels[y * w..(y + 1) * w];
-            let old_bytes = &mut last.bytes[y * w * 4..(y + 1) * w * 4];
+            let y = self.y0 + i;
+            let old_row = &mut self.old_px[i * w..(i + 1) * w];
+            let old_bytes = &mut self.old_bytes[i * w * 4..(i + 1) * w * 4];
             let span = painted(row);
-            let same = !fresh
-                && span == last.spans[y]
+            let same = !self.fresh
+                && span == self.spans[i]
                 && span.is_none_or(|(a, b)| same_bits(&row[a..b], &old_row[a..b]));
             if same {
                 match span {
@@ -96,7 +161,7 @@ impl Kept {
                     old_row[a..b].copy_from_slice(&row[a..b]);
                     old_bytes[a * 4..b * 4].copy_from_slice(&out[a * 4..b * 4]);
                 }
-                let old_span = std::mem::replace(&mut last.spans[y], span);
+                let old_span = std::mem::replace(&mut self.spans[i], span);
                 for (x0, x1) in [old_span, span].into_iter().flatten() {
                     changed = union(changed, Some([x0, y, x1, y + 1]));
                 }
@@ -105,15 +170,7 @@ impl Kept {
                 inked = union(inked, Some([first, y, end, y + 1]));
             }
         }
-        self.inked = inked;
-        let sent = std::mem::replace(&mut self.sent, inked);
-        if fresh { union(sent, inked) } else { changed }
-    }
-
-    /// The canvas was left blank this frame and nothing of it is sent.
-    pub(crate) fn blank(&mut self) {
-        self.sent = None;
-        self.last = None;
+        (inked, changed)
     }
 }
 
@@ -145,19 +202,30 @@ fn convert_row(row: &[[f32; 4]], span: Option<(usize, usize)>, out: &mut [u8]) {
     let last = end - 1;
     out[..first * 4].fill(0);
     out[(last + 1) * 4..].fill(0);
-    for (o, p) in out[first * 4..(last + 1) * 4]
-        .chunks_exact_mut(4)
-        .zip(&row[first..=last])
-    {
-        o[0] = byte(p[2]);
-        o[1] = byte(p[1]);
-        o[2] = byte(p[0]);
-        o[3] = byte(p[3]);
+    convert_span(&row[first..=last], &mut out[first * 4..(last + 1) * 4]);
+}
+
+/// Converts `px` to BGRA bytes as [`byte`] does each channel, in straight-line lane arithmetic
+/// the compiler turns into vector code.
+fn convert_span(px: &[[f32; 4]], out: &mut [u8]) {
+    for (o, p) in out.chunks_exact_mut(4).zip(px) {
+        let mut b = [0u8; 4];
+        for (k, c) in [p[2], p[1], p[0], p[3]].into_iter().enumerate() {
+            // `max` drops NaN to 0 as `clamp` then `as u8` did, so `v` is always in 0..=255
+            // (`clamp` would keep NaN).
+            #[allow(clippy::manual_clamp)]
+            let v = c.max(0.0).min(1.0) * 255.0;
+            // SAFETY: `v` is finite and in 0..=255.
+            let whole = unsafe { v.to_int_unchecked::<i32>() };
+            b[k] = (whole + i32::from(v - whole as f32 >= 0.5)) as u8;
+        }
+        o.copy_from_slice(&b);
     }
 }
 
-/// `(c.clamp(0.0, 1.0) * 255.0).round() as u8`, without the call `round` costs where the CPU
-/// has no instruction for it.
+/// `(c.clamp(0.0, 1.0) * 255.0).round() as u8`, one channel at a time: the reference
+/// [`convert_span`] is checked against.
+#[cfg(test)]
 fn byte(c: f32) -> u8 {
     let v = c.clamp(0.0, 1.0) * 255.0;
     let whole = v as u8;
@@ -214,6 +282,45 @@ mod tests {
         }
         for c in [f32::NAN, -0.0, -1.0, 2.0, f32::INFINITY] {
             assert_eq!(byte(c), round(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn span_conversion_matches_byte_for_byte() {
+        let mut floats: Vec<f32> = (0..=1.01f32.to_bits())
+            .step_by(61)
+            .map(f32::from_bits)
+            .collect();
+        for k in 0..=255 {
+            let half = (k as f32 + 0.5) / 255.0;
+            floats
+                .extend((-8i32..=8).map(|d| f32::from_bits(half.to_bits().wrapping_add_signed(d))));
+        }
+        floats.extend([
+            f32::NAN,
+            -0.0,
+            -1.0,
+            2.0,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -f32::NAN,
+        ]);
+        let px: Vec<[f32; 4]> = floats
+            .chunks(3)
+            .enumerate()
+            .map(|(i, c)| {
+                [
+                    c[0],
+                    c.get(1).copied().unwrap_or(0.5),
+                    c.get(2).copied().unwrap_or(1.0),
+                    floats[i % floats.len()],
+                ]
+            })
+            .collect();
+        let mut out = vec![0x77u8; px.len() * 4];
+        convert_span(&px, &mut out);
+        for (p, o) in px.iter().zip(out.chunks_exact(4)) {
+            assert_eq!(o, [byte(p[2]), byte(p[1]), byte(p[0]), byte(p[3])], "{p:?}");
         }
     }
 
@@ -276,5 +383,70 @@ mod tests {
             None,
             "nothing changes on a blank frame"
         );
+    }
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::*;
+
+    /// A canvas big enough to be written in several bands comes out as one written whole would.
+    #[test]
+    fn a_canvas_written_in_bands_matches_byte_for_byte() {
+        let (w, h) = (301, 257);
+        assert!(bands_for(w * h) > 1 || agentwm_ui::par::parts() == 1);
+        let mut kept = Kept::new();
+        let mut out = vec![0u8; w * h * 4];
+        let mut before = vec![0u8; w * h * 4];
+        let mut s = 7u32;
+        let mut next = move || {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            s
+        };
+        for frame in 0..12 {
+            let mut fresh = Canvas::new(w, h, 1.0);
+            let canvas = kept.begin(w, h, 1.0);
+            // A block that moves, one that stays, and stray dabs.
+            let blocks = [(frame * 9 % 200, frame * 13 % 180), (40, 200)];
+            for (bx, by) in blocks {
+                for y in by..by + 40 {
+                    for x in bx..bx + 60 {
+                        let v = [0.3, (x % 7) as f32 / 7.0, (y % 5) as f32 / 5.0, 0.8];
+                        canvas.pixels[y * w + x] = v;
+                        fresh.pixels[y * w + x] = v;
+                    }
+                }
+            }
+            for _ in 0..20 {
+                let i = next() as usize % (w * h);
+                let v = [next() as f32 / u32::MAX as f32, 0.5, 1.2, 0.25];
+                canvas.pixels[i] = v;
+                fresh.pixels[i] = v;
+            }
+            out.fill(0x5A);
+            let damage = kept.write(&mut out);
+            let want: Vec<u8> = fresh
+                .pixels
+                .iter()
+                .flat_map(|p| {
+                    let [r, g, b, a] = p.map(byte);
+                    [b, g, r, a]
+                })
+                .collect();
+            assert!(out == want, "frame {frame}");
+            for (i, (o, b)) in out.chunks_exact(4).zip(before.chunks_exact(4)).enumerate() {
+                if o != b {
+                    let [x0, y0, x1, y1] = damage.expect("a change is damaged");
+                    let (x, y) = (i % w, i / w);
+                    assert!(
+                        (x0..x1).contains(&x) && (y0..y1).contains(&y),
+                        "frame {frame}"
+                    );
+                }
+            }
+            before.clone_from(&out);
+        }
     }
 }

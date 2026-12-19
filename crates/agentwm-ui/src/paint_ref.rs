@@ -392,3 +392,46 @@ pub(crate) fn blit_transformed_clipped(
         }
     }
 }
+
+/// `slide_to_confirm::flat_bed` before it worked out a row's inner run once.
+pub(crate) fn flat_bed(
+    track: [f32; 4],
+    base_a: f32,
+    rgb_p: f32,
+    scale: f32,
+    layer: &mut [[f32; 4]],
+    width: usize,
+) {
+    let [track_left, ry, track_width, h] = track;
+    let height = layer.len() / width.max(1);
+    let r = (h / 2.0).min(track_width / 2.0);
+    let x0 = (track_left * scale).floor().max(0.0) as usize;
+    let y0 = (ry * scale).floor().max(0.0) as usize;
+    let x1 = (((track_left + track_width) * scale).ceil().max(0.0) as usize).min(width);
+    let y1 = (((ry + h) * scale).ceil().max(0.0) as usize).min(height);
+    let cx = track_left + track_width / 2.0;
+    let cy = ry + h / 2.0;
+    let in_x = track_width / 2.0 - r;
+    let in_y = h / 2.0 - r;
+    for py in y0..y1 {
+        let ly = (py as f32 + 0.5) / scale;
+        let qy = (ly - cy).abs() - in_y;
+        for px in x0..x1 {
+            let lx = (px as f32 + 0.5) / scale;
+            let qx = (lx - cx).abs() - in_x;
+            let d = (crate::paint::corner_len(qx.max(0.0), qy.max(0.0)) + qx.max(qy).min(0.0) - r)
+                * scale;
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            if cov <= 0.0 {
+                continue;
+            }
+            let p = &mut layer[py * width + px];
+            let a = base_a * cov;
+            let inv = 1.0 - a;
+            for ch in p.iter_mut().take(3) {
+                *ch = rgb_p * cov + *ch * inv;
+            }
+            p[3] = a + p[3] * inv;
+        }
+    }
+}
