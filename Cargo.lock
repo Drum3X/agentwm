@@ -52,6 +52,7 @@ dependencies = [
  "agentwm-mcp",
  "agentwm-protocols",
  "agentwm-shell",
+ "agentwm-ui",
  "anyhow",
  "async-channel",
  "base64 0.22.1",

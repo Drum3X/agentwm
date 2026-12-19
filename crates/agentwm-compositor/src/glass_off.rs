@@ -72,10 +72,6 @@ pub fn liquid_elements<R: AsGles>(
     Vec::new()
 }
 
-pub fn band(_rect: [f32; 4]) -> Option<View> {
-    None
-}
-
 pub fn panel(_shapes: &[([f32; 4], f32)], _lens: bool) -> Option<View> {
     None
 }
@@ -210,6 +206,19 @@ impl<R: AsGles> RenderElement<R> for ControlElement {
     fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
         match *self {}
     }
+}
+
+pub const OWN_UI: usize = 0;
+
+pub fn own_elements<R>(
+    _renderer: &mut R,
+    _lens: &agentwm_gfx::liquid::Lens,
+    _slot: usize,
+    _scale: f64,
+    _screen: smithay::utils::Size<i32, smithay::utils::Physical>,
+    _turned: bool,
+) -> (Vec<LiquidElement>, Option<f32>) {
+    (Vec::new(), None)
 }
 
 pub fn surface_elements<R>(

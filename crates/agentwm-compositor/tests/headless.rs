@@ -4637,6 +4637,116 @@ fn alt_tab_goes_through_windows_in_the_order_they_were_used() {
     .expect("q closed nothing");
 }
 
+/// The switcher drawn by the compositor's own interface on the kit's glass: it opens over
+/// light and dark windows, its selection moves to the next icon and it goes again. Saves the
+/// frames under target/karsilastirma/l6/alttab/.
+#[test]
+fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
+    const ALT: u32 = 56;
+    const TAB: u32 = 15;
+    const ESC: u32 = 1;
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/karsilastirma/l6/alttab");
+    std::fs::create_dir_all(&out).unwrap();
+    let strip = agentwm_layout::switcher::Switcher::new(
+        (0..3)
+            .map(|i| agentwm_layout::switcher::Candidate {
+                id: agentwm_layout::WindowId(i),
+                stamp: Some(10 - i),
+                app_id: None,
+                on_workspace: true,
+                on_output: true,
+                width: 1.,
+                height: 1.,
+            })
+            .collect(),
+    )
+    .strip(agentwm_layout::Rect::new(0., 0., 1280., 720.));
+    // Beside each icon, inside its selection's room.
+    let beside = |i: usize| {
+        let r = strip.icons[i].1;
+        ((r.x - r.w * 0.07) as u32, (r.y + r.h / 2.) as u32)
+    };
+    for (tone, colour, rgb) in [
+        ("light", "e8e8ee", [0xe8, 0xe8, 0xee]),
+        ("dark", "1e1e22", [0x1e, 0x1e, 0x22]),
+    ] {
+        let agentwm = Agentwm::start(
+            &format!("l6-alttab-{tone}"),
+            "[input.keyboard]\nlayout = \"us\"\n",
+        );
+        let tap = |code: u32| {
+            agentwm.key(code, true);
+            agentwm.key(code, false);
+        };
+        let save = |name: &str| {
+            let shot = agentwm.screenshot();
+            std::fs::copy(
+                agentwm.dir.join("shot.png"),
+                out.join(format!("{tone}-{name}.png")),
+            )
+            .unwrap();
+            shot
+        };
+        for app in ["red", "green", "blue"] {
+            agentwm.spawn_client(app, colour);
+            agentwm.wait_for_window(app);
+        }
+        std::thread::sleep(Duration::from_millis(800));
+        agentwm.wait_for_pixels(&[((1270, 360), rgb)]);
+
+        agentwm.key(ALT, true);
+        tap(TAB);
+        std::thread::sleep(Duration::from_millis(900));
+        let open = save("open");
+        assert_ne!(
+            open.rgb(1270, 360),
+            rgb,
+            "{tone}: the strip lies over the windows"
+        );
+        assert_eq!(icons_in_row(&open), 3, "{tone}");
+
+        tap(TAB);
+        std::thread::sleep(Duration::from_millis(60));
+        save("moving");
+        std::thread::sleep(Duration::from_millis(1600));
+        let moved = save("moved");
+        // The resting selection is lighter than the glass around it (white on light glass, grey
+        // on dark): it left icon 1 and rests by icon 2.
+        let light = |shot: &Image, i: usize| {
+            let (x, y) = beside(i);
+            shot.rgb(x, y).iter().map(|c| *c as i32).sum::<i32>()
+        };
+        assert!(
+            light(&open, 1) >= light(&moved, 1) + 6 && light(&moved, 2) >= light(&open, 2) + 6,
+            "{tone}: the selection never moved from icon 1 to icon 2: {} {} then {} {}",
+            light(&open, 1),
+            light(&open, 2),
+            light(&moved, 1),
+            light(&moved, 2)
+        );
+
+        // w shows only this workspace's windows and says so on a line of glass under the strip.
+        tap(17);
+        std::thread::sleep(Duration::from_millis(900));
+        let label = save("label");
+        let y = strip.band.bottom() as u32 + 35;
+        assert!(
+            (520..760).any(|x| label
+                .rgb(x, y)
+                .iter()
+                .zip(moved.rgb(x, y))
+                .any(|(a, b)| a.abs_diff(b) > 30)),
+            "{tone}: no line under the strip"
+        );
+
+        tap(ESC);
+        agentwm.key(ALT, false);
+        agentwm.wait_for_pixels(&[((1270, 360), rgb), ((320, 360), rgb), ((960, 360), rgb)]);
+        save("closed");
+    }
+}
+
 #[test]
 fn alt_tab_works_with_a_turkish_keyboard_that_switches_layouts_on_alt_shift() {
     const ALT: u32 = 56;

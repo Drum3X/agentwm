@@ -67,6 +67,35 @@ pub fn liquid_elements<R: AsGles>(
     LiquidElement::of(renderer, &frames, scale, screen, 0, turned)
 }
 
+/// Glass of the compositor's own interface (`own_ui`) copies into slots from here, apart from
+/// the islands', its panels' and programs'.
+pub const OWN_UI: usize = 1 << 12;
+
+/// One lens of the compositor's own interface, logical from the screen's corner, copying into
+/// `slot`, and how light the page under it came out once read. Each goes alone, so nearby
+/// pieces do not melt together.
+pub fn own_elements<R: AsGles>(
+    renderer: &mut R,
+    lens: &agentwm_gfx::liquid::Lens,
+    slot: usize,
+    scale: f64,
+    screen: Size<i32, Physical>,
+    turned: bool,
+) -> (Vec<LiquidElement>, Option<f32>) {
+    let logical = screen.to_f64().to_logical(scale);
+    let frame = agentwm_gfx::liquid::Frame::new(scale as f32, [logical.w as f32, logical.h as f32]);
+    let out = LiquidElement::of(
+        renderer,
+        &[(lens.clone(), frame)],
+        scale,
+        screen,
+        slot,
+        turned,
+    );
+    let light = out.iter().find_map(LiquidElement::light).map(|(_, l)| l);
+    (out, light)
+}
+
 fn glass_of(spec: &Spec) -> Glass {
     if spec.identity {
         return Glass::IDENTITY;
@@ -1103,29 +1132,6 @@ impl Island {
             .fold(0.0, f32::max);
         self.joined = self.span > ARRIVED;
     }
-}
-
-/// The band of glass across the screen the switcher's icons lie on, as macOS Tahoe's: what is
-/// behind it softly blurred, lightened and more vivid, with a fine line along its edges and no
-/// bending, which would only repeat what lies along them.
-pub fn band(rect: [f32; 4]) -> Option<View> {
-    let [x, y, w, h] = rect;
-    Some(View {
-        group: Group {
-            shapes: vec![Shape::new(agentwm_gfx::Rect::new(x, y, w, h), 0.0)],
-            blend: 0.0,
-        },
-        glass: Glass {
-            frost: 3.0,
-            saturation: 1.35,
-            tint: [0.42, 0.42, 0.42, 0.42],
-            highlight: 0.35,
-            ..Glass::IDENTITY
-        },
-        glow: 0.0,
-        glint: None,
-        blur: 2,
-    })
 }
 
 /// Glass under one of the compositor's own panels: `shapes` are logical from the screen's

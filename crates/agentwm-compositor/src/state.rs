@@ -165,6 +165,10 @@ pub struct State {
     pub focus_stamps: crate::switcher::FocusStamps,
     /// The recent windows switcher while it is open.
     pub switcher: Option<crate::switcher::SwitcherUi>,
+    /// How the switcher's glass moves; it keeps drawing while the switcher goes.
+    pub switcher_look: crate::switcher::Look,
+    /// The compositor's own interface drawn with agentwm-ui.
+    pub own_ui: crate::own_ui::OwnUi,
     /// What a key pressed while it is open asked of it, done once the key is handled.
     pub pending_switcher: Option<crate::switcher::SwitcherOp>,
     /// Connections that get a line for every change on the desktop.
@@ -402,6 +406,8 @@ impl State {
             pointer_hidden: false,
             focus_stamps: Default::default(),
             switcher: None,
+            switcher_look: Default::default(),
+            own_ui: Default::default(),
             pending_switcher: None,
             events: Default::default(),
             glass: Default::default(),

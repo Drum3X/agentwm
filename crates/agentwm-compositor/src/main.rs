@@ -32,6 +32,7 @@ mod notice;
 mod notifications;
 mod output_management;
 mod outputs;
+mod own_ui;
 mod panel;
 mod preview;
 mod render;

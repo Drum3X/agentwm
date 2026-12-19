@@ -237,6 +237,16 @@ impl Tabs {
         }
     }
 
+    /// Selects option `index` from the keyboard (the kit's arrow keys on a focused GlassTabs):
+    /// the lens travels there as after a quick click.
+    pub fn choose(&mut self, index: usize, track: [f32; 4], option_rects: &[[f32; 4]]) {
+        let boxes: Vec<OptBox> = option_rects
+            .iter()
+            .map(|r| OptBox::from_rect(*r, track))
+            .collect();
+        self.select(index, &boxes);
+    }
+
     /// Steps pointer interaction, timers, springs, hover tints, and landing glow by `dt` seconds.
     /// Returns `true` while anything is still moving.
     pub fn step(
@@ -613,6 +623,30 @@ mod tests {
         [246.0, 104.0, 78.0, 40.0],
         [328.0, 104.0, 60.0, 40.0],
     ];
+
+    #[test]
+    fn choosing_from_the_keyboard_slides_the_lens_as_a_click_does() {
+        let mut tabs = Tabs::new(0, 4);
+        tabs.step(TRACK, &OPTS, Pointer::default(), 1.0 / 144.0);
+        tabs.choose(3, TRACK, &OPTS);
+        assert_eq!(tabs.selected, 3);
+        let mut lens_at = Vec::new();
+        for _ in 0..600 {
+            let moving = tabs.step(TRACK, &OPTS, Pointer::default(), 1.0 / 144.0);
+            if let Some(l) = tabs.lens(TRACK, [1.0; 3]) {
+                lens_at.push(l.left + l.cx);
+            }
+            if !moving {
+                break;
+            }
+        }
+        assert!(lens_at.len() > 10, "the lens travels");
+        assert!(lens_at.first().unwrap() < lens_at.last().unwrap());
+        assert!(tabs.lens(TRACK, [1.0; 3]).is_none(), "and settles");
+        assert_eq!(tabs.highlight_opacity(), 1.0);
+        tabs.choose(9, TRACK, &OPTS);
+        assert_eq!(tabs.selected, 3, "no such option");
+    }
 
     #[test]
     fn quick_click_slides_lens_lights_briefly_on_landing_and_settles_at_144hz() {

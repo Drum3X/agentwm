@@ -13,7 +13,8 @@ path = "src/main.rs"
 [dependencies]
 agentwm-layout.workspace = true
 agentwm-anim.workspace = true
-agentwm-gfx = { workspace = true, optional = true }
+agentwm-gfx.workspace = true
+agentwm-ui.workspace = true
 agentwm-shell.workspace = true
 agentwm-protocols = { workspace = true, optional = true, features = ["server", "client"] }
 agentwm-config.workspace = true
@@ -90,4 +91,4 @@ base64 = "0.22"
 [features]
 default = ["glass"]
 # Liquid glass under shell surfaces; without it glass requests are turned down.
-glass = ["dep:agentwm-gfx", "dep:agentwm-protocols"]
+glass = ["dep:agentwm-protocols"]

@@ -1293,15 +1293,15 @@ where
     out
 }
 
-/// Ids for the switcher's plain-colour fills: backdrop, highlight and its four border sides.
-fn switcher_ids() -> &'static [Id; 6] {
-    static IDS: std::sync::OnceLock<[Id; 6]> = std::sync::OnceLock::new();
+/// Ids for the switcher's plain-colour fills when it has no glass: the band and the label's.
+fn switcher_ids() -> &'static [Id; 2] {
+    static IDS: std::sync::OnceLock<[Id; 2]> = std::sync::OnceLock::new();
     IDS.get_or_init(|| std::array::from_fn(|_| Id::new()))
 }
 
-/// The recent windows switcher, front to back, as macOS Tahoe's app switcher: a line under the
-/// band when there is one, the app icons, a soft square behind the selected one, and the band
-/// of glass across the screen they lie on.
+/// The recent windows switcher, front to back, drawn by the compositor's own interface on the
+/// kit's glass: the selection's lens while it travels (over the icons, bending them), the
+/// label, the app icons, the resting selection, the label's glass and the strip's.
 fn switcher_elements<R>(
     renderer: &mut R,
     view: &crate::switcher::SwitcherView,
@@ -1312,100 +1312,137 @@ where
     R: Renderer + ImportAll + ImportMem + AsGles,
     R::TextureId: Clone + Texture + Send + 'static,
 {
-    let px = |v: f64| (v * output_scale).round() as i32;
-    let s = output_scale as f32;
+    let frame = &view.frame;
+    let px = |v: f32| (v as f64 * output_scale).round() as i32;
+    let glass = glass.filter(|_| view.glass);
     let mut out = Vec::new();
-    let mut texture =
-        |out: &mut Vec<OutputElement<R>>, buffer: &MemoryRenderBuffer, at: (i32, i32), size| {
-            match MemoryRenderBufferRenderElement::from_buffer(
-                renderer,
-                Point::<f64, Physical>::from((at.0 as f64, at.1 as f64)),
-                buffer,
-                None,
-                None,
-                size,
-                Kind::Unspecified,
-            ) {
-                Ok(e) => out.push(OutputElement::Notice(e)),
-                Err(e) => tracing::warn!("cannot draw the switcher: {e:?}"),
-            }
-        };
-    let mut label_glass = None;
-    if let Some((buffer, (w, h))) = &view.label {
-        let band_bottom = px(view.band.bottom());
-        let x = (px(view.band.x) + px(view.band.w) - w) / 2;
-        let y = band_bottom + px(16.);
-        texture(&mut out, buffer, (x, y), None);
-        let rect = [x as f32 / s, y as f32 / s, *w as f32 / s, *h as f32 / s];
-        label_glass = Some((rect, crate::notice::glass_radius(*h as f32, s) / s));
-    }
-    let icon_px = px(view.icon);
-    for icon in &view.icons {
-        let at = (px(icon.rect.x), px(icon.rect.y));
-        let size = Some(Size::<i32, Logical>::from((
-            icon.rect.w.round() as i32,
-            icon.rect.h.round() as i32,
-        )));
-        match &icon.image {
-            Some(image) => texture(&mut out, image, at, size),
-            None => texture(&mut out, &rounded(icon_px, PLACEHOLDER), at, None),
-        }
-    }
-    if let Some(icon) = view.icons.iter().find(|i| i.selected) {
-        let pad = px(view.icon * 0.14);
-        let at = (px(icon.rect.x) - pad, px(icon.rect.y) - pad);
-        texture(&mut out, &rounded(icon_px + 2 * pad, SELECTED), at, None);
-    }
-    let band = [
-        view.band.x as f32,
-        view.band.y as f32,
-        view.band.w as f32,
-        view.band.h as f32,
-    ];
-    if let Some((screen, turned)) = glass {
-        let mut views: Vec<crate::glass::View> = Vec::new();
-        views
-            .extend(label_glass.and_then(|(r, radius)| crate::glass::panel(&[(r, radius)], false)));
-        views.extend(crate::glass::band(band));
-        let made: Vec<_> = crate::glass::GlassElement::of(
+    let texture = |renderer: &mut R,
+                   out: &mut Vec<OutputElement<R>>,
+                   buffer: &MemoryRenderBuffer,
+                   rect: [f32; 4],
+                   alpha: f32| {
+        let size = Size::<i32, Logical>::from((
+            rect[2].round().max(1.0) as i32,
+            rect[3].round().max(1.0) as i32,
+        ));
+        match MemoryRenderBufferRenderElement::from_buffer(
             renderer,
-            &views,
+            Point::<f64, Physical>::from((px(rect[0]) as f64, px(rect[1]) as f64)),
+            buffer,
+            (alpha < 0.999).then_some(alpha),
+            None,
+            Some(size),
+            Kind::Unspecified,
+        ) {
+            Ok(e) => out.push(OutputElement::Notice(e)),
+            Err(e) => tracing::warn!("cannot draw the switcher: {e:?}"),
+        }
+    };
+    let resting = (frame.icon / frame.scale.max(0.01) as f64 * output_scale).round() as i32;
+    if let (Some(_), Some((rect, image, alpha))) = (glass, &frame.front) {
+        let r = [rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32];
+        let placeholder = rounded(resting, Square::Placeholder);
+        texture(
+            renderer,
+            &mut out,
+            image.as_ref().unwrap_or(&placeholder),
+            r,
+            *alpha,
+        );
+    }
+    if let (Some((screen, turned)), Some(lens)) = (glass, &frame.selection) {
+        let (made, _) = crate::glass::own_elements(
+            renderer,
+            lens,
+            crate::glass::OWN_UI + 2,
             output_scale,
             screen,
-            crate::glass::PANELS + 1,
             turned,
-        )
-        .into_iter()
-        .map(OutputElement::Glass)
-        .collect();
+        );
+        out.extend(made.into_iter().map(OutputElement::Liquid));
+    }
+    if let Some((buffer, rect)) = &view.label {
+        texture(renderer, &mut out, buffer, *rect, frame.alpha);
+    }
+    for (rect, image) in &frame.icons {
+        let r = [rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32];
+        match image {
+            Some(image) => texture(renderer, &mut out, image, r, frame.alpha),
+            None => texture(
+                renderer,
+                &mut out,
+                &rounded(resting, Square::Placeholder),
+                r,
+                frame.alpha,
+            ),
+        }
+    }
+    if let Some((rect, _, alpha)) = frame.highlight {
+        let size = (rect[3] / frame.scale.max(0.01) * output_scale as f32).round() as i32;
+        let kind = Square::Highlight {
+            dark: frame.dark > 0.5,
+        };
+        texture(renderer, &mut out, &rounded(size, kind), rect, alpha);
+    }
+    if let Some((screen, turned)) = glass {
+        let mut light = None;
+        if let Some(lens) = &view.label_glass {
+            let (made, seen) = crate::glass::own_elements(
+                renderer,
+                lens,
+                crate::glass::OWN_UI + 1,
+                output_scale,
+                screen,
+                turned,
+            );
+            light = seen;
+            out.extend(made.into_iter().map(OutputElement::Liquid));
+        }
+        let (made, seen) = crate::glass::own_elements(
+            renderer,
+            &view.strip,
+            crate::glass::OWN_UI,
+            output_scale,
+            screen,
+            turned,
+        );
+        if let Some(l) = light.or(seen) {
+            view.light
+                .store(l.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        }
         if !made.is_empty() {
-            out.extend(made);
+            out.extend(made.into_iter().map(OutputElement::Liquid));
             return out;
         }
     }
-    let [id, ..] = switcher_ids().clone();
-    out.push(OutputElement::Fill(SolidColorRenderElement::new(
-        id,
-        Rectangle::new(
-            Point::from((px(view.band.x), px(view.band.y))),
-            Size::from((px(view.band.w), px(view.band.h))),
-        ),
-        0,
-        [0.1, 0.1, 0.11, 0.88],
-        Kind::Unspecified,
-    )));
+    let [ids0, ids1] = switcher_ids().clone();
+    let fill = |id: Id, r: [f32; 4]| {
+        OutputElement::Fill(SolidColorRenderElement::new(
+            id,
+            Rectangle::new(
+                Point::from((px(r[0]), px(r[1]))),
+                Size::from((px(r[2]), px(r[3]))),
+            ),
+            0,
+            [0.1, 0.1, 0.11, 0.88].map(|c| c * frame.alpha),
+            Kind::Unspecified,
+        ))
+    };
+    if let Some((_, rect)) = &view.label {
+        out.push(fill(ids1, *rect));
+    }
+    out.push(fill(ids0, frame.strip));
     out
 }
 
-/// What a rounded square of the switcher is: the soft one behind the selected icon, or the
-/// stand-in for an icon not found (yet).
+/// What a rounded square of the switcher is: the resting selection behind an icon (white on
+/// light glass, dark grey on dark, as the kit's Tabs), or the stand-in for an icon not found
+/// (yet).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Square {
-    Selected,
+    Highlight { dark: bool },
     Placeholder,
 }
-const SELECTED: Square = Square::Selected;
-const PLACEHOLDER: Square = Square::Placeholder;
 
 /// A rounded square `size` pixels across, drawn once per size.
 fn rounded(size: i32, kind: Square) -> MemoryRenderBuffer {
@@ -1420,7 +1457,8 @@ fn rounded(size: i32, kind: Square) -> MemoryRenderBuffer {
                 let r = n as f32 * 0.24;
                 // Premultiplied BGRA... as Argb8888 is laid out in memory.
                 let colour: [f32; 4] = match kind {
-                    Square::Selected => [0.0, 0.0, 0.0, 0.22],
+                    Square::Highlight { dark: false } => [1.0, 1.0, 1.0, 1.0],
+                    Square::Highlight { dark: true } => [0.251, 0.251, 0.251, 1.0],
                     Square::Placeholder => [0.55, 0.56, 0.6, 0.9],
                 };
                 let mut pixels = vec![0u8; (n * n * 4) as usize];

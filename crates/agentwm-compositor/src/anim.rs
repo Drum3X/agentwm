@@ -84,6 +84,7 @@ impl State {
         self.workspace_switch.is_some()
             || !self.closing.is_empty()
             || self.glass_animating(now)
+            || self.switcher_look.moving
             || self.wallpaper_fading()
             || self
                 .anims
