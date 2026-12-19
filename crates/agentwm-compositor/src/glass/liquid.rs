@@ -65,7 +65,10 @@ unsafe fn make(gl: &ffi::Gles2) -> Result<Program, String> {
             return Err("no shading language version".into());
         }
         let vertex = compile(gl, ffi::VERTEX_SHADER, liquid::VERTEX)?;
-        let fragment = compile(gl, ffi::FRAGMENT_SHADER, &liquid::fragment())?;
+        // The kit's main, then all of its output faded as a whole.
+        let source = liquid::fragment().replacen("void main() {", "void glassMain() {", 1)
+            + "\nuniform float uFade;\nvoid main() {\n  glassMain();\n  outColor *= uFade;\n}\n";
+        let fragment = compile(gl, ffi::FRAGMENT_SHADER, &source)?;
         let id = gl.CreateProgram();
         gl.AttachShader(id, vertex);
         gl.AttachShader(id, fragment);
@@ -154,6 +157,11 @@ impl Program {
 }
 
 /// This GL context's program for liquid glass, made the first time; None when it cannot draw it.
+/// Compiles the program on this GL context if it is not yet.
+pub fn warm(renderer: &mut GlesRenderer) {
+    let _ = ready(renderer);
+}
+
 fn ready(renderer: &mut GlesRenderer) -> Option<Made> {
     struct Held(Made);
     let data = renderer.egl_context().user_data();
@@ -199,6 +207,9 @@ pub struct LiquidElement {
     index: usize,
     light: Option<f32>,
     page_dark: Option<bool>,
+    /// How far it has faded in: all of it, light and rim included, is mixed with what is
+    /// behind by this much.
+    fade: f32,
 }
 
 impl LiquidElement {
@@ -227,6 +238,12 @@ impl LiquidElement {
         } else {
             self.lens.color[0] < 0.5
         }
+    }
+
+    /// Faded in by `alpha` as a whole (a lens's own opacity only weakens its frost and bend).
+    pub fn faded(mut self, alpha: f32) -> LiquidElement {
+        self.fade = alpha.clamp(0.0, 1.0);
+        self
     }
 
     /// Whether the backdrop probed under this lens is dark, even for tinted glass.
@@ -334,6 +351,7 @@ impl LiquidElement {
                 index: i,
                 light,
                 page_dark,
+                fade: 1.0,
             });
         }
         // Lenses that inherit another lens's tone (e.g. a detached popup surface taking its
@@ -491,6 +509,7 @@ impl<R: AsGles> RenderElement<R> for LiquidElement {
         let (back_x, back_y) = rows(st_to_copy);
         let mut uniforms = self.lens.uniforms(&self.frame);
         uniforms.push(("uSize", Value::F2([w as f32, h as f32])));
+        uniforms.push(("uFade", Value::F1(self.fade)));
         uniforms.push(("uFragX", Value::F3(frag_x)));
         uniforms.push(("uFragY", Value::F3(frag_y)));
         uniforms.push(("uBackX", Value::F3(back_x)));

@@ -97,6 +97,8 @@ pub struct Look {
     last: Option<Duration>,
     /// Whether it still moves, so frames keep coming.
     pub moving: bool,
+    /// The last frame it gave: the time it moved by, its scale and opacity (for frame traces).
+    pub drawn: Option<[f32; 3]>,
     /// How light the page under the label's glass came out (f32 bits, NaN while unknown), as
     /// the renderer last read it.
     pub light: std::sync::Arc<std::sync::atomic::AtomicU32>,
@@ -145,6 +147,7 @@ impl Default for Look {
             shown: None,
             last: None,
             moving: false,
+            drawn: None,
             light: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(f32::NAN.to_bits())),
             dark: 0.0,
         }
@@ -180,21 +183,28 @@ pub const FEEL: agentwm_gfx::liquid::DialogFeel = agentwm_gfx::liquid::DialogFee
 const MAX_DT: f32 = 1.0 / 30.0;
 
 impl Look {
-    /// The time to move on by for a frame drawn at `now`. Nothing is drawn while the switcher
-    /// rests, so the time since its last frame is not time it moved: a frame after rest starts
-    /// a new motion from where it stands.
-    pub fn tick(&mut self, now: Duration) -> f32 {
+    /// The time to move on by for a frame drawn at `now` on a screen that refreshes every
+    /// `refresh` seconds. Frames reach the screen on its refreshes, so the time moved is a whole
+    /// number of refreshes: when a frame began a little early or late does not make the motion
+    /// uneven. Nothing is drawn while the switcher rests, so the time since its last frame is
+    /// not time it moved: the first frame after rest moves by one refresh.
+    pub fn tick(&mut self, now: Duration, refresh: f32) -> f32 {
         let since = self
             .last
             .map_or(0.0, |last| now.saturating_sub(last).as_secs_f32());
         self.last = Some(now);
-        if self.moving { since.min(MAX_DT) } else { 0.0 }
+        let refresh = refresh.clamp(1.0 / 1000.0, MAX_DT);
+        if !self.moving {
+            return refresh;
+        }
+        ((since / refresh).round().max(1.0) * refresh).min(MAX_DT)
     }
 
     /// Moves on by `dt` seconds with the switcher showing `shown` (None once it closed), and
     /// gives the frame to draw while it shows or goes. `settle` jumps to the end of every
     /// motion, as with animations off.
     pub fn step(&mut self, shown: Option<Shown>, dt: f32, settle: bool) -> Option<LookFrame> {
+        let fresh = shown.is_some() && !self.motion.visible();
         match shown {
             Some(now) => {
                 let goal = now
@@ -220,6 +230,11 @@ impl Look {
         let goal = rects.get(shown.selected).map_or(0.0, |r| r[0]);
         let light = f32::from_bits(self.light.load(std::sync::atomic::Ordering::Relaxed));
         let target = if light.is_nan() { 0.0 } else { 1.0 - light };
+        // A fresh opening takes the tone of the page as last read at once, so it does not ease
+        // from another page's while it comes in.
+        if fresh && !light.is_nan() {
+            self.dark = target;
+        }
         let step = |look: &mut Look, dt: f32| {
             let dt = dt.min(MAX_DT);
             let mut moving = look.motion.step(dt);
@@ -252,10 +267,12 @@ impl Look {
             self.shown = None;
             self.slide = None;
             self.moving = false;
+            self.drawn = None;
             return None;
         }
         let shown = self.shown.as_ref()?;
         let (alpha, scale) = (self.motion.opacity(), self.motion.scale());
+        self.drawn = Some([dt, scale, alpha]);
         let band = arr(shown.band);
         let centre = [band[0] + band[2] / 2.0, band[1] + band[3] / 2.0];
         let strip = grow(band, centre, scale);
@@ -306,10 +323,10 @@ pub struct SwitcherView {
     pub label_panel: Option<(Picture, [f32; 4])>,
     /// The selection's glass, in front of the icon it is on.
     pub selector: Option<agentwm_gfx::liquid::Lens>,
-    /// The blur under the frosted panel (it also reads how light the page under the panel is,
-    /// for the panel's tone), and under the label's.
-    pub frost: agentwm_gfx::liquid::Lens,
-    pub label_frost: Option<agentwm_gfx::liquid::Lens>,
+    /// The acrylic under the panel (it also reads how light the page under the panel is, for
+    /// the panel's tone), and under the label's.
+    pub frost: crate::own_ui::acrylic::Acrylic,
+    pub label_frost: Option<crate::own_ui::acrylic::Acrylic>,
     pub light: std::sync::Arc<std::sync::atomic::AtomicU32>,
     pub glass: bool,
 }
@@ -514,6 +531,7 @@ impl State {
             output: screen,
             opened: Instant::now(),
         });
+        self.prepare_switcher();
         let _ = self
             .loop_handle
             .insert_source(Timer::from_duration(OPEN_DELAY), |_, _, state| {
@@ -583,6 +601,38 @@ impl State {
         if !self.switcher_shown() {
             return None;
         }
+        self.switcher_layout(scale)
+    }
+
+    /// Paints the open switcher's panel in both tones while it waits to show, so its first
+    /// frames (and a page that turns light or dark under it) do not wait for the CPU.
+    fn prepare_switcher(&mut self) {
+        let Some(output) = self
+            .switcher
+            .as_ref()
+            .and_then(|ui| self.output_named(&ui.output))
+            .cloned()
+        else {
+            return;
+        };
+        let scale = output.current_scale().integer_scale();
+        let Some(shown) = self.switcher_layout(scale) else {
+            return;
+        };
+        let look = if cfg!(feature = "glass") && self.config.glass.enabled {
+            crate::own_ui::PanelLook::Acrylic
+        } else {
+            crate::own_ui::PanelLook::AcrylicFallback
+        };
+        let size = [shown.band.w as f32, shown.band.h as f32];
+        for dark in [0.0, 1.0] {
+            self.own_ui
+                .paint_panel("switcher-panel", size, PANEL_RADIUS, scale, dark, look);
+        }
+    }
+
+    /// The switcher laid out on its screen, shown or not yet.
+    fn switcher_layout(&mut self, scale: i32) -> Option<Shown> {
         let (_, area) = self.switcher_area()?;
         let local = Rect::new(0., 0., area.w, area.h);
         let ui = self.switcher.as_ref()?;
@@ -645,16 +695,22 @@ impl State {
             return None;
         }
         let now = self.anim_now();
-        let dt = self.switcher_look.tick(now);
+        let refresh = output
+            .current_mode()
+            .map_or(1.0 / 60.0, |m| 1000.0 / m.refresh.max(1000) as f32);
+        let dt = self.switcher_look.tick(now, refresh);
         let settle = !self.config.animations.enabled;
         let frame = self.switcher_look.step(shown, dt, settle)?;
         let glass = cfg!(feature = "glass") && self.config.glass.enabled;
         let dark = if glass { frame.dark } else { 1.0 };
+        // Text and edges are only light or dark, so they are not painted again on the CPU
+        // while the page's tone eases; the acrylic eases on the GPU.
+        let ink = f32::from(u8::from(dark > 0.5));
         let label = frame.label.as_ref().map(|text| {
             let node = label_node(text);
             let painted = self
                 .own_ui
-                .paint("switcher-label", &node, scale, dark, SURFACE);
+                .paint("switcher-label", &node, scale, ink, SURFACE);
             let [w, h] = painted.size;
             let at = [frame.label_at[0] - w / 2.0, frame.label_at[1], w, h];
             (
@@ -665,14 +721,19 @@ impl State {
         if label.is_none() {
             self.own_ui.forget("switcher-label");
         }
+        let look = if glass {
+            crate::own_ui::PanelLook::Acrylic
+        } else {
+            crate::own_ui::PanelLook::AcrylicFallback
+        };
         let panel = self.paint_plain(
             "switcher-panel",
             frame.panel,
             PANEL_RADIUS,
             &frame,
             scale,
-            dark,
-            glass,
+            ink,
+            look,
         );
         let mut label_frost = None;
         let label_panel = label.as_ref().map(|(_, r)| {
@@ -684,15 +745,15 @@ impl State {
                 r[3] / s,
             ];
             let now = grow(rest, frame.centre, frame.scale);
-            label_frost = Some(frost_glass(now, now[3] / 2.0, frame.alpha));
+            label_frost = Some(acrylic(now, now[3] / 2.0, rest, &frame, dark));
             self.paint_plain(
                 "switcher-label-panel",
                 rest,
                 rest[3] / 2.0,
                 &frame,
                 scale,
-                dark,
-                glass,
+                ink,
+                look,
             )
         });
         if label_panel.is_none() {
@@ -700,8 +761,14 @@ impl State {
         }
         let selector = frame
             .highlight
-            .map(|(r, corner, alpha)| selector_glass(r, corner, alpha, dark));
-        let frost = frost_glass(frame.strip, PANEL_RADIUS * frame.scale, frame.alpha);
+            .map(|(r, corner, _)| selector_glass(r, corner, dark));
+        let frost = acrylic(
+            frame.strip,
+            PANEL_RADIUS * frame.scale,
+            frame.panel,
+            &frame,
+            dark,
+        );
         Some(SwitcherView {
             frame,
             label,
@@ -718,8 +785,8 @@ impl State {
 
 impl State {
     /// A plain panel resting at `rest` with corners of `radius`, painted on the CPU, and where
-    /// its picture goes this frame (grown with the opening). Over glass it is frosted: partly
-    /// see-through, over the blur of [`frost_glass`].
+    /// its picture goes this frame (grown with the opening). Over glass only its edge and
+    /// shadow are painted, around the [`acrylic`] drawn on the GPU.
     #[allow(clippy::too_many_arguments)]
     fn paint_plain(
         &mut self,
@@ -729,48 +796,44 @@ impl State {
         frame: &LookFrame,
         scale: i32,
         dark: f32,
-        frosted: bool,
+        look: crate::own_ui::PanelLook,
     ) -> (Picture, [f32; 4]) {
-        let painted =
-            self.own_ui
-                .paint_panel(name, [rest[2], rest[3]], radius, scale, dark, frosted);
+        let painted = self
+            .own_ui
+            .paint_panel(name, [rest[2], rest[3]], radius, scale, dark, look);
         let m = crate::own_ui::PANEL_MARGIN;
         let at = [rest[0] - m, rest[1] - m, painted.size[0], painted.size[1]];
         (painted.buffer, grow(at, frame.centre, frame.scale))
     }
 }
 
-/// The selection's glass over `r`: the kit's Tabs lens, clear, in the tone of the panel under
-/// it, faded in by `alpha`.
-fn selector_glass(r: [f32; 4], corner: f32, alpha: f32, dark: f32) -> agentwm_gfx::liquid::Lens {
-    let [red, green, blue, _] = crate::own_ui::popover::frosted(dark);
-    agentwm_gfx::liquid::tabs::selection_lens(r, corner, [red, green, blue]).with_opacity(alpha)
+/// The selection's glass over `r`: the kit's Tabs lens, clear, in the tone of the acrylic
+/// under it (it fades in with the panel as a whole, as it is drawn).
+fn selector_glass(r: [f32; 4], corner: f32, dark: f32) -> agentwm_gfx::liquid::Lens {
+    let colour = crate::own_ui::acrylic::Recipe::at(dark).fallback;
+    agentwm_gfx::liquid::tabs::selection_lens(r, corner, colour)
 }
 
 /// The page colour the switcher's glass is made for before it reads what is really under it,
 /// as the islands'.
 const SURFACE: [f32; 3] = [0.87, 0.875, 0.886];
 
-/// How far the frosted panels blur the page behind them (logical pixels).
-pub const FROST_BLUR: f32 = 28.0;
-
-/// The blur under a frosted panel over `r` with `corner`, faded in by `alpha`: the kit's
-/// surface pane with its frost (tint) left to the panel painted over it and every bend taken
-/// out (no refraction, rim bend, magnification or colour split), so it only blurs. It also
-/// reads how light the page under it is, for the panel's tone.
-fn frost_glass(r: [f32; 4], corner: f32, alpha: f32) -> agentwm_gfx::liquid::Lens {
-    let mut lens = agentwm_gfx::liquid::Lens::surface_pane(r[0], r[1], r[2], r[3], corner, SURFACE);
-    if let Some(refr) = lens.refraction.as_mut() {
-        refr.refract = 0.0;
-        refr.magnify = 0.0;
-        refr.dispersion = 0.0;
-        refr.radial = 0.0;
-        refr.frost = 0.0;
-        refr.blur = FROST_BLUR;
-        refr.blur_mix = 1.0;
+/// Windows' acrylic under a panel at `body` with `corner` this frame, resting at `room`,
+/// faded in with the frame, light or dark as `dark`.
+fn acrylic(
+    body: [f32; 4],
+    corner: f32,
+    room: [f32; 4],
+    frame: &LookFrame,
+    dark: f32,
+) -> crate::own_ui::acrylic::Acrylic {
+    crate::own_ui::acrylic::Acrylic {
+        body,
+        radius: corner,
+        room,
+        alpha: frame.alpha,
+        dark,
     }
-    lens.tune.bend_depth = 0.0;
-    lens.with_opacity(alpha)
 }
 
 /// The line under the strip, as the kit's text on glass.
@@ -912,39 +975,43 @@ mod tests {
         // The panel is painted on the CPU, not bending glass.
         let mut own = crate::own_ui::OwnUi::default();
         let size = [five.panel[2], five.panel[3]];
-        let painted = own.paint_panel("p", size, PANEL_RADIUS, 1, 0.0, true);
+        let painted = own.paint_panel(
+            "p",
+            size,
+            PANEL_RADIUS,
+            1,
+            0.0,
+            crate::own_ui::PanelLook::Acrylic,
+        );
         assert!(painted.lenses.is_empty(), "the panel is not glass");
         let m = crate::own_ui::PANEL_MARGIN;
         assert_eq!(painted.size, [size[0] + 2.0 * m, size[1] + 2.0 * m]);
     }
 
     #[test]
-    fn the_panel_is_frosted_blur_with_no_bend() {
-        let lens = frost_glass([400.0, 300.0, 480.0, 120.0], PANEL_RADIUS, 1.0);
-        let r = lens.refraction.unwrap();
-        assert_eq!(r.blur, FROST_BLUR, "it blurs the page strongly");
-        const { assert!(FROST_BLUR >= 20.0) };
-        assert_eq!(
-            (r.refract, r.magnify, r.dispersion, r.radial),
-            (0.0, 0.0, 0.0, 0.0),
-            "no bending"
-        );
-        assert_eq!(lens.tune.bend_depth, 0.0);
-        assert_eq!(lens.radius, PANEL_RADIUS);
-        // It fades with the panel.
-        let half = frost_glass([400.0, 300.0, 480.0, 120.0], PANEL_RADIUS, 0.5);
-        assert!(half.refraction.unwrap().blur < FROST_BLUR);
-        // Over it the panel's colour lets a little of the blur through: light or dark grey,
-        // not white or black.
-        for dark in [0.0, 1.0] {
-            let [r, g, b, a] = crate::own_ui::popover::frosted(dark);
-            assert!((0.75..=0.85).contains(&a), "{a}");
-            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            assert!(if dark > 0.5 {
-                (0.08..0.2).contains(&lum)
-            } else {
-                (0.9..0.98).contains(&lum)
-            });
+    fn the_panel_is_acrylic_that_fades_with_it_and_stays_inside_where_it_rests() {
+        let mut look = Look::default();
+        let mut frames = Vec::new();
+        for i in 0..200 {
+            let shown = (i < 100).then(|| shown_of(5, 0, None));
+            if let Some(f) = look.step(shown, DT, false) {
+                frames.push(f);
+            }
+        }
+        assert!(frames.len() > 100, "it goes over frames");
+        for f in &frames {
+            let a = acrylic(f.strip, PANEL_RADIUS * f.scale, f.panel, f, 0.0);
+            // It fades as the panel does: by opacity, not by blurring less.
+            assert_eq!(a.alpha, f.alpha);
+            let [x, y, w, h] = a.body;
+            let [rx, ry, rw, rh] = a.room;
+            assert!(
+                x >= rx - 0.01 && y >= ry - 0.01,
+                "{:?} {:?}",
+                a.body,
+                a.room
+            );
+            assert!(x + w <= rx + rw + 0.01 && y + h <= ry + rh + 0.01);
         }
     }
 
@@ -963,7 +1030,7 @@ mod tests {
         *at += idle;
         let mut xs = Vec::new();
         for _ in 0..400 {
-            let dt = look.tick(*at);
+            let dt = look.tick(*at, DT);
             xs.push(left(&look.step(Some(shown()), dt, false).unwrap()));
             *at += Duration::from_secs_f32(DT);
             if xs.len() > 2 && !look.moving {
@@ -977,7 +1044,7 @@ mod tests {
         let span = (to - from).abs();
         assert!(span > 50.0);
         assert!(
-            (xs[0] - from).abs() < 1.0,
+            (xs[0] - from).abs() < span * 0.05,
             "the first frame starts where it was"
         );
         let step = xs
@@ -1021,13 +1088,13 @@ mod tests {
         slide_after_idle(&mut look3, &mut at3, Duration::ZERO, || {
             shown_of(5, 1, None)
         });
-        let first = look3.tick(at3);
+        let first = look3.tick(at3, DT);
         look3.step(Some(shown_of(5, 2, None)), first, false);
         at3 += Duration::from_millis(8);
-        let dt = look3.tick(at3);
+        let dt = look3.tick(at3, DT);
         let a = left(&look3.step(Some(shown_of(5, 2, None)), dt, false).unwrap());
         at3 += Duration::from_millis(400);
-        let dt = look3.tick(at3);
+        let dt = look3.tick(at3, DT);
         let b = left(&look3.step(Some(shown_of(5, 2, None)), dt, false).unwrap());
         assert!((b - a).abs() < (to - from).abs() * 0.5, "{a} -> {b}");
     }
@@ -1078,8 +1145,8 @@ mod tests {
     fn the_selector_is_clear_glass_of_one_size_that_only_moves_across() {
         let mut look = Look::default();
         let rest = look.step(Some(shown_of(5, 1, None)), 0.0, true).unwrap();
-        let (r, corner, alpha) = rest.highlight.unwrap();
-        let first = selector_glass(r, corner, alpha, 0.0);
+        let (r, corner, _) = rest.highlight.unwrap();
+        let first = selector_glass(r, corner, 0.0);
         let refr = first.refraction.unwrap();
         assert_eq!((refr.frost, refr.blur), (0.0, 0.0), "clear glass");
         assert!(refr.refract > 0.0, "it bends what is under it");
@@ -1088,8 +1155,8 @@ mod tests {
         let mut lefts = Vec::new();
         for _ in 0..300 {
             let f = look.step(Some(shown_of(5, 3, None)), DT, false).unwrap();
-            let (r, corner, alpha) = f.highlight.unwrap();
-            let lens = selector_glass(r, corner, alpha, 0.0);
+            let (r, corner, _) = f.highlight.unwrap();
+            let lens = selector_glass(r, corner, 0.0);
             assert_eq!(
                 (
                     lens.top,
@@ -1164,7 +1231,7 @@ mod tests {
                 let began = std::time::Instant::now();
                 let f = look.step(Some(shown(sel, Some(title))), DT, false).unwrap();
                 let painted = own.paint("switcher-label", &label_node(title), 2, f.dark, SURFACE);
-                let _ = frost_glass(f.strip, PANEL_RADIUS, f.alpha);
+                let _ = acrylic(f.strip, PANEL_RADIUS, f.panel, &f, f.dark);
                 std::hint::black_box((&painted.buffer, &f.highlight));
                 times.push(began.elapsed().as_secs_f64() * 1000.0);
             }

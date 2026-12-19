@@ -4938,6 +4938,353 @@ fn alt_tab_blurs_what_is_behind_it_and_its_motions_show_frame_by_frame() {
     save("closed");
 }
 
+/// One frame of the switcher as the headless screen traced it (`AGENTWM_HEADLESS_TRACE`).
+#[derive(Debug, Clone, Copy)]
+struct TracedFrame {
+    #[allow(dead_code, reason = "read from the trace, kept for printing")]
+    refresh: u64,
+    at: f64,
+    took: f64,
+    dt: f64,
+    scale: f64,
+    alpha: f64,
+    paints: u64,
+}
+
+/// Opens Alt-Tab over windows of `colours` (one fills the screen when there is one) on a
+/// headless screen refreshing at 144 Hz, closes it, and gives the frames it drew and the trace
+/// directory. `env` adds to the compositor's environment.
+fn alt_tab_at_144_hz(
+    name: &str,
+    colours: &[&str],
+    env: &[(&str, &str)],
+) -> (Vec<TracedFrame>, std::path::PathBuf) {
+    const ALT: u32 = 56;
+    const TAB: u32 = 15;
+    const ESC: u32 = 1;
+    let dir = std::env::temp_dir().join(format!("agentwm-trace-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut all = vec![
+        ("AGENTWM_HEADLESS_HZ", "144"),
+        ("AGENTWM_HEADLESS_TRACE", dir.to_str().unwrap()),
+    ];
+    all.extend_from_slice(env);
+    let agentwm = Agentwm::start_with_env(name, "[input.keyboard]\nlayout = \"us\"\n", &all);
+    for (i, colour) in colours.iter().enumerate() {
+        let app = format!("app{i}");
+        agentwm.spawn_client(&app, colour);
+        agentwm.wait_for_window(&app);
+    }
+    std::thread::sleep(Duration::from_millis(2500));
+    let tap = |code: u32| {
+        agentwm.key(code, true);
+        agentwm.key(code, false);
+    };
+    let read = || -> Vec<TracedFrame> {
+        let text = std::fs::read_to_string(dir.join("frames.txt")).unwrap_or_default();
+        text.lines()
+            .map(|l| {
+                let v: Vec<f64> = l.split(' ').map(|w| w.parse().unwrap()).collect();
+                TracedFrame {
+                    refresh: v[0] as u64,
+                    at: v[1],
+                    took: v[2],
+                    dt: v[3],
+                    scale: v[4],
+                    alpha: v[5],
+                    paints: v[6] as u64,
+                }
+            })
+            .collect()
+    };
+    // Waits (on the frames, as a stepped clock moves only as fast as frames are drawn) until
+    // the switcher has opened all the way and rested a little, then closes it and waits until
+    // it has gone.
+    let once = |time: usize| {
+        agentwm.key(ALT, true);
+        tap(TAB);
+        let opened = wait_for(Duration::from_secs(120), || {
+            let runs = runs(&read());
+            let run = runs.get(time - 1)?;
+            let at = run
+                .iter()
+                .position(|f| f.alpha > 0.999 && f.scale > 0.999)?;
+            (runs.len() == time && run.len() > at + 30).then_some(())
+        });
+        assert!(opened.is_some(), "the switcher never opened all the way");
+        tap(ESC);
+        agentwm.key(ALT, false);
+        let gone = wait_for(Duration::from_secs(120), || {
+            let frames = read();
+            (frames.last()?.scale == 0.0).then_some(())
+        });
+        assert!(gone.is_some(), "the switcher never went");
+    };
+    once(1);
+    std::thread::sleep(Duration::from_millis(500));
+    // Again, as the switcher is used all day: everything it needs is made by now.
+    once(2);
+    (read(), dir)
+}
+
+/// The traced frames in runs, one per time the switcher showed: each ends with the frame
+/// drawn just after it went.
+fn runs(frames: &[TracedFrame]) -> Vec<Vec<TracedFrame>> {
+    let mut out: Vec<Vec<TracedFrame>> = vec![Vec::new()];
+    for f in frames {
+        out.last_mut().unwrap().push(*f);
+        if f.scale == 0.0 {
+            out.push(Vec::new());
+        }
+    }
+    out.retain(|r| !r.is_empty());
+    out
+}
+
+#[test]
+fn alt_tab_draws_a_new_evenly_moved_frame_on_every_refresh_while_it_opens() {
+    const REFRESH: f64 = 1000.0 / 144.0;
+    for (tone, colours) in [
+        ("dark", vec!["1e1e22", "2a2a30", "141418"]),
+        ("light", vec!["e8e8ee", "f6f6fa", "d8d8e0"]),
+        (
+            "busy",
+            vec!["ff2020", "20c040", "2040ff", "ffd020", "ff40c0"],
+        ),
+    ] {
+        let (frames, dir) = alt_tab_at_144_hz(&format!("pace-{tone}"), &colours, &[]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let runs = runs(&frames);
+        assert_eq!(runs.len(), 2, "{tone}: opened twice");
+        for (i, run) in runs.iter().enumerate() {
+            let opened = run
+                .iter()
+                .position(|f| f.alpha > 0.999 && f.scale > 0.999)
+                .expect("never opened all the way");
+            let closing = run.iter().rposition(|f| f.alpha > 0.999).unwrap() + 1;
+            let took: Vec<f64> = run.iter().map(|f| f.took).collect();
+            let gaps: Vec<f64> = run.windows(2).map(|w| w[1].at - w[0].at).collect();
+            let worst = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
+            eprintln!(
+                "{tone} #{}: {} frames opening, {} closing; frame took mean {:.2} ms, max {:.2} ms (first {:.2}); gap max {:.2} ms; moved by {:?} ms",
+                i + 1,
+                opened + 1,
+                run.len() - closing,
+                took.iter().sum::<f64>() / took.len() as f64,
+                worst(&took[1..]),
+                took[0],
+                worst(&gaps),
+                run[..=opened]
+                    .iter()
+                    .map(|f| (f.dt * 100.0).round() / 100.0)
+                    .collect::<Vec<_>>(),
+            );
+            let opening = &run[..=opened];
+            assert!(opening.len() > 20, "{tone}: {} frames", opening.len());
+            // The first time, the panel's pictures go to the GPU on its first frame; every
+            // time after that, nothing waits.
+            let from = if i == 0 { 1 } else { 0 };
+            // Wall-clock pacing: a test machine busy with other compositors delays a few
+            // frames, so allow some; before the fix every second refresh was missed.
+            let late = opening[from..]
+                .windows(2)
+                .filter(|w| w[1].at - w[0].at > REFRESH * 1.5)
+                .count();
+            assert!(
+                late * 7 <= opening.len(),
+                "{tone} #{}: {late} refreshes without a frame while opening",
+                i + 1
+            );
+            for w in opening[from..].windows(2) {
+                assert!(
+                    (w[1].dt - REFRESH * ((w[1].at - w[0].at) / REFRESH).round().max(1.0)).abs()
+                        < 0.05,
+                    "{tone} #{}: moved by {:.2} ms, not the refreshes that passed",
+                    i + 1,
+                    w[1].dt
+                );
+                assert!(
+                    w[1].alpha >= w[0].alpha && w[1].scale >= w[0].scale,
+                    "{tone}: went back"
+                );
+            }
+            assert!(
+                (opening[0].dt - REFRESH).abs() < 0.05 && opening[0].alpha > 0.0,
+                "{tone}: the first frame already shows it coming in: {:?}",
+                opening[0]
+            );
+            assert_eq!(
+                opening.last().unwrap().paints,
+                opening[0].paints,
+                "{tone}: the panel was painted again on the CPU while opening"
+            );
+            // And closing goes over frames as evenly, to nothing.
+            // (Its frames one by one are checked on a stepped clock in
+            // alt_tab_fades_in_and_out_without_leaving_a_trail.)
+            for w in run[closing..].windows(2) {
+                assert!(w[1].alpha <= w[0].alpha, "{tone}: closing went back");
+            }
+        }
+    }
+}
+
+/// Every frame of Alt-Tab opening and closing at 144 Hz on a stepped clock, over a dark, a light
+/// and a colourful page. In each frame, outside the panel and its shadow the page is exactly as
+/// it is without the switcher, and inside the panel it differs from the page by no more than
+/// the panel's opacity lets it: nothing lingers as the panel fades. Saves the open switcher and
+/// contact sheets of every second frame to target/karsilastirma/l6/alttab6/.
+#[test]
+fn alt_tab_fades_in_and_out_without_leaving_a_trail() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/karsilastirma/l6/alttab6");
+    std::fs::create_dir_all(&out).unwrap();
+    for (tone, colours) in [
+        ("dark", vec!["1e1e22", "2a2a30", "141418"]),
+        ("light", vec!["e8e8ee", "f6f6fa", "d8d8e0"]),
+        (
+            "busy",
+            vec!["ff2020", "20c040", "2040ff", "ffd020", "ff40c0"],
+        ),
+    ] {
+        let (frames, dir) = alt_tab_at_144_hz(
+            &format!("trail-{tone}"),
+            &colours,
+            &[
+                ("AGENTWM_HEADLESS_STEPPED", "1"),
+                ("AGENTWM_HEADLESS_DUMP", "1"),
+                // Only what changed is drawn into the buffer as it was, as on a real screen:
+                // what was not damaged and redrawn stays in the picture.
+                ("AGENTWM_HEADLESS_DAMAGE", "1"),
+            ],
+        );
+        let strip = agentwm_layout::switcher::Switcher::new(
+            (0..colours.len() as u64)
+                .map(|i| agentwm_layout::switcher::Candidate {
+                    id: agentwm_layout::WindowId(i),
+                    stamp: Some(10 - i),
+                    app_id: None,
+                    on_workspace: true,
+                    on_output: true,
+                    width: 1.,
+                    height: 1.,
+                })
+                .collect(),
+        )
+        .strip(agentwm_layout::Rect::new(0., 0., 1280., 720.));
+        let band = strip.band;
+        let (cx, cy) = (band.x + band.w / 2., band.y + band.h / 2.);
+        let load = |f: &TracedFrame| {
+            image::open(dir.join(format!("{:06}.png", f.refresh)))
+                .unwrap()
+                .to_rgba8()
+        };
+        let runs = runs(&frames);
+        // The page alone: the frame drawn just after the switcher went.
+        let last = runs[0].last().unwrap();
+        assert_eq!(
+            last.alpha, 0.0,
+            "{tone}: the last traced frame has no switcher"
+        );
+        let page = load(last);
+        let mut sheets: Vec<(String, Vec<image::RgbaImage>)> = Vec::new();
+        for (part, range) in [
+            (
+                "opening",
+                0..runs[0].iter().position(|f| f.alpha > 0.999).unwrap() + 4,
+            ),
+            (
+                "closing",
+                runs[0].iter().rposition(|f| f.alpha > 0.999).unwrap()..runs[0].len(),
+            ),
+        ] {
+            let mut tiles = Vec::new();
+            for (k, f) in runs[0][range].iter().enumerate() {
+                let shot = load(f);
+                // The panel and its shadow room (72 px) as grown this frame.
+                let s = f.scale;
+                let grow = |x: f64, y: f64| (cx + (x - cx) * s, cy + (y - cy) * s);
+                let (x0, y0) = grow(band.x - 72., band.y - 72.);
+                let (x1, y1) = grow(band.right() + 72., band.y + band.h + 72.);
+                let (bx0, by0) = grow(band.x, band.y);
+                let (bx1, by1) = grow(band.right(), band.y + band.h);
+                let mut inside = (0u64, 0u64, 0u32);
+                for y in 0..720u32 {
+                    for x in 0..1280u32 {
+                        let (a, b) = (shot.get_pixel(x, y).0, page.get_pixel(x, y).0);
+                        let d = (0..3).map(|i| a[i].abs_diff(b[i]) as u32).max().unwrap();
+                        let (xf, yf) = (x as f64 + 0.5, y as f64 + 0.5);
+                        // The label line under the panel is drawn too; leave its row out.
+                        let label = yf > y1 && yf < y1 + 60.;
+                        if (xf < x0 - 1. || xf > x1 + 1. || yf < y0 - 1. || yf > y1 + 1.) && !label
+                        {
+                            assert!(
+                                d <= 1,
+                                "{tone} {part} frame {k} (opacity {:.3}): ({x}, {y}) outside the panel is {:?}, the page is {:?}",
+                                f.alpha,
+                                a,
+                                b
+                            );
+                        }
+                        if xf > bx0 + 30. && xf < bx1 - 30. && yf > by0 + 4. && yf < by1 - 4. {
+                            inside.0 += d as u64;
+                            inside.1 += 1;
+                            inside.2 = inside.2.max(d);
+                        }
+                    }
+                }
+                // Inside, the panel shows only as much as its opacity: each of its layers there
+                // (acrylic, selection, icon) is mixed with what is under it by that much, so
+                // together they change the page by at most 1 - (1 - opacity)^3.
+                let allowed = (1.0 - (1.0 - f.alpha).powi(3)) * 255.0 + 3.0;
+                if (inside.2 as f64) > allowed {
+                    shot.save(out.join(format!("failed-{tone}-{part}-{k}.png")))
+                        .unwrap();
+                    page.save(out.join(format!("failed-{tone}-page.png")))
+                        .unwrap();
+                }
+                assert!(
+                    (inside.2 as f64) <= allowed,
+                    "{tone} {part} frame {k}: the panel at opacity {:.3} changes the page by up to {} (mean {:.1})",
+                    f.alpha,
+                    inside.2,
+                    inside.0 as f64 / inside.1.max(1) as f64
+                );
+                if k % 2 == 0 {
+                    tiles.push(shot);
+                }
+            }
+            sheets.push((part.to_string(), tiles));
+        }
+        // The switcher open, full size.
+        let open = runs[0]
+            .iter()
+            .find(|f| f.alpha > 0.999 && f.scale > 0.999)
+            .unwrap();
+        load(open)
+            .save(out.join(format!("{tone}-open.png")))
+            .unwrap();
+        for (part, tiles) in sheets {
+            let (tw, th, cols) = (320u32, 180u32, 6u32);
+            let rows = (tiles.len() as u32).div_ceil(cols);
+            let mut sheet =
+                image::RgbaImage::from_pixel(cols * tw, rows * th, image::Rgba([0, 0, 0, 255]));
+            for (i, tile) in tiles.iter().enumerate() {
+                let small =
+                    image::imageops::resize(tile, tw, th, image::imageops::FilterType::Triangle);
+                image::imageops::overlay(
+                    &mut sheet,
+                    &small,
+                    ((i as u32 % cols) * tw) as i64,
+                    ((i as u32 / cols) * th) as i64,
+                );
+            }
+            sheet
+                .save(out.join(format!("{tone}-{part}-every-2nd-frame.png")))
+                .unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
 #[test]
 fn alt_tab_works_with_a_turkish_keyboard_that_switches_layouts_on_alt_shift() {
     const ALT: u32 = 56;

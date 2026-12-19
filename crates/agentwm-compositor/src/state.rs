@@ -149,6 +149,9 @@ pub struct State {
     pub config_stamp: Vec<Option<(std::time::SystemTime, u64)>>,
     /// When the animation clock last restarted, and its reading then.
     pub anim_epoch: (Instant, std::time::Duration),
+    /// A clock that moves one refresh per frame drawn instead of with the wall clock
+    /// (`AGENTWM_HEADLESS_STEPPED`, headless only), for frame-by-frame pictures of motions.
+    pub stepped_clock: Option<std::time::Duration>,
     pub windows: HashMap<WindowId, Window>,
     pub placements: Vec<Placement>,
     /// Windows asked to be fullscreen; see the fullscreen module.
@@ -396,6 +399,7 @@ impl State {
             fonts: crate::notice::Fonts::default(),
             config_stamp: Vec::new(),
             anim_epoch: (Instant::now(), std::time::Duration::ZERO),
+            stepped_clock: None,
             frames: Default::default(),
             windows: HashMap::new(),
             placements: Vec::new(),

@@ -7,6 +7,8 @@
 //! A sheet is painted again only when what it shows changed (its node, scale or tone), and then
 //! only the rows that came out different are marked damaged.
 
+pub mod acrylic;
+
 use std::{collections::HashMap, time::Duration};
 
 use agentwm_gfx::liquid::{Lens, controls::Layer};
@@ -22,8 +24,10 @@ use smithay::{
 pub struct OwnUi {
     ui: Option<Ui>,
     sheets: HashMap<&'static str, Sheet>,
-    /// Plain panels, by name: what they were painted for and their picture.
-    panels: HashMap<&'static str, (String, MemoryRenderBuffer)>,
+    /// Plain panels, by name and tone (acrylic ones keep a light and a dark picture, so a
+    /// page that turns does not have them painted again): what they were painted for and
+    /// their picture.
+    panels: HashMap<(&'static str, u8), (String, MemoryRenderBuffer)>,
     /// How long each paint took, newest last, for the frame-time bench.
     pub paints: Vec<Duration>,
 }
@@ -144,12 +148,14 @@ impl OwnUi {
     /// Lets a sheet go, as when its piece closes.
     pub fn forget(&mut self, name: &str) {
         self.sheets.remove(name);
-        self.panels.remove(name);
+        self.panels.retain(|(n, _), _| *n != name);
     }
 
     /// Paints a plain (not glass) panel `size` big with corners of `radius` as sheet `name`, in
-    /// the kit's popover look for a page `dark` of the way from light (0) to dark (1), with its
-    /// shadow around it. The picture is [`PANEL_MARGIN`] bigger on every side than the panel.
+    /// `look` for a page `dark` of the way from light (0) to dark (1), with its shadow around
+    /// it. The picture is [`PANEL_MARGIN`] bigger on every side than the panel. The acrylic
+    /// looks are only light or dark (past the middle), so a page that turns slowly does not
+    /// have the panel painted again on every frame.
     pub fn paint_panel(
         &mut self,
         name: &'static str,
@@ -157,12 +163,17 @@ impl OwnUi {
         radius: f32,
         scale: i32,
         dark: f32,
-        frosted: bool,
+        look: PanelLook,
     ) -> Painted {
         let scale = scale.max(1);
-        let key = format!("{scale} {:.3} {radius} {size:?} {frosted}", dark);
+        let dark = match look {
+            PanelLook::Popover => dark,
+            PanelLook::Acrylic | PanelLook::AcrylicFallback => f32::from(u8::from(dark > 0.5)),
+        };
+        let key = format!("{scale} {:.3} {radius} {size:?} {look:?}", dark);
         let full = [size[0] + 2.0 * PANEL_MARGIN, size[1] + 2.0 * PANEL_MARGIN];
-        if let Some((had, buffer)) = self.panels.get(name)
+        let tone = (look != PanelLook::Popover && dark > 0.5) as u8;
+        if let Some((had, buffer)) = self.panels.get(&(name, tone))
             && *had == key
         {
             return Painted {
@@ -175,7 +186,7 @@ impl OwnUi {
         let began = std::time::Instant::now();
         let w = (full[0] * scale as f32).ceil().max(1.0) as usize;
         let h = (full[1] * scale as f32).ceil().max(1.0) as usize;
-        let pixels = panel_pixels(size, radius, scale as f32, dark, frosted, w, h);
+        let pixels = panel_pixels(size, radius, scale as f32, dark, look, w, h);
         let buffer = MemoryRenderBuffer::from_slice(
             &to_argb(&pixels),
             Fourcc::Argb8888,
@@ -184,7 +195,7 @@ impl OwnUi {
             Transform::Normal,
             None,
         );
-        self.panels.insert(name, (key, buffer.clone()));
+        self.panels.insert((name, tone), (key, buffer.clone()));
         if self.paints.len() >= 4096 {
             self.paints.drain(..2048);
         }
@@ -196,6 +207,22 @@ impl OwnUi {
             fresh: true,
         }
     }
+}
+
+/// What a plain panel looks like inside its edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelLook {
+    /// The kit's solid popover.
+    #[allow(
+        dead_code,
+        reason = "the kit's solid panels are for the pieces still to come"
+    )]
+    Popover,
+    /// Nothing inside: the acrylic drawn on the GPU under it shows; only Windows' flyout edge
+    /// and the shadow are painted.
+    Acrylic,
+    /// Acrylic's FallbackColor, solid, with the flyout edge: for when there is no glass.
+    AcrylicFallback,
 }
 
 /// Room around a plain panel's picture for its shadow, logical pixels.
@@ -228,19 +255,6 @@ pub mod popover {
         [0, 1, 2].map(|i| FILL_LIGHT[i] + (FILL_DARK[i] - FILL_LIGHT[i]) * t)
     }
 
-    /// Frosted panels (the switcher's) over blurred glass: a light grey or a dark grey, not
-    /// the popover's near white and near black, at [`FROST_OPACITY`] so the blurred page shows
-    /// through a little. Straight RGB and opacity.
-    pub fn frosted(dark: f32) -> [f32; 4] {
-        let t = dark.clamp(0.0, 1.0);
-        let [r, g, b] = [0, 1, 2].map(|i| FROST_LIGHT[i] + (FROST_DARK[i] - FROST_LIGHT[i]) * t);
-        [r, g, b, FROST_OPACITY]
-    }
-
-    pub const FROST_LIGHT: [f32; 3] = [0.965, 0.965, 0.973];
-    pub const FROST_DARK: [f32; 3] = [0.125, 0.129, 0.141];
-    pub const FROST_OPACITY: f32 = 0.8;
-
     pub fn border(dark: f32) -> [f32; 4] {
         let t = dark.clamp(0.0, 1.0);
         [0, 1, 2, 3].map(|i| BORDER_LIGHT[i] + (BORDER_DARK[i] - BORDER_LIGHT[i]) * t)
@@ -254,17 +268,25 @@ fn panel_pixels(
     radius: f32,
     scale: f32,
     dark: f32,
-    frosted: bool,
+    look: PanelLook,
     w: usize,
     h: usize,
 ) -> Vec<[f32; 4]> {
-    let fill = if frosted {
-        popover::frosted(dark)
-    } else {
-        let [r, g, b] = popover::fill(dark);
-        [r, g, b, 1.0]
+    let t = dark.clamp(0.0, 1.0);
+    let stroke = [0, 1, 2, 3].map(|i| {
+        acrylic::STROKE_LIGHT[i] + (acrylic::STROKE_DARK[i] - acrylic::STROKE_LIGHT[i]) * t
+    });
+    let (fill, border) = match look {
+        PanelLook::Popover => {
+            let [r, g, b] = popover::fill(dark);
+            ([r, g, b, 1.0], popover::border(dark))
+        }
+        PanelLook::Acrylic => ([0.0; 4], stroke),
+        PanelLook::AcrylicFallback => {
+            let [r, g, b] = acrylic::Recipe::at(dark).fallback;
+            ([r, g, b, 1.0], stroke)
+        }
     };
-    let border = popover::border(dark);
     let r = radius.min(size[0] / 2.0).min(size[1] / 2.0);
     // Signed distance (logical) from a rounded box of half size `half` and corner `r`.
     let sdf = |px: f32, py: f32, half: [f32; 2], r: f32| {
@@ -401,15 +423,24 @@ mod tests {
     fn a_plain_panel_is_the_kits_popover_with_its_shadow_painted_once() {
         let mut own = OwnUi::default();
         let (w, h) = (200.0, 100.0);
-        let first = own.paint_panel("p", [w, h], 26.0, 1, 0.0, false);
+        let first = own.paint_panel("p", [w, h], 26.0, 1, 0.0, PanelLook::Popover);
         assert!(first.fresh);
         assert!(
-            !own.paint_panel("p", [w, h], 26.0, 1, 0.0, false).fresh,
+            !own.paint_panel("p", [w, h], 26.0, 1, 0.0, PanelLook::Popover)
+                .fresh,
             "kept"
         );
         let m = PANEL_MARGIN as usize;
         let pw = (w as usize) + 2 * m;
-        let pixels = panel_pixels([w, h], 26.0, 1.0, 0.0, false, pw, h as usize + 2 * m);
+        let pixels = panel_pixels(
+            [w, h],
+            26.0,
+            1.0,
+            0.0,
+            PanelLook::Popover,
+            pw,
+            h as usize + 2 * m,
+        );
         let at = |x: usize, y: usize| pixels[y * pw + x];
         let mid = at(m + 100, m + 50);
         assert_eq!(mid[3], 1.0, "opaque, not glass");
@@ -423,17 +454,78 @@ mod tests {
             "{below} {above}"
         );
         assert!(at(0, 0)[3] < 0.005, "nothing far out");
-        let dark = panel_pixels([w, h], 26.0, 1.0, 1.0, false, pw, h as usize + 2 * m);
+        let dark = panel_pixels(
+            [w, h],
+            26.0,
+            1.0,
+            1.0,
+            PanelLook::Popover,
+            pw,
+            h as usize + 2 * m,
+        );
         assert!((dark[(m + 50) * pw + m + 100][0] - popover::FILL_DARK[0]).abs() < 1e-4);
-        // Frosted, the middle lets the blur behind it through a little; the shadow stays.
+        // Over acrylic nothing is painted inside but the flyout edge; the shadow stays outside.
         for d in [0.0, 1.0] {
-            let frosted = panel_pixels([w, h], 26.0, 1.0, d, true, pw, h as usize + 2 * m);
-            let mid = frosted[(m + 50) * pw + m + 100];
-            let want = popover::frosted(d);
-            assert!((mid[3] - want[3]).abs() < 1e-4 && want[3] < 0.9);
-            assert!((mid[0] - want[0] * want[3]).abs() < 1e-4);
-            assert!(frosted[(m + h as usize + 20) * pw + m + 100][3] > 0.05);
+            let over = panel_pixels(
+                [w, h],
+                26.0,
+                1.0,
+                d,
+                PanelLook::Acrylic,
+                pw,
+                h as usize + 2 * m,
+            );
+            assert_eq!(over[(m + 50) * pw + m + 100][3], 0.0, "the acrylic shows");
+            let edge = over[m * pw + m + 100];
+            let want = if d > 0.5 {
+                acrylic::STROKE_DARK
+            } else {
+                acrylic::STROKE_LIGHT
+            };
+            assert!((edge[3] - want[3]).abs() < 0.02, "{edge:?}");
+            assert!(over[(m + h as usize + 20) * pw + m + 100][3] > 0.05);
+            let solid = panel_pixels(
+                [w, h],
+                26.0,
+                1.0,
+                d,
+                PanelLook::AcrylicFallback,
+                pw,
+                h as usize + 2 * m,
+            );
+            let mid = solid[(m + 50) * pw + m + 100];
+            assert_eq!(mid[3], 1.0);
+            assert!((mid[0] - acrylic::Recipe::at(d).fallback[0]).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn an_acrylic_panel_is_painted_again_only_when_it_turns_light_or_dark() {
+        let mut own = OwnUi::default();
+        assert!(
+            own.paint_panel("p", [200.0, 100.0], 26.0, 1, 0.0, PanelLook::Acrylic)
+                .fresh
+        );
+        for d in [0.1, 0.2, 0.3, 0.45] {
+            assert!(
+                !own.paint_panel("p", [200.0, 100.0], 26.0, 1, d, PanelLook::Acrylic)
+                    .fresh
+            );
+        }
+        assert!(
+            own.paint_panel("p", [200.0, 100.0], 26.0, 1, 0.6, PanelLook::Acrylic)
+                .fresh
+        );
+        assert!(
+            !own.paint_panel("p", [200.0, 100.0], 26.0, 1, 0.9, PanelLook::Acrylic)
+                .fresh
+        );
+        // Both tones are kept: turning back is not painted again either.
+        assert!(
+            !own.paint_panel("p", [200.0, 100.0], 26.0, 1, 0.2, PanelLook::Acrylic)
+                .fresh
+        );
+        assert_eq!(own.paints.len(), 2);
     }
 
     #[test]

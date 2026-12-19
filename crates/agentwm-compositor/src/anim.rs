@@ -93,6 +93,9 @@ impl State {
     }
 
     pub fn anim_now(&self) -> Duration {
+        if let Some(now) = self.stepped_clock {
+            return now;
+        }
         let (since, base) = self.anim_epoch;
         base + since.elapsed().div_f64(self.config.animations.slowdown)
     }

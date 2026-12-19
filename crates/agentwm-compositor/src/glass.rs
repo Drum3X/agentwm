@@ -35,6 +35,8 @@ mod controls;
 mod liquid;
 pub mod surface;
 pub use controls::{ControlElement, View as ControlView};
+pub mod acrylic;
+pub use acrylic::{AcrylicElement, warm as warm_acrylic};
 mod probe;
 mod sweep;
 pub use sweep::SweepElement;
@@ -72,11 +74,12 @@ pub fn liquid_elements<R: AsGles>(
 pub const OWN_UI: usize = 1 << 12;
 
 /// One lens of the compositor's own interface, logical from the screen's corner, copying into
-/// `slot`, and how light the page under it came out once read. Each goes alone, so nearby
-/// pieces do not melt together.
+/// `slot` and faded in by `alpha` as a whole, and how light the page under it came out once
+/// read. Each goes alone, so nearby pieces do not melt together.
 pub fn own_elements<R: AsGles>(
     renderer: &mut R,
     lens: &agentwm_gfx::liquid::Lens,
+    alpha: f32,
     slot: usize,
     scale: f64,
     screen: Size<i32, Physical>,
@@ -84,14 +87,17 @@ pub fn own_elements<R: AsGles>(
 ) -> (Vec<LiquidElement>, Option<f32>) {
     let logical = screen.to_f64().to_logical(scale);
     let frame = agentwm_gfx::liquid::Frame::new(scale as f32, [logical.w as f32, logical.h as f32]);
-    let out = LiquidElement::of(
+    let out: Vec<LiquidElement> = LiquidElement::of(
         renderer,
         &[(lens.clone(), frame)],
         scale,
         screen,
         slot,
         turned,
-    );
+    )
+    .into_iter()
+    .map(|e| e.faded(alpha))
+    .collect();
     let light = out.iter().find_map(LiquidElement::light).map(|(_, l)| l);
     (out, light)
 }

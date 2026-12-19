@@ -27,7 +27,40 @@ use smithay::{
 
 use crate::{backend::Backend, state::State};
 
-const FRAME: Duration = Duration::from_millis(16);
+/// The screens' refresh: every 16 ms, or `AGENTWM_HEADLESS_HZ` times a second (as 144, to
+/// measure frame pacing at a real screen's rate).
+fn frame() -> Duration {
+    hz().map_or(Duration::from_millis(16), |hz| {
+        Duration::from_secs_f64(1.0 / hz)
+    })
+}
+
+/// `AGENTWM_HEADLESS_TRACE` names a directory: each frame drawn while the switcher shows (and
+/// the one after) adds a line to `frames.txt` there: the refresh number, when the frame began
+/// and how long it took with the GPU done (ms), the time the switcher moved by (ms), its scale
+/// and opacity, and how many pictures the compositor's own interface has painted so far. With
+/// `AGENTWM_HEADLESS_DUMP` set too, each such frame is also saved there as a PNG.
+fn trace() -> Option<&'static (std::time::Instant, std::path::PathBuf)> {
+    static TRACE: std::sync::OnceLock<Option<(std::time::Instant, std::path::PathBuf)>> =
+        std::sync::OnceLock::new();
+    TRACE
+        .get_or_init(|| {
+            let dir = std::path::PathBuf::from(std::env::var_os("AGENTWM_HEADLESS_TRACE")?);
+            std::fs::create_dir_all(&dir).ok()?;
+            Some((std::time::Instant::now(), dir))
+        })
+        .as_ref()
+}
+
+fn hz() -> Option<f64> {
+    static HZ: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *HZ.get_or_init(|| {
+        std::env::var("AGENTWM_HEADLESS_HZ")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|hz| *hz >= 1.0)
+    })
+}
 
 pub struct HeadlessData {
     pub renderer: GlesRenderer,
@@ -44,6 +77,8 @@ struct Screen {
     cycle: u32,
     /// The buffer's age for the next frame (0: drawn whole).
     age: usize,
+    /// Whether the last frame had the switcher in it, for the trace.
+    traced: bool,
 }
 
 pub fn init(
@@ -68,7 +103,7 @@ pub fn init(
         );
         let mode = Mode {
             size: (*w, *h).into(),
-            refresh: 60_000,
+            refresh: hz().map_or(60_000, |hz| (hz * 1000.0).round() as i32),
         };
         let _global = output
             .create_global_with_filter::<State, _>(&state.display_handle, crate::agents::for_user);
@@ -81,14 +116,27 @@ pub fn init(
         screens: HashMap::new(),
     }));
     state.needs_relayout = true;
+    if std::env::var_os("AGENTWM_HEADLESS_STEPPED").is_some() {
+        state.stepped_clock = Some(state.anim_now());
+    }
 
+    // Refreshes on a fixed beat, as a screen's vblanks, however long a frame took.
+    let mut next = std::time::Instant::now() + frame();
     event_loop
         .handle()
-        .insert_source(Timer::from_duration(FRAME), |_, _, state| {
+        .insert_source(Timer::from_duration(frame()), move |_, _, state| {
+            if let Some(now) = &mut state.stepped_clock {
+                *now += frame();
+            }
             for output in state.user_outputs() {
                 state.headless_frame(&output);
             }
-            TimeoutAction::ToDuration(FRAME)
+            next += frame();
+            let now = std::time::Instant::now();
+            while next <= now {
+                next += frame();
+            }
+            TimeoutAction::ToInstant(next)
         })
         .map_err(|e| anyhow!("frame timer: {e}"))?;
     Ok(())
@@ -118,7 +166,7 @@ impl State {
         self.presentation_feedback(output, &states)
             .presented::<_, Monotonic>(
                 Clock::<Monotonic>::new().now(),
-                Refresh::Fixed(FRAME),
+                Refresh::Fixed(frame()),
                 cycle as u64,
                 Kind::Vsync,
             );
@@ -155,6 +203,7 @@ impl State {
                     turn: output.current_transform(),
                     cycle: 0,
                     age: 0,
+                    traced: false,
                 },
             );
         }
@@ -187,6 +236,57 @@ impl State {
             )
             .ok()?;
         screen.age = usize::from(damaged);
+        if let Some(trace) = trace() {
+            let _ = data.renderer.with_context(|gl| unsafe { gl.Finish() });
+            let took = frame_start.elapsed();
+            let shown = overlay.switcher.is_some();
+            let was = std::mem::replace(&mut screen.traced, shown);
+            if shown || was {
+                let [dt, s, a] = self
+                    .switcher_look
+                    .drawn
+                    .filter(|_| shown)
+                    .unwrap_or_default();
+                let line = format!(
+                    "{} {:.3} {:.3} {:.4} {:.5} {:.5} {}\n",
+                    screen.cycle,
+                    frame_start.duration_since(trace.0).as_secs_f64() * 1000.0,
+                    took.as_secs_f64() * 1000.0,
+                    dt * 1000.0,
+                    s,
+                    a,
+                    self.own_ui.paints.len(),
+                );
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(trace.1.join("frames.txt"))
+                {
+                    let _ = f.write_all(line.as_bytes());
+                }
+                if std::env::var_os("AGENTWM_HEADLESS_DUMP").is_some() {
+                    use smithay::backend::renderer::ExportMem;
+                    let rect =
+                        smithay::utils::Rectangle::from_size((mode.size.w, mode.size.h).into());
+                    let bytes = data
+                        .renderer
+                        .copy_framebuffer(&framebuffer, rect, Fourcc::Abgr8888)
+                        .ok()
+                        .and_then(|m| data.renderer.map_texture(&m).ok().map(|b| b.to_vec()));
+                    if let Some(bytes) = bytes {
+                        let path = trace.1.join(format!("{:06}.png", screen.cycle));
+                        let _ = crate::render::write_png(
+                            &path,
+                            mode.size.w as u32,
+                            mode.size.h as u32,
+                            &bytes,
+                            false,
+                        );
+                    }
+                }
+            }
+        }
         if self.frames.recording {
             let _ = data.renderer.with_context(|gl| unsafe { gl.Finish() });
             self.frames
