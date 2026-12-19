@@ -612,6 +612,10 @@ impl Tabs {
     }
 }
 
+/// How far the selection's rim pulls what is under it in (design units): gentle, so an icon
+/// under it bends a little at the rim instead of being drawn out into spikes there.
+pub const SELECTION_REFRACT: f32 = 4.0;
+
 /// The Tabs lens fully pressed (clear: no frost, bending and magnifying what is under it) as a
 /// selection that keeps one size: its body is `rect` with corners of `corner`, without the
 /// travel stretch, the press light or the landing glow. For a selection that only slides.
@@ -650,9 +654,9 @@ pub fn selection_lens(rect: [f32; 4], corner: f32, surface: Rgb) -> Lens {
     lens.reflection = Some(h);
     lens.tune = Tune::default();
     lens.refraction = Some(Refraction {
-        refract: 37.0 * OPTICS * 0.5,
-        magnify: 0.06,
-        dispersion: 0.06,
+        refract: SELECTION_REFRACT,
+        magnify: 0.03,
+        dispersion: 0.0,
         blur_center: 0.35,
         blur_edge: 2.2,
         frost: 0.0,

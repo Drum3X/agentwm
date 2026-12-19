@@ -4642,14 +4642,14 @@ fn alt_tab_goes_through_windows_in_the_order_they_were_used() {
 
 /// The switcher drawn by the compositor's own interface (a plain panel, a glass selector): it opens over
 /// light and dark windows, its selection moves to the next icon and it goes again. Saves the
-/// frames under target/karsilastirma/l6/alttab3/.
+/// frames under target/karsilastirma/l6/alttab4/.
 #[test]
 fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
     const ALT: u32 = 56;
     const TAB: u32 = 15;
     const ESC: u32 = 1;
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/karsilastirma/l6/alttab3");
+        .join("../../target/karsilastirma/l6/alttab4");
     std::fs::create_dir_all(&out).unwrap();
     let strip_of = |n: u64| {
         agentwm_layout::switcher::Switcher::new(
@@ -4752,14 +4752,40 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
             shot.rgb(x, y).iter().map(|c| *c as i32).sum::<i32>()
         };
         assert!(
-            light(&open, 1).abs_diff(light(&moved, 1)) > 30
-                && light(&moved, 2).abs_diff(light(&open, 2)) > 30,
+            light(&open, 1).abs_diff(light(&moved, 1)) > 8
+                && light(&moved, 2).abs_diff(light(&open, 2)) > 8,
             "{tone}: the selection never moved from icon 1 to icon 2: {} {} then {} {}",
             light(&open, 1),
             light(&open, 2),
             light(&moved, 1),
             light(&moved, 2)
         );
+        // No spikes: just inside the selector's rim, the middle of each side looks like the
+        // same side a quarter along (the icon is not drawn out to the rim there).
+        let r = strip.icons[2].1;
+        let pad = r.w * 0.14;
+        let (x0, y0, x1, y1) = (
+            r.x - pad + 3.,
+            r.y - pad + 3.,
+            r.right() + pad - 3.,
+            r.bottom() + pad - 3.,
+        );
+        let (cx, cy) = ((x0 + x1) / 2., (y0 + y1) / 2.);
+        let (qx, qy) = (x0 + (x1 - x0) / 4., y0 + (y1 - y0) / 4.);
+        for (mid, quarter) in [
+            ((cx, y0), (qx, y0)),
+            ((cx, y1), (qx, y1)),
+            ((x0, cy), (x0, qy)),
+            ((x1, cy), (x1, qy)),
+        ] {
+            let a = moved.rgb(mid.0 as u32, mid.1 as u32);
+            let b = moved.rgb(quarter.0 as u32, quarter.1 as u32);
+            let diff: u32 = a.iter().zip(b).map(|(a, b)| a.abs_diff(b) as u32).sum();
+            assert!(
+                diff < 90,
+                "{tone}: a spike at the selector's rim {mid:?}: {a:?} against {b:?}"
+            );
+        }
 
         // w shows only this workspace's windows and says so on a line of glass under the strip.
         tap(17);
