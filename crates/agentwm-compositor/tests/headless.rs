@@ -4640,16 +4640,16 @@ fn alt_tab_goes_through_windows_in_the_order_they_were_used() {
     .expect("q closed nothing");
 }
 
-/// The switcher drawn by the compositor's own interface (a plain panel, a glass selector): it opens over
-/// light and dark windows, its selection moves to the next icon and it goes again. Saves the
-/// frames under target/karsilastirma/l6/alttab4/.
+/// The switcher drawn by the compositor's own interface (a frosted panel, a glass selector): it
+/// opens over light, dark and many-coloured windows, its selection moves to the next icon and it
+/// goes again. Saves the frames under target/karsilastirma/l6/alttab5/.
 #[test]
 fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
     const ALT: u32 = 56;
     const TAB: u32 = 15;
     const ESC: u32 = 1;
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/karsilastirma/l6/alttab4");
+        .join("../../target/karsilastirma/l6/alttab5");
     std::fs::create_dir_all(&out).unwrap();
     let strip_of = |n: u64| {
         agentwm_layout::switcher::Switcher::new(
@@ -4739,6 +4739,14 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
         let open = save("open-5");
         assert_eq!(open.rgb(1270, 360), rgb, "{tone}: a panel, not a strip");
         panel(&open, 5, rgb, tone);
+        // The frosted panel is a grey of the page's tone: neither black nor white.
+        let side = open.rgb(
+            strip.band.x as u32 + 8,
+            (strip.band.y + strip.band.h / 2.) as u32,
+        );
+        let grey = side.iter().map(|c| *c as u32).sum::<u32>() / 3;
+        let want = if tone == "dark" { 18..70 } else { 200..252 };
+        assert!(want.contains(&grey), "{tone}: the panel is {side:?}");
 
         tap(TAB);
         std::thread::sleep(Duration::from_millis(60));
@@ -4806,6 +4814,128 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
         agentwm.wait_for_pixels(&[((1270, 360), rgb), ((320, 360), rgb), ((960, 360), rgb)]);
         save("closed");
     }
+}
+
+/// The switcher over many-coloured windows with its motions slowed down eight times: the
+/// panel blurs the windows behind it, and frames of its opening, a slide, a slide round from
+/// the last icon to the first, its label and its closing are saved under
+/// target/karsilastirma/l6/alttab5/.
+#[test]
+fn alt_tab_blurs_what_is_behind_it_and_its_motions_show_frame_by_frame() {
+    const ALT: u32 = 56;
+    const TAB: u32 = 15;
+    const ESC: u32 = 1;
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/karsilastirma/l6/alttab5");
+    std::fs::create_dir_all(&out).unwrap();
+    let agentwm = Agentwm::start(
+        "l6-alttab-busy",
+        "[animations]\nslowdown = 8\n[input.keyboard]\nlayout = \"us\"\n",
+    );
+    let tap = |code: u32| {
+        agentwm.key(code, true);
+        agentwm.key(code, false);
+    };
+    let save = |name: &str| {
+        let shot = agentwm.screenshot();
+        std::fs::copy(
+            agentwm.dir.join("shot.png"),
+            out.join(format!("busy-{name}.png")),
+        )
+        .unwrap();
+        shot
+    };
+    let wait = |ms: u64| std::thread::sleep(Duration::from_millis(ms));
+    for (app, colour) in [
+        ("red", "ff2020"),
+        ("green", "20c040"),
+        ("blue", "2040ff"),
+        ("yellow", "ffd020"),
+        ("pink", "ff40c0"),
+    ] {
+        agentwm.spawn_client(app, colour);
+        agentwm.wait_for_window(app);
+    }
+    wait(4000);
+    let before = agentwm.screenshot();
+    let strip = agentwm_layout::switcher::Switcher::new(
+        (0..5)
+            .map(|i| agentwm_layout::switcher::Candidate {
+                id: agentwm_layout::WindowId(i),
+                stamp: Some(10 - i),
+                app_id: None,
+                on_workspace: true,
+                on_output: true,
+                width: 1.,
+                height: 1.,
+            })
+            .collect(),
+    )
+    .strip(agentwm_layout::Rect::new(0., 0., 1280., 720.));
+    let band = strip.band;
+
+    agentwm.key(ALT, true);
+    tap(TAB);
+    wait(250);
+    save("opening-1");
+    wait(250);
+    save("opening-2");
+    wait(3500);
+    let open = save("open-5");
+    // Where two windows meet behind the panel's top room, the panel shows a soft blur of
+    // both rather than a sharp edge or a flat colour.
+    let y_in = (band.y + 10.) as u32;
+    let step_at = |shot: &Image, x: u32, y: u32| {
+        let (a, b) = (shot.rgb(x - 2, y), shot.rgb(x + 2, y));
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| a.abs_diff(b) as u32)
+            .sum::<u32>()
+    };
+    let edge = ((band.x as u32 + 40)..(band.right() as u32 - 40))
+        .find(|x| step_at(&before, *x, y_in) > 120)
+        .expect("no edge between windows behind the panel");
+    let sharp = step_at(&before, edge, y_in);
+    let soft = step_at(&open, edge, y_in);
+    assert!(
+        soft * 6 < sharp,
+        "the edge is not blurred: {soft} against {sharp}"
+    );
+    let far = |x: u32| open.rgb(x, y_in);
+    let (l, r) = (far(edge - 40), far(edge + 40));
+    assert!(
+        l.iter().zip(r).any(|(a, b)| a.abs_diff(b) > 6),
+        "the windows do not show through: {l:?} {r:?}"
+    );
+
+    tap(TAB);
+    for i in 1..=3 {
+        wait(180);
+        save(&format!("slide-{i}"));
+    }
+    wait(4000);
+    tap(TAB);
+    wait(4000);
+    tap(TAB);
+    wait(4000);
+    save("last");
+    tap(TAB);
+    for i in 1..=4 {
+        wait(220);
+        save(&format!("wrap-{i}"));
+    }
+    wait(4000);
+    tap(17);
+    wait(4000);
+    save("label");
+    tap(ESC);
+    agentwm.key(ALT, false);
+    wait(250);
+    save("closing-1");
+    wait(400);
+    save("closing-2");
+    wait(3000);
+    save("closed");
 }
 
 #[test]

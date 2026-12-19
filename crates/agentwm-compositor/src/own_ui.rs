@@ -157,9 +157,10 @@ impl OwnUi {
         radius: f32,
         scale: i32,
         dark: f32,
+        frosted: bool,
     ) -> Painted {
         let scale = scale.max(1);
-        let key = format!("{scale} {:.3} {radius} {size:?}", dark);
+        let key = format!("{scale} {:.3} {radius} {size:?} {frosted}", dark);
         let full = [size[0] + 2.0 * PANEL_MARGIN, size[1] + 2.0 * PANEL_MARGIN];
         if let Some((had, buffer)) = self.panels.get(name)
             && *had == key
@@ -174,7 +175,7 @@ impl OwnUi {
         let began = std::time::Instant::now();
         let w = (full[0] * scale as f32).ceil().max(1.0) as usize;
         let h = (full[1] * scale as f32).ceil().max(1.0) as usize;
-        let pixels = panel_pixels(size, radius, scale as f32, dark, w, h);
+        let pixels = panel_pixels(size, radius, scale as f32, dark, frosted, w, h);
         let buffer = MemoryRenderBuffer::from_slice(
             &to_argb(&pixels),
             Fourcc::Argb8888,
@@ -227,6 +228,19 @@ pub mod popover {
         [0, 1, 2].map(|i| FILL_LIGHT[i] + (FILL_DARK[i] - FILL_LIGHT[i]) * t)
     }
 
+    /// Frosted panels (the switcher's) over blurred glass: a light grey or a dark grey, not
+    /// the popover's near white and near black, at [`FROST_OPACITY`] so the blurred page shows
+    /// through a little. Straight RGB and opacity.
+    pub fn frosted(dark: f32) -> [f32; 4] {
+        let t = dark.clamp(0.0, 1.0);
+        let [r, g, b] = [0, 1, 2].map(|i| FROST_LIGHT[i] + (FROST_DARK[i] - FROST_LIGHT[i]) * t);
+        [r, g, b, FROST_OPACITY]
+    }
+
+    pub const FROST_LIGHT: [f32; 3] = [0.965, 0.965, 0.973];
+    pub const FROST_DARK: [f32; 3] = [0.125, 0.129, 0.141];
+    pub const FROST_OPACITY: f32 = 0.8;
+
     pub fn border(dark: f32) -> [f32; 4] {
         let t = dark.clamp(0.0, 1.0);
         [0, 1, 2, 3].map(|i| BORDER_LIGHT[i] + (BORDER_DARK[i] - BORDER_LIGHT[i]) * t)
@@ -240,10 +254,16 @@ fn panel_pixels(
     radius: f32,
     scale: f32,
     dark: f32,
+    frosted: bool,
     w: usize,
     h: usize,
 ) -> Vec<[f32; 4]> {
-    let fill = popover::fill(dark);
+    let fill = if frosted {
+        popover::frosted(dark)
+    } else {
+        let [r, g, b] = popover::fill(dark);
+        [r, g, b, 1.0]
+    };
     let border = popover::border(dark);
     let r = radius.min(size[0] / 2.0).min(size[1] / 2.0);
     // Signed distance (logical) from a rounded box of half size `half` and corner `r`.
@@ -281,9 +301,9 @@ fn panel_pixels(
             // The shadow (black), then the fill over it, then the hairline over the fill.
             let mut p = [0.0, 0.0, 0.0, shade.clamp(0.0, 1.0) * (1.0 - outer)];
             for i in 0..3 {
-                p[i] += fill[i] * outer;
+                p[i] += fill[i] * fill[3] * outer;
             }
-            p[3] += outer;
+            p[3] += fill[3] * outer;
             let ba = border[3] * (outer - inner);
             for i in 0..3 {
                 p[i] = border[i] * ba + p[i] * (1.0 - ba);
@@ -381,12 +401,15 @@ mod tests {
     fn a_plain_panel_is_the_kits_popover_with_its_shadow_painted_once() {
         let mut own = OwnUi::default();
         let (w, h) = (200.0, 100.0);
-        let first = own.paint_panel("p", [w, h], 26.0, 1, 0.0);
+        let first = own.paint_panel("p", [w, h], 26.0, 1, 0.0, false);
         assert!(first.fresh);
-        assert!(!own.paint_panel("p", [w, h], 26.0, 1, 0.0).fresh, "kept");
+        assert!(
+            !own.paint_panel("p", [w, h], 26.0, 1, 0.0, false).fresh,
+            "kept"
+        );
         let m = PANEL_MARGIN as usize;
         let pw = (w as usize) + 2 * m;
-        let pixels = panel_pixels([w, h], 26.0, 1.0, 0.0, pw, h as usize + 2 * m);
+        let pixels = panel_pixels([w, h], 26.0, 1.0, 0.0, false, pw, h as usize + 2 * m);
         let at = |x: usize, y: usize| pixels[y * pw + x];
         let mid = at(m + 100, m + 50);
         assert_eq!(mid[3], 1.0, "opaque, not glass");
@@ -400,8 +423,17 @@ mod tests {
             "{below} {above}"
         );
         assert!(at(0, 0)[3] < 0.005, "nothing far out");
-        let dark = panel_pixels([w, h], 26.0, 1.0, 1.0, pw, h as usize + 2 * m);
+        let dark = panel_pixels([w, h], 26.0, 1.0, 1.0, false, pw, h as usize + 2 * m);
         assert!((dark[(m + 50) * pw + m + 100][0] - popover::FILL_DARK[0]).abs() < 1e-4);
+        // Frosted, the middle lets the blur behind it through a little; the shadow stays.
+        for d in [0.0, 1.0] {
+            let frosted = panel_pixels([w, h], 26.0, 1.0, d, true, pw, h as usize + 2 * m);
+            let mid = frosted[(m + 50) * pw + m + 100];
+            let want = popover::frosted(d);
+            assert!((mid[3] - want[3]).abs() < 1e-4 && want[3] < 0.9);
+            assert!((mid[0] - want[0] * want[3]).abs() < 1e-4);
+            assert!(frosted[(m + h as usize + 20) * pw + m + 100][3] > 0.05);
+        }
     }
 
     #[test]

@@ -33,8 +33,8 @@ pub use date_reel::{
 pub use field::{BudPlacement, Field};
 pub use lens::{Blob, BlobMaterial, Frame, Kind, Lens, Refraction, Rgb, Tune, Value, cohere};
 pub use overlay::{
-    AccordionMotion, AccordionTile, DialogMotion, SurfaceLight, SwipeDir, SwipeOutcome, ToastFrame,
-    ToasterMotion,
+    AccordionMotion, AccordionTile, DialogFeel, DialogMotion, SurfaceLight, SwipeDir, SwipeOutcome,
+    ToastFrame, ToasterMotion,
 };
 pub use popup::{ContentView, Opening, Popup};
 pub use slide::{SlideInput, SlideKey, SlideLayout, SlideState, SlideStep, SlideToConfirm};

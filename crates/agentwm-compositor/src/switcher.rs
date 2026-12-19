@@ -91,8 +91,8 @@ pub struct Shown {
 /// icon on the kit's Tabs slide spring (`springs::SLIDE`).
 pub struct Look {
     motion: agentwm_gfx::liquid::DialogMotion,
-    /// The icons the selection slides over, and where its left side is.
-    slide: Option<(Vec<WindowId>, agentwm_gfx::liquid::Spring)>,
+    /// Where the selection's left side is.
+    slide: Option<agentwm_gfx::liquid::Spring>,
     shown: Option<Shown>,
     last: Option<Duration>,
     /// Whether it still moves, so frames keep coming.
@@ -140,7 +140,7 @@ pub fn grow(r: [f32; 4], c: [f32; 2], s: f32) -> [f32; 4] {
 impl Default for Look {
     fn default() -> Look {
         Look {
-            motion: Default::default(),
+            motion: agentwm_gfx::liquid::DialogMotion::with(FEEL),
             slide: None,
             shown: None,
             last: None,
@@ -161,23 +161,50 @@ fn selection_rect(icon: Rect) -> [f32; 4] {
     ))
 }
 
+/// The switcher's coming and going: the kit's Dialog motion, gentler. It grows from 0.96 on a
+/// critically damped spring (no overshoot, settled in about 0.3 s) while fading in over 0.25 s,
+/// and shrinks back to 0.96 while fading out over 0.22 s on the kit's ease-out curve.
+pub const FEEL: agentwm_gfx::liquid::DialogFeel = agentwm_gfx::liquid::DialogFeel {
+    enter_scale: 0.96,
+    enter_spring: agentwm_gfx::liquid::Motion {
+        omega: 15.0,
+        zeta: 1.0,
+    },
+    enter_fade: 0.25,
+    exit_time: 0.22,
+    exit_scale: 0.96,
+};
+
+/// The longest step one frame moves the motions by (seconds): a late frame slows them down
+/// rather than making them jump.
+const MAX_DT: f32 = 1.0 / 30.0;
+
 impl Look {
+    /// The time to move on by for a frame drawn at `now`. Nothing is drawn while the switcher
+    /// rests, so the time since its last frame is not time it moved: a frame after rest starts
+    /// a new motion from where it stands.
+    pub fn tick(&mut self, now: Duration) -> f32 {
+        let since = self
+            .last
+            .map_or(0.0, |last| now.saturating_sub(last).as_secs_f32());
+        self.last = Some(now);
+        if self.moving { since.min(MAX_DT) } else { 0.0 }
+    }
+
     /// Moves on by `dt` seconds with the switcher showing `shown` (None once it closed), and
     /// gives the frame to draw while it shows or goes. `settle` jumps to the end of every
     /// motion, as with animations off.
     pub fn step(&mut self, shown: Option<Shown>, dt: f32, settle: bool) -> Option<LookFrame> {
         match shown {
             Some(now) => {
-                let ids: Vec<WindowId> = now.icons.iter().map(|(id, _, _)| *id).collect();
                 let goal = now
                     .icons
                     .get(now.selected)
                     .map_or(0.0, |(_, r, _)| selection_rect(*r)[0]);
-                // A new list (opened, or windows came or went) starts the selection in place.
-                if !(self.motion.is_open()
-                    && self.slide.as_ref().is_some_and(|(had, _)| *had == ids))
-                {
-                    self.slide = Some((ids, agentwm_gfx::liquid::Spring::at(goal)));
+                // Only on opening does the selection start in place; while open it slides from
+                // where it is, also when windows come or go or the panel changes width.
+                if !(self.motion.is_open() && self.slide.is_some()) {
+                    self.slide = Some(agentwm_gfx::liquid::Spring::at(goal));
                 }
                 self.motion.open();
                 self.shown = Some(now);
@@ -194,8 +221,9 @@ impl Look {
         let light = f32::from_bits(self.light.load(std::sync::atomic::Ordering::Relaxed));
         let target = if light.is_nan() { 0.0 } else { 1.0 - light };
         let step = |look: &mut Look, dt: f32| {
+            let dt = dt.min(MAX_DT);
             let mut moving = look.motion.step(dt);
-            if let Some((_, x)) = &mut look.slide {
+            if let Some(x) = &mut look.slide {
                 moving |= x.step(goal, agentwm_gfx::liquid::tokens::springs::SLIDE, dt);
             }
             look.dark = if dt >= 1.0 {
@@ -247,7 +275,7 @@ impl Look {
             .slide
             .as_ref()
             .zip(rects.get(shown.selected))
-            .map(|((_, x), r)| {
+            .map(|(x, r)| {
                 let r = grow([x.x, r[1], r[2], r[3]], centre, scale);
                 (r, r[3] * SELECTION_CORNER, alpha)
             });
@@ -278,9 +306,10 @@ pub struct SwitcherView {
     pub label_panel: Option<(Picture, [f32; 4])>,
     /// The selection's glass, in front of the icon it is on.
     pub selector: Option<agentwm_gfx::liquid::Lens>,
-    /// Clear glass behind the panel that is never seen: it reads how light the page under the
-    /// panel is, for the panel's tone.
-    pub probe: agentwm_gfx::liquid::Lens,
+    /// The blur under the frosted panel (it also reads how light the page under the panel is,
+    /// for the panel's tone), and under the label's.
+    pub frost: agentwm_gfx::liquid::Lens,
+    pub label_frost: Option<agentwm_gfx::liquid::Lens>,
     pub light: std::sync::Arc<std::sync::atomic::AtomicU32>,
     pub glass: bool,
 }
@@ -616,11 +645,7 @@ impl State {
             return None;
         }
         let now = self.anim_now();
-        let dt = self
-            .switcher_look
-            .last
-            .map_or(0.0, |last| now.saturating_sub(last).as_secs_f32());
-        self.switcher_look.last = Some(now);
+        let dt = self.switcher_look.tick(now);
         let settle = !self.config.animations.enabled;
         let frame = self.switcher_look.step(shown, dt, settle)?;
         let glass = cfg!(feature = "glass") && self.config.glass.enabled;
@@ -647,7 +672,9 @@ impl State {
             &frame,
             scale,
             dark,
+            glass,
         );
+        let mut label_frost = None;
         let label_panel = label.as_ref().map(|(_, r)| {
             let s = frame.scale.max(0.01);
             let rest = [
@@ -656,6 +683,8 @@ impl State {
                 r[2] / s,
                 r[3] / s,
             ];
+            let now = grow(rest, frame.centre, frame.scale);
+            label_frost = Some(frost_glass(now, now[3] / 2.0, frame.alpha));
             self.paint_plain(
                 "switcher-label-panel",
                 rest,
@@ -663,6 +692,7 @@ impl State {
                 &frame,
                 scale,
                 dark,
+                glass,
             )
         });
         if label_panel.is_none() {
@@ -671,14 +701,15 @@ impl State {
         let selector = frame
             .highlight
             .map(|(r, corner, alpha)| selector_glass(r, corner, alpha, dark));
-        let probe = clear_glass(frame.strip, PANEL_RADIUS * frame.scale, 0.0);
+        let frost = frost_glass(frame.strip, PANEL_RADIUS * frame.scale, frame.alpha);
         Some(SwitcherView {
             frame,
             label,
             panel,
             label_panel,
             selector,
-            probe,
+            frost,
+            label_frost,
             light: self.switcher_look.light.clone(),
             glass,
         })
@@ -687,7 +718,9 @@ impl State {
 
 impl State {
     /// A plain panel resting at `rest` with corners of `radius`, painted on the CPU, and where
-    /// its picture goes this frame (grown with the opening).
+    /// its picture goes this frame (grown with the opening). Over glass it is frosted: partly
+    /// see-through, over the blur of [`frost_glass`].
+    #[allow(clippy::too_many_arguments)]
     fn paint_plain(
         &mut self,
         name: &'static str,
@@ -696,10 +729,11 @@ impl State {
         frame: &LookFrame,
         scale: i32,
         dark: f32,
+        frosted: bool,
     ) -> (Picture, [f32; 4]) {
-        let painted = self
-            .own_ui
-            .paint_panel(name, [rest[2], rest[3]], radius, scale, dark);
+        let painted =
+            self.own_ui
+                .paint_panel(name, [rest[2], rest[3]], radius, scale, dark, frosted);
         let m = crate::own_ui::PANEL_MARGIN;
         let at = [rest[0] - m, rest[1] - m, painted.size[0], painted.size[1]];
         (painted.buffer, grow(at, frame.centre, frame.scale))
@@ -709,19 +743,34 @@ impl State {
 /// The selection's glass over `r`: the kit's Tabs lens, clear, in the tone of the panel under
 /// it, faded in by `alpha`.
 fn selector_glass(r: [f32; 4], corner: f32, alpha: f32, dark: f32) -> agentwm_gfx::liquid::Lens {
-    agentwm_gfx::liquid::tabs::selection_lens(r, corner, crate::own_ui::popover::fill(dark))
-        .with_opacity(alpha)
+    let [red, green, blue, _] = crate::own_ui::popover::frosted(dark);
+    agentwm_gfx::liquid::tabs::selection_lens(r, corner, [red, green, blue]).with_opacity(alpha)
 }
 
 /// The page colour the switcher's glass is made for before it reads what is really under it,
 /// as the islands'.
 const SURFACE: [f32; 3] = [0.87, 0.875, 0.886];
 
-/// The kit's clear glass over `r` with `corner`, faded in by `alpha`: no tint, it only bends
-/// what is behind it.
-fn clear_glass(r: [f32; 4], corner: f32, alpha: f32) -> agentwm_gfx::liquid::Lens {
-    agentwm_gfx::liquid::Lens::clear_pane(r[0], r[1], r[2], r[3], corner, SURFACE)
-        .with_opacity(alpha)
+/// How far the frosted panels blur the page behind them (logical pixels).
+pub const FROST_BLUR: f32 = 28.0;
+
+/// The blur under a frosted panel over `r` with `corner`, faded in by `alpha`: the kit's
+/// surface pane with its frost (tint) left to the panel painted over it and every bend taken
+/// out (no refraction, rim bend, magnification or colour split), so it only blurs. It also
+/// reads how light the page under it is, for the panel's tone.
+fn frost_glass(r: [f32; 4], corner: f32, alpha: f32) -> agentwm_gfx::liquid::Lens {
+    let mut lens = agentwm_gfx::liquid::Lens::surface_pane(r[0], r[1], r[2], r[3], corner, SURFACE);
+    if let Some(refr) = lens.refraction.as_mut() {
+        refr.refract = 0.0;
+        refr.magnify = 0.0;
+        refr.dispersion = 0.0;
+        refr.radial = 0.0;
+        refr.frost = 0.0;
+        refr.blur = FROST_BLUR;
+        refr.blur_mix = 1.0;
+    }
+    lens.tune.bend_depth = 0.0;
+    lens.with_opacity(alpha)
 }
 
 /// The line under the strip, as the kit's text on glass.
@@ -777,12 +826,25 @@ mod tests {
     fn the_strip_opens_as_the_kits_dialog_and_goes_after_it_closes() {
         let mut look = Look::default();
         let first = look.step(Some(shown(1, None)), 0.0, false).unwrap();
-        assert!(first.alpha < 0.05 && (first.scale - 0.92).abs() < 0.01);
+        assert!(first.alpha < 0.05 && (first.scale - 0.96).abs() < 0.005);
         assert!(first.strip[2] < 1280.0, "it grows from smaller");
         let mut last = first;
-        for _ in 0..200 {
+        let (mut faded_in, mut grown) = (None, None);
+        for i in 1..=200 {
             last = look.step(Some(shown(1, None)), DT, false).unwrap();
+            assert!(last.scale <= 1.0 + 1e-4, "no overshoot: {}", last.scale);
+            let t = i as f32 * DT;
+            if last.alpha > 0.999 && faded_in.is_none() {
+                faded_in = Some(t);
+            }
+            if (1.0 - last.scale) < 0.04 * 0.05 && grown.is_none() {
+                grown = Some(t);
+            }
         }
+        // Gentler than the kit's dialog: an ease-out fade in over 0.25 s, 95 % grown in about 0.3 s.
+        let (faded_in, grown) = (faded_in.unwrap(), grown.unwrap());
+        assert!((0.2..0.26).contains(&faded_in), "faded in at {faded_in}");
+        assert!((0.25..0.4).contains(&grown), "grown at {grown}");
         assert!(!look.moving, "it comes to rest");
         assert!((last.alpha - 1.0).abs() < 1e-3 && (last.scale - 1.0).abs() < 1e-3);
         // At rest the panel lies in the middle of the screen, as wide as its icons need.
@@ -794,14 +856,18 @@ mod tests {
         let icon = last.icons[1].0;
         assert!(rect[0] < icon.x as f32 && rect[0] + rect[2] > icon.right() as f32);
         let mut frames = 0;
-        while look.step(None, DT, false).is_some() {
+        let mut prev = (1.0, 1.0);
+        let mut drops = Vec::new();
+        while let Some(f) = look.step(None, DT, false) {
             frames += 1;
             assert!(frames < 100, "it never went");
+            assert!(f.scale >= 0.96 - 1e-4 && f.scale <= prev.0 && f.alpha <= prev.1);
+            drops.push(prev.1 - f.alpha);
+            prev = (f.scale, f.alpha);
         }
-        assert!(
-            (15..40).contains(&frames),
-            "the kit's 0.15 s exit, {frames} frames"
-        );
+        // 0.22 s at 144 Hz, easing out: it fades fastest at first.
+        assert!((30..34).contains(&frames), "0.22 s exit, {frames} frames");
+        assert!(drops[0] > drops[drops.len() / 2] && prev.0 < 0.965);
         assert!(!look.moving);
     }
 
@@ -843,13 +909,169 @@ mod tests {
             assert!((s[0] + s[2] / 2.0 - 640.0).abs() <= 1.0);
             assert!((s[1] + s[3] / 2.0 - 360.0).abs() <= 1.0);
         }
-        // The panel is the kit's plain popover, painted on the CPU: opaque fill, no glass.
+        // The panel is painted on the CPU, not bending glass.
         let mut own = crate::own_ui::OwnUi::default();
         let size = [five.panel[2], five.panel[3]];
-        let painted = own.paint_panel("p", size, PANEL_RADIUS, 1, 0.0);
+        let painted = own.paint_panel("p", size, PANEL_RADIUS, 1, 0.0, true);
         assert!(painted.lenses.is_empty(), "the panel is not glass");
         let m = crate::own_ui::PANEL_MARGIN;
         assert_eq!(painted.size, [size[0] + 2.0 * m, size[1] + 2.0 * m]);
+    }
+
+    #[test]
+    fn the_panel_is_frosted_blur_with_no_bend() {
+        let lens = frost_glass([400.0, 300.0, 480.0, 120.0], PANEL_RADIUS, 1.0);
+        let r = lens.refraction.unwrap();
+        assert_eq!(r.blur, FROST_BLUR, "it blurs the page strongly");
+        const { assert!(FROST_BLUR >= 20.0) };
+        assert_eq!(
+            (r.refract, r.magnify, r.dispersion, r.radial),
+            (0.0, 0.0, 0.0, 0.0),
+            "no bending"
+        );
+        assert_eq!(lens.tune.bend_depth, 0.0);
+        assert_eq!(lens.radius, PANEL_RADIUS);
+        // It fades with the panel.
+        let half = frost_glass([400.0, 300.0, 480.0, 120.0], PANEL_RADIUS, 0.5);
+        assert!(half.refraction.unwrap().blur < FROST_BLUR);
+        // Over it the panel's colour lets a little of the blur through: light or dark grey,
+        // not white or black.
+        for dark in [0.0, 1.0] {
+            let [r, g, b, a] = crate::own_ui::popover::frosted(dark);
+            assert!((0.75..=0.85).contains(&a), "{a}");
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            assert!(if dark > 0.5 {
+                (0.08..0.2).contains(&lum)
+            } else {
+                (0.9..0.98).contains(&lum)
+            });
+        }
+    }
+
+    fn left(f: &LookFrame) -> f32 {
+        f.highlight.expect("a selection").0[0]
+    }
+
+    /// Runs `look` from rest to `selected` frame by frame at 144 Hz on the compositor's clock,
+    /// after `idle` with no frames, and gives the selection's left side on each frame.
+    fn slide_after_idle(
+        look: &mut Look,
+        at: &mut Duration,
+        idle: Duration,
+        shown: impl Fn() -> Shown,
+    ) -> Vec<f32> {
+        *at += idle;
+        let mut xs = Vec::new();
+        for _ in 0..400 {
+            let dt = look.tick(*at);
+            xs.push(left(&look.step(Some(shown()), dt, false).unwrap()));
+            *at += Duration::from_secs_f32(DT);
+            if xs.len() > 2 && !look.moving {
+                break;
+            }
+        }
+        xs
+    }
+
+    fn assert_slides(xs: &[f32], from: f32, to: f32) {
+        let span = (to - from).abs();
+        assert!(span > 50.0);
+        assert!(
+            (xs[0] - from).abs() < 1.0,
+            "the first frame starts where it was"
+        );
+        let step = xs
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(
+            step < span * 0.2,
+            "no frame jumps: {step} of {span}, {xs:?}"
+        );
+        let halfway = xs
+            .iter()
+            .position(|x| (x - from).abs() > span / 2.0)
+            .unwrap();
+        assert!(halfway >= 5, "it slides over frames, half way at {halfway}");
+        assert!((xs.last().unwrap() - to).abs() < 0.5);
+    }
+
+    #[test]
+    fn the_selector_slides_even_after_resting_without_frames() {
+        // Nothing is drawn while the switcher rests, so the clock jumps by the whole pause
+        // before the next Tab. That pause used to move the spring all the way at once.
+        let mut look = Look::default();
+        let mut at = Duration::from_secs(5);
+        let rest = slide_after_idle(&mut look, &mut at, Duration::ZERO, || shown_of(5, 1, None));
+        let from = *rest.last().unwrap();
+        assert!(!look.moving);
+        let to = left(&look.step(Some(shown_of(5, 2, None)), 0.0, true).unwrap());
+        let mut look2 = Look::default();
+        let mut at2 = Duration::from_secs(5);
+        slide_after_idle(&mut look2, &mut at2, Duration::ZERO, || {
+            shown_of(5, 1, None)
+        });
+        let xs = slide_after_idle(&mut look2, &mut at2, Duration::from_millis(1500), || {
+            shown_of(5, 2, None)
+        });
+        assert_slides(&xs, from, to);
+        // A late frame in the middle only slows it down.
+        let mut look3 = Look::default();
+        let mut at3 = Duration::from_secs(5);
+        slide_after_idle(&mut look3, &mut at3, Duration::ZERO, || {
+            shown_of(5, 1, None)
+        });
+        let first = look3.tick(at3);
+        look3.step(Some(shown_of(5, 2, None)), first, false);
+        at3 += Duration::from_millis(8);
+        let dt = look3.tick(at3);
+        let a = left(&look3.step(Some(shown_of(5, 2, None)), dt, false).unwrap());
+        at3 += Duration::from_millis(400);
+        let dt = look3.tick(at3);
+        let b = left(&look3.step(Some(shown_of(5, 2, None)), dt, false).unwrap());
+        assert!((b - a).abs() < (to - from).abs() * 0.5, "{a} -> {b}");
+    }
+
+    #[test]
+    fn wrapping_round_from_the_last_to_the_first_slides_back() {
+        let mut look = Look::default();
+        let mut at = Duration::from_secs(1);
+        let xs = slide_after_idle(&mut look, &mut at, Duration::ZERO, || shown_of(5, 4, None));
+        let from = *xs.last().unwrap();
+        let to = shown_of(5, 0, None).icons[0].1;
+        let to = selection_rect(to)[0];
+        let xs = slide_after_idle(&mut look, &mut at, Duration::from_millis(300), || {
+            shown_of(5, 0, None)
+        });
+        assert_slides(&xs, from, to);
+    }
+
+    #[test]
+    fn a_changed_list_while_open_does_not_make_it_jump() {
+        // Windows come or go (or the list is made again) while the switcher is open: the
+        // selection slides from where it was rather than starting over in place.
+        let mut look = Look::default();
+        let mut at = Duration::from_secs(1);
+        let xs = slide_after_idle(&mut look, &mut at, Duration::ZERO, || shown_of(5, 1, None));
+        let from = *xs.last().unwrap();
+        let mut moved = shown_of(5, 3, None);
+        moved.icons.swap(0, 4);
+        let to = selection_rect(moved.icons[3].1)[0];
+        let xs = slide_after_idle(&mut look, &mut at, Duration::from_millis(100), || {
+            let mut s = shown_of(5, 3, None);
+            s.icons.swap(0, 4);
+            s
+        });
+        assert_slides(&xs, from, to);
+        // Only on opening does it start in place.
+        while look.step(None, DT, false).is_some() {}
+        let f = look.step(Some(shown_of(5, 2, None)), 0.0, false).unwrap();
+        let rest = grow(
+            selection_rect(shown_of(5, 2, None).icons[2].1),
+            f.centre,
+            f.scale,
+        );
+        assert!((left(&f) - rest[0]).abs() < 1e-3);
     }
 
     #[test]
@@ -942,7 +1164,7 @@ mod tests {
                 let began = std::time::Instant::now();
                 let f = look.step(Some(shown(sel, Some(title))), DT, false).unwrap();
                 let painted = own.paint("switcher-label", &label_node(title), 2, f.dark, SURFACE);
-                let _ = clear_glass(f.strip, PANEL_RADIUS, f.alpha);
+                let _ = frost_glass(f.strip, PANEL_RADIUS, f.alpha);
                 std::hint::black_box((&painted.buffer, &f.highlight));
                 times.push(began.elapsed().as_secs_f64() * 1000.0);
             }

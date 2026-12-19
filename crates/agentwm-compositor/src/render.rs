@@ -1294,9 +1294,9 @@ where
 }
 
 /// The recent windows switcher, front to back, drawn by the compositor's own interface: the
-/// label on its plain panel, the selection's glass, the app icons, the plain panel under them,
-/// and the hidden glass that reads the page behind the panel. Without glass the selection is a
-/// flat rounded square behind the icon.
+/// label on its frosted panel and that panel's blur, the selection's glass, the app icons, the
+/// frosted panel under them and the blur behind it (which also reads the page's tone). Without
+/// glass the panels are solid and the selection is a flat rounded square behind the icon.
 fn switcher_elements<R>(
     renderer: &mut R,
     view: &crate::switcher::SwitcherView,
@@ -1340,6 +1340,17 @@ where
     if let Some((buffer, rect)) = &view.label_panel {
         texture(renderer, &mut out, buffer, *rect, frame.alpha);
     }
+    if let (Some((screen, turned)), Some(lens)) = (glass, &view.label_frost) {
+        let (made, _) = crate::glass::own_elements(
+            renderer,
+            lens,
+            crate::glass::OWN_UI + 2,
+            output_scale,
+            screen,
+            turned,
+        );
+        out.extend(made.into_iter().map(OutputElement::Liquid));
+    }
     let mut light = None;
     let mut lensed = false;
     if let (Some((screen, turned)), Some(lens)) = (glass, &view.selector) {
@@ -1379,7 +1390,7 @@ where
     if let Some((screen, turned)) = glass {
         let (made, seen) = crate::glass::own_elements(
             renderer,
-            &view.probe,
+            &view.frost,
             crate::glass::OWN_UI,
             output_scale,
             screen,

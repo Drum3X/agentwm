@@ -271,9 +271,32 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// How a dialog-like surface comes and goes: the scale it grows from and the spring it grows
+/// on, how long it fades in, and how long it takes to shrink to `exit_scale` and fade out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DialogFeel {
+    pub enter_scale: f32,
+    pub enter_spring: Motion,
+    pub enter_fade: f32,
+    pub exit_time: f32,
+    pub exit_scale: f32,
+}
+
+impl DialogFeel {
+    /// The kit's `GlassDialog`.
+    pub const KIT: DialogFeel = DialogFeel {
+        enter_scale: dialog::ENTER_SCALE,
+        enter_spring: dialog::ENTER_SPRING,
+        enter_fade: dialog::ENTER_FADE,
+        exit_time: dialog::EXIT_TIME,
+        exit_scale: dialog::EXIT_SCALE,
+    };
+}
+
 /// Spring-driven open/close motion of a `GlassDialog`.
 #[derive(Debug, Clone)]
 pub struct DialogMotion {
+    feel: DialogFeel,
     open: bool,
     visible: bool,
     scale: Spring,
@@ -291,10 +314,16 @@ impl Default for DialogMotion {
 
 impl DialogMotion {
     pub fn new() -> Self {
+        Self::with(DialogFeel::KIT)
+    }
+
+    /// The same motion with another feel.
+    pub fn with(feel: DialogFeel) -> Self {
         Self {
+            feel,
             open: false,
             visible: false,
-            scale: Spring::at(dialog::ENTER_SCALE),
+            scale: Spring::at(feel.enter_scale),
             enter_t: 0.0,
             exit_t: 0.0,
             exit_from_scale: 1.0,
@@ -308,11 +337,11 @@ impl DialogMotion {
         }
         self.open = true;
         if !self.visible {
-            self.scale = Spring::at(dialog::ENTER_SCALE);
+            self.scale = Spring::at(self.feel.enter_scale);
             self.enter_t = 0.0;
         } else {
             self.scale = Spring::at(self.scale());
-            self.enter_t = self.opacity() * dialog::ENTER_FADE;
+            self.enter_t = self.opacity() * self.feel.enter_fade;
         }
         self.visible = true;
         self.exit_t = 0.0;
@@ -338,13 +367,13 @@ impl DialogMotion {
 
     pub fn scale(&self) -> f32 {
         if !self.visible {
-            return dialog::ENTER_SCALE;
+            return self.feel.enter_scale;
         }
         if self.open {
             self.scale.x
         } else {
-            let p = cubic_bezier([0.23, 1.0, 0.32, 1.0], self.exit_t / dialog::EXIT_TIME);
-            lerp(self.exit_from_scale, dialog::EXIT_SCALE, p)
+            let p = cubic_bezier([0.23, 1.0, 0.32, 1.0], self.exit_t / self.feel.exit_time);
+            lerp(self.exit_from_scale, self.feel.exit_scale, p)
         }
     }
 
@@ -353,9 +382,9 @@ impl DialogMotion {
             return 0.0;
         }
         if self.open {
-            ease_out_cubic(self.enter_t / dialog::ENTER_FADE)
+            ease_out_cubic(self.enter_t / self.feel.enter_fade)
         } else {
-            let p = cubic_bezier([0.23, 1.0, 0.32, 1.0], self.exit_t / dialog::EXIT_TIME);
+            let p = cubic_bezier([0.23, 1.0, 0.32, 1.0], self.exit_t / self.feel.exit_time);
             self.exit_from_opacity * (1.0 - p)
         }
     }
@@ -370,15 +399,15 @@ impl DialogMotion {
             return false;
         }
         if self.open {
-            let mut moving = self.scale.step(1.0, dialog::ENTER_SPRING, dt);
-            if self.enter_t < dialog::ENTER_FADE {
-                self.enter_t = (self.enter_t + dt).min(dialog::ENTER_FADE);
+            let mut moving = self.scale.step(1.0, self.feel.enter_spring, dt);
+            if self.enter_t < self.feel.enter_fade {
+                self.enter_t = (self.enter_t + dt).min(self.feel.enter_fade);
                 moving = true;
             }
             moving
         } else {
             self.exit_t += dt;
-            if self.exit_t >= dialog::EXIT_TIME {
+            if self.exit_t >= self.feel.exit_time {
                 self.visible = false;
                 false
             } else {
