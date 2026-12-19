@@ -152,5 +152,39 @@ Projedeki sırayla, her biri ayrı denenir. Her bileşen için davranış (klavy
 | counter | 4,83 / 8,12 | 1,44 / 1,73 |
 | sweep | 3,95 / 5,11 | 0,69 / 0,93 |
 
-- Dinlenirken shell çizmiyor (`the_shell_draws_nothing_at_rest` testi). Badge (akan yazı) ve slide (parıltı) sürekli hareket ettiği için dinlenmede de çiziyor; bu tasarım gereği.
-- Kalan: cards, controls, slide ve date-reel'de piksel boyama (gölgeler, büyük alanlar), select/menu/popover/dialog/toast'ta açılan katmanın boyanması hâlâ 3 ms'yi aşabiliyor. Bunlar boyama kodunun kendisinde; sıradaki iş.
+- Dinlenirken shell çizmiyor (`the_shell_draws_nothing_at_rest` testi). Badge (akan yazı) ve slide (parıltı) dinlenmede de çiziyor; kitte de öyle (badge'in döngüsü ve slide'ın sonsuz CSS parıltısı durmuyor), o yüzden bunlar durdurulmadı.
+
+### İkinci tur: boyamanın kendisi
+
+- Kart gölgesi her piksel için bir kez hesaplanıp maske olarak saklanıyor; gölge yerinden oynamadıkça karede yalnız saklı maske harmanlanıyor. Açılan yüzeylerin (select, menü, popover, dialog, toast) gölgesi hareket ederken doğrudan, satır satır ve dalsız (derleyicinin vektörleştirebileceği) bir döngüyle çiziliyor; iki kare aynı kalınca o da maskeye dönüyor.
+- Dialog'un karartması, ekranın deliğe uzak satır ve sütunlarında `hypot` çağırmıyor (orada sonuç her zaman tam karartma). Köşeli dolgu ve temizleme sütun başına önceden hesaplanıyor.
+- Date reel'de her satırın yazısı bir kez çizilip saklanıyor; karede yalnız yerine taşınıp büzülüyor. Taşıma, kaynakta boya olmayan satır ve sütunları atlıyor.
+- Tuvalden baytlara çevirmede bir önceki karedekiyle aynı kalan satırlar yeniden çevrilmiyor, eski baytlar kopyalanıyor; compositor'a da yalnız değişen satırlar bildiriliyor.
+- Hepsi eski kodla bire bir aynı bitleri veriyor: eski fonksiyonlar `paint_ref.rs` içinde test için duruyor ve birim testleri rastgele girdilerle bayt bayt karşılaştırıyor.
+- Ekran görüntüsü testi (`shell_gallery_shots`): adımlı saat dosyası artık yarım okunamıyor (yana yazılıp üzerine taşınıyor) ve tıklamanın basma/bırakma olayları ayrı karelere düşüyor (aynı karede kalınca tıklama hiç görülmüyordu). Eski ve yeni kod arasında sayfaların çoğu en fazla 1-3/255 farklı; bu, aynı kodun iki çalışması arasındaki farkla aynı. Slide (254) ve action (81) aynı kodla iki çalışmada da farklı çıkıyor; sebebi bulunamadı, bu iki sayfa piksel karşılaştırmasında güvenilir değil.
+- Ölçüm (aynı test, release, tüm kare ms, ortalama/p95; makinedeki gürültü yüzünden ±%20 oynuyor):
+
+| sayfa | önce | sonra |
+|---|---|---|
+| buttons | 0,98 / 1,17 | 1,16 / 1,46 |
+| group | 0,38 / 0,53 | 0,52 / 0,90 |
+| badge | 0,24 / 0,29 | 0,44 / 0,62 |
+| cards | 5,58 / 6,14 | 2,36 / 3,11 |
+| select | 1,13 / 4,32 | 1,40 / 5,20 |
+| menu | 1,81 / 5,68 | 1,37 / 4,99 |
+| tabs | 1,19 / 1,79 | 0,83 / 1,34 |
+| popover | 3,42 / 7,90 | 2,93 / 7,26 |
+| grow-menu | 1,73 / 5,92 | 1,38 / 5,03 |
+| controls | 3,69 / 4,35 | 1,51 / 2,02 |
+| input | 0,52 / 0,68 | 0,35 / 0,53 |
+| search | 0,98 / 1,16 | 0,58 / 0,87 |
+| dialog | 4,69 / 8,97 | 3,54 / 8,57 |
+| accordion | 1,65 / 1,98 | 1,21 / 1,81 |
+| toast | 4,42 / 5,21 | 2,31 / 4,03 |
+| action | 1,98 / 3,00 | 1,35 / 2,22 |
+| slide | 6,21 / 7,04 | 4,59 / 5,62 |
+| date-reel | 3,35 / 4,16 | 2,26 / 3,04 |
+| counter | 1,49 / 1,83 | 1,13 / 1,52 |
+| sweep | 0,68 / 0,81 | 0,68 / 0,92 |
+
+- Kalan: açılan yüzeylerin açılış karelerinde (select, menu, popover, grow-menu, dialog p95 5-8,6 ms) zamanın çoğu artık ön katmanın baytlara çevrilmesine ve her karede yeniden boyanan büyük gölgeye gidiyor; slide dinlenirken hâlâ ~4,6 ms (pist ve düğmeler her karede yeniden boyanıyor). Bunlar için kareler arasında değişmeyen parçaları (pist, düğme) saklamak ya da çevirmeyi hızlandırmak gerekiyor.

@@ -6761,6 +6761,18 @@ fn bench_click(agentwm: &Agentwm) {
     }
 }
 
+/// A click whose press and release reach the shell in different frames, so every run sees the
+/// same press (both in one frame read as no press at all).
+fn shots_click(agentwm: &Agentwm) {
+    for pressed in [true, false] {
+        agentwm.send(Request::PointerButton {
+            button: 272,
+            pressed,
+        });
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn bench_type(agentwm: &Agentwm) {
     // "a", then Escape.
     for code in [30, 1] {
@@ -6921,7 +6933,10 @@ fn shell_gallery_shots() {
         let mut t = 0.0f64;
         let mut advance = |dt: f64, settle: u64| {
             t += dt;
-            std::fs::write(&clock, format!("{t}")).unwrap();
+            // Written aside and renamed over, so the shell never reads a half-written clock.
+            let next = clock.with_extension("next");
+            std::fs::write(&next, format!("{t}")).unwrap();
+            std::fs::rename(&next, &clock).unwrap();
             std::thread::sleep(Duration::from_millis(settle));
         };
         advance(5.0, 1500);
@@ -6931,7 +6946,7 @@ fn shell_gallery_shots() {
             bench_glide(&agentwm, at, p, 1, 0);
             std::thread::sleep(Duration::from_millis(150));
             advance(0.05, 150);
-            bench_click(&agentwm);
+            shots_click(&agentwm);
             std::thread::sleep(Duration::from_millis(150));
             for k in 1..=4 {
                 advance(1.0 / 144.0 * k as f64, 200);

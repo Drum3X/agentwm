@@ -2210,3 +2210,43 @@ fn corner_len_is_hypot() {
         }
     }
 }
+
+#[test]
+fn date_reel_rows_drawn_from_kept_pictures_match_rows_drawn_afresh() {
+    let mut ui = ui();
+    let node = date_reel(
+        702,
+        DateReelMode::DateTime,
+        Some("2026-12-18T09:00"),
+        None,
+        None,
+        None,
+        DateReelLocale::EnUs,
+        MinuteStep::Five,
+        Vec::new(),
+        false,
+        false,
+        false,
+    );
+    let items = ui.layout(&node, [20.0, 20.0], 0.0);
+    let Item::DateReel { rect, columns, .. } = &items[0] else {
+        panic!("expected DateReel");
+    };
+    let x = rect[0] + columns[..4].iter().sum::<f32>() + columns[4] * 0.5;
+    assert!(ui.wheel(&items, [x, rect[1] + rect[3] / 2.0], 240.0, true));
+    let (w, h) = (900, 600);
+    for scale in [1.0f32, 2.0] {
+        for _ in 0..4 {
+            ui.step(&items, Pointer::default(), 1.0 / 144.0);
+            let (lw, lh) = ((w as f32 * scale) as usize, (h as f32 * scale) as usize);
+            let mut fresh = vec![[0.0f32; 4]; lw * lh];
+            let mut kept = fresh.clone();
+            ui.date_reels.get_mut(&702).unwrap().forget_pictures();
+            ui.paint(&items, scale, &mut fresh, lw);
+            ui.paint(&items, scale, &mut kept, lw);
+            let bits = |l: &[[f32; 4]]| l.iter().map(|p| p.map(f32::to_bits)).collect::<Vec<_>>();
+            assert!(bits(&fresh) == bits(&kept));
+            assert!(fresh.iter().any(|p| p[3] > 0.0));
+        }
+    }
+}

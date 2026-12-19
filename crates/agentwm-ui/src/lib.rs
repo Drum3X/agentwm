@@ -10,6 +10,9 @@ mod icons;
 mod layout;
 mod lenses;
 mod paint;
+#[cfg(test)]
+mod paint_ref;
+mod shadow;
 mod state;
 mod step;
 #[cfg(test)]

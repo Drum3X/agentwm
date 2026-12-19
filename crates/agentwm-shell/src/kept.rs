@@ -1,5 +1,6 @@
 //! A canvas kept from one frame to the next, so a frame neither allocates a new one nor clears
-//! or converts more of it than holds paint.
+//! or converts more of it than holds paint, and rows painted the same as last frame are copied
+//! from the bytes made then.
 
 use agentwm_gfx::liquid::controls::Layer as Canvas;
 
@@ -12,6 +13,15 @@ pub(crate) struct Kept {
     inked: Option<Area>,
     /// Where the buffer last sent had paint, or the whole surface when nothing was sent yet.
     sent: Option<Area>,
+    /// The canvas and the bytes of the last frame written, and each row's painted columns then;
+    /// `None` until a frame was written that the next can build on.
+    last: Option<Last>,
+}
+
+struct Last {
+    pixels: Vec<[f32; 4]>,
+    bytes: Vec<u8>,
+    spans: Vec<Option<(usize, usize)>>,
 }
 
 impl Kept {
@@ -20,6 +30,7 @@ impl Kept {
             canvas: Canvas::new(0, 0, 1.0),
             inked: None,
             sent: None,
+            last: None,
         }
     }
 
@@ -30,6 +41,7 @@ impl Kept {
             *c = Canvas::new(w, h, scale);
             self.inked = None;
             self.sent = Some([0, 0, w, h]);
+            self.last = None;
         } else if let Some([x0, y0, x1, y1]) = self.inked.take() {
             for y in y0..y1 {
                 c.pixels[y * w + x0..y * w + x1].fill([0.0; 4]);
@@ -39,49 +51,108 @@ impl Kept {
     }
 
     /// Writes the canvas into `out` (ARGB8888, little endian) and returns the area that changed
-    /// since the buffer before: where this one or the last one had paint.
+    /// since the buffer before.
     pub(crate) fn write(&mut self, out: &mut [u8]) -> Option<Area> {
-        let w = self.canvas.width;
+        let w = self.canvas.width.max(1);
+        let h = self.canvas.height;
+        let last = self.last.get_or_insert_with(|| Last {
+            pixels: Vec::new(),
+            bytes: Vec::new(),
+            spans: Vec::new(),
+        });
+        let fresh = last.pixels.len() != self.canvas.pixels.len();
+        if fresh {
+            last.pixels = vec![[0.0; 4]; self.canvas.pixels.len()];
+            last.bytes = vec![0; out.len()];
+            last.spans = vec![None; h];
+        }
         let mut inked: Option<Area> = None;
+        let mut changed: Option<Area> = None;
         for (y, (row, out)) in self
             .canvas
             .pixels
-            .chunks_exact(w.max(1))
-            .zip(out.chunks_exact_mut(w.max(1) * 4))
+            .chunks_exact(w)
+            .zip(out.chunks_exact_mut(w * 4))
             .enumerate()
         {
-            let blank = |p: &[f32; 4]| p.iter().all(|c| c.to_bits() == 0);
-            let Some(first) = row.iter().position(|p| !blank(p)) else {
-                out.fill(0);
-                continue;
-            };
-            let last = row
-                .iter()
-                .rposition(|p| !blank(p))
-                .expect("one is not blank");
-            out[..first * 4].fill(0);
-            out[(last + 1) * 4..].fill(0);
-            for (o, p) in out[first * 4..(last + 1) * 4]
-                .chunks_exact_mut(4)
-                .zip(&row[first..=last])
-            {
-                let [r, g, b, a] = p.map(byte);
-                o.copy_from_slice(&[b, g, r, a]);
+            let old_row = &mut last.pixels[y * w..(y + 1) * w];
+            let old_bytes = &mut last.bytes[y * w * 4..(y + 1) * w * 4];
+            let span = painted(row);
+            let same = !fresh
+                && span == last.spans[y]
+                && span.is_none_or(|(a, b)| same_bits(&row[a..b], &old_row[a..b]));
+            if same {
+                match span {
+                    Some((a, b)) => {
+                        out[..a * 4].fill(0);
+                        out[a * 4..b * 4].copy_from_slice(&old_bytes[a * 4..b * 4]);
+                        out[b * 4..].fill(0);
+                    }
+                    None => out.fill(0),
+                }
+            } else {
+                convert_row(row, span, out);
+                if let Some((a, b)) = span {
+                    old_row[a..b].copy_from_slice(&row[a..b]);
+                    old_bytes[a * 4..b * 4].copy_from_slice(&out[a * 4..b * 4]);
+                }
+                let old_span = std::mem::replace(&mut last.spans[y], span);
+                for (x0, x1) in [old_span, span].into_iter().flatten() {
+                    changed = union(changed, Some([x0, y, x1, y + 1]));
+                }
             }
-            inked = Some(match inked {
-                None => [first, y, last + 1, y + 1],
-                Some([x0, y0, x1, _]) => [x0.min(first), y0, x1.max(last + 1), y + 1],
-            });
+            if let Some((first, end)) = span {
+                inked = union(inked, Some([first, y, end, y + 1]));
+            }
         }
         self.inked = inked;
-        let changed = union(self.sent, inked);
-        self.sent = inked;
-        changed
+        let sent = std::mem::replace(&mut self.sent, inked);
+        if fresh { union(sent, inked) } else { changed }
     }
 
     /// The canvas was left blank this frame and nothing of it is sent.
     pub(crate) fn blank(&mut self) {
         self.sent = None;
+        self.last = None;
+    }
+}
+
+/// Whether two rows hold the very same bits.
+fn same_bits(a: &[[f32; 4]], b: &[[f32; 4]]) -> bool {
+    as_bytes(a) == as_bytes(b)
+}
+
+fn as_bytes(p: &[[f32; 4]]) -> &[u8] {
+    // SAFETY: `[f32; 4]` has no padding and every byte of it is initialised; u8 has no alignment.
+    unsafe { std::slice::from_raw_parts(p.as_ptr().cast::<u8>(), std::mem::size_of_val(p)) }
+}
+
+/// A row's painted columns `first..end`: every pixel outside is all zero bits.
+fn painted(row: &[[f32; 4]]) -> Option<(usize, usize)> {
+    let inked = |p: &[u8]| u128::from_ne_bytes(p.try_into().expect("16 bytes")) != 0;
+    let bytes = as_bytes(row);
+    let first = bytes.chunks_exact(16).position(inked)?;
+    let last = bytes.chunks_exact(16).rposition(inked)?;
+    Some((first, last + 1))
+}
+
+/// Converts one row whose painted columns are `span`; columns outside become zero.
+fn convert_row(row: &[[f32; 4]], span: Option<(usize, usize)>, out: &mut [u8]) {
+    let Some((first, end)) = span else {
+        out.fill(0);
+        return;
+    };
+    let last = end - 1;
+    out[..first * 4].fill(0);
+    out[(last + 1) * 4..].fill(0);
+    for (o, p) in out[first * 4..(last + 1) * 4]
+        .chunks_exact_mut(4)
+        .zip(&row[first..=last])
+    {
+        o[0] = byte(p[2]);
+        o[1] = byte(p[1]);
+        o[2] = byte(p[0]);
+        o[3] = byte(p[3]);
     }
 }
 
@@ -161,6 +232,12 @@ mod tests {
                 (5, 5, [-0.0, 0.0, 0.0, 0.0]),
             ],
             vec![(8, 3, [0.3, 0.3, 0.3, 0.3])],
+            vec![(8, 3, [0.3, 0.3, 0.3, 0.3])],
+            vec![(8, 3, [0.3, 0.3, 0.3, 0.3]), (2, 3, [0.5, 0.5, 0.5, 0.5])],
+            vec![(8, 3, [0.3, 0.3, 0.3, 0.3]), (2, 3, [0.5, 0.5, 0.5, 0.5])],
+            vec![(8, 3, [0.3, 0.3, 0.3, 0.3]), (2, 3, [0.5, 0.5, 0.6, 0.5])],
+            vec![(3, 2, [0.5, 0.25, 1.0, 1.0]), (9, 7, [0.1, 0.2, 0.3, 0.4])],
+            vec![(3, 2, [0.5, 0.25, 1.0, 1.0]), (9, 7, [0.1, 0.2, 0.3, 0.4])],
         ];
         for (i, dabs) in frames.iter().enumerate() {
             let mut fresh = Canvas::new(w, h, 1.0);
@@ -170,6 +247,8 @@ mod tests {
                 dab(&mut fresh, x, y, v);
             }
             assert_eq!(kept.canvas.pixels, fresh.pixels, "frame {i} starts clean");
+            // A buffer from the pool holds anything: every byte must be written.
+            out.fill(0x5A);
             let damage = kept.write(&mut out);
             assert_eq!(out, converted(&fresh), "frame {i}");
             for y in 0..h {

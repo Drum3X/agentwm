@@ -63,7 +63,12 @@ pub(crate) struct DateReelState {
     pub focused_col: Option<usize>,
     pub dragging_col: Option<usize>,
     runs: HashMap<(String, u16), Run>,
+    /// Rows drawn off-screen before they are moved and squashed into place, by text, weight,
+    /// colour and box size.
+    pictures: HashMap<PictureKey, Vec<[f32; 4]>>,
 }
+
+type PictureKey = (String, u16, [u32; 6]);
 
 impl DateReelState {
     pub fn new(fonts: &mut Fonts, config: DateReelConfig) -> Self {
@@ -76,6 +81,7 @@ impl DateReelState {
             focused_col: None,
             dragging_col: None,
             runs: HashMap::new(),
+            pictures: HashMap::new(),
         }
     }
 
@@ -87,6 +93,11 @@ impl DateReelState {
             self.dragging_col = None;
             self.pressed = false;
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_pictures(&mut self) {
+        self.pictures.clear();
     }
 
     pub fn total_width(&self) -> f32 {
@@ -161,7 +172,10 @@ impl DateReelState {
 
         let col_cy = y + total_h / 2.0;
         let pad = 4.0;
-        let mut scratch = Vec::new();
+        let mut pictures = std::mem::take(&mut self.pictures);
+        if pictures.len() > 512 {
+            pictures.clear();
+        }
         let col_count = self.col_widths.len().min(self.reel.column_count());
         let rows_by_col: Vec<_> = (0..col_count)
             .map(|col_idx| self.reel.visible_rows(col_idx))
@@ -198,6 +212,7 @@ impl DateReelState {
                     let row_top = row_cy - half_h;
                     let row_bot = row_cy + half_h;
                     let run = self.run_for(fonts, &row.text, 400);
+                    let picture = (row.text.as_str(), 400);
                     if row_top < band_y {
                         paint_projected_row(
                             fonts,
@@ -210,7 +225,8 @@ impl DateReelState {
                             top_clip,
                             pad,
                             scale,
-                            &mut scratch,
+                            &mut pictures,
+                            picture,
                             layer,
                             width,
                         );
@@ -227,7 +243,8 @@ impl DateReelState {
                             bot_clip,
                             pad,
                             scale,
-                            &mut scratch,
+                            &mut pictures,
+                            picture,
                             layer,
                             width,
                         );
@@ -269,6 +286,7 @@ impl DateReelState {
                         continue;
                     }
                     let run = self.run_for(fonts, &row.text, 500);
+                    let picture = (row.text.as_str(), 500);
                     paint_projected_row(
                         fonts,
                         &run,
@@ -280,7 +298,8 @@ impl DateReelState {
                         lens_clip,
                         pad,
                         scale,
-                        &mut scratch,
+                        &mut pictures,
+                        picture,
                         layer,
                         width,
                     );
@@ -300,6 +319,7 @@ impl DateReelState {
 
             col_x += col_w;
         }
+        self.pictures = pictures;
     }
 }
 
@@ -329,7 +349,8 @@ fn paint_projected_row(
     clip: [f32; 4],
     pad: f32,
     scale: f32,
-    scratch: &mut Vec<[f32; 4]>,
+    pictures: &mut HashMap<PictureKey, Vec<[f32; 4]>>,
+    (text, weight): (&str, u16),
     layer: &mut [[f32; 4]],
     width: usize,
 ) {
@@ -360,20 +381,34 @@ fn paint_projected_row(
 
     let lw = ((body[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
     let lh = ((body[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
-    scratch.clear();
-    scratch.resize(lw * lh, [0.0; 4]);
-    fonts.paint(
-        run,
-        pad + tx_rel,
-        pad + baseline_rel,
-        scale,
-        colour,
-        1.0,
-        scratch,
-        lw,
+    let key = (
+        text.to_string(),
+        weight,
+        [
+            colour[0].to_bits(),
+            colour[1].to_bits(),
+            colour[2].to_bits(),
+            body[2].to_bits(),
+            body[3].to_bits(),
+            scale.to_bits(),
+        ],
     );
+    let picture = pictures.entry(key).or_insert_with(|| {
+        let mut picture = vec![[0.0; 4]; lw * lh];
+        fonts.paint(
+            run,
+            pad + tx_rel,
+            pad + baseline_rel,
+            scale,
+            colour,
+            1.0,
+            &mut picture,
+            lw,
+        );
+        picture
+    });
     blit_transformed_clipped(
-        scratch,
+        picture,
         lw,
         lh,
         pad,
