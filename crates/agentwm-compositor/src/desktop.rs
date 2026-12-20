@@ -3,7 +3,7 @@
 //! settings, which GTK reads, and xdg-desktop-portal-gnome hands on to Qt, browsers and Electron
 //! programs through the portal.
 
-use agentwm_config::{Color, ColorScheme};
+use agentwm_config::{Appearance, Color};
 
 use crate::state::State;
 
@@ -15,11 +15,7 @@ impl State {
         let theme = &self.config.theme;
         let cursor = &self.config.cursor;
         let mut set: Vec<(&str, String)> = Vec::new();
-        match theme.color_scheme {
-            ColorScheme::Dark => set.push(("color-scheme", "prefer-dark".into())),
-            ColorScheme::Light => set.push(("color-scheme", "prefer-light".into())),
-            ColorScheme::Default => {}
-        }
+        set.push(("color-scheme", color_scheme(theme.appearance).into()));
         set.push(("accent-color", gnome_accent(theme.accent).into()));
         set.extend(theme.gtk_theme.clone().map(|t| ("gtk-theme", t)));
         set.extend(theme.icon_theme.clone().map(|t| ("icon-theme", t)));
@@ -73,9 +69,23 @@ pub fn gnome_accent(c: Color) -> &'static str {
         .map_or("red", |(_, name)| name)
 }
 
+/// What GNOME's color-scheme says for `appearance`: the same light or dark agentwm draws itself.
+pub fn color_scheme(appearance: Appearance) -> &'static str {
+    match appearance {
+        Appearance::Dark => "prefer-dark",
+        Appearance::Light => "prefer-light",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_are_told_the_appearance_agentwm_draws() {
+        assert_eq!(color_scheme(Appearance::Dark), "prefer-dark");
+        assert_eq!(color_scheme(Appearance::Light), "prefer-light");
+    }
 
     #[test]
     fn accents_map_to_the_nearest_gnome_one() {

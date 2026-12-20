@@ -439,8 +439,8 @@ impl Ui {
                             let alpha = if *disabled { op * 0.4 } else { op };
                             let oy = dy + ride_y;
                             if *hovered == Some(idx) && !*disabled {
-                                let bg = if *dark > 0.5 { [1.0; 3] } else { [0.0; 3] };
-                                let bg_a = if *dark > 0.5 { 0.12 } else { 0.08 } * op;
+                                let hl = Tokens::for_dark(*dark).highlight;
+                                let (bg, bg_a) = (hl.color, hl.alpha * op);
                                 fill_alpha(
                                     [
                                         rect[0] - shift[0],
@@ -579,11 +579,7 @@ impl Ui {
                                 width,
                             );
                         }
-                        let red = Colour::OnGlass {
-                            light: [220.0 / 255.0, 38.0 / 255.0, 38.0 / 255.0],
-                            dark: [248.0 / 255.0, 113.0 / 255.0, 113.0 / 255.0],
-                        }
-                        .pick(*dark);
+                        let red = Colour::DESTRUCTIVE.pick(*dark);
                         for (idx, row) in rows.iter().enumerate() {
                             let (op, dy) = row_states[idx];
                             if op <= 0.004 {
@@ -666,11 +662,8 @@ impl Ui {
                         dark,
                     } => {
                         let tr = [track[0] - shift[0], track[1] - shift[1], track[2], track[3]];
-                        let (track_col, track_a) = if *dark > 0.5 {
-                            ([1.0; 3], 0.08)
-                        } else {
-                            ([0.0; 3], 0.05)
-                        };
+                        let track = Tokens::for_dark(*dark).control_track;
+                        let (track_col, track_a) = (track.color, track.alpha);
                         fill_alpha(tr, tr[3] / 2.0, track_col, track_a, scale, layer, width);
                         let (hl_op, traveling, hovers) = match self.tabs.get(id) {
                             Some(st) => (
@@ -685,11 +678,7 @@ impl Ui {
                         if hl_op > 0.004
                             && let Some((_, rect)) = options.get(*selected)
                         {
-                            let hl_col = if *dark > 0.5 {
-                                [64.0 / 255.0; 3]
-                            } else {
-                                [1.0; 3]
-                            };
+                            let hl_col = Tokens::for_dark(*dark).selected_segment;
                             fill_alpha(
                                 [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
                                 rect[3] / 2.0,
@@ -701,11 +690,7 @@ impl Ui {
                             );
                         }
                         let active_col = Colour::TEXT.pick(*dark);
-                        let muted_col = Colour::OnGlass {
-                            light: [115.0 / 255.0; 3],
-                            dark: [163.0 / 255.0; 3],
-                        }
-                        .pick(*dark);
+                        let muted_col = Colour::TERTIARY.pick(*dark);
                         for (idx, (run, rect)) in options.iter().enumerate() {
                             let mix_t = if idx == *selected && !traveling {
                                 1.0
@@ -1075,11 +1060,7 @@ impl Ui {
                             }
                         }
                         if cv.opacity > 0.004 {
-                            let red = Colour::OnGlass {
-                                light: [220.0 / 255.0, 38.0 / 255.0, 38.0 / 255.0],
-                                dark: [248.0 / 255.0, 113.0 / 255.0, 113.0 / 255.0],
-                            }
-                            .pick(*dark);
+                            let red = Colour::DESTRUCTIVE.pick(*dark);
                             let paint_rows =
                                 |fonts: &mut Fonts,
                                  icons: &mut Icons,
@@ -1630,8 +1611,8 @@ impl Ui {
                                     width,
                                 );
                             } else {
-                                let hl_bg = if *dark > 0.5 { [1.0; 3] } else { [0.0; 3] };
-                                let hl_a = if *dark > 0.5 { 0.12 } else { 0.08 } * list_alpha;
+                                let hl = Tokens::for_dark(*dark).highlight;
+                                let (hl_bg, hl_a) = (hl.color, hl.alpha * list_alpha);
                                 for (idx, (label, desc, icon)) in rows_to_draw.iter().enumerate() {
                                     let ry = list_y0 + idx as f32 * SEARCH_ROW_H;
                                     if ry >= sy + cur_h - 4.0 {
@@ -2050,18 +2031,12 @@ impl Ui {
                     } => {
                         let hovered = self.action_resets.get(id).is_some_and(|s| s.hovered);
                         let t = dark.clamp(0.0, 1.0);
-                        let light_col = if hovered {
-                            [23.0 / 255.0; 3]
+                        let col = if hovered {
+                            Colour::TEXT
                         } else {
-                            [82.0 / 255.0; 3]
-                        };
-                        let dark_col = if hovered {
-                            [1.0; 3]
-                        } else {
-                            [163.0 / 255.0; 3]
-                        };
-                        let col =
-                            [0, 1, 2].map(|c| light_col[c] + (dark_col[c] - light_col[c]) * t);
+                            Colour::SECONDARY
+                        }
+                        .pick(t);
                         let sx = rect[0] - shift[0];
                         let sy = rect[1] - shift[1];
                         self.icons.paint(
@@ -2677,11 +2652,7 @@ impl Ui {
                 };
                 let inp_clip = [ix, inp_r[1], inp_avail_w, inp_h];
                 if is_focused && selected_all && !cur_text.is_empty() {
-                    let hl_col = if *dark > 0.5 {
-                        [0.0, 145.0 / 255.0, 1.0]
-                    } else {
-                        [0.0, 136.0 / 255.0, 1.0]
-                    };
+                    let hl_col = Tokens::for_dark(*dark).system_blue;
                     fill_alpha(
                         [
                             ix - 2.0,
@@ -2757,22 +2728,14 @@ impl Ui {
             );
 
             let (conf_bg, conf_bg_a, conf_ink) = if *destructive {
-                let red = if *dark > 0.5 {
-                    [1.0, 66.0 / 255.0, 69.0 / 255.0]
-                } else {
-                    [1.0, 56.0 / 255.0, 60.0 / 255.0]
-                };
+                let red = Tokens::for_dark(*dark).alert_red;
                 (
                     *text_colour,
                     if hovered_btn == Some(1) { 0.15 } else { 0.10 },
                     red,
                 )
             } else {
-                let blue: [f32; 3] = if *dark > 0.5 {
-                    [0.0, 145.0 / 255.0, 1.0]
-                } else {
-                    [0.0, 136.0 / 255.0, 1.0]
-                };
+                let blue: [f32; 3] = Tokens::for_dark(*dark).system_blue;
                 let bg = if hovered_btn == Some(1) {
                     if *dark > 0.5 {
                         blue.map(|c| (c * 1.10).min(1.0))

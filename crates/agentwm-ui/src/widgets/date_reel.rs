@@ -154,17 +154,10 @@ impl DateReelState {
 
         let band_alpha = 0.05 + 0.05 * dark;
         let band_lum = (0.10 * dark) / band_alpha;
-        let drum_col = Colour::OnGlass {
-            light: [115.0 / 255.0; 3],
-            dark: [161.0 / 255.0; 3],
-        }
-        .pick(dark);
+        let drum_col = Colour::TERTIARY.pick(dark);
         let invalid = self.reel.is_invalid();
         let lens_col = if invalid {
-            Colour::OnGlass {
-                light: [1.0, 59.0 / 255.0, 48.0 / 255.0],
-                dark: [1.0, 69.0 / 255.0, 58.0 / 255.0],
-            }
+            Colour::SYSTEM_RED
         } else {
             Colour::TEXT
         }

@@ -16,7 +16,7 @@
     built with glass; without it a program draws its surfaces plainly.
   </description>
 
-  <interface name="agentwm_glass_manager_v1" version="1">
+  <interface name="agentwm_glass_manager_v1" version="2">
     <description summary="makes glass for surfaces">
       Lets a program put glass under its surfaces.
     </description>
@@ -41,7 +41,7 @@
     </request>
   </interface>
 
-  <interface name="agentwm_glass_v1" version="1">
+  <interface name="agentwm_glass_v1" version="2">
     <description summary="the glass under one surface">
       The lenses of a surface. They are double-buffered: reset and add_lens change what the
       next wl_surface.commit applies; a commit after neither keeps the lenses as they were.
@@ -105,9 +105,9 @@
 
     <event name="tone">
       <description summary="whether the glass came out light or dark">
-        Glass takes the tone of what is behind it, as the kit picks white glass on a light page
-        and black glass on a dark one. Sent for the first lens when it is first drawn and
-        whenever its tone changes, so the program can colour what it draws on the glass.
+        Deprecated: only sent to version 1 objects, which get no theme event. It is the theme's
+        appearance (light glass for the light appearance, dark for the dark one), never the page
+        behind; sent when the object is made and whenever the appearance changes.
       </description>
       <arg name="tone" type="uint" enum="tone"/>
     </event>
@@ -115,10 +115,10 @@
     <event name="lens_light">
       <description summary="how light the page under one lens is">
         For each lens, by its place among those added since the last reset (from 0): how
-        light what is behind it is, from 0 (a dark page: black glass) to 1 (a light page: white
-        glass). When what is behind turns, the glass fades from one to the other and this is
-        sent as it goes, so the program can fade what it draws on that lens with it. Tinted
-        glass keeps its own colour and gets none.
+        light the glass came out, from 0 (black glass) to 1 (white glass). The theme's
+        appearance picks the end (0 dark, 1 light); what is behind only nudges it toward itself,
+        by at most 0.12, so it never crosses the middle. Sent as it changes, so the program can
+        shade what it draws on that lens with it. Tinted glass keeps its own colour and gets none.
       </description>
       <arg name="index" type="uint"/>
       <arg name="light" type="fixed"/>
@@ -131,6 +131,27 @@
         should draw its surface as a plain, opaque one.
       </description>
       <arg name="state" type="uint" enum="state"/>
+    </event>
+
+    <enum name="appearance" since="2">
+      <entry name="dark" value="0" summary="dark glass, light content on it"/>
+      <entry name="light" value="1" summary="light glass, dark content on it"/>
+    </enum>
+
+    <event name="theme" since="2">
+      <description summary="the theme everything is drawn in">
+        The one theme agentwm and its programs draw in, from [theme] in agentwm's config: light
+        or dark, the accent colour, and the glass tint (its colour, how much of its hue the glass
+        takes and how much it leans toward what is behind it). Sent when the object is made and
+        again with a new serial whenever the config changes it. The program colours everything
+        it draws from this, never from what is behind its glass. Colours are 0xRRGGBB.
+      </description>
+      <arg name="serial" type="uint" summary="grows with each theme sent"/>
+      <arg name="appearance" type="uint" enum="appearance"/>
+      <arg name="accent" type="uint"/>
+      <arg name="tint" type="uint"/>
+      <arg name="tint_amount" type="fixed"/>
+      <arg name="background_hint" type="fixed"/>
     </event>
   </interface>
 </protocol>

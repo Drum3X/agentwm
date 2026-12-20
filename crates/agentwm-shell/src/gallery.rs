@@ -569,10 +569,7 @@ pub(crate) fn gallery_with_readout(
             use agentwm_ui::{
                 ActionWork, Icon, SlideIcon, SlideSize, plain_button, slide_to_confirm,
             };
-            let muted = Colour::OnGlass {
-                light: rgb(82, 82, 82),
-                dark: rgb(163, 163, 163),
-            };
+            let muted = Colour::SECONDARY;
             let display_style = Style {
                 size: 18.0,
                 weight: 600,
@@ -650,14 +647,8 @@ pub(crate) fn gallery_with_readout(
                         true,
                         0.9,
                         Some(2.6),
-                        Colour::OnGlass {
-                            light: rgb(23, 23, 23),
-                            dark: [1.0; 3],
-                        },
-                        Colour::OnGlass {
-                            light: [1.0; 3],
-                            dark: rgb(23, 23, 23),
-                        },
+                        Colour::TEXT,
+                        Colour::INVERSE,
                         false,
                         ActionWork::SucceedAfter(0.0),
                     ),
@@ -703,10 +694,7 @@ pub(crate) fn gallery_with_readout(
             use agentwm_ui::{DateReelLocale, DateReelMode, MinuteStep, date_reel};
             let mut readout_style = Style::new(14.0, 400);
             readout_style.tabular_nums = true;
-            let readout_col = Colour::OnGlass {
-                light: rgb(115, 115, 115),
-                dark: rgb(161, 161, 161),
-            };
+            let readout_col = Colour::TERTIARY;
             Node::Column {
                 children: vec![
                     date_reel(
@@ -965,10 +953,7 @@ fn counter_demo(range: &str) -> Node {
                     Node::Line {
                         text: format!("Distance this {range}"),
                         style: label,
-                        colour: Colour::OnGlass {
-                            light: rgb(82, 82, 82),
-                            dark: rgb(161, 161, 161),
-                        },
+                        colour: Colour::SECONDARY,
                         height: 20.0,
                     },
                 ],

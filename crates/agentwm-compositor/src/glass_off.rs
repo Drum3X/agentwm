@@ -91,6 +91,8 @@ impl State {
 
     pub fn glass_state_changed(&mut self) {}
 
+    pub fn tell_theme(&mut self) {}
+
     pub fn pointer_on(&self, _output: &str) -> Option<[f32; 2]> {
         None
     }
@@ -270,5 +272,7 @@ impl<R: AsGles> RenderElement<R> for SweepElement {
 }
 
 pub fn set_tint(_tint: &agentwm_config::GlassTint) {}
+
+pub fn set_appearance(_appearance: agentwm_config::Appearance) {}
 
 pub fn warm_liquid<R>(_renderer: &mut R) {}

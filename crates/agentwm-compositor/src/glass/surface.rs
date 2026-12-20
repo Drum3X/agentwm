@@ -106,13 +106,12 @@ pub struct ControlSlot {
 }
 
 /// A surface's glass object while it has one: the first of the slots its lenses copy into,
-/// the object, and the tone it was last told.
+/// the object.
 struct Taken(Mutex<Option<Held>>);
 
 struct Held {
     slot: usize,
     glass: Option<Weak<AgentwmGlassV1>>,
-    tone: Option<bool>,
     /// The lightness last told for each lens.
     lights: Vec<Option<f32>>,
     /// Stable render-element slots for this surface's controls.
@@ -120,9 +119,37 @@ struct Held {
 }
 
 static NEXT_SLOT: AtomicUsize = AtomicUsize::new(1 << 16);
+static THEME_SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// Tells `glass` the theme: the theme event from version 2, the old tone (the appearance's,
+/// never the page's) before it.
+pub(crate) fn send_theme(glass: &AgentwmGlassV1, theme: &agentwm_config::Theme) {
+    let dark = theme.appearance == agentwm_config::Appearance::Dark;
+    if glass.version() < 2 {
+        glass.tone(if dark {
+            agentwm_glass_v1::Tone::Dark
+        } else {
+            agentwm_glass_v1::Tone::Light
+        });
+        return;
+    }
+    let rgb = |c: agentwm_config::Color| agentwm_gfx::theme::pack([c.r, c.g, c.b]);
+    glass.theme(
+        THEME_SERIAL.fetch_add(1, Ordering::Relaxed),
+        if dark {
+            agentwm_glass_v1::Appearance::Dark
+        } else {
+            agentwm_glass_v1::Appearance::Light
+        },
+        rgb(theme.accent),
+        rgb(theme.glass.color),
+        theme.glass.amount as f64,
+        theme.glass.background as f64,
+    );
+}
 
 pub fn create_global(dh: &DisplayHandle) {
-    dh.create_global::<State, AgentwmGlassManagerV1, _>(1, ManagerGlobal);
+    dh.create_global::<State, AgentwmGlassManagerV1, _>(2, ManagerGlobal);
 }
 
 /// The lenses drawn under `surface` now, in its own coordinates, and the first slot of their
@@ -205,33 +232,6 @@ pub fn control_views_of(
     })
 }
 
-/// Tells the program of `surface` its first lens came out dark (black glass) or light, when
-/// that changed.
-pub fn tell_tone(surface: &WlSurface, dark: bool) {
-    with_states(surface, |states| {
-        let Some(taken) = states.data_map.get::<Taken>() else {
-            return;
-        };
-        let Ok(mut taken) = taken.0.lock() else {
-            return;
-        };
-        let Some(held) = taken.as_mut() else {
-            return;
-        };
-        if held.tone == Some(dark) {
-            return;
-        }
-        if let Some(glass) = held.glass.as_ref().and_then(|g| g.upgrade().ok()) {
-            held.tone = Some(dark);
-            glass.tone(if dark {
-                agentwm_glass_v1::Tone::Dark
-            } else {
-                agentwm_glass_v1::Tone::Light
-            });
-        }
-    });
-}
-
 /// Tells the program how light the page under each lens (by its index) is, where that changed.
 pub fn tell_lights(surface: &WlSurface, lights: &[(usize, f32)]) {
     with_states(surface, |states| {
@@ -263,6 +263,16 @@ pub fn tell_lights(surface: &WlSurface, lights: &[(usize, f32)]) {
 
 impl State {
     /// Tells every glass object whether glass is drawn, after the settings changed.
+    /// Tells every glass object the theme, after the config changed it.
+    pub fn tell_theme(&mut self) {
+        self.glass.objects.retain(|g| g.upgrade().is_ok());
+        for glass in &self.glass.objects {
+            if let Ok(glass) = glass.upgrade() {
+                send_theme(&glass, &self.config.theme);
+            }
+        }
+    }
+
     pub fn glass_state_changed(&mut self) {
         let on = self.config.glass.enabled;
         self.glass.objects.retain(|g| g.upgrade().is_ok());
@@ -328,7 +338,6 @@ impl Dispatch2<AgentwmGlassManagerV1, State> for ManagerData {
                     *taken = Some(Held {
                         slot: NEXT_SLOT.fetch_add(MOST, Ordering::Relaxed),
                         glass: None,
-                        tone: None,
                         lights: Vec::new(),
                         controls: Vec::new(),
                     });
@@ -348,6 +357,7 @@ impl Dispatch2<AgentwmGlassManagerV1, State> for ManagerData {
                     },
                 );
                 glass.state(state_of(state.config.glass.enabled));
+                send_theme(&glass, &state.config.theme);
                 with_states(&surface, |states| {
                     if let Some(held) = states
                         .data_map

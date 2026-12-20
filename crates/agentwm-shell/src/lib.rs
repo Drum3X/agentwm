@@ -88,9 +88,8 @@ struct Shell {
     repeat_rate: i32,
     repeat_delay: i32,
     held_key: Option<(u32, Key, Instant)>,
-    dark: bool,
-    /// agentwm has said whether the glass came out light or dark.
-    toned: bool,
+    /// The theme agentwm told (agentwm-glass-v1 theme): it alone picks light or dark.
+    theme: Option<agentwm_gfx::theme::Theme>,
     /// The sweep demo's page as last painted, and what it was painted for.
     painted: Option<(String, Vec<u8>)>,
     /// The canvases drawn into, kept from frame to frame: the page, and what lies over its glass.
@@ -150,7 +149,7 @@ pub fn run(options: Options) {
             (child, ss)
         });
     let glass = globals
-        .bind::<AgentwmGlassManagerV1, _, _>(&qh, 1..=1, Quiet)
+        .bind::<AgentwmGlassManagerV1, _, _>(&qh, 2..=2, Quiet)
         .ok()
         .map(|manager| manager.get_glass(&surface, &qh, Quiet));
     let layer = layers.create_layer_surface(&qh, surface, Layer::Top, Some("agentwm-shell"), None);
@@ -264,8 +263,7 @@ pub fn run(options: Options) {
         repeat_rate: 25,
         repeat_delay: 400,
         held_key: None,
-        dark: false,
-        toned: false,
+        theme: None,
         painted: None,
         main: kept::Kept::new(),
         front_kept: kept::Kept::new(),
@@ -412,6 +410,12 @@ fn island(time: &str) -> Node {
 }
 
 impl Shell {
+    /// Dark glass, as the theme says; dark until agentwm has told it.
+    fn dark(&self) -> bool {
+        self.theme
+            .is_none_or(|t| t.appearance == agentwm_gfx::theme::Appearance::Dark)
+    }
+
     /// The screen the shell is on, logical px.
     fn screen(&self) -> [f32; 2] {
         self.outputs
@@ -533,7 +537,7 @@ impl Shell {
                 self.sweep
                     .as_ref()
                     .expect("checked")
-                    .node(&self.ui, self.dark || self.plain),
+                    .node(&self.ui, self.dark() || self.plain),
                 *at,
             ),
             Some((name, at)) => (
@@ -555,7 +559,7 @@ impl Shell {
             }
         };
         // The text fades between its colours as the glass does between light and dark.
-        let dark = self.dark && !self.plain;
+        let dark = self.dark() && !self.plain;
         let target = if dark { 1.0 } else { 0.0 };
         let now = self.dark_mix.unwrap_or(target);
         let mut mix = now + (target - now) * (1.0 - (-dt / TONE_FADE).exp());
@@ -606,14 +610,14 @@ impl Shell {
         let t_step = now_inst.elapsed();
         let mut preset_clicked = false;
         let screen = self.screen();
-        let light = !(self.dark || self.plain);
+        let light = !(self.dark() || self.plain);
         let clicked = self.ui.take_clicked_buttons();
         if let Some(sweep) = &mut self.sweep {
             for &bid in &clicked {
                 sweep.clicked(bid, &probed, &self.ui, screen, light);
             }
-            // (Played from outside only once agentwm has said how light the page is.)
-            if self.toned {
+            // (Played from outside only once agentwm has told the theme.)
+            if self.theme.is_some() {
                 sweep.autoplay(&probed, &self.ui, screen, light);
             }
             preset_clicked |= !clicked.is_empty();
@@ -648,7 +652,7 @@ impl Shell {
                 .sweep
                 .as_ref()
                 .expect("checked")
-                .node(&self.ui, self.dark || self.plain),
+                .node(&self.ui, self.dark() || self.plain),
             Some((name, _)) => gallery_with_readout(
                 name,
                 &self.date_reel_default,
@@ -954,9 +958,23 @@ impl Dispatch2<AgentwmGlassV1, Shell> for Quiet {
             agentwm_glass_v1::Event::State { state } => {
                 shell.plain = state != WEnum::Value(agentwm_glass_v1::State::Glass);
             }
-            agentwm_glass_v1::Event::Tone { tone } => {
-                shell.dark = tone == WEnum::Value(agentwm_glass_v1::Tone::Dark);
-                shell.toned = true;
+            agentwm_glass_v1::Event::Theme {
+                serial,
+                appearance,
+                accent,
+                tint,
+                tint_amount,
+                background_hint,
+            } => {
+                let light = appearance == WEnum::Value(agentwm_glass_v1::Appearance::Light);
+                shell.write(format_args!("theme {serial} light={light}"));
+                shell.theme = Some(theme_of(
+                    light,
+                    accent,
+                    tint,
+                    tint_amount as f32,
+                    background_hint as f32,
+                ));
             }
             agentwm_glass_v1::Event::LensLight { index, light } => {
                 if let Some(&id) = shell.lens_ids.get(index as usize) {
@@ -1221,5 +1239,44 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for Quiet {
         }
         let _ = qh;
         shell.dirty = true;
+    }
+}
+
+/// The theme from agentwm-glass-v1's theme event.
+fn theme_of(
+    light: bool,
+    accent: u32,
+    tint: u32,
+    tint_amount: f32,
+    background_hint: f32,
+) -> agentwm_gfx::theme::Theme {
+    use agentwm_gfx::theme::{Appearance, Theme, unpack};
+    Theme {
+        appearance: if light {
+            Appearance::Light
+        } else {
+            Appearance::Dark
+        },
+        accent: unpack(accent),
+        tint: agentwm_gfx::tint::Tint {
+            color: unpack(tint),
+            amount: tint_amount,
+            background: background_hint,
+        },
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::theme_of;
+    use agentwm_gfx::theme::Appearance;
+
+    #[test]
+    fn the_theme_event_gives_the_appearance_and_colours() {
+        let t = theme_of(true, 0xff0000, 0x007aff, 0.08, 0.05);
+        assert_eq!(t.appearance, Appearance::Light);
+        assert_eq!(t.accent, [1.0, 0.0, 0.0]);
+        assert_eq!(t.tint.amount, 0.08);
+        assert_eq!(theme_of(false, 0, 0, 0.0, 0.0).appearance, Appearance::Dark);
     }
 }

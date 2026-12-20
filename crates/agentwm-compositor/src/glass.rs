@@ -58,6 +58,24 @@ pub fn set_tint(t: &agentwm_config::GlassTint) {
 pub(crate) fn tint() -> Tint {
     *TINT.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The theme's appearance, for every glass drawn from now on: it picks light or dark glass.
+pub fn set_appearance(a: agentwm_config::Appearance) {
+    LIGHT.store(
+        a == agentwm_config::Appearance::Light,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+pub(crate) fn appearance() -> agentwm_gfx::theme::Appearance {
+    if LIGHT.load(std::sync::atomic::Ordering::Relaxed) {
+        agentwm_gfx::theme::Appearance::Light
+    } else {
+        agentwm_gfx::theme::Appearance::Dark
+    }
+}
 pub use sweep::SweepElement;
 
 pub use liquid::LiquidElement;
@@ -838,9 +856,14 @@ impl GlassElement {
             let behind = probe
                 .as_ref()
                 .and_then(|p| p.borrow_mut().update(renderer.gles()));
-            let backdrop = |j: usize| match behind {
-                Some(c) => [c[j][0], c[j][1], c[j][2], 1.0],
-                None => [0.0; 4],
+            // Adaptive glass tints for the page the theme makes it for: what is behind only
+            // nudges it, so it never turns light or dark by itself.
+            let backdrop = |j: usize| {
+                if !adaptive {
+                    return [0.0; 4];
+                }
+                let c = agentwm_gfx::theme::surface(appearance(), behind.map(|c| c[j]));
+                [c[0], c[1], c[2], 1.0]
             };
             let mut uniforms = vec![
                 Uniform::new("size", [size.w as f32, size.h as f32]),
@@ -1277,11 +1300,6 @@ pub fn surface_elements<R: AsGles>(
         })
         .collect();
     let out = LiquidElement::of(renderer, &frames, scale, screen, first, turned);
-    // (Tinted and fixed-color lenses keep their own colour: the tone is that of the first glass
-    // that adapts to the page, falling back to the probed backdrop tone otherwise.)
-    if let Some(dark) = liquid::surface_tone(&out) {
-        surface::tell_tone(surface, dark);
-    }
     let lights: Vec<(usize, f32)> = out.iter().filter_map(LiquidElement::light).collect();
     surface::tell_lights(surface, &lights);
     let (over, under) = out.into_iter().partition(LiquidElement::over);

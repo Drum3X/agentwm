@@ -14,23 +14,19 @@ pub struct Theme {
     pub background: Color,
     /// Frames around the user's windows an agent works in, and an agent's screen preview.
     pub agent: Color,
-    pub color_scheme: ColorScheme,
     /// GTK and icon themes to set for programs when agentwm is the session.
     pub gtk_theme: Option<String>,
     pub icon_theme: Option<String>,
     /// The tint of the glass agentwm draws (its own UI and the shell's glass).
     pub glass: GlassTint,
-    /// Whether agentwm's own glass (Alt-Tab) is dark or light material, as macOS's system
-    /// appearance: what is behind the glass only nudges it, it does not pick it.
+    /// Light or dark, as macOS's system appearance: agentwm's own UI, the shell and what
+    /// programs are told all follow it; what is behind the glass only nudges it.
     pub appearance: Appearance,
+    /// Settings that still work but will go (the old `color_scheme`), to warn about.
+    pub warnings: Vec<String>,
 }
 
-/// The system appearance agentwm's own glass is made for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Appearance {
-    Dark,
-    Light,
-}
+pub use agentwm_gfx::theme::Appearance;
 
 /// The glass's tint: a main colour from the theme, and a faint hint of what is behind each glass
 /// (as macOS's "wallpaper tinting" gives window backgrounds the average colour behind them).
@@ -59,55 +55,28 @@ pub const ACCENTS: &[(&str, &str)] = &[
     ("graphite", "#8e8e93"),
 ];
 
-/// Whether programs should draw themselves light or dark.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ColorScheme {
-    /// Leave the setting as it is.
-    Default,
-    Dark,
-    Light,
-}
-
-/// accent, accent2, background, agent, scheme.
+/// accent, accent2, background, agent, appearance.
 type Preset = (
     &'static str,
     &'static str,
     &'static str,
     &'static str,
-    ColorScheme,
+    Appearance,
 );
 
 /// The ready themes. Colours from each palette's published values.
 pub const PRESETS: &[(&str, Preset)] = &[
     (
         "agentwm",
-        (
-            "#7aa2f7",
-            "#bb9af7",
-            "#1f1f24",
-            "#f28c1a",
-            ColorScheme::Dark,
-        ),
+        ("#7aa2f7", "#bb9af7", "#1f1f24", "#f28c1a", Appearance::Dark),
     ),
     (
         "tokyo-night",
-        (
-            "#7aa2f7",
-            "#bb9af7",
-            "#1a1b26",
-            "#ff9e64",
-            ColorScheme::Dark,
-        ),
+        ("#7aa2f7", "#bb9af7", "#1a1b26", "#ff9e64", Appearance::Dark),
     ),
     (
         "catppuccin-mocha",
-        (
-            "#cba6f7",
-            "#89b4fa",
-            "#1e1e2e",
-            "#fab387",
-            ColorScheme::Dark,
-        ),
+        ("#cba6f7", "#89b4fa", "#1e1e2e", "#fab387", Appearance::Dark),
     ),
     (
         "catppuccin-latte",
@@ -116,18 +85,12 @@ pub const PRESETS: &[(&str, Preset)] = &[
             "#1e66f5",
             "#eff1f5",
             "#fe640b",
-            ColorScheme::Light,
+            Appearance::Light,
         ),
     ),
     (
         "gruvbox-dark",
-        (
-            "#83a598",
-            "#d3869b",
-            "#282828",
-            "#fe8019",
-            ColorScheme::Dark,
-        ),
+        ("#83a598", "#d3869b", "#282828", "#fe8019", Appearance::Dark),
     ),
     (
         "gruvbox-light",
@@ -136,48 +99,24 @@ pub const PRESETS: &[(&str, Preset)] = &[
             "#8f3f71",
             "#fbf1c7",
             "#af3a03",
-            ColorScheme::Light,
+            Appearance::Light,
         ),
     ),
     (
         "nord",
-        (
-            "#88c0d0",
-            "#b48ead",
-            "#2e3440",
-            "#d08770",
-            ColorScheme::Dark,
-        ),
+        ("#88c0d0", "#b48ead", "#2e3440", "#d08770", Appearance::Dark),
     ),
     (
         "rose-pine",
-        (
-            "#c4a7e7",
-            "#ebbcba",
-            "#191724",
-            "#f6c177",
-            ColorScheme::Dark,
-        ),
+        ("#c4a7e7", "#ebbcba", "#191724", "#f6c177", Appearance::Dark),
     ),
     (
         "dracula",
-        (
-            "#bd93f9",
-            "#ff79c6",
-            "#282a36",
-            "#ffb86c",
-            ColorScheme::Dark,
-        ),
+        ("#bd93f9", "#ff79c6", "#282a36", "#ffb86c", Appearance::Dark),
     ),
     (
         "everforest",
-        (
-            "#a7c080",
-            "#83c092",
-            "#2d353b",
-            "#e69875",
-            ColorScheme::Dark,
-        ),
+        ("#a7c080", "#83c092", "#2d353b", "#e69875", Appearance::Dark),
     ),
     (
         "solarized-light",
@@ -186,7 +125,7 @@ pub const PRESETS: &[(&str, Preset)] = &[
             "#6c71c4",
             "#fdf6e3",
             "#cb4b16",
-            ColorScheme::Light,
+            Appearance::Light,
         ),
     ),
 ];
@@ -227,17 +166,6 @@ pub(crate) fn merge(base: RawTheme, user: RawTheme) -> Result<Theme, Error> {
         Color::parse(own.as_deref().unwrap_or(preset))
             .map_err(|e| Error(format!("theme.{what}: {e}")))
     };
-    let color_scheme = match user.color_scheme.or(base.color_scheme).as_deref() {
-        None | Some("preset") => *scheme,
-        Some("default") => ColorScheme::Default,
-        Some("dark") => ColorScheme::Dark,
-        Some("light") => ColorScheme::Light,
-        Some(other) => {
-            return Err(Error(format!(
-                "theme.color_scheme: unknown value {other:?} (preset, dark, light or default)"
-            )));
-        }
-    };
     let accent = color("accent", user.accent, accent)?;
     let tint = user
         .glass_tint
@@ -274,24 +202,64 @@ pub(crate) fn merge(base: RawTheme, user: RawTheme) -> Result<Theme, Error> {
             BACKGROUND_TINT,
         )?,
     };
-    let appearance = match user.appearance.or(base.appearance).as_deref() {
-        None | Some("dark") => Appearance::Dark,
-        Some("light") => Appearance::Light,
-        Some(other) => {
-            return Err(Error(format!(
-                "theme.appearance: unknown value {other:?} (dark or light)"
-            )));
+    // `appearance` is the one setting; the old `color_scheme` still works for a while, with a
+    // warning, when `appearance` is not given in the same file.
+    let mut warnings = Vec::new();
+    let pick = |what: &str, v: &str, warnings: &mut Vec<String>| match v {
+        "preset" => Ok(*scheme),
+        "dark" => Ok(Appearance::Dark),
+        "light" => Ok(Appearance::Light),
+        "default" if what == "color_scheme" => {
+            warnings.push(
+                "theme.color_scheme = \"default\" is gone: programs are always told the \
+                 appearance; using the preset's"
+                    .into(),
+            );
+            Ok(*scheme)
         }
+        other => Err(Error(format!(
+            "theme.{what}: unknown value {other:?} (dark, light or preset)"
+        ))),
+    };
+    let from = |appearance: Option<&str>,
+                old: Option<&str>,
+                warnings: &mut Vec<String>|
+     -> Result<Option<Appearance>, Error> {
+        if let Some(v) = appearance {
+            return pick("appearance", v, warnings).map(Some);
+        }
+        if let Some(v) = old {
+            warnings.push(
+                "theme.color_scheme is deprecated and will be removed: use theme.appearance \
+                 (\"dark\" or \"light\")"
+                    .into(),
+            );
+            return pick("color_scheme", v, warnings).map(Some);
+        }
+        Ok(None)
+    };
+    let appearance = match from(
+        user.appearance.as_deref(),
+        user.color_scheme.as_deref(),
+        &mut warnings,
+    )? {
+        Some(a) => a,
+        None => from(
+            base.appearance.as_deref(),
+            base.color_scheme.as_deref(),
+            &mut warnings,
+        )?
+        .unwrap_or(*scheme),
     };
     Ok(Theme {
         accent,
         glass,
         appearance,
+        warnings,
         accent2: color("accent2", user.accent2, accent2)?,
         background: color("background", user.background, background)?,
         agent: color("agent", user.agent, agent)?,
         preset,
-        color_scheme,
         gtk_theme: user.gtk_theme.or(base.gtk_theme),
         icon_theme: user.icon_theme.or(base.icon_theme),
     })
@@ -355,7 +323,8 @@ mod tests {
         .theme;
         assert_eq!(t.accent, Color::parse("#f00").unwrap());
         assert_eq!(t.background, Color::parse("#2e3440").unwrap());
-        assert_eq!(t.color_scheme, ColorScheme::Light);
+        assert_eq!(t.appearance, Appearance::Light);
+        assert_eq!(t.warnings.len(), 1, "color_scheme warns: {:?}", t.warnings);
         assert!(Config::parse("[theme]\npreset = \"nope\"\n").is_err());
         assert!(Config::parse("[cursor]\nsize = 0\n").is_err());
     }
@@ -415,5 +384,47 @@ mod tests {
         let dark = Config::parse("[theme]\nappearance = \"dark\"\n").unwrap();
         assert_eq!(dark.theme.appearance, Appearance::Dark);
         assert!(Config::parse("[theme]\nappearance = \"auto\"\n").is_err());
+        assert!(Config::parse("").unwrap().theme.warnings.is_empty());
+        assert!(light.theme.warnings.is_empty());
+    }
+
+    #[test]
+    fn the_old_color_scheme_still_works_with_a_warning_and_appearance_wins() {
+        let old = Config::parse("[theme]\ncolor_scheme = \"light\"\n").unwrap();
+        assert_eq!(old.theme.appearance, Appearance::Light);
+        assert_eq!(old.theme.warnings.len(), 1);
+        assert!(old.theme.warnings[0].contains("deprecated"));
+        let both =
+            Config::parse("[theme]\ncolor_scheme = \"light\"\nappearance = \"dark\"\n").unwrap();
+        assert_eq!(both.theme.appearance, Appearance::Dark);
+        assert!(both.theme.warnings.is_empty());
+        let default = Config::parse("[theme]\ncolor_scheme = \"default\"\n").unwrap();
+        assert_eq!(default.theme.appearance, Appearance::Dark);
+        assert_eq!(default.theme.warnings.len(), 2);
+        assert!(Config::parse("[theme]\ncolor_scheme = \"auto\"\n").is_err());
+        assert!(Config::parse("[theme]\nappearance = \"default\"\n").is_err());
+    }
+
+    #[test]
+    fn the_appearance_follows_the_preset_unless_given() {
+        let latte = Config::parse("[theme]\npreset = \"catppuccin-latte\"\n").unwrap();
+        assert_eq!(latte.theme.appearance, Appearance::Light);
+        let latte_dark =
+            Config::parse("[theme]\npreset = \"catppuccin-latte\"\nappearance = \"dark\"\n")
+                .unwrap();
+        assert_eq!(latte_dark.theme.appearance, Appearance::Dark);
+        let preset =
+            Config::parse("[theme]\npreset = \"nord\"\nappearance = \"preset\"\n").unwrap();
+        assert_eq!(preset.theme.appearance, Appearance::Dark);
+    }
+
+    #[test]
+    fn a_reload_with_the_other_appearance_changes_only_the_appearance() {
+        let before = Config::parse("[theme]\nappearance = \"dark\"\n").unwrap();
+        let after = Config::parse("[theme]\nappearance = \"light\"\n").unwrap();
+        assert_ne!(before.theme, after.theme);
+        let mut same = after.theme.clone();
+        same.appearance = before.theme.appearance;
+        assert_eq!(same, before.theme);
     }
 }

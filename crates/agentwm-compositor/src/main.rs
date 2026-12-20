@@ -472,7 +472,12 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     let config_path = cli.config.or_else(agentwm_config::Config::default_path);
     // A broken config never stops agentwm: it starts with the defaults and shows the error.
     let (config, config_error) = match config_path.as_deref().map(agentwm_config::Config::load) {
-        Some(Ok(config)) => (config, None),
+        Some(Ok(config)) => {
+            for w in &config.theme.warnings {
+                tracing::warn!("config: {w}");
+            }
+            (config, None)
+        }
         Some(Err(e)) => {
             tracing::warn!("config not loaded, using the defaults: {e}");
             (agentwm_config::Config::default(), Some(e))
@@ -638,7 +643,10 @@ fn check_config(path: Option<PathBuf>) -> anyhow::Result<()> {
         );
         return Ok(());
     }
-    agentwm_config::Config::load(&path)?;
+    let config = agentwm_config::Config::load(&path)?;
+    for w in &config.theme.warnings {
+        println!("warning: {w}");
+    }
     println!("{} is valid", path.display());
     Ok(())
 }

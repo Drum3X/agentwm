@@ -29,6 +29,7 @@ use action_button::{ActionButtonState, ActionResetState};
 pub use action_button::{ActionState, ActionWork, action_button, action_reset};
 use agentwm_gfx::liquid::{Button, Tabs};
 pub use agentwm_gfx::liquid::{DateReelLocale, DateReelMode, HourCycle, MinuteStep, SegmentKind};
+use agentwm_gfx::theme::Tokens;
 pub use agentwm_text::{Fonts, Run, Style};
 use counter_widget::CounterState;
 pub use counter_widget::counter;
@@ -87,11 +88,23 @@ pub enum Colour {
 }
 
 impl Colour {
+    /// A pair from the theme (agentwm_gfx::theme): the light appearance's and the dark one's.
+    const fn themed(light: Rgb, dark: Rgb) -> Colour {
+        Colour::OnGlass { light, dark }
+    }
+
     /// The kit's text on glass: neutral-900 on light glass, white on dark.
-    pub const TEXT: Colour = Colour::OnGlass {
-        light: [23.0 / 255.0, 23.0 / 255.0, 23.0 / 255.0],
-        dark: [1.0, 1.0, 1.0],
-    };
+    pub const TEXT: Colour = Colour::themed(Tokens::LIGHT.text, Tokens::DARK.text);
+    /// Text on a chip of the other tone.
+    pub const INVERSE: Colour = Colour::themed(Tokens::DARK.text, Tokens::LIGHT.text);
+    pub const SECONDARY: Colour =
+        Colour::themed(Tokens::LIGHT.text_secondary, Tokens::DARK.text_secondary);
+    pub const TERTIARY: Colour =
+        Colour::themed(Tokens::LIGHT.text_tertiary, Tokens::DARK.text_tertiary);
+    pub const DESTRUCTIVE: Colour =
+        Colour::themed(Tokens::LIGHT.destructive, Tokens::DARK.destructive);
+    pub const SYSTEM_RED: Colour =
+        Colour::themed(Tokens::LIGHT.system_red, Tokens::DARK.system_red);
 
     /// The colour on glass `dark` of the way from light (0) to dark (1).
     fn pick(self, dark: f32) -> Rgb {

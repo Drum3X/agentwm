@@ -706,10 +706,7 @@ impl State {
             .map_or(1.0 / 60.0, |m| 1000.0 / m.refresh.max(1000) as f32);
         let dt = self.switcher_look.tick(now, refresh);
         let settle = !self.config.animations.enabled;
-        self.switcher_look.appearance = match self.config.theme.appearance {
-            agentwm_config::Appearance::Dark => 1.0,
-            agentwm_config::Appearance::Light => 0.0,
-        };
+        self.switcher_look.appearance = self.config.theme.appearance.dark();
         let frame = self.switcher_look.step(shown, dt, settle)?;
         let glass = cfg!(feature = "glass") && self.config.glass.enabled;
         let dark = if glass { frame.dark } else { 1.0 };
@@ -861,65 +858,8 @@ pub fn panel_glass(body: [f32; 4], corner: f32, dark: f32) -> agentwm_gfx::liqui
     lens
 }
 
-/// The panel's vibrancy material, after macOS's NSVisualEffectView recipe (docs/LIQUIDGLASS.md
-/// §9): the blurred backdrop more saturated, then a tint layer blended lighten (dark material:
-/// nothing darker than `range[0]` shows through) or darken (light material: nothing lighter than
-/// `range[1]`), then a grey fill over it at `fill_alpha`. Dark material thus comes out lighter
-/// over a bright page and light material darker over a dark one, by what shows through the
-/// fill, without the page ever picking light or dark.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Material {
-    pub saturation: f32,
-    pub range: [f32; 2],
-    pub fill: f32,
-    pub fill_alpha: f32,
-}
-
-impl Material {
-    /// Dark: the `dark` effect of the DIY NSVisualEffectView (lighten tint white 0.16, fill
-    /// white 0.12), its fill thicker (0.45 there) so the panel stays dark grey over white.
-    pub const DARK: Material = Material {
-        saturation: 1.8,
-        range: [0.16, 1.0],
-        fill: 0.12,
-        fill_alpha: 0.62,
-    };
-    /// Light: its `light` effect as it is (darken tint white 0.94, fill white 0.97 at 0.70).
-    pub const LIGHT: Material = Material {
-        saturation: 1.8,
-        range: [0.0, 0.94],
-        fill: 0.97,
-        fill_alpha: 0.70,
-    };
-
-    /// The material from light (0) to dark (1), for an appearance changing while open.
-    pub fn eased(dark: f32) -> Material {
-        let t = dark.clamp(0.0, 1.0);
-        let (l, d) = (Material::LIGHT, Material::DARK);
-        if t <= 0.0 || t >= 1.0 {
-            return if t > 0.5 { d } else { l };
-        }
-        let mix = |a: f32, b: f32| a + (b - a) * t;
-        Material {
-            saturation: mix(l.saturation, d.saturation),
-            range: [mix(l.range[0], d.range[0]), mix(l.range[1], d.range[1])],
-            fill: mix(l.fill, d.fill),
-            fill_alpha: mix(l.fill_alpha, d.fill_alpha),
-        }
-    }
-
-    /// What it shows over a (blurred) backdrop, as the glass shader works it out before its
-    /// light: saturation around Rec. 709 luma, the tint layer's range, then the fill.
-    #[cfg(test)]
-    pub fn over(&self, backdrop: [f32; 3]) -> [f32; 3] {
-        let luma = 0.2126 * backdrop[0] + 0.7152 * backdrop[1] + 0.0722 * backdrop[2];
-        backdrop.map(|c| {
-            let c = (luma + (c - luma) * self.saturation).max(0.0);
-            let c = c.clamp(self.range[0], self.range[1]);
-            c + (self.fill - c) * self.fill_alpha
-        })
-    }
-}
+/// The panel's vibrancy material: the theme's (docs/LIQUIDGLASS.md §9).
+pub use agentwm_gfx::theme::Material;
 
 /// The line under the strip, as the kit's text on glass.
 fn label_node(text: &str) -> agentwm_ui::Node {

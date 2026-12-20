@@ -147,11 +147,10 @@ pub(crate) fn popup_shadow(
     if opacity <= 0.001 {
         return;
     }
-    let layers: [(f32, f32, f32); 2] = if dark > 0.5 {
-        [(22.0, 55.0, 0.34 * opacity), (0.0, 1.0, 0.0)]
-    } else {
-        [(20.0, 48.0, 0.105 * opacity), (3.0, 10.0, 0.045 * opacity)]
-    };
+    let layers: [(f32, f32, f32); 2] = agentwm_gfx::theme::Tokens::for_dark(dark)
+        .shadow
+        .layers
+        .map(|(blur, spread, a)| (blur, spread, a * opacity));
     let [x, y, w, h] = body;
     let height = layer.len() / width.max(1);
     let reach = 3.0 * 55.0 / 2.0 + 22.0;

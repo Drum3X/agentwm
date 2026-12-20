@@ -24,8 +24,7 @@ pub use output::{Mode as OutputMode, Output, Transform as OutputTransform};
 pub use rule::{Rule, WindowSettings, settings_for};
 use serde::Deserialize;
 pub use theme::{
-    ACCENTS, Appearance, BACKGROUND_TINT, ColorScheme, Cursor, GLASS_TINT_AMOUNT, GlassTint,
-    PRESETS, Theme,
+    ACCENTS, Appearance, BACKGROUND_TINT, Cursor, GLASS_TINT_AMOUNT, GlassTint, PRESETS, Theme,
 };
 
 const DEFAULT: &str = include_str!("default.toml");

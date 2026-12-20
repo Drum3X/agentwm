@@ -154,10 +154,15 @@ spring = { stiffness = 1000, damping_ratio = 1.0 }
 # ends), background (behind the windows) and agent (frames around windows agents use).
 preset = "agentwm"
 # accent = "#7aa2f7"
-# Tells programs to draw themselves dark or light: "preset" (as the theme is), "dark",
-# "light" or "default" (leave it alone). With gtk_theme and icon_theme, applied when agentwm
-# is the login session.
-color_scheme = "preset"
+# Light or dark, as macOS's Appearance setting: "dark" or "light". One setting for everything:
+# agentwm's own UI (Alt-Tab and the rest), the shell's glass and text, and what programs are told
+# (GNOME's color-scheme, which GTK, the portal, Qt, browsers and Electron read, when agentwm is
+# the login session). What is behind the glass only nudges it a little: dark glass lightens a
+# little over bright pages, light glass darkens a little over dark ones; it never turns. Left out,
+# it is as the preset is (dark for agentwm). Changes as soon as the file is saved. The old
+# color_scheme still works for one release, with a warning.
+# appearance = "dark"
+# With gtk_theme and icon_theme, applied when agentwm is the login session.
 # gtk_theme = "Adwaita-dark"
 # icon_theme = "Adwaita"
 # The tint of agentwm's glass (Alt-Tab, the shell's glass). glass_tint: "accent" (the accent
@@ -165,10 +170,6 @@ color_scheme = "preset"
 # orange, yellow, green, graphite (grey: no hue). glass_tint_amount: how much of its hue the
 # glass takes (0..1). background_tint: how much the glass leans toward the colour behind it,
 # faintly and slowly as macOS's wallpaper tinting does (0..1, 0 = off).
-# The material of agentwm's own glass (Alt-Tab), as macOS's Appearance setting: "dark" (dark
-# glass that lightens a little over bright pages) or "light" (light glass that darkens a little
-# over dark pages). Changes as soon as the file is saved.
-appearance = "dark"
 glass_tint = "accent"
 glass_tint_amount = 0.08
 background_tint = 0.05

@@ -218,7 +218,6 @@ pub struct LiquidElement {
     /// none for tinted glass, or before it is known).
     index: usize,
     light: Option<f32>,
-    page_dark: Option<bool>,
     /// How far it has faded in: all of it, light and rim included, is mixed with what is
     /// behind by this much.
     fade: f32,
@@ -227,42 +226,19 @@ pub struct LiquidElement {
 }
 
 impl LiquidElement {
-    /// Whether it came out black glass, as on a dark page.
-    /// Its lens's index and how light a page it is on, if known.
+    /// Its lens's index and how light its glass came out (the theme's, nudged), if known.
     pub fn light(&self) -> Option<(usize, f32)> {
         self.light.map(|l| (self.index, l))
-    }
-
-    pub fn tinted(&self) -> bool {
-        self.lens.kind == agentwm_gfx::liquid::Kind::Tinted
-    }
-
-    pub fn fixed_color(&self) -> bool {
-        self.lens.fixed_color
     }
 
     pub fn over(&self) -> bool {
         self.lens.over
     }
 
-    /// Whether it came out black glass, as on a dark page.
-    pub fn dark(&self) -> bool {
-        if self.lens.fixed_color {
-            self.page_dark.unwrap_or(false)
-        } else {
-            self.lens.color[0] < 0.5
-        }
-    }
-
     /// Faded in by `alpha` as a whole (a lens's own opacity only weakens its frost and bend).
     pub fn faded(mut self, alpha: f32) -> LiquidElement {
         self.fade = alpha.clamp(0.0, 1.0);
         self
-    }
-
-    /// Whether the backdrop probed under this lens is dark, even for tinted glass.
-    pub fn page_dark(&self) -> Option<bool> {
-        self.page_dark
     }
 
     /// The glass of `lenses` on a screen of `screen` physical size (as drawn) and `scale`; the
@@ -282,7 +258,7 @@ impl LiquidElement {
         let commit = CommitCounter::from(FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let whole = Rectangle::from_size(screen);
         let mut out = Vec::new();
-        let mut tones: Vec<Option<([f32; 3], f32)>> = vec![None; lenses.len()];
+        let mut tones: Vec<Tone> = vec![None; lenses.len()];
         for (i, (lens, frame)) in lenses.iter().enumerate() {
             let canvas = Rectangle::new(
                 Point::<f64, Physical>::from((
@@ -317,19 +293,20 @@ impl LiquidElement {
             let s = scale as f32;
             snap_to_canvas(&mut lens, canvas.loc, s);
             let mut light = None;
-            let mut page_dark = None;
             let probe = lens
                 .tone_of
                 .is_none()
                 .then(|| super::probe_for(renderer.gles(), first + i));
-            if let Some((seen, shade)) = probe.as_ref().and_then(|p| {
+            let seen = probe.as_ref().and_then(|p| {
                 let mut p = p.borrow_mut();
                 let seen = p.update(renderer.gles())?;
                 Some((seen, p.light().unwrap_or(1.0)))
-            }) {
-                tones[i] = Some((seen[0], shade));
-                apply_tone(&mut lens, seen[0], shade);
-                page_dark = Some(shade < 0.5);
+            });
+            if lens.tone_of.is_none() {
+                // The theme picks light or dark; what is behind only nudges it (themed).
+                let (look, shade) = themed(seen.map(|(s, l)| (s[0], l)));
+                tones[i] = Some((look, shade, seen.map(|s| s.0[0])));
+                apply_tone(&mut lens, look, shade);
                 if lens.kind != agentwm_gfx::liquid::Kind::Tinted {
                     light = Some(shade);
                 }
@@ -364,7 +341,6 @@ impl LiquidElement {
                 probe: probe.map(|p| (p, body, radius, scale)),
                 index: i,
                 light,
-                page_dark,
                 fade: 1.0,
                 tint: [0.0; 3],
             });
@@ -373,10 +349,9 @@ impl LiquidElement {
         // control's tone) copy it immediately without probing their own backdrop.
         for e in &mut out {
             if let Some(owner) = e.lens.tone_of
-                && let Some((seen, shade)) = tones.get(owner).copied().flatten()
+                && let Some((look, shade, _)) = tones.get(owner).copied().flatten()
             {
-                apply_tone(&mut e.lens, seen, shade);
-                e.page_dark = Some(shade < 0.5);
+                apply_tone(&mut e.lens, look, shade);
                 if e.lens.kind != agentwm_gfx::liquid::Kind::Tinted {
                     e.light = Some(shade);
                 }
@@ -400,7 +375,7 @@ impl LiquidElement {
                 .get(e.lens.tone_of.unwrap_or(e.index))
                 .copied()
                 .flatten()
-                .map(|(seen, _)| seen);
+                .and_then(|(_, _, seen)| seen);
             e.tint = tint_shift(&e.lens, &tint, behind);
         }
         // Buttons near each other melt into one body, with the colours they took here.
@@ -692,16 +667,6 @@ impl<R: AsGles> RenderElement<R> for LiquidElement {
     }
 }
 
-/// Picks the surface tone (`true` = dark) from rendered glass elements: first non-tinted,
-/// non-fixed-color lens, else any lens's probed backdrop tone.
-pub fn surface_tone(elements: &[LiquidElement]) -> Option<bool> {
-    elements
-        .iter()
-        .find(|e| !e.tinted() && !e.fixed_color())
-        .map(LiquidElement::dark)
-        .or_else(|| elements.iter().find_map(LiquidElement::page_dark))
-}
-
 /// Computes the backdrop probe strip `[x, y, w, h]` below a `fixed_color` + `over` track
 /// (`SlideToConfirm`) so its own coloured fill never overrides the page tone.
 fn fixed_color_probe_shape(rect: [f32; 4], size: [f32; 2]) -> ([f32; 4], f32) {
@@ -730,6 +695,26 @@ pub(crate) fn tint_shift(
 }
 
 /// Applies a probed page colour and eased lightness to `lens`, keeping custom button/surface frost.
+/// A lens's page look and shade as the theme made them, and the colour seen behind it.
+type Tone = Option<([f32; 3], f32, Option<[f32; 3]>)>;
+
+/// The page colour and lightness glass is made for, from the theme's appearance: what was seen
+/// behind (its colour and eased lightness) only nudges them, so the class never flips.
+pub(crate) fn themed(seen: Option<([f32; 3], f32)>) -> ([f32; 3], f32) {
+    themed_in(super::appearance(), seen)
+}
+
+pub(crate) fn themed_in(
+    appearance: agentwm_gfx::theme::Appearance,
+    seen: Option<([f32; 3], f32)>,
+) -> ([f32; 3], f32) {
+    use agentwm_gfx::theme;
+    (
+        theme::surface(appearance, seen.map(|s| s.0)),
+        theme::shade(appearance, seen.map(|s| s.1)),
+    )
+}
+
 fn apply_tone(lens: &mut Lens, seen: [f32; 3], shade: f32) {
     let frost = lens.refraction.map(|r| r.frost);
     lens.on_page_eased(seen, shade);
@@ -779,6 +764,95 @@ mod tests {
         let own = tint_shift(&lens, &tint, red);
         assert!(own[0] > 0.0 && own[2] < 0.0, "only the red behind: {own:?}");
         assert_eq!(tint_shift(&lens, &tint, None), [0.0; 3]);
+    }
+
+    /// Every kind of the kit's glass keeps the theme's light or dark over a white page and over a
+    /// black one: only nudged, never turned.
+    #[test]
+    fn every_glass_keeps_the_themes_tone_over_white_and_black_pages() {
+        use agentwm_gfx::liquid::Kind;
+        use agentwm_gfx::theme::{Appearance, PAGE_NUDGE};
+        let pages = [
+            ([1.0; 3], 1.0),
+            ([0.0; 3], 0.0),
+            ([0.75; 3], 0.8),
+            ([0.25; 3], 0.2),
+            ([0.9, 0.1, 0.5], 0.4),
+        ];
+        let lenses = || {
+            let button = Lens::button(0.0, 0.0, 160.0, 40.0, None, [1.0; 3]);
+            let mut surface = button.clone();
+            surface.kind = Kind::Surface;
+            let mut card = button.clone();
+            card.kind = Kind::Card;
+            let mut popup = surface.clone();
+            popup.popup_surface = true;
+            let mut tabs = surface.clone();
+            tabs.tabs_lens = true;
+            [button, surface, card, popup, tabs]
+        };
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let mut looks = Vec::new();
+            for (seen, light) in pages {
+                let (look, shade) = themed_in(appearance, Some((seen, light)));
+                assert_eq!(shade < 0.5, appearance == Appearance::Dark);
+                assert!((shade - appearance.light()).abs() <= PAGE_NUDGE + 1e-6);
+                let mut row = Vec::new();
+                for mut lens in lenses() {
+                    apply_tone(&mut lens, look, shade);
+                    row.push(agentwm_gfx::tint::luma(lens.color));
+                }
+                looks.push(row);
+            }
+            // The same glass over white and over black: on the same side of the middle, and
+            // apart by no more than the nudge.
+            for (k, (&w, &b)) in looks[0].iter().zip(&looks[1]).enumerate() {
+                assert_eq!(w > 0.5, b > 0.5, "{appearance:?} lens {k}: {w} {b}");
+                assert!((w - b).abs() <= PAGE_NUDGE + 1e-3, "{appearance:?} {k}");
+            }
+        }
+        // Unknown page: the appearance's own end.
+        assert_eq!(themed_in(Appearance::Light, None).1, 1.0);
+        assert_eq!(themed_in(Appearance::Dark, None).1, 0.0);
+    }
+
+    /// No part of agentwm or its shell picks light or dark from the page any more: the old
+    /// per-page tone is gone from the compositor, the shell and the widgets.
+    #[test]
+    fn nothing_reads_the_page_for_light_or_dark() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut files = Vec::new();
+        for dir in [
+            "agentwm-compositor/src",
+            "agentwm-shell/src",
+            "agentwm-ui/src",
+        ] {
+            let mut stack = vec![root.join(dir)];
+            while let Some(d) = stack.pop() {
+                for e in std::fs::read_dir(&d).unwrap().flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else if p.extension().is_some_and(|x| x == "rs") {
+                        files.push(p);
+                    }
+                }
+            }
+        }
+        assert!(files.len() > 20);
+        let banned = [
+            ["tell", "_tone("].concat(),
+            ["surface", "_tone("].concat(),
+            ["Event::", "Tone {"].concat(),
+            ["toned", ": bool"].concat(),
+            [".on_", "page("].concat(),
+        ];
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap();
+            for b in &banned {
+                assert!(!text.contains(b.as_str()), "{} uses {b}", f.display());
+            }
+        }
     }
 
     #[test]

@@ -13,6 +13,7 @@ pub mod glass;
 pub mod jelly;
 pub mod liquid;
 pub mod sdf;
+pub mod theme;
 pub mod tint;
 
 pub use glass::Glass;

@@ -256,11 +256,10 @@ impl PopupGeometry {
         width: usize,
         height: usize,
     ) -> Option<PopupGeometry> {
-        let layers: [(f32, f32, f32); 2] = if dark > 0.5 {
-            [(22.0, 55.0, 0.34 * opacity), (0.0, 1.0, 0.0)]
-        } else {
-            [(20.0, 48.0, 0.105 * opacity), (3.0, 10.0, 0.045 * opacity)]
-        };
+        let layers: [(f32, f32, f32); 2] = agentwm_gfx::theme::Tokens::for_dark(dark)
+            .shadow
+            .layers
+            .map(|(blur, spread, a)| (blur, spread, a * opacity));
         let [x, y, w, h] = body;
         let reach = 3.0 * 55.0 / 2.0 + 22.0;
         let x0 = ((x - reach) * scale).floor().max(0.0) as usize;

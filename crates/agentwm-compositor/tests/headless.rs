@@ -6453,7 +6453,7 @@ fn glass_bends_its_rim_by_the_same_logical_amount_at_scale_one_and_two() {
         let agentwm = Agentwm::start_full(
             &format!("glass-scale-{scale}"),
             &format!(
-                "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n\
+                "[theme]\nappearance = \"light\"\n[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n\
                  [outputs.\"HEADLESS-1\"]\nscale = {scale}\n",
                 wall.display()
             ),
@@ -6619,7 +6619,7 @@ fn the_rim_light_of_glass_leans_toward_the_pointer() {
 }
 
 #[test]
-fn each_shape_of_an_island_tints_for_what_is_behind_itself() {
+fn each_shape_of_an_island_takes_the_theme_tone_only_nudged_by_what_is_behind() {
     // Dark on the left half of the screen, light on the right.
     let wall = wallpaper("glass-halves", |x, _| {
         if x < 640 {
@@ -6651,9 +6651,16 @@ fn each_shape_of_an_island_tints_for_what_is_behind_itself() {
     }
     let shot = agentwm.screenshot();
     let (left, right) = (shot.rgb(460, 360), shot.rgb(820, 360));
-    // The left one darkens with the dark behind it, the right one lightens.
-    assert!(left[0] < 40, "the shape over dark is {left:?}");
-    assert!(right[0] > 235, "the shape over light is {right:?}");
+    // Dark appearance: both stay dark glass; the one over light is only a little lighter.
+    assert!(left[0] < 60, "the shape over dark is {left:?}");
+    assert!(
+        right[0] < 150,
+        "the shape over light turned light: {right:?}"
+    );
+    assert!(
+        right[0] > left[0],
+        "what is behind nudges it: {left:?} {right:?}"
+    );
 }
 
 #[test]
@@ -7546,11 +7553,11 @@ fn glass_fades_between_light_and_dark_as_what_is_behind_turns() {
     assert!(between >= 3, "a fade, not a jump: {seen:?}");
 }
 
-/// Two glasses of one program on pages of different lightness each get their own tone, and the
-/// program colours what it draws on each by it: light text on the dark one, dark on the light.
+/// Two glasses of one program on pages of different lightness both take the theme's tone (dark
+/// by default), and the program colours what it draws on both by it: light text on both.
 #[test]
 #[cfg(feature = "glass")]
-fn each_glass_of_a_program_gets_its_own_tone() {
+fn every_glass_of_a_program_takes_the_themes_tone_whatever_its_page() {
     const DARK: [u8; 3] = [30, 30, 36];
     const LIGHT: [u8; 3] = [230, 230, 235];
     let wall = wallpaper("lens-tone", |x, _| if x < 286 { DARK } else { LIGHT });
@@ -7573,28 +7580,28 @@ fn each_glass_of_a_program_gets_its_own_tone() {
                 .count()
         };
     let light_text = |s: &Image| count(s, 117..170, 117..137, |c| c[0] > 220);
-    let dark_text = |s: &Image| count(s, 331..420, 182..197, |c| c[0] < 90);
+    let light_text_right = |s: &Image| count(s, 331..420, 182..197, |c| c[0] > 220);
     agentwm.wait_for(
-        |s| light_text(s) > 20 && dark_text(s) > 20,
-        "light text on the dark card and dark text on the light one",
+        |s| light_text(s) > 20 && light_text_right(s) > 20,
+        "light text on both cards, over the dark page and over the light one",
     );
     keep_shot(&agentwm, "lens-tone");
 }
 
-/// When the page behind a program's glasses turns dark, a glass whose page is only just past the
-/// middle turns with the one whose page is clearly dark, instead of later or not at all.
+/// When the page behind a program's glasses turns dark, the glasses do not turn: in the light
+/// appearance both cards stay light glass, only nudged a little toward the dark page.
 #[test]
 #[cfg(feature = "glass")]
-fn a_programs_glasses_turn_together() {
+fn a_page_turning_dark_does_not_turn_a_programs_glasses() {
     const LIGHT: [u8; 3] = [230, 230, 235];
-    // Just past the middle (luminance 0.46), and clearly dark.
     const GREY: [u8; 3] = [118, 118, 118];
     const DARK: [u8; 3] = [30, 30, 36];
     let light = wallpaper("together-light", |_, _| LIGHT);
     let dark = wallpaper("together-dark", |x, _| if x < 286 { GREY } else { DARK });
     let config = |wall: &Path| {
         format!(
-            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            "[theme]\nappearance = \"light\"\n[background]\nimage = \"{}\"\nfit = \"stretch\"\n\
+             [animations]\nenabled = false\n",
             wall.display()
         )
     };
@@ -7602,7 +7609,6 @@ fn a_programs_glasses_turn_together() {
     agentwm.wait_for(|s| s.rgb(5, 5) == LIGHT, "the light wallpaper");
     agentwm.send(Request::PointerMotion { x: 5.0, y: 600.0 });
     agentwm.action(&format!("spawn {SHELL} --gallery cards 100,100"));
-    // Plain glass on each card, away from its text.
     let (left, right) = ((250, 230), (530, 250));
     agentwm.wait_for(
         |s| s.rgb(left.0, left.1)[0] > 220 && s.rgb(right.0, right.1)[0] > 220,
@@ -7610,51 +7616,40 @@ fn a_programs_glasses_turn_together() {
     );
     std::thread::sleep(Duration::from_millis(800));
     std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), config(&dark)).unwrap();
-    // Watched frame by frame: each starts to turn (drops fast) within a frame or two of the
-    // other. (Before that each only darkens slowly as the new wallpaper fades in.)
-    let mut last = [None::<u8>; 2];
-    let mut first: [Option<u32>; 2] = [None, None];
+    agentwm.wait_for(|s| s.rgb(5, 715) == GREY, "the dark wallpaper");
     let start = Instant::now();
-    let mut i = 0u32;
-    while start.elapsed() < Duration::from_secs(5) && first.iter().any(Option::is_none) {
+    while start.elapsed() < Duration::from_secs(3) {
         let shot = agentwm.screenshot();
-        for (k, at) in [left, right].into_iter().enumerate() {
+        for at in [left, right] {
             let c = shot.rgb(at.0, at.1)[0];
-            if first[k].is_none() && last[k].is_some_and(|l| l.saturating_sub(c) >= 12) {
-                first[k] = Some(i);
-            }
-            last[k] = Some(c);
+            assert!(
+                c > 150,
+                "a card turned dark over the dark page: {c} at {at:?}"
+            );
         }
-        i += 1;
     }
     keep_shot(&agentwm, "together");
-    let [Some(a), Some(b)] = first else {
-        panic!("both cards turn dark: {first:?}");
-    };
-    assert!(a.abs_diff(b) <= 1, "they turn together: frames {a} and {b}");
 }
 
-/// Text on glass fades with its glass when the page behind turns, rather than changing at the
-/// end of the glass's fade.
+/// Text on glass follows the appearance when the config changes it: dark text on light glass,
+/// then white text on dark glass, over the same light page.
 #[test]
 #[cfg(feature = "glass")]
-fn text_on_glass_fades_with_it() {
+fn text_on_glass_follows_the_appearance() {
     const LIGHT: [u8; 3] = [230, 230, 235];
-    const DARK: [u8; 3] = [30, 30, 36];
-    let light = wallpaper("text-fade-light", |_, _| LIGHT);
-    let dark = wallpaper("text-fade-dark", |_, _| DARK);
-    let config = |wall: &Path| {
+    let wall = wallpaper("text-fade-light", |_, _| LIGHT);
+    let config = |appearance: &str| {
         format!(
-            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            "[theme]\nappearance = \"{appearance}\"\n[background]\nimage = \"{}\"\n\
+             fit = \"stretch\"\n[animations]\nenabled = false\n",
             wall.display()
         )
     };
-    let agentwm = Agentwm::start("text-fade", &config(&light));
+    let agentwm = Agentwm::start("text-fade", &config("light"));
     agentwm.wait_for(|s| s.rgb(5, 5) == LIGHT, "the light wallpaper");
     agentwm.send(Request::PointerMotion { x: 5.0, y: 600.0 });
     agentwm.action(&format!("spawn {SHELL} --gallery cards 100,100"));
-    // The calendar card's glass, and the darkest and lightest of "13" on it.
-    let glass = (530, 250);
+    // The darkest and lightest of "13" on the calendar card.
     let text = |s: &Image| {
         let cells: Vec<u8> = (500..530)
             .flat_map(|x| (122..152).map(move |y| (x, y)))
@@ -7664,22 +7659,20 @@ fn text_on_glass_fades_with_it() {
     };
     agentwm.wait_for(|s| text(s).0 < 60, "dark text on white glass");
     std::thread::sleep(Duration::from_millis(800));
-    std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), config(&dark)).unwrap();
+    std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), config("dark")).unwrap();
     let mut seen = Vec::new();
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(6) {
-        let s = agentwm.screenshot();
-        let (lo, hi) = text(&s);
-        seen.push((s.rgb(glass.0, glass.1)[0], lo, hi));
-        if hi > 230 && s.rgb(glass.0, glass.1)[0] < 70 && seen.len() > 5 {
+        let (lo, hi) = text(&agentwm.screenshot());
+        seen.push((lo, hi));
+        if hi > 215 && (60..130).contains(&lo) && seen.len() > 5 {
             break;
         }
     }
-    // While the glass is half way to black, the text is half way to white.
+    let (lo, hi) = *seen.last().unwrap();
     assert!(
-        seen.iter()
-            .any(|(g, _, hi)| (50..=150).contains(g) && (100..=230).contains(hi)),
-        "the text fades with its glass: {seen:?}"
+        hi > 215 && (60..130).contains(&lo),
+        "white text on dark glass at the end: {seen:?}"
     );
 }
 
@@ -7788,7 +7781,7 @@ fn a_counter_rolls_its_digits_to_the_new_range() {
     let agentwm = Agentwm::start(
         "counter",
         &format!(
-            "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            "[theme]\nappearance = \"light\"\n[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
             wall.display()
         ),
     );
@@ -8300,4 +8293,335 @@ fn the_glass_takes_the_theme_tint_and_a_faint_hint_of_what_is_behind_it() {
         |s| compare(s, &before, buttons_area).1[0] > 0.3,
         "the glass turning pink after the config was saved",
     );
+}
+
+/// agentwm tells the shell its theme (agentwm-glass-v1 version 2) when the shell makes its
+/// glass, and again with a newer serial each time the config changes the appearance.
+#[test]
+#[cfg(feature = "glass")]
+fn the_shell_is_told_the_theme_on_bind_and_on_every_reload() {
+    let config =
+        |a: &str| format!("[theme]\nappearance = \"{a}\"\n[animations]\nenabled = false\n");
+    let agentwm = Agentwm::start("theme-event", &config("dark"));
+    let log = agentwm.dir.join("shell.log");
+    agentwm.action(&format!(
+        "spawn {SHELL} --gallery buttons 100,100 --log {}",
+        log.display()
+    ));
+    let themes = || -> Vec<(u32, bool)> {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let rest = l.strip_prefix("theme ")?;
+                let (serial, light) = rest.split_once(" light=")?;
+                Some((serial.parse().ok()?, light == "true"))
+            })
+            .collect()
+    };
+    let first = wait_for(Duration::from_secs(10), || themes().first().copied())
+        .expect("the shell was never told the theme");
+    assert!(!first.1, "dark appearance: {first:?}");
+    for (n, a) in [(2, "light"), (3, "dark"), (4, "light")] {
+        std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), config(a)).unwrap();
+        let got = wait_for(Duration::from_secs(10), || {
+            let t = themes();
+            (t.len() >= n).then_some(t)
+        })
+        .unwrap_or_else(|| panic!("no theme after saving {a}: {:?}", themes()));
+        let last = got[n - 1];
+        assert_eq!(last.1, a == "light", "{got:?}");
+        assert!(
+            got.windows(2).all(|w| w[1].0 > w[0].0),
+            "serials grow: {got:?}"
+        );
+    }
+    // Its text follows: the frames drawn after the last reload are drawn for light glass.
+    wait_for(Duration::from_secs(10), || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .last()
+            .filter(|l| l.contains("dark=false"))
+            .map(|_| ())
+    })
+    .expect("the shell kept drawing for dark glass");
+}
+
+/// The backgrounds of the theme grids: name, wallpaper colour at (x, y).
+#[cfg(feature = "glass")]
+const THEME_BACKGROUNDS: &[&str] = &["white", "lightgrey", "darkgrey", "black", "colourful"];
+
+#[cfg(feature = "glass")]
+fn theme_background(name: &str, x: u32, y: u32) -> [u8; 3] {
+    match name {
+        "white" => [255; 3],
+        "lightgrey" => [200; 3],
+        "darkgrey" => [64; 3],
+        "black" => [0; 3],
+        _ => {
+            // Hues across, lighter downward: every colour, light and dark parts.
+            let h = x as f32 / 1280.0 * 6.0;
+            let c = |o: f32| {
+                let d = ((h - o).rem_euclid(6.0) - 3.0).abs();
+                (d - 1.0).clamp(0.0, 1.0)
+            };
+            let l = 0.35 + 0.6 * y as f32 / 720.0;
+            [c(0.0), c(2.0), c(4.0)].map(|v| ((v * 0.8 + 0.2) * l * 255.0) as u8)
+        }
+    }
+}
+
+/// Two windows' colours standing for each background under Alt-Tab.
+#[cfg(feature = "glass")]
+fn theme_windows(name: &str) -> [&'static str; 2] {
+    match name {
+        "white" => ["ffffff", "ffffff"],
+        "lightgrey" => ["c8c8c8", "c8c8c8"],
+        "darkgrey" => ["404040", "404040"],
+        "black" => ["000000", "000000"],
+        _ => ["e0409a", "30a0e0"],
+    }
+}
+
+/// A part of `img`, `[x, y, w, h]`, halved.
+#[cfg(feature = "glass")]
+fn theme_crop(img: &Image, [x, y, w, h]: [u32; 4]) -> (u32, u32, Vec<u8>) {
+    let (ow, oh) = (w / 2, h / 2);
+    let mut out = Vec::with_capacity((ow * oh * 3) as usize);
+    for j in 0..oh {
+        for i in 0..ow {
+            let mut sum = [0u32; 3];
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let p = img.rgb(x + 2 * i + dx, y + 2 * j + dy);
+                for k in 0..3 {
+                    sum[k] += p[k] as u32;
+                }
+            }
+            out.extend(sum.map(|s| (s / 4) as u8));
+        }
+    }
+    (ow, oh, out)
+}
+
+#[cfg(feature = "glass")]
+fn theme_write_png(path: &Path, w: u32, h: u32, rgb: &[u8]) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(rgb)
+        .unwrap();
+}
+
+/// Rows of equal tiles, side by side, into one picture.
+#[cfg(feature = "glass")]
+fn theme_grid(path: &Path, rows: &[Vec<(u32, u32, Vec<u8>)>]) {
+    let (tw, th) = (rows[0][0].0, rows[0][0].1);
+    let cols = rows.iter().map(Vec::len).max().unwrap() as u32;
+    let gap = 4;
+    let (w, h) = (cols * (tw + gap), rows.len() as u32 * (th + gap));
+    let mut out = vec![128u8; (w * h * 3) as usize];
+    for (r, row) in rows.iter().enumerate() {
+        for (c, (_, _, data)) in row.iter().enumerate() {
+            for y in 0..th {
+                let dst = (((r as u32 * (th + gap) + y) * w + c as u32 * (tw + gap)) * 3) as usize;
+                let src = (y * tw * 3) as usize;
+                out[dst..dst + (tw * 3) as usize]
+                    .copy_from_slice(&data[src..src + (tw * 3) as usize]);
+            }
+        }
+    }
+    theme_write_png(path, w, h, &out);
+}
+
+#[cfg(feature = "glass")]
+fn mean_luma(tile: &(u32, u32, Vec<u8>)) -> f64 {
+    let px = tile.2.chunks(3);
+    let n = px.len() as f64;
+    px.map(|p| 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64)
+        .sum::<f64>()
+        / n
+}
+
+/// One gallery page (or the clock island, "island") in `appearance` over each background, the
+/// wallpaper changed by saving the config, so the shell stays the same one.
+#[cfg(feature = "glass")]
+fn theme_page_tiles(
+    page: &str,
+    appearance: &str,
+    backgrounds: &[&str],
+) -> Vec<(u32, u32, Vec<u8>)> {
+    let crop = if page == "island" {
+        [340, 0, 600, 160]
+    } else {
+        [40, 40, 800, 520]
+    };
+    let config = |bg: &str| {
+        let wall = wallpaper(&format!("theme-{page}-{appearance}-{bg}"), |x, y| {
+            theme_background(bg, x, y)
+        });
+        format!(
+            "[theme]\nappearance = \"{appearance}\"\n[background]\nimage = \"{}\"\n\
+             fit = \"stretch\"\n[animations]\nenabled = false\n",
+            wall.display()
+        )
+    };
+    let agentwm = Agentwm::start(
+        &format!("theme-{page}-{appearance}"),
+        &config(backgrounds[0]),
+    );
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
+    if page == "island" {
+        agentwm.action(&format!("spawn {SHELL}"));
+    } else {
+        agentwm.action(&format!("spawn {SHELL} --gallery {page} 100,100"));
+    }
+    let mut tiles = Vec::new();
+    for (i, bg) in backgrounds.iter().enumerate() {
+        if i > 0 {
+            std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), config(bg)).unwrap();
+        }
+        let want = theme_background(bg, 5, 715);
+        agentwm.wait_for(|s| close(s.rgb(5, 715), want), "the wallpaper");
+        // Long past the probe's easing and the shell's text fade.
+        std::thread::sleep(Duration::from_millis(2500));
+        tiles.push(theme_crop(&agentwm.screenshot(), crop));
+    }
+    tiles
+}
+
+/// Alt-Tab held open over two windows of each background's colours, in `appearance`.
+#[cfg(feature = "glass")]
+fn theme_alttab_tile(appearance: &str, bg: &str) -> (u32, u32, Vec<u8>) {
+    const ALT: u32 = 56;
+    const TAB: u32 = 15;
+    let agentwm = Agentwm::start(
+        &format!("theme-alttab-{appearance}-{bg}"),
+        &format!(
+            "[theme]\nappearance = \"{appearance}\"\n[animations]\nenabled = false\n\
+             [input.keyboard]\nlayout = \"us\"\n[decoration.shadow]\noff = true\n"
+        ),
+    );
+    for (app, colour) in ["one", "two"].into_iter().zip(theme_windows(bg)) {
+        agentwm.spawn_client(app, colour);
+        agentwm.wait_for_window(app);
+    }
+    std::thread::sleep(Duration::from_millis(1000));
+    agentwm.key(ALT, true);
+    agentwm.key(TAB, true);
+    agentwm.key(TAB, false);
+    std::thread::sleep(Duration::from_millis(2500));
+    let tile = theme_crop(&agentwm.screenshot(), [240, 200, 800, 320]);
+    agentwm.key(ALT, false);
+    tile
+}
+
+/// The appearance alone picks light or dark: for each page, the dark appearance comes out
+/// darker than the light one over a white page and over a black one alike, and each moves
+/// only a little between them where the glass covers the page.
+#[cfg(feature = "glass")]
+fn theme_assert_order(name: &str, dark: &[(u32, u32, Vec<u8>)], light: &[(u32, u32, Vec<u8>)]) {
+    for (i, (d, l)) in dark.iter().zip(light).enumerate() {
+        let (d, l) = (mean_luma(d), mean_luma(l));
+        eprintln!("{name} background {i}: dark {d:.1} light {l:.1}");
+        assert!(
+            d + 0.5 < l,
+            "{name} background {i}: dark {d:.1} is not darker than light {l:.1}"
+        );
+    }
+}
+
+/// A few pages and Alt-Tab over a white and a black page, in both appearances.
+#[test]
+#[cfg(feature = "glass")]
+fn the_appearance_not_the_page_picks_light_or_dark() {
+    let bgs = ["white", "black"];
+    for page in ["buttons", "cards", "controls", "island"] {
+        let dark = theme_page_tiles(page, "dark", &bgs);
+        let light = theme_page_tiles(page, "light", &bgs);
+        theme_assert_order(page, &dark, &light);
+    }
+    for bg in bgs {
+        let d = theme_alttab_tile("dark", bg);
+        let l = theme_alttab_tile("light", bg);
+        theme_assert_order(&format!("alt-tab {bg}"), &[d], &[l]);
+    }
+}
+
+/// Every gallery page, the clock island and Alt-Tab, in both appearances over five backgrounds:
+/// one grid each under target/karsilastirma/l6/theme/ (rows: dark, light; columns: white, light
+/// grey, dark grey, black, colourful) and each tile under its tiles/ folder (or
+/// `AGENTWM_THEME_OUT`). With `AGENTWM_THEME_REF` (an earlier build's tiles) it prints how far
+/// each tile moved where the appearance matches the page.
+#[test]
+#[ignore]
+#[cfg(feature = "glass")]
+fn theme_grids() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/karsilastirma/l6/theme");
+    let tiles_dir = std::env::var("AGENTWM_THEME_OUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| base.join("tiles"));
+    std::fs::create_dir_all(&tiles_dir).unwrap();
+    let reference = std::env::var("AGENTWM_THEME_REF").ok().map(PathBuf::from);
+    let only = std::env::var("AGENTWM_BENCH_PAGES").ok();
+    let mut pages: Vec<&str> = BENCH_PAGES.to_vec();
+    pages.push("island");
+    pages.push("alt-tab");
+    let mut report = Vec::new();
+    for page in pages {
+        if only
+            .as_ref()
+            .is_some_and(|o| !o.split(',').any(|p| p == page))
+        {
+            continue;
+        }
+        let mut rows = Vec::new();
+        for appearance in ["dark", "light"] {
+            let row: Vec<_> = if page == "alt-tab" {
+                THEME_BACKGROUNDS
+                    .iter()
+                    .map(|bg| theme_alttab_tile(appearance, bg))
+                    .collect()
+            } else {
+                theme_page_tiles(page, appearance, THEME_BACKGROUNDS)
+            };
+            for (bg, tile) in THEME_BACKGROUNDS.iter().zip(&row) {
+                let file = tiles_dir.join(format!("{page}-{appearance}-{bg}.png"));
+                theme_write_png(&file, tile.0, tile.1, &tile.2);
+                let matches = matches!(
+                    (appearance, *bg),
+                    ("dark", "black" | "darkgrey") | ("light", "white" | "lightgrey")
+                );
+                if let Some(r) = reference.as_ref().filter(|_| matches) {
+                    let old = r.join(format!("{page}-{appearance}-{bg}.png"));
+                    if let Ok(old) = std::fs::File::open(&old) {
+                        let mut reader = png::Decoder::new(std::io::BufReader::new(old))
+                            .read_info()
+                            .unwrap();
+                        let mut data = vec![0; reader.output_buffer_size().unwrap()];
+                        reader.next_frame(&mut data).unwrap();
+                        let (mut most, mut sum) = (0u8, 0u64);
+                        for (a, b) in data.iter().zip(&tile.2) {
+                            most = most.max(a.abs_diff(*b));
+                            sum += a.abs_diff(*b) as u64;
+                        }
+                        let mean = sum as f64 / tile.2.len() as f64;
+                        report.push(format!(
+                            "{page} {appearance} over {bg}: max {most} mean {mean:.2}"
+                        ));
+                    }
+                }
+            }
+            rows.push(row);
+        }
+        theme_assert_order(page, &rows[0], &rows[1]);
+        theme_grid(&base.join(format!("{page}.png")), &rows);
+    }
+    for line in report {
+        println!("{line}");
+    }
 }
