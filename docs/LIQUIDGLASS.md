@@ -138,7 +138,31 @@ Durum (2026-12-19), L6a: temel ve Alt-Tab yapıldı.
   - **Malzeme (`switcher::Material`, bölüm 9'daki tarife göre):** arkadaki bulanık görüntü 1,8 kat doygunlaştırılıyor; sonra koyuda "lighten" tint katmanı gibi 0,16'nın altı gösterilmiyor (açıkta "darken" gibi 0,94'ün üstü gösterilmiyor); üstüne gri dolgu: koyuda 0,12 beyaz %62, açıkta 0,97 beyaz %70. Gölgelendiricide kitin yüz yeniden eşlemesinin yerine bu aralık (`Lens::backdrop_range`, `uBackdropRange`) kullanılıyor. Bulanıklık, yumuşak kenar, seçici, DialogFeel hareketi, uFade, tema tinti ve arkadakinin izi aynı. Seçici ve yazı hapı da görünümü izliyor.
   - **Ölçüm** (başsız, panelin üst şeridi, parlaklık 0–255, 2 sn): koyu: beyaz 115,9, açık gri 95,1, koyu gri 43,1, siyah 34,9, renkli 76,4; açık: beyaz 244,8, açık gri 233,0, koyu gri 192,1, siyah 172,9, renkli 214,7. Yani arkadaki zemin koyu camı ~81 seviye, açık camı ~72 seviye oynatıyor; aynı zeminde koyu ile açık arası en az ~110 seviye. Açılış solması bittikten (500 ms) sonra 2 sn'ye kadar değişim 0.
   - **Kanıt:** birim testler `dark_glass_lightens_over_bright_pages_and_light_glass_darkens_over_dark_ones`, `the_material_comes_from_the_appearance_not_the_page_under_it`, `the_panel_is_the_kits_frosted_glass_with_a_gentle_rim`; config testi `the_appearance_is_dark_by_default_takes_light_and_refuses_others`; başsız `alt_tab_panel_material_follows_the_appearance_and_the_page_only_nudges_it` (eski alttab8/alttab9 testlerinin yerine: 2 görünüm × 5 zemin, önce ters tonlu pencerelerde bir açılış). Görüntüler `target/karsilastirma/l6/alttab10/` (`<dark|light>-<zemin>.png`, `grid.png`: üst sıra koyu, alt sıra açık).
-- Kalan (sonraki adımlar): bildirimler, izin soruları, ekran paylaşım etiketi ve config'te `[theme]`.
+- **Tema (2026-12-20): tek tema sistemi, her yerde.** Hiçbir bileşen açık mı koyu mu olacağını artık arkasındaki sayfadan seçmiyor; arkadaki yalnızca malzemeyi biraz oynatıyor (macOS gibi, bölüm 9).
+  - **Tek ayar:** `[theme] appearance = "dark" | "light"` (yazılmazsa temanın hazır ayarındaki gibi; `agentwm` için koyu). agentwm'in kendi arayüzü (Alt-Tab), shell'in camı ve yazıları ve programlara söylenen (GNOME'un `color-scheme`'i: GTK, portal, Qt, tarayıcılar, Electron) hep bundan. Eski `color_scheme` bir sürüm daha çalışıyor, uyarıyla (`agentwm check-config` ve günlük yazıyor); ikisi birden varsa `appearance` kazanıyor; `color_scheme = "default"` artık yok (hazır ayarınki alınıyor, uyarıyla). Config kaydedilince her şey canlı değişiyor.
+  - **Tek tanım (`agentwm_gfx::theme`, saf; Wayland/Smithay yok):** her görünüm için `Tokens`. Değerler kitin kendi açık/koyu tokenlarından ve bölüm 9'daki tariften, yeni görünüm yok:
+
+    | Token | Açık | Koyu |
+    |---|---|---|
+    | `page` (camın yapıldığı sayfa) | beyaz | 0,06 gri |
+    | `panel` (buzlu panel, Alt-Tab `Material`) | doygunluk 1,8, aralık [0, 0,94], dolgu 0,97 %70 | doygunluk 1,8, aralık [0,16, 1], dolgu 0,12 %62 |
+    | `panel_fallback` (camsız) | #e0e1e3 | #2c2c2e |
+    | `clear` (berrak cam rengi) | beyaz | siyah |
+    | `card` (Card camı) | beyaz, buzlanma 0,85 | 40/255, buzlanma 0,62 |
+    | `tabs_lens`, `selected_segment` | beyaz | 64/255 |
+    | `control_track` (Switch/Slider yolu) | siyah %5 | beyaz %8 |
+    | `text` / `text_secondary` / `text_tertiary` | 23 / 82 / 115 | beyaz / 163 / 163 |
+    | `destructive` / `system_red` / `alert_red` / `system_blue` | kitin red-600, systemRed, Dialog kırmızısı, systemBlue (açık) | aynılarının koyusu |
+    | `separator` (popup kenarı) | siyah %8 | beyaz %79 |
+    | `highlight` (liste/menü vurgusu) | siyah %8 | beyaz %12 |
+    | `shadow` (popup gölgesi) | (20, 48, 0,105) + (3, 10, 0,045) | (22, 55, 0,34) |
+
+    Arkadakinin izi: `theme::shade` camın açıklığını görünümün ucundan (koyu 0, açık 1) sayfaya doğru en çok `PAGE_NUDGE` = 0,12 kaydırıyor, ortayı (0,5) asla geçmiyor; `theme::surface` camın yapıldığı sayfa rengini aynı oranda arkadakine yaklaştırıyor. Tint (`glass_tint`, `background_tint`) eskisi gibi.
+  - **Protokol:** `agentwm-glass-v1` sürüm 2. Yeni `theme` olayı (seri numarası, görünüm, accent, tint rengi, tint miktarı, arkadakinin izi; renkler 0xRRGGBB): cam nesnesi yapılınca ve config her değiştiğinde yeni seriyle gönderiliyor. Eski sayfa tonu `tone` olayı yalnızca sürüm 1 nesnelerine, o da görünümden (sayfadan değil) gidiyor. `lens_light` kaldı ama artık camın görünümden çıkan, en çok 0,12 kaydırılmış açıklığı. Shell sürüm 2 istiyor; `toned` ve sayfa tonu mantığı shell'den kalktı, açık/koyu yalnızca `theme`'den.
+  - **Compositor:** kitin bütün camlarının tonu (`glass/liquid.rs`, `themed`) ve eski ada camının uyarlanan tinti (`glass.rs`) görünümden; yoklama (probe) yalnızca hafif kayma ve arkadakinin rengi için. Alt-Tab malzemesi `theme::Material`. Ekran paylaşım etiketi ve izin sorusu zaten sayfadan ton almıyordu (sabit renkler), değişmedi.
+  - **Bileşenler:** `agentwm-ui`'nin ve galerinin açık/koyu renk çiftleri `Tokens`'tan (`Colour::TEXT`, `SECONDARY`, `TERTIARY`, `INVERSE`, `DESTRUCTIVE`, `SYSTEM_RED`; vurgu, kontrol yolu, Tabs seçimi, seçim mavisi, Dialog kırmızı/mavisi, popup gölgesi). Her bileşenin `dark` değeri zaten camın tonundan geliyordu; o ton artık temadan. Hareket, saklanan tuvaller, hasar, durgunken çizmeme ve Alt-Tab düzeltmeleri aynı.
+  - **Kanıt:** birim testler (`agentwm_gfx::theme`, config'te varsayılan/takma ad/hazır ayar/yeniden yükleme, `every_glass_keeps_the_themes_tone_over_white_and_black_pages`, kaynak koruması `nothing_reads_the_page_for_light_or_dark`); başsız `the_shell_is_told_the_theme_on_bind_and_on_every_reload` ve `the_appearance_not_the_page_picks_light_or_dark`; ızgaralar `target/karsilastirma/l6/theme/<sayfa>.png` (üst sıra koyu, alt açık; sütunlar beyaz, açık gri, koyu gri, siyah, renkli), tek tek kareler `tiles/`, önceki derlemeninkiler `before/`.
+- Kalan (sonraki adımlar): bildirimler, izin soruları ve ekran paylaşım etiketinin yeni bileşenlerle yeniden çizimi (L6b).
 
 ## 4. Zorluk ve süre
 
@@ -303,7 +327,7 @@ Durum (2026-12-20): araştırıldı, Alt-Tab'da yapıldı (L6a düzeltme 8). Sah
 - Cmd-Tab, Kontrol Merkezi, menüler ve Spotlight'ın hangi malzemeyi kullandığı (`.hudWindow`, `.menu`, `.popover`) ve Tahoe'daki tam sayılar belgelenmemiş. WWDC18 210/218 ve WWDC25 219/356 oturumlarının dökümleri bu turda okunmadı; Tahoe'nun "Liquid Glass" panelleri için sayı bulunamadı.
 - Gerçek macOS ekran görüntüsü bu turda indirilmedi (lisansı açık bir kaynak bulunamadı); karşılaştırma yalnızca yukarıdaki tarif ve sahibinin gözlemiyle.
 
-### agentwm'deki tarif (`switcher::Material`)
+### agentwm'deki tarif (`agentwm_gfx::theme::Material`, eskiden `switcher::Material`)
 
 - Sıra gölgelendiricideki gibi: bulanık arka → doygunluk (Rec. 709 parlaklığı etrafında) → aralığa sıkıştırma (lighten/darken tint katmanı) → gri dolgu.
 - **Koyu:** doygunluk 1,8; aralık [0,16, 1]; dolgu 0,12 beyaz, %62. Gist'teki `dark` (dolgu %45) beyaz zeminde ~0,6 parlaklığa çıkıp açık griye dönüyordu; dolgu %62'ye çıkarıldı ki beyazda da koyu gri kalsın (hesapla 0,45, başsızda 115/255).
