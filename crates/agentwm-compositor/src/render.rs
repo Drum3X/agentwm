@@ -110,7 +110,6 @@ render_elements! {
     Shader=ShaderElement,
     Glass=crate::glass::GlassElement,
     Liquid=crate::glass::LiquidElement,
-    Acrylic=crate::glass::AcrylicElement,
     Control=crate::glass::ControlElement,
     Sweep=crate::glass::SweepElement,
     PreviewRounded=CropRenderElement<RescaleRenderElement<Rounded<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>>,
@@ -160,7 +159,7 @@ where
     Cache::of(renderer.gles()).borrow_mut().next_frame();
     if overlay.glass_ui {
         // Made before the first panel needs it, so opening one does not wait for a compile.
-        crate::glass::warm_acrylic(renderer);
+        crate::glass::warm_liquid(renderer.gles());
     }
     let (screen, turned) =
         oriented(output).unwrap_or((Size::from((output_width, output_width)), false));
@@ -1305,9 +1304,9 @@ where
 }
 
 /// The recent windows switcher, front to back, drawn by the compositor's own interface: the
-/// label on its panel and that panel's acrylic, the selection's glass, the app icons, the
-/// panel's edge and shadow and its acrylic (which also reads the page's tone). Without glass
-/// the panels are Acrylic's solid fallback colour and the selection is a flat rounded square.
+/// label on its panel and that panel's frosted glass, the selection's glass, the app icons,
+/// the panel's shadow and its frosted liquid glass (which also reads the page's tone). Without
+/// glass the panels are solid in the glass's average colour and the selection is a flat square.
 fn switcher_elements<R>(
     renderer: &mut R,
     view: &crate::switcher::SwitcherView,
@@ -1351,17 +1350,17 @@ where
     if let Some((buffer, rect)) = &view.label_panel {
         texture(renderer, &mut out, buffer, *rect, frame.alpha);
     }
-    if let (Some((screen, _)), Some(panel)) = (glass, &view.label_frost) {
-        out.extend(
-            crate::glass::AcrylicElement::of(
-                renderer,
-                *panel,
-                crate::glass::OWN_UI + 2,
-                output_scale,
-                screen,
-            )
-            .map(OutputElement::Acrylic),
+    if let (Some((screen, turned)), Some(lens)) = (glass, &view.label_frost) {
+        let (made, _) = crate::glass::own_elements(
+            renderer,
+            lens,
+            frame.alpha,
+            crate::glass::OWN_UI + 2,
+            output_scale,
+            screen,
+            turned,
         );
+        out.extend(made.into_iter().map(OutputElement::Liquid));
     }
     let mut light = None;
     let mut lensed = false;
@@ -1400,17 +1399,18 @@ where
     }
     let (buffer, rect) = &view.panel;
     texture(renderer, &mut out, buffer, *rect, frame.alpha);
-    if let Some((screen, _)) = glass
-        && let Some(made) = crate::glass::AcrylicElement::of(
+    if let Some((screen, turned)) = glass {
+        let (made, seen) = crate::glass::own_elements(
             renderer,
-            view.frost,
+            &view.frost,
+            frame.alpha,
             crate::glass::OWN_UI,
             output_scale,
             screen,
-        )
-    {
-        light = light.or(made.light());
-        out.push(OutputElement::Acrylic(made));
+            turned,
+        );
+        light = light.or(seen);
+        out.extend(made.into_iter().map(OutputElement::Liquid));
     }
     if let Some(l) = light {
         view.light

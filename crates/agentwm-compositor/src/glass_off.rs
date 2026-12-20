@@ -210,58 +210,6 @@ impl<R: AsGles> RenderElement<R> for ControlElement {
 
 pub const OWN_UI: usize = 0;
 
-#[derive(Debug, Clone)]
-pub enum AcrylicElement {}
-
-impl AcrylicElement {
-    pub fn of<R>(
-        _renderer: &mut R,
-        _panel: crate::own_ui::acrylic::Acrylic,
-        _slot: usize,
-        _scale: f64,
-        _screen: smithay::utils::Size<i32, smithay::utils::Physical>,
-    ) -> Option<AcrylicElement> {
-        None
-    }
-
-    pub fn light(&self) -> Option<f32> {
-        match *self {}
-    }
-}
-
-impl Element for AcrylicElement {
-    fn id(&self) -> &Id {
-        match *self {}
-    }
-    fn current_commit(&self) -> CommitCounter {
-        match *self {}
-    }
-    fn src(&self) -> Rectangle<f64, Buffer> {
-        match *self {}
-    }
-    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
-        match *self {}
-    }
-}
-
-impl<R: AsGles> RenderElement<R> for AcrylicElement {
-    fn draw(
-        &self,
-        _frame: &mut R::Frame<'_, '_>,
-        _src: Rectangle<f64, Buffer>,
-        _dst: Rectangle<i32, Physical>,
-        _damage: &[Rectangle<i32, Physical>],
-        _opaque_regions: &[Rectangle<i32, Physical>],
-        _cache: Option<&smithay::utils::user_data::UserDataMap>,
-    ) -> Result<(), R::Error> {
-        match *self {}
-    }
-
-    fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
-        match *self {}
-    }
-}
-
 pub fn own_elements<R>(
     _renderer: &mut R,
     _lens: &agentwm_gfx::liquid::Lens,
@@ -319,6 +267,6 @@ impl<R: AsGles> RenderElement<R> for SweepElement {
     }
 }
 
-pub fn warm_acrylic<R>(_renderer: &mut R) {}
-
 pub fn set_tint(_tint: &agentwm_config::GlassTint) {}
+
+pub fn warm_liquid<R>(_renderer: &mut R) {}

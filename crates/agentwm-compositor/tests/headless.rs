@@ -4642,14 +4642,14 @@ fn alt_tab_goes_through_windows_in_the_order_they_were_used() {
 
 /// The switcher drawn by the compositor's own interface (a frosted panel, a glass selector): it
 /// opens over light, dark and many-coloured windows, its selection moves to the next icon and it
-/// goes again. Saves the frames under target/karsilastirma/l6/alttab5/.
+/// goes again. Saves the frames under target/karsilastirma/l6/alttab7/.
 #[test]
 fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
     const ALT: u32 = 56;
     const TAB: u32 = 15;
     const ESC: u32 = 1;
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/karsilastirma/l6/alttab5");
+        .join("../../target/karsilastirma/l6/alttab7");
     std::fs::create_dir_all(&out).unwrap();
     let strip_of = |n: u64| {
         agentwm_layout::switcher::Switcher::new(
@@ -4754,14 +4754,15 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
         std::thread::sleep(Duration::from_millis(1000));
         let moved = save("moved");
         // The selection's glass bends the icon under it out to its rim, so beside the icon its
-        // room looks different from the plain panel: it left icon 1 and rests by icon 2.
+        // room looks different from the plain panel (a little, clear glass over frosted): it
+        // left icon 1 and rests by icon 2.
         let light = |shot: &Image, i: usize| {
             let (x, y) = beside(i);
             shot.rgb(x, y).iter().map(|c| *c as i32).sum::<i32>()
         };
         assert!(
-            light(&open, 1).abs_diff(light(&moved, 1)) > 8
-                && light(&moved, 2).abs_diff(light(&open, 2)) > 8,
+            light(&open, 1).abs_diff(light(&moved, 1)) > 4
+                && light(&moved, 2).abs_diff(light(&open, 2)) > 4,
             "{tone}: the selection never moved from icon 1 to icon 2: {} {} then {} {}",
             light(&open, 1),
             light(&open, 2),
@@ -4819,14 +4820,14 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
 /// The switcher over many-coloured windows with its motions slowed down eight times: the
 /// panel blurs the windows behind it, and frames of its opening, a slide, a slide round from
 /// the last icon to the first, its label and its closing are saved under
-/// target/karsilastirma/l6/alttab5/.
+/// target/karsilastirma/l6/alttab7/.
 #[test]
 fn alt_tab_blurs_what_is_behind_it_and_its_motions_show_frame_by_frame() {
     const ALT: u32 = 56;
     const TAB: u32 = 15;
     const ESC: u32 = 1;
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/karsilastirma/l6/alttab5");
+        .join("../../target/karsilastirma/l6/alttab7");
     std::fs::create_dir_all(&out).unwrap();
     let agentwm = Agentwm::start(
         "l6-alttab-busy",
@@ -5132,11 +5133,11 @@ fn alt_tab_draws_a_new_evenly_moved_frame_on_every_refresh_while_it_opens() {
 /// and a colourful page. In each frame, outside the panel and its shadow the page is exactly as
 /// it is without the switcher, and inside the panel it differs from the page by no more than
 /// the panel's opacity lets it: nothing lingers as the panel fades. Saves the open switcher and
-/// contact sheets of every second frame to target/karsilastirma/l6/alttab6/.
+/// contact sheets of every second frame to target/karsilastirma/l6/alttab7/.
 #[test]
 fn alt_tab_fades_in_and_out_without_leaving_a_trail() {
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/karsilastirma/l6/alttab6");
+        .join("../../target/karsilastirma/l6/alttab7");
     std::fs::create_dir_all(&out).unwrap();
     for (tone, colours) in [
         ("dark", vec!["1e1e22", "2a2a30", "141418"]),
@@ -5233,7 +5234,7 @@ fn alt_tab_fades_in_and_out_without_leaving_a_trail() {
                     }
                 }
                 // Inside, the panel shows only as much as its opacity: each of its layers there
-                // (acrylic, selection, icon) is mixed with what is under it by that much, so
+                // (frosted glass, selection, icon) is mixed with what is under it by that much, so
                 // together they change the page by at most 1 - (1 - opacity)^3.
                 let allowed = (1.0 - (1.0 - f.alpha).powi(3)) * 255.0 + 3.0;
                 if (inside.2 as f64) > allowed {
@@ -5285,6 +5286,204 @@ fn alt_tab_fades_in_and_out_without_leaving_a_trail() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// The Alt-Tab panel is frosted liquid glass with a gentle rim: over a page of thin
+/// high-contrast lines the lines under its rim stay where they are (blurred, but not drawn out
+/// into hooks or spikes along the edge), over light, dark and colourful pages, with 2 and 5
+/// apps. Saves the shots and 4x crops of the rim to target/karsilastirma/l6/alttab7/.
+#[test]
+#[cfg(feature = "glass")]
+fn alt_tab_is_frosted_glass_whose_rim_draws_no_hooks_over_sharp_lines() {
+    const ALT: u32 = 56;
+    const TAB: u32 = 15;
+    const ESC: u32 = 1;
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/karsilastirma/l6/alttab7");
+    std::fs::create_dir_all(&out).unwrap();
+    let strip_of = |n: u64| {
+        agentwm_layout::switcher::Switcher::new(
+            (0..n)
+                .map(|i| agentwm_layout::switcher::Candidate {
+                    id: agentwm_layout::WindowId(i),
+                    stamp: Some(10 - i),
+                    app_id: Some(format!("app{i}")),
+                    on_workspace: true,
+                    on_output: true,
+                    width: 1.,
+                    height: 1.,
+                })
+                .collect(),
+        )
+        .strip(agentwm_layout::Rect::new(0., 0., 1280., 720.))
+    };
+    let lum = |c: [u8; 3]| 0.2126 * c[0] as f64 + 0.7152 * c[1] as f64 + 0.0722 * c[2] as f64;
+    type Page = fn(u32, u32) -> [u8; 3];
+    let pages: [(&str, Page); 3] = [
+        ("light", |x, y| {
+            if x % 40 < 2 || (359..361).contains(&y) {
+                [10, 10, 14]
+            } else {
+                [228, 228, 234]
+            }
+        }),
+        ("dark", |x, y| {
+            if x % 40 < 2 || (359..361).contains(&y) {
+                [245, 245, 250]
+            } else {
+                [28, 28, 32]
+            }
+        }),
+        ("colour", |x, y| {
+            const C: [[u8; 3]; 6] = [
+                [230, 40, 40],
+                [250, 200, 30],
+                [40, 190, 80],
+                [30, 170, 230],
+                [60, 60, 220],
+                [210, 50, 200],
+            ];
+            if x % 40 < 2 || (359..361).contains(&y) {
+                [10, 10, 14]
+            } else {
+                C[((x + y) / 48) as usize % 6]
+            }
+        }),
+    ];
+    for (name, page) in pages {
+        let file = wallpaper(&format!("alttab7-{name}"), page);
+        let agentwm = Agentwm::start(
+            &format!("alttab7-{name}"),
+            &format!(
+                "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n\
+                 [input.keyboard]\nlayout = \"us\"\n",
+                file.display()
+            ),
+        );
+        agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
+        agentwm.wait_for(|s| s.rgb(20, 20) == page(20, 20), "the wallpaper");
+        let tap = |code: u32| {
+            agentwm.key(code, true);
+            agentwm.key(code, false);
+        };
+        // The windows live on workspace 1 and workspace 2 is shown, so the page itself lies
+        // behind the panel.
+        let mut spawned = 0;
+        for n in [2u64, 5] {
+            agentwm.action("focus-workspace 1");
+            while spawned < n {
+                let app = format!("app{spawned}");
+                agentwm.spawn_client(&app, "808080");
+                agentwm.wait_for_window(&app);
+                spawned += 1;
+            }
+            agentwm.action("focus-workspace 2");
+            agentwm.wait_for(
+                |s| {
+                    (100..1200)
+                        .step_by(37)
+                        .all(|x| s.rgb(x, 100) == page(x, 100))
+                },
+                "the empty workspace",
+            );
+            agentwm.key(ALT, true);
+            tap(TAB);
+            // Long past the probe's easing of the panel's tone.
+            std::thread::sleep(Duration::from_millis(1500));
+            let shot = agentwm.screenshot();
+            let png = out.join(format!("{name}-{n}.png"));
+            std::fs::copy(agentwm.dir.join("shot.png"), &png).unwrap();
+            tap(ESC);
+            agentwm.key(ALT, false);
+            std::thread::sleep(Duration::from_millis(300));
+
+            let band = strip_of(n).band;
+            let (bx, by) = (band.x as u32, band.y as u32);
+            let (br, bb) = (band.right() as u32, (band.y + band.h) as u32);
+            // Frosted: inside, the lines are blurred away to a soft trace.
+            let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+            for x in (bx + 30)..(bx + 30 + 80) {
+                let l = lum(shot.rgb(x, by + 8));
+                lo = lo.min(l);
+                hi = hi.max(l);
+            }
+            let page_span = (lum(page(0, 0)) - lum(page(2, 1))).abs();
+            assert!(
+                name == "colour" || hi - lo < page_span * 0.5,
+                "{name} {n}: the lines under the panel are not blurred ({lo:.0}..{hi:.0})"
+            );
+            // Where a line's trace is, row by row (or column by column) along the rim.
+            let centre = |samples: &mut dyn Iterator<Item = (f64, f64)>| {
+                let v: Vec<(f64, f64)> = samples.collect();
+                let (top, bottom) = v.iter().fold((f64::MIN, f64::MAX), |(a, b), (_, l)| {
+                    (a.max(*l), b.min(*l))
+                });
+                let far = if lum(page(0, 0)) > 128.0 { top } else { bottom };
+                let w: Vec<(f64, f64)> = v.iter().map(|(p, l)| (*p, (far - l).abs())).collect();
+                let sum: f64 = w.iter().map(|(_, w)| w).sum();
+                let most = w.iter().map(|(_, w)| *w).fold(0.0, f64::max);
+                (most >= 4.0).then(|| w.iter().map(|(p, w)| p * w).sum::<f64>() / sum)
+            };
+            let mut worst: (f64, String) = (0.0, String::new());
+            let mut seen = 0;
+            let mut check = |off: Option<f64>, want: f64, at: String| {
+                if let Some(c) = off {
+                    seen += 1;
+                    let d = (c - want).abs();
+                    if d > worst.0 {
+                        worst = (d, at);
+                    }
+                }
+            };
+            if name != "colour" {
+                // Vertical lines under the top and bottom rims, away from the corners.
+                for line in (0..1280u32).step_by(40) {
+                    if line < bx + 30 || line + 30 > br {
+                        continue;
+                    }
+                    for y in (by + 1..by + 12).chain(bb - 12..bb - 1) {
+                        let c = centre(
+                            &mut (line - 18..line + 20)
+                                .map(|x| (x as f64 + 0.5, lum(shot.rgb(x, y)))),
+                        );
+                        check(c, line as f64 + 1.0, format!("x {line} y {y}"));
+                    }
+                }
+                // The horizontal line under the left and right rims.
+                for x in (bx + 1..bx + 12).chain(br - 12..br - 1) {
+                    let c =
+                        centre(&mut (342..380u32).map(|y| (y as f64 + 0.5, lum(shot.rgb(x, y)))));
+                    check(c, 360.0, format!("x {x} y 360"));
+                }
+                eprintln!(
+                    "{name} {n}: {seen} rim samples, the lines moved by at most {:.1} px ({})",
+                    worst.0, worst.1
+                );
+                assert!(seen > 20, "{name} {n}: the lines are not seen at the rim");
+                assert!(
+                    worst.0 <= 4.0,
+                    "{name} {n}: the rim draws a line out by {:.1} px at {}",
+                    worst.0,
+                    worst.1
+                );
+            }
+
+            // 4x crops of the rim: two corners, the top edge over a line, and the right edge
+            // where the horizontal line goes under it.
+            let full = image::open(&png).unwrap().to_rgba8();
+            for (part, x, y, w, h) in [
+                ("corner-tl", bx - 16, by - 16, 72, 56),
+                ("top", bx + (br - bx) / 2 - 40, by - 14, 80, 40),
+                ("right", br - 40, 340, 60, 40),
+                ("corner-br", br - 56, bb - 40, 72, 56),
+            ] {
+                let crop = image::imageops::crop_imm(&full, x, y, w, h).to_image();
+                image::imageops::resize(&crop, w * 4, h * 4, image::imageops::FilterType::Nearest)
+                    .save(out.join(format!("rim-{name}-{n}-{part}.png")))
+                    .unwrap();
+            }
+        }
+    }
+}
+
 #[test]
 fn alt_tab_works_with_a_turkish_keyboard_that_switches_layouts_on_alt_shift() {
     const ALT: u32 = 56;

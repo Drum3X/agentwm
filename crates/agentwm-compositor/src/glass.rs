@@ -35,8 +35,7 @@ mod controls;
 mod liquid;
 pub mod surface;
 pub use controls::{ControlElement, View as ControlView};
-pub mod acrylic;
-pub use acrylic::{AcrylicElement, warm as warm_acrylic};
+pub use liquid::warm as warm_liquid;
 mod probe;
 mod sweep;
 
@@ -62,6 +61,8 @@ pub(crate) fn tint() -> Tint {
 pub use sweep::SweepElement;
 
 pub use liquid::LiquidElement;
+#[cfg(test)]
+pub(crate) use liquid::tint_shift;
 
 /// The liquid glass of a screen, one lens for each shape.
 pub type Lenses = Vec<(agentwm_gfx::liquid::Lens, [f32; 2])>;

@@ -713,7 +713,11 @@ fn fixed_color_probe_shape(rect: [f32; 4], size: [f32; 2]) -> ([f32; 4], f32) {
 /// Glass in a colour of its own (the kit's tinted material) keeps that colour and takes only the
 /// hint of what is behind; other glass takes both as much as its frost covers what is behind, so
 /// clear glass, which shows what is behind as it is, takes none.
-fn tint_shift(lens: &Lens, tint: &agentwm_gfx::tint::Tint, behind: Option<[f32; 3]>) -> [f32; 3] {
+pub(crate) fn tint_shift(
+    lens: &Lens,
+    tint: &agentwm_gfx::tint::Tint,
+    behind: Option<[f32; 3]>,
+) -> [f32; 3] {
     if lens.kind == agentwm_gfx::liquid::Kind::Tinted {
         let own = agentwm_gfx::tint::Tint {
             amount: 0.0,

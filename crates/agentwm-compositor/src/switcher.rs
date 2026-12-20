@@ -323,10 +323,10 @@ pub struct SwitcherView {
     pub label_panel: Option<(Picture, [f32; 4])>,
     /// The selection's glass, in front of the icon it is on.
     pub selector: Option<agentwm_gfx::liquid::Lens>,
-    /// The acrylic under the panel (it also reads how light the page under the panel is, for
-    /// the panel's tone), and under the label's.
-    pub frost: crate::own_ui::acrylic::Acrylic,
-    pub label_frost: Option<crate::own_ui::acrylic::Acrylic>,
+    /// The frosted liquid glass of the panel (it also reads how light the page under the panel
+    /// is, for the panel's tone), and of the label's.
+    pub frost: agentwm_gfx::liquid::Lens,
+    pub label_frost: Option<agentwm_gfx::liquid::Lens>,
     pub light: std::sync::Arc<std::sync::atomic::AtomicU32>,
     pub glass: bool,
 }
@@ -620,9 +620,9 @@ impl State {
             return;
         };
         let look = if cfg!(feature = "glass") && self.config.glass.enabled {
-            crate::own_ui::PanelLook::Acrylic
+            crate::own_ui::PanelLook::Glass
         } else {
-            crate::own_ui::PanelLook::AcrylicFallback
+            crate::own_ui::PanelLook::GlassFallback
         };
         let size = [shown.band.w as f32, shown.band.h as f32];
         for dark in [0.0, 1.0] {
@@ -704,7 +704,7 @@ impl State {
         let glass = cfg!(feature = "glass") && self.config.glass.enabled;
         let dark = if glass { frame.dark } else { 1.0 };
         // Text and edges are only light or dark, so they are not painted again on the CPU
-        // while the page's tone eases; the acrylic eases on the GPU.
+        // while the page's tone eases; the glass eases on the GPU.
         let ink = f32::from(u8::from(dark > 0.5));
         let label = frame.label.as_ref().map(|text| {
             let node = label_node(text);
@@ -722,9 +722,9 @@ impl State {
             self.own_ui.forget("switcher-label");
         }
         let look = if glass {
-            crate::own_ui::PanelLook::Acrylic
+            crate::own_ui::PanelLook::Glass
         } else {
-            crate::own_ui::PanelLook::AcrylicFallback
+            crate::own_ui::PanelLook::GlassFallback
         };
         let panel = self.paint_plain(
             "switcher-panel",
@@ -745,7 +745,7 @@ impl State {
                 r[3] / s,
             ];
             let now = grow(rest, frame.centre, frame.scale);
-            label_frost = Some(acrylic(now, now[3] / 2.0, rest, &frame, dark));
+            label_frost = Some(panel_glass(now, now[3] / 2.0, dark));
             self.paint_plain(
                 "switcher-label-panel",
                 rest,
@@ -762,13 +762,7 @@ impl State {
         let selector = frame
             .highlight
             .map(|(r, corner, _)| selector_glass(r, corner, dark));
-        let frost = acrylic(
-            frame.strip,
-            PANEL_RADIUS * frame.scale,
-            frame.panel,
-            &frame,
-            dark,
-        );
+        let frost = panel_glass(frame.strip, PANEL_RADIUS * frame.scale, dark);
         Some(SwitcherView {
             frame,
             label,
@@ -786,7 +780,7 @@ impl State {
 impl State {
     /// A plain panel resting at `rest` with corners of `radius`, painted on the CPU, and where
     /// its picture goes this frame (grown with the opening). Over glass only its edge and
-    /// shadow are painted, around the [`acrylic`] drawn on the GPU.
+    /// shadow are painted, around the [`panel_glass`] drawn on the GPU.
     #[allow(clippy::too_many_arguments)]
     fn paint_plain(
         &mut self,
@@ -807,33 +801,44 @@ impl State {
     }
 }
 
-/// The selection's glass over `r`: the kit's Tabs lens, clear, in the tone of the acrylic
-/// under it (it fades in with the panel as a whole, as it is drawn).
+/// The selection's glass over `r`: the kit's Tabs lens, clear, in the tone of the frosted
+/// panel under it (it fades in with the panel as a whole, as it is drawn).
 fn selector_glass(r: [f32; 4], corner: f32, dark: f32) -> agentwm_gfx::liquid::Lens {
-    let colour = crate::own_ui::acrylic::Recipe::at(dark).fallback;
-    agentwm_gfx::liquid::tabs::selection_lens(r, corner, colour)
+    agentwm_gfx::liquid::tabs::selection_lens(r, corner, crate::own_ui::frosted::fallback(dark))
 }
 
 /// The page colour the switcher's glass is made for before it reads what is really under it,
 /// as the islands'.
 const SURFACE: [f32; 3] = [0.87, 0.875, 0.886];
 
-/// Windows' acrylic under a panel at `body` with `corner` this frame, resting at `room`,
-/// faded in with the frame, light or dark as `dark`.
-fn acrylic(
-    body: [f32; 4],
-    corner: f32,
-    room: [f32; 4],
-    frame: &LookFrame,
-    dark: f32,
-) -> crate::own_ui::acrylic::Acrylic {
-    crate::own_ui::acrylic::Acrylic {
-        body,
-        radius: corner,
-        room,
-        alpha: frame.alpha,
-        dark,
+/// How far the panel's rim pulls the page in, as a share of the screen (the kit's surface
+/// pane: 0.065), and how sharply that falls off inward (the kit's: 12). Gentle, so a line or
+/// an edge behind the rim bends a little instead of being drawn out into hooks or spikes.
+pub const RIM_RADIAL: f32 = 0.02;
+pub const RIM_BEND_CURVE: f32 = 4.0;
+/// How far the rim's own refraction reaches (design units; the kit's surface pane: 44).
+pub const RIM_REFRACT: f32 = 12.0;
+
+/// The frosted liquid glass of a panel over `body` with `corner`, light or dark as `dark`:
+/// the kit's surface pane (blur, frost, hairline rim, its material) with a gentle rim bend,
+/// only for the switcher. On a dark page it is dark grey glass, not black. It fades as a
+/// whole with the switcher (the element's fade), so it leaves no trail.
+pub fn panel_glass(body: [f32; 4], corner: f32, dark: f32) -> agentwm_gfx::liquid::Lens {
+    use crate::own_ui::frosted;
+    let [x, y, w, h] = body;
+    let light = 1.0 - dark.clamp(0.0, 1.0);
+    let mut lens = agentwm_gfx::liquid::Lens::surface_pane(x, y, w, h, corner, SURFACE);
+    lens.on_page_eased(frosted::fallback(dark), light);
+    lens.color = [frosted::DARK_GLASS + (frosted::LIGHT_GLASS - frosted::DARK_GLASS) * light; 3];
+    lens.fixed_color = true;
+    lens.tune.bend_curve = RIM_BEND_CURVE;
+    if let Some(r) = lens.refraction.as_mut() {
+        r.radial = RIM_RADIAL;
+        r.refract = RIM_REFRACT;
+        r.dispersion = 0.0;
+        r.magnify = 0.0;
     }
+    lens
 }
 
 /// The line under the strip, as the kit's text on glass.
@@ -981,7 +986,7 @@ mod tests {
             PANEL_RADIUS,
             1,
             0.0,
-            crate::own_ui::PanelLook::Acrylic,
+            crate::own_ui::PanelLook::Glass,
         );
         assert!(painted.lenses.is_empty(), "the panel is not glass");
         let m = crate::own_ui::PANEL_MARGIN;
@@ -989,29 +994,73 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_is_acrylic_that_fades_with_it_and_stays_inside_where_it_rests() {
-        let mut look = Look::default();
-        let mut frames = Vec::new();
-        for i in 0..200 {
-            let shown = (i < 100).then(|| shown_of(5, 0, None));
-            if let Some(f) = look.step(shown, DT, false) {
-                frames.push(f);
+    fn the_panel_is_the_kits_frosted_glass_with_a_gentle_rim() {
+        let body = [400.0, 300.0, 480.0, 120.0];
+        let kit =
+            agentwm_gfx::liquid::Lens::surface_pane(400.0, 300.0, 480.0, 120.0, 26.0, SURFACE);
+        let kr = kit.refraction.unwrap();
+        for dark in [0.0, 0.5, 1.0] {
+            let lens = panel_glass(body, PANEL_RADIUS, dark);
+            let r = lens.refraction.unwrap();
+            // Frosted and blurred as the kit's surface glass, with its hairline rim.
+            assert_eq!(
+                (r.frost, r.blur, r.blur_mix),
+                (kr.frost, kr.blur, kr.blur_mix)
+            );
+            assert!(r.frost > 0.3 && r.blur > 5.0, "misty, not clear");
+            assert!(lens.border.is_some() && lens.border_alpha > 0.0);
+            assert_eq!(lens.kind, agentwm_gfx::liquid::Kind::Surface);
+            assert_eq!(lens.radius, PANEL_RADIUS);
+            // A gentle rim: far less pull and a softer fall-off than the kit's hooks.
+            assert!(r.radial <= 0.02 && r.radial < kr.radial / 3.0);
+            assert!(lens.tune.bend_curve <= 4.0 && lens.tune.bend_curve < kit.tune.bend_curve);
+            assert!(r.refract < kr.refract / 3.0);
+            assert_eq!((r.dispersion, r.magnify), (0.0, 0.0));
+            // Its own colour, so the probe does not turn it white or black.
+            assert!(lens.fixed_color);
+            let c = lens.color[0];
+            if dark > 0.9 {
+                assert!((0.1..0.3).contains(&c), "dark grey glass, not black: {c}");
+            } else if dark < 0.1 {
+                assert!(
+                    (0.88..0.97).contains(&c),
+                    "light misty grey, not white: {c}"
+                );
             }
         }
-        assert!(frames.len() > 100, "it goes over frames");
-        for f in &frames {
-            let a = acrylic(f.strip, PANEL_RADIUS * f.scale, f.panel, f, 0.0);
-            // It fades as the panel does: by opacity, not by blurring less.
-            assert_eq!(a.alpha, f.alpha);
-            let [x, y, w, h] = a.body;
-            let [rx, ry, rw, rh] = a.room;
-            assert!(
-                x >= rx - 0.01 && y >= ry - 0.01,
-                "{:?} {:?}",
-                a.body,
-                a.room
-            );
-            assert!(x + w <= rx + rw + 0.01 && y + h <= ry + rh + 0.01);
+        // The shell's own surface glass keeps the kit's values.
+        assert_eq!((kr.radial, kit.tune.bend_curve), (0.065, 12.0));
+    }
+
+    #[cfg(feature = "glass")]
+    #[test]
+    fn the_panel_takes_the_theme_tint_as_frosted_glass_does() {
+        let tint = agentwm_gfx::tint::Tint {
+            color: [0.0, 0.48, 1.0],
+            amount: 0.1,
+            background: 0.05,
+        };
+        let red = Some([0.9, 0.1, 0.1]);
+        let lens = panel_glass([0.0, 0.0, 300.0, 120.0], PANEL_RADIUS, 0.0);
+        let frost = lens.refraction.unwrap().frost;
+        let shift = crate::glass::tint_shift(&lens, &tint, red);
+        let whole = tint.shift(red);
+        for i in 0..3 {
+            assert!((shift[i] - whole[i] * frost).abs() < 1e-5);
+        }
+        assert!(shift.iter().any(|v| v.abs() > 1e-3), "it is tinted");
+    }
+
+    #[test]
+    fn without_glass_the_panel_is_the_frosted_glass_average_colour() {
+        for dark in [0.0, 1.0] {
+            let [r, g, b] = crate::own_ui::frosted::fallback(dark);
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            if dark > 0.5 {
+                assert!((0.12..0.3).contains(&lum), "{lum}");
+            } else {
+                assert!((0.8..0.97).contains(&lum), "{lum}");
+            }
         }
     }
 
@@ -1231,7 +1280,7 @@ mod tests {
                 let began = std::time::Instant::now();
                 let f = look.step(Some(shown(sel, Some(title))), DT, false).unwrap();
                 let painted = own.paint("switcher-label", &label_node(title), 2, f.dark, SURFACE);
-                let _ = acrylic(f.strip, PANEL_RADIUS, f.panel, &f, f.dark);
+                let _ = panel_glass(f.strip, PANEL_RADIUS, f.dark);
                 std::hint::black_box((&painted.buffer, &f.highlight));
                 times.push(began.elapsed().as_secs_f64() * 1000.0);
             }
