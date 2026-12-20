@@ -210,6 +210,8 @@ impl<R: AsGles> RenderElement<R> for ControlElement {
 
 pub const OWN_UI: usize = 0;
 
+pub fn forget_reads<R>(_renderer: &mut R, _slot: usize) {}
+
 pub fn own_elements<R>(
     _renderer: &mut R,
     _lens: &agentwm_gfx::liquid::Lens,

@@ -104,6 +104,8 @@ pub struct Look {
     pub light: std::sync::Arc<std::sync::atomic::AtomicU32>,
     /// The label's text colour, from light glass (0) to dark (1).
     dark: f32,
+    /// Whether the page under this opening has been read yet.
+    known: bool,
 }
 
 /// One frame of the switcher, logical from the screen's corner.
@@ -123,6 +125,8 @@ pub struct LookFrame {
     pub label_at: [f32; 2],
     pub centre: [f32; 2],
     pub dark: f32,
+    /// The first frame of an opening: the glass probes forget the page they read before.
+    pub fresh: bool,
 }
 
 fn arr(r: Rect) -> [f32; 4] {
@@ -150,6 +154,7 @@ impl Default for Look {
             drawn: None,
             light: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(f32::NAN.to_bits())),
             dark: 0.0,
+            known: false,
         }
     }
 }
@@ -228,13 +233,25 @@ impl Look {
             .map(|(_, r, _)| selection_rect(*r))
             .collect();
         let goal = rects.get(shown.selected).map_or(0.0, |r| r[0]);
-        let light = f32::from_bits(self.light.load(std::sync::atomic::Ordering::Relaxed));
-        let target = if light.is_nan() { 0.0 } else { 1.0 - light };
-        // A fresh opening takes the tone of the page as last read at once, so it does not ease
-        // from another page's while it comes in.
-        if fresh && !light.is_nan() {
-            self.dark = target;
+        // What was read at the last opening is another page's tone (the windows or wallpaper
+        // under it may have changed since): a fresh opening forgets it and takes the first
+        // tone read of the page under it now at once. Easing from the old tone made the panel
+        // grey on a light page first and then creep to its light look over most of a second.
+        if fresh {
+            self.light
+                .store(f32::NAN.to_bits(), std::sync::atomic::Ordering::Relaxed);
+            self.known = false;
         }
+        let light = f32::from_bits(self.light.load(std::sync::atomic::Ordering::Relaxed));
+        if !self.known && !light.is_nan() {
+            self.dark = 1.0 - light;
+            self.known = true;
+        }
+        let target = if light.is_nan() {
+            self.dark
+        } else {
+            1.0 - light
+        };
         let step = |look: &mut Look, dt: f32| {
             let dt = dt.min(MAX_DT);
             let mut moving = look.motion.step(dt);
@@ -308,6 +325,7 @@ impl Look {
             label_at: [centre[0], band[1] + band[3] + 16.0],
             centre,
             dark: self.dark,
+            fresh,
         })
     }
 }
@@ -1265,9 +1283,38 @@ mod tests {
         look.light
             .store(0.1f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
         let f = look.step(Some(shown(0, Some("x"))), DT, false).unwrap();
-        assert!(f.dark > 0.0 && f.dark < 0.9 && look.moving, "it fades");
+        assert!(
+            (f.dark - 0.9).abs() < 1e-3,
+            "the first read is taken at once"
+        );
+        // A page turning under it while it is open eases.
+        look.light
+            .store(0.9f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        let f = look.step(Some(shown(0, Some("x"))), DT, false).unwrap();
+        assert!(f.dark > 0.1 && f.dark < 0.9 && look.moving, "it fades");
         let f = look.step(Some(shown(0, Some("x"))), 0.0, true).unwrap();
-        assert!((f.dark - 0.9).abs() < 1e-3);
+        assert!((f.dark - 0.1).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_new_opening_takes_the_tone_of_the_page_under_it_now_not_the_last_ones() {
+        let mut look = Look::default();
+        let open = |look: &mut Look| look.step(Some(shown(0, None)), DT, false).unwrap();
+        open(&mut look);
+        look.light
+            .store(0.0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(open(&mut look).dark, 1.0, "dark page");
+        look.step(None, 0.0, true);
+        // Opened again over a light page: the dark page's tone is forgotten...
+        let f = open(&mut look);
+        assert!(f.fresh);
+        assert!(f32::from_bits(look.light.load(std::sync::atomic::Ordering::Relaxed)).is_nan());
+        // ...and the first read of this page is taken at once, without easing from dark.
+        look.light
+            .store(1.0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        let f = open(&mut look);
+        assert!(!f.fresh);
+        assert_eq!(f.dark, 0.0);
     }
 
     /// Not a check: the CPU cost of a switcher frame (the look's step, its lenses and painting

@@ -955,3 +955,7 @@ Beğenmediğin her şeyi (renk, boyut, hız, his) yazman yeterli.
   - Ajan testleri gösterdi: beyaz, açık gri, pastel ve yazılı açık zeminde panel hiçbir yerde beyaza kırpılmıyor, sayfadan biraz koyu ve arkası izleniyor; koyu ve renkli zeminde görüntüler; eski Alt-Tab testleri geçiyor. Önce/sonra görüntüleri `target/karsilastirma/l6/alttab8/compare-*.png`.
   - Elle denemen gereken (oturumu yeniden açtıktan sonra):
     1. Açık bir pencere ya da açık duvar kâğıdı üstünde Alt+Tab: panel cam gibi mi duruyor (bembeyaz kart değil), bulanıklık şimdi uygun mu?
+- L6a düzeltme 7 (Alt-Tab: açıkken renk değiştirmiyor): açık zeminde panel önce griye, sonra beyaza dönüyordu. Sebep: panel, bir önceki açılışta altında okuduğu tonla (ör. koyu pencereler) açılıyor, yeni zemini okuyunca yaklaşık bir saniyede açık görünümüne kayıyordu. Artık her açılış eski okumayı unutuyor ve altındaki zeminin ilk okumasını hemen alıyor; açık kaldıkça renk sabit.
+  - Ajan testleri gösterdi: önce koyu (koyu zeminde açık) pencerelerin üstünde açılıp kapandıktan sonra beyaz, açık gri, pastel, yazılı açık ve koyu zeminde 300 ms ile 2 sn arasında panel parlaklığı en çok ~1 seviye değişiyor (önce 126'dan 225'e çıkıyordu), hiçbir yerde beyaza ulaşmıyor. Görüntüler `target/karsilastirma/l6/alttab9/` (önce: `before-*`).
+  - Elle denemen gereken (oturumu yeniden açtıktan sonra):
+    1. Koyu bir pencerede Alt+Tab'ı açıp kapat, sonra açık bir pencereye geçip Alt+Tab'ı birkaç saniye açık tut: panelin rengi değişmemeli.

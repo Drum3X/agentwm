@@ -1,4 +1,4 @@
-//! Runs the real compositor on the headless backend with real Wayland clients, drives it over
+//! Run the real compositor on the headless backend with real Wayland clients, drives it over
 //! IPC and checks window geometry and the rendered pixels.
 //!
 //! Taken from kwm-compositor (github.com/Drum3X/kwm, 645c13d).
@@ -5676,6 +5676,169 @@ fn alt_tab_panel_is_light_frosted_glass_over_light_pages_and_never_a_white_card(
             }
         } else if gm < 15.0 {
             failures.push(format!("{name}: the panel is black ({gm:.1})"));
+        }
+        drop(agentwm);
+        let _ = std::fs::remove_file(&file);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Held open, the Alt-Tab panel keeps its colour. The switcher was used just before over
+/// windows of the other tone (dark ones before a light page, light ones before the dark page),
+/// as all day long; then it opens over the page on an empty workspace on a 144 Hz screen that
+/// draws only what changed, with the pointer moving so frames keep coming. From the time it
+/// has come in (300 ms) to 2 s its panel stays within 3 of its colour at 2 s, and on light
+/// pages never reaches white. Before, it took the last opening's tone and eased from there:
+/// grey on a light page first, then creeping to its light look. Saves shots at 100 ms, 500 ms,
+/// 1 s and 2 s to target/karsilastirma/l6/alttab9/.
+#[test]
+#[cfg(feature = "glass")]
+fn alt_tab_panel_keeps_its_colour_while_it_is_held_open() {
+    const ALT: u32 = 56;
+    const TAB: u32 = 15;
+    const ESC: u32 = 1;
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/karsilastirma/l6/alttab9");
+    std::fs::create_dir_all(&out).unwrap();
+    let prefix = std::env::var("AGENTWM_SHOT_PREFIX").unwrap_or_default();
+    let n = 3u64;
+    let band = agentwm_layout::switcher::Switcher::new(
+        (0..n)
+            .map(|i| agentwm_layout::switcher::Candidate {
+                id: agentwm_layout::WindowId(i),
+                stamp: Some(10 - i),
+                app_id: Some(format!("app{i}")),
+                on_workspace: true,
+                on_output: true,
+                width: 1.,
+                height: 1.,
+            })
+            .collect(),
+    )
+    .strip(agentwm_layout::Rect::new(0., 0., 1280., 720.))
+    .band;
+    let lum = |c: [u8; 3]| 0.2126 * c[0] as f64 + 0.7152 * c[1] as f64 + 0.0722 * c[2] as f64;
+    type Page = fn(u32, u32) -> [u8; 3];
+    let pages: [(&str, bool, Page); 5] = [
+        ("white", true, |_, _| [255, 255, 255]),
+        ("lightgrey", true, |_, _| [230, 230, 234]),
+        ("pastel", true, |x, y| {
+            const C: [[u8; 3]; 4] = [
+                [250, 222, 230],
+                [214, 236, 255],
+                [226, 248, 222],
+                [255, 244, 210],
+            ];
+            C[((x + y / 2) / 90) as usize % 4]
+        }),
+        ("text", true, |x, y| {
+            let word = (x / 9 * 7 + y / 12 * 3) % 11 != 0;
+            if (3..8).contains(&(y % 12)) && x % 9 < 5 && word {
+                [34, 34, 40]
+            } else {
+                [252, 252, 252]
+            }
+        }),
+        ("dark", false, |x, _| {
+            if x % 160 < 40 {
+                [60, 60, 70]
+            } else {
+                [28, 28, 32]
+            }
+        }),
+    ];
+    let mut failures = Vec::new();
+    for (name, light, page) in pages {
+        let file = wallpaper(&format!("alttab9-{name}"), page);
+        let agentwm = Agentwm::start_with_env(
+            &format!("alttab9-{name}"),
+            &format!(
+                "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[input.keyboard]\nlayout = \"us\"\n",
+                file.display()
+            ),
+            &[
+                ("AGENTWM_HEADLESS_HZ", "144"),
+                ("AGENTWM_HEADLESS_DAMAGE", "1"),
+            ],
+        );
+        agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
+        agentwm.wait_for(|s| s.rgb(20, 20) == page(20, 20), "the wallpaper");
+        let tap = |code: u32| {
+            agentwm.key(code, true);
+            agentwm.key(code, false);
+        };
+        agentwm.action("focus-workspace 1");
+        let before = if light { "202024" } else { "f4f4f6" };
+        for i in 0..n {
+            let app = format!("app{i}");
+            agentwm.spawn_client(&app, before);
+            agentwm.wait_for_window(&app);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        agentwm.key(ALT, true);
+        tap(TAB);
+        std::thread::sleep(Duration::from_millis(800));
+        tap(ESC);
+        agentwm.key(ALT, false);
+        std::thread::sleep(Duration::from_millis(500));
+        agentwm.action("focus-workspace 2");
+        agentwm.wait_for(
+            |s| {
+                (100..1200)
+                    .step_by(37)
+                    .all(|x| s.rgb(x, 100) == page(x, 100))
+            },
+            "the empty workspace",
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        agentwm.key(ALT, true);
+        tap(TAB);
+        let opened = std::time::Instant::now();
+        let (bx, by, br) = (band.x as u32, band.y as u32, band.right() as u32);
+        let mut means = Vec::new();
+        for ms in [100u64, 200, 300, 400, 500, 1000, 2000] {
+            // The pointer keeps moving, so frames keep being drawn while it is held open.
+            let mut k = 0u32;
+            while opened.elapsed() < Duration::from_millis(ms) {
+                k += 1;
+                agentwm.send(Request::PointerMotion {
+                    x: 5.0 + (k % 40) as f64,
+                    y: 700.0,
+                });
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            let shot = agentwm.screenshot();
+            if [100, 500, 1000, 2000].contains(&ms) {
+                std::fs::copy(
+                    agentwm.dir.join("shot.png"),
+                    out.join(format!("{prefix}{name}-{ms}ms.png")),
+                )
+                .unwrap();
+            }
+            let mut glass = Vec::new();
+            for y in (by + 4)..(by + 14) {
+                for x in (bx + 30)..(br - 30) {
+                    glass.push(lum(shot.rgb(x, y)));
+                }
+            }
+            let mean = glass.iter().sum::<f64>() / glass.len() as f64;
+            let max = glass.iter().cloned().fold(0.0, f64::max);
+            eprintln!("{prefix}{name} {ms} ms: panel lum mean {mean:.1} max {max:.1}");
+            means.push((ms, mean, max));
+        }
+        tap(ESC);
+        agentwm.key(ALT, false);
+        let last = means.last().unwrap().1;
+        for (ms, mean, max) in means.iter().filter(|m| m.0 >= 300) {
+            if (mean - last).abs() > 3.0 {
+                failures.push(format!(
+                    "{name}: the panel is {mean:.1} at {ms} ms but {last:.1} at 2 s"
+                ));
+            }
+            if light && *max >= 249.0 {
+                failures.push(format!(
+                    "{name}: the panel reaches white at {ms} ms ({max:.1})"
+                ));
+            }
         }
         drop(agentwm);
         let _ = std::fs::remove_file(&file);

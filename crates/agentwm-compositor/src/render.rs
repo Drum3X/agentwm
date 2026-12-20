@@ -1343,6 +1343,11 @@ where
             Err(e) => tracing::warn!("cannot draw the switcher: {e:?}"),
         }
     };
+    if glass.is_some() && frame.fresh {
+        for slot in crate::glass::OWN_UI..crate::glass::OWN_UI + 3 {
+            crate::glass::forget_reads(renderer, slot);
+        }
+    }
     let resting = (frame.icon / frame.scale.max(0.01) as f64 * output_scale).round() as i32;
     if let Some((buffer, rect)) = &view.label {
         texture(renderer, &mut out, buffer, *rect, frame.alpha);

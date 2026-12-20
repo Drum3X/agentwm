@@ -94,6 +94,12 @@ pub fn liquid_elements<R: AsGles>(
 /// the islands', its panels' and programs'.
 pub const OWN_UI: usize = 1 << 12;
 
+/// Makes the glass copying into `slot` forget the page it read, for glass of the compositor's
+/// own interface that shows again over what may be another page.
+pub fn forget_reads<R: AsGles>(renderer: &mut R, slot: usize) {
+    probe_for(renderer.gles(), slot).borrow_mut().forget();
+}
+
 /// One lens of the compositor's own interface, logical from the screen's corner, copying into
 /// `slot` and faded in by `alpha` as a whole, and how light the page under it came out once
 /// read. Each goes alone, so nearby pieces do not melt together.

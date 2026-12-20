@@ -43,6 +43,8 @@ struct Slot {
     /// The size of the area and the shapes the read was taken for.
     size: [f32; 2],
     shapes: Vec<Outline>,
+    /// Taken before the probe forgot what it read: thrown away when it comes back.
+    stale: bool,
 }
 
 #[derive(Debug, Default)]
@@ -87,6 +89,9 @@ impl Probe {
                 }
                 gl.DeleteSync(sync);
                 slot.fence = None;
+                if std::mem::take(&mut slot.stale) {
+                    continue;
+                }
                 let bytes = (GRID_W * GRID_H * 4) as isize;
                 gl.BindBuffer(ffi::PIXEL_PACK_BUFFER, slot.pbo);
                 let ptr = gl.MapBufferRange(ffi::PIXEL_PACK_BUFFER, 0, bytes, ffi::MAP_READ_BIT);
@@ -110,6 +115,11 @@ impl Probe {
                 .read_at
                 .map_or(0.0, |r| now.duration_since(r).as_secs_f32());
             self.read_at = Some(now);
+            if self.colour.is_none() {
+                // The first read after forgetting: one more frame, so those following the
+                // tone (the switcher's look) take it.
+                SETTLING.store(true, Ordering::Relaxed);
+            }
             self.colour = Some(match self.colour {
                 None => m,
                 Some(c) => ease(c, m, since),
@@ -184,6 +194,21 @@ impl Probe {
         }
         self.lean = Some((light, Instant::now()));
         SETTLING.store(true, Ordering::Relaxed);
+    }
+
+    /// Forgets what it read, also reads still on their way, so the next read is taken as it
+    /// is: for glass that shows again over what may be another page.
+    pub fn forget(&mut self) {
+        for slot in &mut self.slots {
+            slot.stale = slot.fence.is_some();
+        }
+        self.colour = None;
+        self.light = None;
+        self.light_page = false;
+        self.turned = false;
+        self.lean = None;
+        self.measured = None;
+        self.read_at = None;
     }
 
     /// How light a page the first shape is on, eased: 0 dark, 1 light.
@@ -298,6 +323,7 @@ impl Probe {
                 std::ptr::null_mut(),
             );
             gl.BindBuffer(ffi::PIXEL_PACK_BUFFER, 0);
+            slot.stale = false;
             slot.fence = Some(gl.FenceSync(ffi::SYNC_GPU_COMMANDS_COMPLETE, 0) as usize);
             slot.size = size;
             slot.shapes = shapes.to_vec();
