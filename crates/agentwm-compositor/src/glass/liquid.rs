@@ -65,8 +65,20 @@ unsafe fn make(gl: &ffi::Gles2) -> Result<Program, String> {
             return Err("no shading language version".into());
         }
         let vertex = compile(gl, ffi::VERTEX_SHADER, liquid::VERTEX)?;
-        // The kit's main, then all of its output faded as a whole.
-        let source = liquid::fragment().replacen("void main() {", "void glassMain() {", 1)
+        // The kit's main with the theme tint and background hint (agentwm_gfx::tint) added to
+        // the glass's colour before its light, then all of its output faded as a whole.
+        let rest = "glass = mix(glass, mix(uColor, uBlobLook.rgb, own), frostCover * step(0.5, uTextured));";
+        let source = liquid::fragment()
+            .replacen(
+                rest,
+                &format!("{rest}\n  glass = clamp(glass + uTintShift, 0.0, 1.0);"),
+                1,
+            )
+            .replacen(
+                "void main() {",
+                "uniform vec3 uTintShift;\nvoid glassMain() {",
+                1,
+            )
             + "\nuniform float uFade;\nvoid main() {\n  glassMain();\n  outColor *= uFade;\n}\n";
         let fragment = compile(gl, ffi::FRAGMENT_SHADER, &source)?;
         let id = gl.CreateProgram();
@@ -210,6 +222,8 @@ pub struct LiquidElement {
     /// How far it has faded in: all of it, light and rim included, is mixed with what is
     /// behind by this much.
     fade: f32,
+    /// Added to the colour of the glass: the theme tint and the hint of what is behind it.
+    tint: [f32; 3],
 }
 
 impl LiquidElement {
@@ -352,6 +366,7 @@ impl LiquidElement {
                 light,
                 page_dark,
                 fade: 1.0,
+                tint: [0.0; 3],
             });
         }
         // Lenses that inherit another lens's tone (e.g. a detached popup surface taking its
@@ -378,6 +393,15 @@ impl LiquidElement {
             for p in &probes {
                 p.borrow_mut().follow(light);
             }
+        }
+        let tint = super::tint();
+        for e in &mut out {
+            let behind = tones
+                .get(e.lens.tone_of.unwrap_or(e.index))
+                .copied()
+                .flatten()
+                .map(|(seen, _)| seen);
+            e.tint = tint_shift(&e.lens, &tint, behind);
         }
         // Buttons near each other melt into one body, with the colours they took here.
         let mut melting: Vec<Lens> = out.iter().map(|e| e.lens.clone()).collect();
@@ -510,6 +534,7 @@ impl<R: AsGles> RenderElement<R> for LiquidElement {
         let mut uniforms = self.lens.uniforms(&self.frame);
         uniforms.push(("uSize", Value::F2([w as f32, h as f32])));
         uniforms.push(("uFade", Value::F1(self.fade)));
+        uniforms.push(("uTintShift", Value::F3(self.tint)));
         uniforms.push(("uFragX", Value::F3(frag_x)));
         uniforms.push(("uFragY", Value::F3(frag_y)));
         uniforms.push(("uBackX", Value::F3(back_x)));
@@ -684,6 +709,22 @@ fn fixed_color_probe_shape(rect: [f32; 4], size: [f32; 2]) -> ([f32; 4], f32) {
     ([rect[0], py, rect[2], size[1].min(4.0)], 0.0)
 }
 
+/// What the theme tint adds to the colour of `lens`, over a page of average colour `behind`.
+/// Glass in a colour of its own (the kit's tinted material) keeps that colour and takes only the
+/// hint of what is behind; other glass takes both as much as its frost covers what is behind, so
+/// clear glass, which shows what is behind as it is, takes none.
+fn tint_shift(lens: &Lens, tint: &agentwm_gfx::tint::Tint, behind: Option<[f32; 3]>) -> [f32; 3] {
+    if lens.kind == agentwm_gfx::liquid::Kind::Tinted {
+        let own = agentwm_gfx::tint::Tint {
+            amount: 0.0,
+            ..*tint
+        };
+        return own.shift(behind);
+    }
+    let weight = lens.refraction.map_or(0.0, |r| r.frost.clamp(0.0, 1.0));
+    tint.shift(behind).map(|v| v * weight)
+}
+
 /// Applies a probed page colour and eased lightness to `lens`, keeping custom button/surface frost.
 fn apply_tone(lens: &mut Lens, seen: [f32; 3], shade: f32) {
     let frost = lens.refraction.map(|r| r.frost);
@@ -711,6 +752,30 @@ fn snap_to_canvas(lens: &mut Lens, loc: Point<i32, Physical>, scale: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_glass_takes_no_tint_frosted_takes_it_by_its_frost_and_tinted_keeps_its_colour() {
+        let tint = agentwm_gfx::tint::Tint {
+            color: [0.0, 0.48, 1.0],
+            amount: 0.1,
+            background: 0.05,
+        };
+        let red = Some([1.0, 0.0, 0.0]);
+        let mut lens = Lens::button(0.0, 0.0, 160.0, 40.0, None, [1.0; 3]);
+        let r = lens.refraction.as_mut().unwrap();
+        r.frost = 0.0;
+        assert_eq!(tint_shift(&lens, &tint, red), [0.0; 3]);
+        lens.refraction.as_mut().unwrap().frost = 0.5;
+        let half = tint_shift(&lens, &tint, red);
+        let whole = tint.shift(red);
+        for i in 0..3 {
+            assert!((half[i] - 0.5 * whole[i]).abs() < 1e-6);
+        }
+        lens.kind = agentwm_gfx::liquid::Kind::Tinted;
+        let own = tint_shift(&lens, &tint, red);
+        assert!(own[0] > 0.0 && own[2] < 0.0, "only the red behind: {own:?}");
+        assert_eq!(tint_shift(&lens, &tint, None), [0.0; 3]);
+    }
 
     #[test]
     fn snapping_canvas_to_whole_pixels_keeps_glass_centre_still() {

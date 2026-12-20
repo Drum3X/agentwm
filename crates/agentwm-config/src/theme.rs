@@ -18,7 +18,36 @@ pub struct Theme {
     /// GTK and icon themes to set for programs when agentwm is the session.
     pub gtk_theme: Option<String>,
     pub icon_theme: Option<String>,
+    /// The tint of the glass agentwm draws (its own UI and the shell's glass).
+    pub glass: GlassTint,
 }
+
+/// The glass's tint: a main colour from the theme, and a faint hint of what is behind each glass
+/// (as macOS's "wallpaper tinting" gives window backgrounds the average colour behind them).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlassTint {
+    pub color: Color,
+    /// How much of the main colour's hue the glass takes, 0..=1.
+    pub amount: f32,
+    /// How much of the hue of what is behind it the glass takes, 0..=1; 0 turns it off.
+    pub background: f32,
+}
+
+/// Default amounts: both a hint, not a colour change.
+pub const GLASS_TINT_AMOUNT: f32 = 0.08;
+pub const BACKGROUND_TINT: f32 = 0.05;
+
+/// macOS's accent colours (System Settings > Appearance), as its light-mode system colours.
+pub const ACCENTS: &[(&str, &str)] = &[
+    ("blue", "#007aff"),
+    ("purple", "#af52de"),
+    ("pink", "#ff2d55"),
+    ("red", "#ff3b30"),
+    ("orange", "#ff9500"),
+    ("yellow", "#ffcc00"),
+    ("green", "#28cd41"),
+    ("graphite", "#8e8e93"),
+];
 
 /// Whether programs should draw themselves light or dark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +192,9 @@ pub(crate) struct RawTheme {
     color_scheme: Option<String>,
     gtk_theme: Option<String>,
     icon_theme: Option<String>,
+    glass_tint: Option<String>,
+    glass_tint_amount: Option<f32>,
+    background_tint: Option<f32>,
 }
 
 pub(crate) fn merge(base: RawTheme, user: RawTheme) -> Result<Theme, Error> {
@@ -195,8 +227,45 @@ pub(crate) fn merge(base: RawTheme, user: RawTheme) -> Result<Theme, Error> {
             )));
         }
     };
+    let accent = color("accent", user.accent, accent)?;
+    let tint = user
+        .glass_tint
+        .or(base.glass_tint)
+        .unwrap_or_else(|| "accent".into());
+    let tint_color = match tint.as_str() {
+        "accent" => accent,
+        name => match ACCENTS.iter().find(|(n, _)| *n == name) {
+            Some((_, hex)) => Color::parse(hex).expect("valid accent"),
+            None => Color::parse(name).map_err(|e| {
+                let names: Vec<_> = ACCENTS.iter().map(|(n, _)| *n).collect();
+                Error(format!(
+                    "theme.glass_tint: {e} (a colour, \"accent\" or one of: {})",
+                    names.join(", ")
+                ))
+            })?,
+        },
+    };
+    let amount = |what: &str, v: Option<f32>, default: f32| match v {
+        None => Ok(default),
+        Some(v) if (0.0..=1.0).contains(&v) => Ok(v),
+        Some(v) => Err(Error(format!("theme.{what}: {v} is not between 0 and 1"))),
+    };
+    let glass = GlassTint {
+        color: tint_color,
+        amount: amount(
+            "glass_tint_amount",
+            user.glass_tint_amount.or(base.glass_tint_amount),
+            GLASS_TINT_AMOUNT,
+        )?,
+        background: amount(
+            "background_tint",
+            user.background_tint.or(base.background_tint),
+            BACKGROUND_TINT,
+        )?,
+    };
     Ok(Theme {
-        accent: color("accent", user.accent, accent)?,
+        accent,
+        glass,
         accent2: color("accent2", user.accent2, accent2)?,
         background: color("background", user.background, background)?,
         agent: color("agent", user.agent, agent)?,
@@ -287,5 +356,30 @@ mod tests {
         );
         let c = Config::parse("[decoration.border]\ngradient = true\n").unwrap();
         assert_eq!(c.decoration.border.active.to, c.theme.accent2);
+    }
+
+    #[test]
+    fn the_glass_tint_follows_the_accent_by_default_and_takes_names_and_colours() {
+        let t = Config::parse("").unwrap().theme;
+        assert_eq!(t.glass.color, t.accent);
+        assert_eq!(t.glass.amount, GLASS_TINT_AMOUNT);
+        assert_eq!(t.glass.background, BACKGROUND_TINT);
+        let t = Config::parse("[theme]\naccent = \"#00ff00\"\n")
+            .unwrap()
+            .theme;
+        assert_eq!(t.glass.color, Color::parse("#0f0").unwrap());
+        let t = Config::parse("[theme]\nglass_tint = \"pink\"\nbackground_tint = 0\n")
+            .unwrap()
+            .theme;
+        assert_eq!(t.glass.color, Color::parse("#ff2d55").unwrap());
+        assert_eq!(t.glass.background, 0.0);
+        let t = Config::parse("[theme]\nglass_tint = \"#123456\"\nglass_tint_amount = 0.5\n")
+            .unwrap()
+            .theme;
+        assert_eq!(t.glass.color, Color::parse("#123456").unwrap());
+        assert_eq!(t.glass.amount, 0.5);
+        assert!(Config::parse("[theme]\nglass_tint = \"teal-ish\"\n").is_err());
+        assert!(Config::parse("[theme]\nbackground_tint = 1.5\n").is_err());
+        assert!(Config::parse("[theme]\nglass_tint_amount = -0.1\n").is_err());
     }
 }

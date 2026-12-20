@@ -333,6 +333,7 @@ impl State {
         workspaces.set_enabled_layouts(config.enabled_layouts.clone());
         workspaces.set_agent_layout(config.agents.layout);
         let asking = crate::ask::Asking::new(crate::ask::permissions_file(config_path.as_deref()));
+        crate::glass::set_tint(&config.theme.glass);
         let mut state = Self {
             start_time: Instant::now(),
             socket_name,
@@ -544,6 +545,7 @@ impl State {
         if config.keyboard != self.config.keyboard {
             self.apply_keyboard(&config.keyboard);
         }
+        crate::glass::set_tint(&config.theme.glass);
         self.config = config;
         self.glass_state_changed();
         self.apply_input_settings();

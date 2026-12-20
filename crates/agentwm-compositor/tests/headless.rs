@@ -7758,3 +7758,152 @@ fn the_shell_draws_nothing_at_rest() {
     wait_for(Duration::from_secs(5), || (drawn() > rested).then_some(()))
         .expect("the pointer did not wake the shell");
 }
+
+/// The glass over one plain colour with a `[theme]` of its own: a shell gallery of buttons, then
+/// Alt-Tab held open over two windows of the same colour. Saved under
+/// target/karsilastirma/l6/tint/ as `NAME-buttons.png` and `NAME-alttab.png`.
+#[cfg(feature = "glass")]
+fn tint_shots(name: &str, wall: [u8; 3], theme: &str) -> (Image, Image) {
+    const ALT: u32 = 56;
+    const TAB: u32 = 15;
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/karsilastirma/l6/tint");
+    std::fs::create_dir_all(&out).unwrap();
+    let file = wallpaper(&format!("tint-{name}"), |_, _| wall);
+    let agentwm = Agentwm::start(
+        &format!("tint-{name}"),
+        &format!(
+            "[theme]\n{theme}\n[background]\nimage = \"{}\"\nfit = \"stretch\"\n\
+             [animations]\nenabled = false\n[input.keyboard]\nlayout = \"us\"\n\
+             [decoration.shadow]\noff = true\n",
+            file.display()
+        ),
+    );
+    agentwm.wait_for(|s| s.rgb(5, 5) == wall, "the wallpaper");
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
+    agentwm.action(&format!("spawn {SHELL} --gallery buttons 100,100"));
+    agentwm.wait_for(|s| s.rgb(160, 130) != wall, "the buttons");
+    // Long past the probe's easing.
+    std::thread::sleep(Duration::from_millis(2500));
+    let buttons = agentwm.screenshot();
+    std::fs::copy(
+        agentwm.dir.join("shot.png"),
+        out.join(format!("{name}-buttons.png")),
+    )
+    .unwrap();
+    let hex = format!("{:02x}{:02x}{:02x}", wall[0], wall[1], wall[2]);
+    for app in ["one", "two"] {
+        agentwm.spawn_client(app, &hex);
+        agentwm.wait_for_window(app);
+    }
+    std::thread::sleep(Duration::from_millis(1000));
+    agentwm.key(ALT, true);
+    agentwm.key(TAB, true);
+    agentwm.key(TAB, false);
+    std::thread::sleep(Duration::from_millis(2500));
+    let alttab = agentwm.screenshot();
+    std::fs::copy(
+        agentwm.dir.join("shot.png"),
+        out.join(format!("{name}-alttab.png")),
+    )
+    .unwrap();
+    agentwm.key(ALT, false);
+    (buttons, alttab)
+}
+
+/// The glass's tint comes from `[theme] glass_tint`, and leans, faintly, toward the colour
+/// behind it (`background_tint`, 0 = off), as macOS's wallpaper tinting does.
+#[test]
+#[cfg(feature = "glass")]
+fn the_glass_takes_the_theme_tint_and_a_faint_hint_of_what_is_behind_it() {
+    let walls = [
+        ("red", [200u8, 40, 40]),
+        ("blue", [40, 60, 200]),
+        ("green", [40, 170, 70]),
+        ("grey", [128, 128, 128]),
+    ];
+    // Per-pixel: the largest difference in any channel, and the mean difference of each channel.
+    let compare = |a: &Image, b: &Image, area: (u32, u32, u32, u32)| {
+        let (x0, y0, x1, y1) = area;
+        let mut most = 0u8;
+        let mut sum = [0i64; 3];
+        let mut n = 0i64;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (p, q) = (a.rgb(x, y), b.rgb(x, y));
+                for i in 0..3 {
+                    most = most.max(p[i].abs_diff(q[i]));
+                    sum[i] += p[i] as i64 - q[i] as i64;
+                }
+                n += 1;
+            }
+        }
+        (most, sum.map(|s| s as f64 / n as f64))
+    };
+    let buttons_area = (100, 100, 400, 180);
+    let alttab_area = (560, 300, 720, 320);
+    let mut hint = Vec::new();
+    for (name, wall) in walls {
+        let on = tint_shots(&format!("blue-{name}"), wall, "glass_tint = \"blue\"");
+        let off = tint_shots(
+            &format!("blue-{name}-strength0"),
+            wall,
+            "glass_tint = \"blue\"\nbackground_tint = 0",
+        );
+        let b = compare(&on.0, &off.0, buttons_area);
+        let t = compare(&on.1, &off.1, alttab_area);
+        eprintln!("{name}: buttons {b:?}, alt-tab {t:?}");
+        hint.push((name, b, t));
+        tint_shots(&format!("pink-{name}"), wall, "glass_tint = \"pink\"");
+    }
+    for (name, (most, _), (most_t, _)) in &hint {
+        // A hint: at most a few levels, never a colour change.
+        assert!(*most <= 16, "{name}: the buttons moved by {most}");
+        assert!(*most_t <= 16, "{name}: Alt-Tab moved by {most_t}");
+    }
+    let mean = |name: &str| hint.iter().find(|h| h.0 == name).unwrap().1.1;
+    let (red, blue) = (mean("red"), mean("blue"));
+    assert!(
+        red[0] - red[2] > blue[0] - blue[2],
+        "over red the glass leans redder than over blue: {red:?} {blue:?}"
+    );
+    // The theme's colour: blue and pink glass over the same grey differ.
+    let grey = walls[3].1;
+    let blue_glass = tint_shots(
+        "theme-blue",
+        grey,
+        "glass_tint = \"blue\"\nglass_tint_amount = 0.2",
+    );
+    let pink_glass = tint_shots(
+        "theme-pink",
+        grey,
+        "glass_tint = \"pink\"\nglass_tint_amount = 0.2",
+    );
+    let (most, d) = compare(&blue_glass.0, &pink_glass.0, buttons_area);
+    eprintln!("blue - pink over grey: {most} {d:?}");
+    assert!(
+        d[2] > 0.3 && d[0] < -0.3,
+        "blue glass is bluer, pink redder: {d:?}"
+    );
+
+    // Saving another tint in the config applies it live.
+    let file = wallpaper("tint-reload", |_, _| grey);
+    let config = |tint: &str| {
+        format!(
+            "[theme]\nglass_tint = \"{tint}\"\nglass_tint_amount = 0.2\n[background]\n\
+             image = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
+            file.display()
+        )
+    };
+    let agentwm = Agentwm::start("tint-reload", &config("blue"));
+    agentwm.wait_for(|s| s.rgb(5, 5) == grey, "the wallpaper");
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
+    agentwm.action(&format!("spawn {SHELL} --gallery buttons 100,100"));
+    agentwm.wait_for(|s| s.rgb(160, 130) != grey, "the buttons");
+    std::thread::sleep(Duration::from_millis(1500));
+    let before = agentwm.screenshot();
+    std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), config("pink")).unwrap();
+    agentwm.wait_for(
+        |s| compare(s, &before, buttons_area).1[0] > 0.3,
+        "the glass turning pink after the config was saved",
+    );
+}

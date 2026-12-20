@@ -37,7 +37,7 @@ uniform sampler2D uBack;
 uniform vec3 uFragX, uFragY, uBackX, uBackY;
 uniform vec4 uBody;
 uniform float uRadius, uSigma, uLod, uAlpha, uPx;
-uniform vec3 uTint;
+uniform vec3 uTint, uTintShift;
 uniform float uTintOpacity, uLumOpacity, uNoise;
 out vec4 outColor;
 float lum(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
@@ -85,7 +85,7 @@ void main() {
   vec3 b = sum / total;
   vec3 lit = mix(b, setLum(b, lum(uTint)), uLumOpacity);
   vec3 col = mix(lit, setLum(uTint, lum(lit)), uTintOpacity);
-  col = mix(col, vec3(hash(floor(p / uPx))), uNoise);
+  col = mix(clamp(col + uTintShift, 0.0, 1.0), vec3(hash(floor(p / uPx))), uNoise);
   outColor = vec4(clamp(col, 0.0, 1.0), 1.0) * (cover * uAlpha);
 }
 ";
@@ -166,6 +166,8 @@ pub struct AcrylicElement {
     program: Made,
     probe: super::probe::Shared,
     light: Option<f32>,
+    /// Added to its colour: the theme tint and the hint of what is behind it.
+    tint: [f32; 3],
 }
 
 impl AcrylicElement {
@@ -194,10 +196,10 @@ impl AcrylicElement {
         )
         .intersection(Rectangle::from_size(screen))?;
         let probe = super::probe_for(renderer.gles(), slot);
-        let light = {
+        let (light, tint) = {
             let mut p = probe.borrow_mut();
-            p.update(renderer.gles());
-            p.light()
+            let seen = p.update(renderer.gles()).map(|s| s[0]);
+            (p.light(), super::tint().shift(seen))
         };
         Some(AcrylicElement {
             id: super::slot_id(slot),
@@ -209,6 +211,7 @@ impl AcrylicElement {
             program,
             probe,
             light,
+            tint,
         })
     }
 
@@ -398,6 +401,8 @@ impl<R: AsGles> RenderElement<R> for AcrylicElement {
                 let t = recipe.tint;
                 gl.Uniform3f(place("uTint"), t[0], t[1], t[2]);
                 gl.Uniform1f(place("uTintOpacity"), recipe.tint_opacity);
+                let [r, g, b] = self.tint;
+                gl.Uniform3f(place("uTintShift"), r, g, b);
                 gl.Uniform1f(place("uLumOpacity"), recipe.luminosity_opacity);
                 gl.Uniform1f(place("uNoise"), NOISE);
                 gl.ActiveTexture(ffi::TEXTURE0);

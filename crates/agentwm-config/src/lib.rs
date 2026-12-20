@@ -23,7 +23,9 @@ pub use include::files as config_files;
 pub use output::{Mode as OutputMode, Output, Transform as OutputTransform};
 pub use rule::{Rule, WindowSettings, settings_for};
 use serde::Deserialize;
-pub use theme::{ColorScheme, Cursor, PRESETS, Theme};
+pub use theme::{
+    ACCENTS, BACKGROUND_TINT, ColorScheme, Cursor, GLASS_TINT_AMOUNT, GlassTint, PRESETS, Theme,
+};
 
 const DEFAULT: &str = include_str!("default.toml");
 

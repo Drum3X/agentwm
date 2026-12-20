@@ -39,6 +39,26 @@ pub mod acrylic;
 pub use acrylic::{AcrylicElement, warm as warm_acrylic};
 mod probe;
 mod sweep;
+
+static TINT: std::sync::Mutex<agentwm_gfx::tint::Tint> = std::sync::Mutex::new(Tint {
+    color: [0.5; 3],
+    amount: 0.0,
+    background: 0.0,
+});
+use agentwm_gfx::tint::Tint;
+
+/// The theme's glass tint, for every glass drawn from now on.
+pub fn set_tint(t: &agentwm_config::GlassTint) {
+    *TINT.lock().unwrap_or_else(|e| e.into_inner()) = Tint {
+        color: [t.color.r, t.color.g, t.color.b],
+        amount: t.amount,
+        background: t.background,
+    };
+}
+
+pub(crate) fn tint() -> Tint {
+    *TINT.lock().unwrap_or_else(|e| e.into_inner())
+}
 pub use sweep::SweepElement;
 
 pub use liquid::LiquidElement;

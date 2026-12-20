@@ -320,3 +320,5 @@ impl<R: AsGles> RenderElement<R> for SweepElement {
 }
 
 pub fn warm_acrylic<R>(_renderer: &mut R) {}
+
+pub fn set_tint(_tint: &agentwm_config::GlassTint) {}
