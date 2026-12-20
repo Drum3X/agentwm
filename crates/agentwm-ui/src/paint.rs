@@ -197,6 +197,7 @@ impl Ui {
                     continue;
                 }
                 match &items[i] {
+                    Item::Probe { .. } => {}
                     Item::Text {
                         run,
                         x,
@@ -328,6 +329,7 @@ impl Ui {
                         hovered,
                         dark,
                         text_colour,
+                        label_colour,
                         ..
                     } => {
                         if let Some(run) = label_run {
@@ -336,7 +338,7 @@ impl Ui {
                                 label_at[0] - shift[0],
                                 label_at[1] - shift[1] + run.ascent,
                                 scale,
-                                *text_colour,
+                                *label_colour,
                                 1.0,
                                 layer,
                                 width,

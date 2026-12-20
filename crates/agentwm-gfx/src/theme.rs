@@ -46,6 +46,36 @@ pub fn shade(appearance: Appearance, page: Option<f32>) -> f32 {
     base + (page - base) * PAGE_NUDGE
 }
 
+/// Glass with less frost than this is too clear to carry the appearance's tone: what is drawn
+/// on it reads against the page, so the page picks its ink. The kit's default clear glass (0.6),
+/// cards and panels lie above it and keep the appearance.
+pub const CLEAR_FROST: f32 = 0.4;
+
+/// Where a page's luminance (0..=1) turns it from dark to light and back: apart, so a page
+/// near the middle does not flicker between the two.
+pub const PAGE_TURNS: [f32; 2] = [0.45, 0.55];
+
+/// Whether a page of luminance `luma` counts as light, given what it counted as before (`was`,
+/// none the first time): it changes only once past the far end of `PAGE_TURNS`.
+pub fn page_is_light(luma: f32, was: Option<bool>) -> bool {
+    match was {
+        None => luma > 0.5,
+        Some(true) => luma >= PAGE_TURNS[0],
+        Some(false) => luma > PAGE_TURNS[1],
+    }
+}
+
+/// The one place the page picks light or dark: how light (0..=1) what is drawn on glass of
+/// `frost` (0 for no glass at all) should read against, over a page of eased lightness `page`.
+/// Glass at or above `CLEAR_FROST` gives its appearance's `shade`; clearer glass, and content
+/// straight on the page, gives the page's own lightness.
+pub fn ink_light(appearance: Appearance, page: Option<f32>, frost: f32) -> f32 {
+    match page {
+        Some(page) if frost < CLEAR_FROST => page.clamp(0.0, 1.0),
+        _ => shade(appearance, page),
+    }
+}
+
 /// The colour of the page glass of `appearance` is made for over what it saw (`seen`): the
 /// kit's page for that appearance, moved toward what is behind by `PAGE_NUDGE`.
 pub fn surface(appearance: Appearance, seen: Option<Rgb>) -> Rgb {
@@ -433,6 +463,71 @@ mod tests {
         assert_eq!(pack([1.0, 0.0, 0.0]), 0xff0000);
         assert_eq!(pick([0.0; 3], [1.0; 3], 0.25), [0.25; 3]);
         assert_eq!(pick([0.0; 3], [1.0; 3], 4.0), [1.0; 3]);
+    }
+
+    #[test]
+    fn clear_glass_and_bare_content_take_the_page_frosted_glass_the_appearance() {
+        for a in [Appearance::Dark, Appearance::Light] {
+            // Straight on the page, and on clear glass: the page decides.
+            for frost in [0.0, 0.25, CLEAR_FROST - 0.01] {
+                assert_eq!(ink_light(a, Some(1.0), frost), 1.0);
+                assert_eq!(ink_light(a, Some(0.0), frost), 0.0);
+            }
+            // Frosted: the appearance's side whatever the page.
+            for frost in [CLEAR_FROST, 0.6, 0.85, 1.0] {
+                for page in [0.0, 1.0] {
+                    let l = ink_light(a, Some(page), frost);
+                    assert_eq!(l > 0.5, a == Appearance::Light, "{a:?} {frost} {page}");
+                }
+            }
+            // Page not known yet: the appearance.
+            assert_eq!(ink_light(a, None, 0.0), a.light());
+        }
+    }
+
+    #[test]
+    fn a_page_turns_only_past_the_far_end() {
+        assert!(page_is_light(0.51, None));
+        assert!(!page_is_light(0.49, None));
+        assert!(page_is_light(0.46, Some(true)));
+        assert!(!page_is_light(0.44, Some(true)));
+        assert!(!page_is_light(0.54, Some(false)));
+        assert!(page_is_light(0.56, Some(false)));
+    }
+
+    /// Property checks over a fine sweep of every input.
+    #[test]
+    fn ink_light_properties() {
+        let steps = 40;
+        for a in [Appearance::Dark, Appearance::Light] {
+            for fi in 0..=steps {
+                let frost = fi as f32 / steps as f32;
+                let mut last = -1.0;
+                for pi in 0..=steps {
+                    let page = pi as f32 / steps as f32 * 1.4 - 0.2;
+                    let l = ink_light(a, Some(page), frost);
+                    // In range, never darker over a lighter page.
+                    assert!((0.0..=1.0).contains(&l));
+                    assert!(l >= last - 1e-6, "{a:?} {frost} {page}");
+                    last = l;
+                    if frost >= CLEAR_FROST {
+                        assert!((l - a.light()).abs() <= PAGE_NUDGE + 1e-6);
+                    } else {
+                        assert_eq!(l, page.clamp(0.0, 1.0));
+                    }
+                }
+            }
+        }
+        // Hysteresis: once turned, a page wobbling inside the band keeps its side.
+        for start in [false, true] {
+            let mut state = start;
+            for i in 0..=100 {
+                let luma = PAGE_TURNS[0] + (PAGE_TURNS[1] - PAGE_TURNS[0]) * i as f32 / 100.0;
+                let luma = luma.clamp(PAGE_TURNS[0], PAGE_TURNS[1]);
+                state = page_is_light(luma, Some(state));
+                assert_eq!(state, start, "{luma}");
+            }
+        }
     }
 
     #[test]

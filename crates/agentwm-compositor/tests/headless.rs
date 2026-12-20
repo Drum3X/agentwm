@@ -8471,7 +8471,7 @@ fn theme_page_tiles(
         )
     };
     let agentwm = Agentwm::start(
-        &format!("theme-{page}-{appearance}"),
+        &format!("theme-{page}-{appearance}-{}", backgrounds.join("-")),
         &config(backgrounds[0]),
     );
     agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
@@ -8532,6 +8532,43 @@ fn theme_assert_order(name: &str, dark: &[(u32, u32, Vec<u8>)], light: &[(u32, u
             d + 0.5 < l,
             "{name} background {i}: dark {d:.1} is not darker than light {l:.1}"
         );
+    }
+}
+
+/// The darkest and lightest luma in `[x, y, w, h]` of a tile.
+#[cfg(feature = "glass")]
+fn theme_extremes(tile: &(u32, u32, Vec<u8>), [x, y, w, h]: [u32; 4]) -> (f64, f64) {
+    let (mut lo, mut hi) = (255.0f64, 0.0f64);
+    for j in y..y + h {
+        for i in x..x + w {
+            let k = ((j * tile.0 + i) * 3) as usize;
+            let p = &tile.2[k..k + 3];
+            let l = 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+            lo = lo.min(l);
+            hi = hi.max(l);
+        }
+    }
+    (lo, hi)
+}
+
+/// Words straight on the page (the slide page's clock) and on clear glass (the frost 0 button)
+/// take their ink from the page: dark on a white page in the dark appearance, light on a black
+/// page in the light one. (Frosted glass keeping the appearance is the next test's.)
+#[test]
+#[cfg(feature = "glass")]
+fn text_on_the_page_and_on_clear_glass_follows_the_page() {
+    // In the halved tiles of `theme_page_tiles`: the clock "00:SS", and the "0" button's label.
+    let clock = [18, 70, 100, 34];
+    let label = [44, 81, 12, 10];
+    for (page, region) in [("slide", clock), ("buttons", label)] {
+        let dark = theme_page_tiles(page, "dark", &["white"]);
+        let (lo, _) = theme_extremes(&dark[0], region);
+        eprintln!("{page} dark over white: darkest {lo:.0}");
+        assert!(lo < 90.0, "{page}: no dark ink on a white page ({lo:.0})");
+        let light = theme_page_tiles(page, "light", &["black"]);
+        let (_, hi) = theme_extremes(&light[0], region);
+        eprintln!("{page} light over black: lightest {hi:.0}");
+        assert!(hi > 170.0, "{page}: no light ink on a black page ({hi:.0})");
     }
 }
 

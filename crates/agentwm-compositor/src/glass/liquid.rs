@@ -306,9 +306,16 @@ impl LiquidElement {
                 // The theme picks light or dark; what is behind only nudges it (themed).
                 let (look, shade) = themed(seen.map(|(s, l)| (s[0], l)));
                 tones[i] = Some((look, shade, seen.map(|s| s.0[0])));
+                let frost = ink_frost(&lens);
                 apply_tone(&mut lens, look, shade);
                 if lens.kind != agentwm_gfx::liquid::Kind::Tinted {
-                    light = Some(shade);
+                    // What is drawn on it: on frosted glass the theme's shade, on clear glass
+                    // and straight on the page the page's own lightness.
+                    light = Some(agentwm_gfx::theme::ink_light(
+                        super::appearance(),
+                        seen.map(|s| s.1),
+                        frost,
+                    ));
                 }
             }
             let body = Rectangle::new(
@@ -583,6 +590,12 @@ impl<R: AsGles> RenderElement<R> for LiquidElement {
                         .borrow_mut()
                         .read(gl, tex, fbc.size.w, fbc.size.h, *size, outlines);
                 }
+                if self.lens.probe_only {
+                    if scissor {
+                        gl.Enable(ffi::SCISSOR_TEST);
+                    }
+                    return;
+                }
                 gl.BindTexture(ffi::TEXTURE_2D, tex);
                 gl.GenerateMipmap(ffi::TEXTURE_2D);
                 gl.TexParameteri(
@@ -715,6 +728,19 @@ pub(crate) fn themed_in(
     )
 }
 
+/// The frost the content on `lens` sees the page through, for `theme::ink_light`: none for a
+/// probe and for a slide thumb (its words lie on the track, straight on the page), a clear
+/// button's own, and full for every frosted kind.
+fn ink_frost(lens: &Lens) -> f32 {
+    if lens.probe_only || (lens.fixed_color && lens.over) {
+        0.0
+    } else if lens.kind == agentwm_gfx::liquid::Kind::Button {
+        lens.refraction.map_or(1.0, |r| r.frost)
+    } else {
+        1.0
+    }
+}
+
 fn apply_tone(lens: &mut Lens, seen: [f32; 3], shade: f32) {
     let frost = lens.refraction.map(|r| r.frost);
     lens.on_page_eased(seen, shade);
@@ -816,8 +842,9 @@ mod tests {
         assert_eq!(themed_in(Appearance::Dark, None).1, 0.0);
     }
 
-    /// No part of agentwm or its shell picks light or dark from the page any more: the old
-    /// per-page tone is gone from the compositor, the shell and the widgets.
+    /// The only way the page picks light or dark is the ink rule (`theme::ink_light`, with
+    /// `theme::page_is_light` under it): the old per-page tone is gone from the compositor, the
+    /// shell and the widgets, and the rule is used here and in the probe alone.
     #[test]
     fn nothing_reads_the_page_for_light_or_dark() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -852,7 +879,50 @@ mod tests {
             for b in &banned {
                 assert!(!text.contains(b.as_str()), "{} uses {b}", f.display());
             }
+            let name = f.to_string_lossy().replace('\\', "/");
+            let allowed = name.ends_with("glass/liquid.rs") || name.ends_with("glass/probe.rs");
+            for rule in [["ink", "_light("].concat(), ["page_is", "_light("].concat()] {
+                assert!(
+                    allowed || !text.contains(rule.as_str()),
+                    "{} reads the page for light or dark ({rule})",
+                    f.display()
+                );
+            }
+            // The probe's page lightness goes nowhere but into the rule and the nudge.
+            if !allowed {
+                let read = [".light()", ".unwrap_or(1.0)"].concat();
+                assert!(!text.contains(read.as_str()), "{} uses {read}", f.display());
+            }
         }
+    }
+
+    /// Clear buttons, probes and the slide's track read the page; frosted glass of every other
+    /// kind (and the switcher's panel) keeps the appearance.
+    #[test]
+    fn only_clear_glass_and_bare_content_read_the_page_for_their_ink() {
+        use agentwm_gfx::theme::{Appearance, CLEAR_FROST, ink_light};
+        let mut clear = Lens::button(0.0, 0.0, 160.0, 40.0, None, [1.0; 3]);
+        clear.refraction.as_mut().unwrap().frost = 0.25;
+        let mut default_clear = clear.clone();
+        default_clear.refraction.as_mut().unwrap().frost = 0.6;
+        let probe = Lens::probe(0.0, 0.0, 100.0, 100.0, [1.0; 3]);
+        let card = Lens::card(0.0, 0.0, 100.0, 100.0, 20.0, [1.0; 3]);
+        let mut thumb = Lens::button(0.0, 0.0, 88.0, 88.0, None, [1.0; 3]);
+        thumb.kind = agentwm_gfx::liquid::Kind::Surface;
+        thumb.fixed_color = true;
+        thumb.over = true;
+        let mut panel = thumb.clone();
+        panel.over = false;
+        let reads = |l: &Lens| ink_frost(l) < CLEAR_FROST;
+        assert!(reads(&clear) && reads(&probe) && reads(&thumb));
+        assert!(!reads(&default_clear) && !reads(&card) && !reads(&panel));
+        // Light appearance over a black page: the clear button's words turn light.
+        assert_eq!(
+            ink_light(Appearance::Light, Some(0.0), ink_frost(&clear)),
+            0.0
+        );
+        assert!(ink_light(Appearance::Light, Some(0.0), ink_frost(&card)) > 0.5);
+        assert!(probe.probe_only && !card.probe_only);
     }
 
     #[test]

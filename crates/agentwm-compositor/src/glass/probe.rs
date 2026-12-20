@@ -134,17 +134,15 @@ impl Probe {
             let l = 0.2126 * c[0][0] + 0.7152 * c[0][1] + 0.0722 * c[0][2];
             let was = self.light_page;
             if self.light.is_none() {
-                self.light_page = l > 0.5;
+                self.light_page = agentwm_gfx::theme::page_is_light(l, None);
             } else if let Some(to) = self.leaning() {
                 // Leaning the way another glass turned: it goes that way once its page is past
                 // the middle, and not back while the lean lasts.
                 if to != self.light_page && (l > 0.5) == to {
                     self.light_page = to;
                 }
-            } else if self.light_page && l < 0.45 {
-                self.light_page = false;
-            } else if !self.light_page && l > 0.55 {
-                self.light_page = true;
+            } else {
+                self.light_page = agentwm_gfx::theme::page_is_light(l, Some(self.light_page));
             }
             self.turned = self.light.is_some() && was != self.light_page;
             let target = if self.light_page { 1.0 } else { 0.0 };

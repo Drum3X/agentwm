@@ -51,6 +51,8 @@ const ZONE: i32 = 52;
 /// How long the text takes to get most of the way to its colour on newly light or dark glass
 /// (as agentwm fades the glass), in seconds.
 const TONE_FADE: f32 = 0.12;
+/// The lens that reads the page under a whole gallery page.
+const GALLERY_PAGE: u32 = 9_990;
 /// The page colour glass is shaded for before agentwm says what lies behind it.
 const PAGE: [f32; 3] = [0.87, 0.875, 0.886];
 
@@ -410,6 +412,23 @@ fn island(time: &str) -> Node {
 }
 
 impl Shell {
+    /// Gallery page `name` (or the sweep demo); what it draws straight on the page takes its
+    /// ink from the page.
+    fn gallery_page(&self, name: &str) -> Node {
+        let page = match &self.sweep {
+            Some(sweep) => sweep.node(&self.ui, self.dark() || self.plain),
+            None => gallery_with_readout(
+                name,
+                &self.date_reel_default,
+                gallery::readout(name, &self.ui),
+            ),
+        };
+        Node::OnPage {
+            id: GALLERY_PAGE,
+            child: Box::new(page),
+        }
+    }
+
     /// Dark glass, as the theme says; dark until agentwm has told it.
     fn dark(&self) -> bool {
         self.theme
@@ -533,21 +552,7 @@ impl Shell {
             return;
         }
         let (node, at) = match &self.gallery {
-            Some((_, at)) if self.sweep.is_some() => (
-                self.sweep
-                    .as_ref()
-                    .expect("checked")
-                    .node(&self.ui, self.dark() || self.plain),
-                *at,
-            ),
-            Some((name, at)) => (
-                gallery_with_readout(
-                    name,
-                    &self.date_reel_default,
-                    gallery::readout(name, &self.ui),
-                ),
-                *at,
-            ),
+            Some((name, at)) => (self.gallery_page(name), *at),
             None => {
                 let node = island(&self.shown);
                 let size = self.ui.measure(&node);
@@ -648,16 +653,7 @@ impl Shell {
         // Re-lay out after stepping so revealed items, badges, readouts and resting frames match
         // the glass on the very same commit rather than trailing by one frame.
         let node = match &self.gallery {
-            Some(_) if self.sweep.is_some() => self
-                .sweep
-                .as_ref()
-                .expect("checked")
-                .node(&self.ui, self.dark() || self.plain),
-            Some((name, _)) => gallery_with_readout(
-                name,
-                &self.date_reel_default,
-                gallery::readout(name, &self.ui),
-            ),
+            Some((name, _)) => self.gallery_page(name),
             None => node,
         };
         let t_mid = now_inst.elapsed();

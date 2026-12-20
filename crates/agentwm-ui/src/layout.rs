@@ -48,6 +48,7 @@ impl Ui {
                 let run = self.fonts.shape(text, style);
                 [run.width, run.height()]
             }
+            Node::OnPage { child, .. } => self.measure(child),
             Node::Glass { child, min, .. } => {
                 let s = self.measure(child);
                 [s[0].max(min[0]), s[1].max(min[1])]
@@ -309,6 +310,14 @@ impl Ui {
                     alpha: 1.0,
                 });
             }
+            Node::OnPage { id, child } => {
+                out.push(Item::Probe {
+                    id: *id,
+                    body: [at[0], at[1], size[0], size[1]],
+                });
+                let dark = self.darks.get(id).copied().unwrap_or(dark);
+                self.place(child, at, dark, out);
+            }
             Node::Glass {
                 id,
                 child,
@@ -397,6 +406,8 @@ impl Ui {
                 options,
                 width,
             } => {
+                // The label lies on the page, not on the control's glass.
+                let label_colour = Colour::TEXT.pick(dark);
                 let dark = self.darks.get(id).copied().unwrap_or(dark);
                 let text_colour = Colour::TEXT.pick(dark);
                 let (label_run, trigger_y) = if label.is_empty() {
@@ -444,6 +455,7 @@ impl Ui {
                     hovered,
                     dark,
                     text_colour,
+                    label_colour,
                 });
             }
             Node::DropdownMenu { id, label, entries } => {

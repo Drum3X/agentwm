@@ -34,6 +34,8 @@ impl Ui {
         let mut toast_overlays = Vec::new();
         let mut popup_overlays = Vec::new();
         let mut out = Vec::new();
+        // Last, so they are drawn first and read the page before any glass is over it.
+        let mut probes = Vec::new();
         for item in items {
             match item {
                 Item::Glass {
@@ -43,6 +45,10 @@ impl Ui {
                     material,
                     ..
                 } => out.push((*id, self.lens(*id, *body, *radius, *material, surface))),
+                Item::Probe { id, body } => {
+                    let [x, y, w, h] = *body;
+                    probes.push((*id, Lens::probe(x, y, w, h, surface)));
+                }
                 Item::Badge { id, body, .. } => out.push((*id, self.badge_lens(*body, surface))),
                 Item::Select {
                     id, control, panel, ..
@@ -296,6 +302,7 @@ impl Ui {
                 _ => {}
             }
         }
+        out.extend(probes);
         let mut front = dialog_overlays;
         front.extend(toast_overlays);
         front.extend(popup_overlays);

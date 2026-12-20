@@ -579,6 +579,7 @@ pub(crate) fn gallery_with_readout(
             };
             let mut clock_style = Style::new(72.0, 600);
             clock_style.tracking = -0.025;
+            // Words straight on the page: their ink follows the page under them.
             let clock_col = Node::Column {
                 children: vec![
                     Node::Row {
@@ -621,6 +622,10 @@ pub(crate) fn gallery_with_readout(
                 gap: 4.0,
                 pad: [0.0; 4],
                 align: Align::Start,
+            };
+            let clock_col = Node::OnPage {
+                id: 153,
+                child: Box::new(clock_col),
             };
             let right_col = Node::Column {
                 children: vec![

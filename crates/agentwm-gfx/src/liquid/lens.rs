@@ -107,6 +107,10 @@ pub struct Lens {
     /// place of the kit's face remap, before the fill (`color` at `refraction.frost`) covers it.
     #[serde(default)]
     pub backdrop_range: Option<[f32; 2]>,
+    /// Draws nothing: only reads the page under its body, so content straight on the page
+    /// learns how light it is (agentwm-glass-v1 `lens_light`).
+    #[serde(default)]
+    pub probe_only: bool,
 }
 
 fn default_one() -> f32 {
@@ -365,7 +369,15 @@ impl Lens {
             fixed_color: false,
             surface_opacity: 1.0,
             backdrop_range: None,
+            probe_only: false,
         }
+    }
+
+    /// Reads the page under `[x, y, w, h]` and draws nothing there (`probe_only`).
+    pub fn probe(x: f32, y: f32, w: f32, h: f32, surface: Rgb) -> Lens {
+        let mut lens = Lens::card(x, y, w, h, 0.0, surface);
+        lens.probe_only = true;
+        lens
     }
 
     /// A clear glass card (`GlassCard`): frosted, bent radially at its rim, no light of its own.

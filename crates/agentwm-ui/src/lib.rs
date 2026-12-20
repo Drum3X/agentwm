@@ -145,6 +145,12 @@ pub enum Node {
         style: Style,
         colour: Colour,
     },
+    /// `child` drawn straight on the page: agentwm reads the page under it (a lens that draws
+    /// nothing, `id`), and its content takes light or dark ink from that page.
+    OnPage {
+        id: u32,
+        child: Box<Node>,
+    },
     /// Glass under `child`: a pill, or corners of `radius`; at least `min` big. `id` names it
     /// for the pointer from one frame to the next.
     Glass {
@@ -455,6 +461,11 @@ pub enum Item {
         colour: Rgb,
         alpha: f32,
     },
+    /// Where agentwm reads the page for content straight on it (`Node::OnPage`); drawn as nothing.
+    Probe {
+        id: u32,
+        body: [f32; 4],
+    },
     Glass {
         id: u32,
         body: [f32; 4],
@@ -490,6 +501,8 @@ pub enum Item {
         hovered: Option<usize>,
         dark: f32,
         text_colour: Rgb,
+        /// Its label's, which lies on the page.
+        label_colour: Rgb,
     },
     DropdownMenu {
         id: u32,
