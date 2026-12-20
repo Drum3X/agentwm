@@ -951,3 +951,7 @@ Beğenmediğin her şeyi (renk, boyut, hız, his) yazman yeterli.
   - Ajan testleri gösterdi: ince siyah ve beyaz çizgili zeminde panelin kenarının altındaki çizgiler en çok ~3 px kayıyor, kanca yok; panelin içi bulanık; açık, koyu ve renkli zeminde 2 ve 5 uygulamayla görüntüler ve 4× kenar kırpıntıları; 144 Hz'de açılırken her yenilemede yeni kare, yeniden boyama yok; açılışta ve kapanışta iz yok. Görüntüler `target/karsilastirma/l6/alttab7/`. Eski Alt-Tab testleri geçiyor.
   - Elle denemen gereken (compositor değişti, oturumu yeniden açtıktan sonra):
     1. Kendi duvar kâğıdın ve pencerelerinin üstünde Alt+Tab: panelin buğusu hoş mu (fazla ya da az buzlu mu), seçici cam onun üstünde göze hoş mu?
+- L6a düzeltme 6 (Alt-Tab: açık zeminde bembeyaz değil, daha az bulanık): açık zeminde panel artık sayfadan biraz koyu, açık gri buzlu cam; arkası hafifçe görünüyor. Bulanıklık yaklaşık yarıya indi, arkadaki şekiller yumuşakça seçiliyor. Koyu zemin, kenar, seçici, açılış/kapanış aynı.
+  - Ajan testleri gösterdi: beyaz, açık gri, pastel ve yazılı açık zeminde panel hiçbir yerde beyaza kırpılmıyor, sayfadan biraz koyu ve arkası izleniyor; koyu ve renkli zeminde görüntüler; eski Alt-Tab testleri geçiyor. Önce/sonra görüntüleri `target/karsilastirma/l6/alttab8/compare-*.png`.
+  - Elle denemen gereken (oturumu yeniden açtıktan sonra):
+    1. Açık bir pencere ya da açık duvar kâğıdı üstünde Alt+Tab: panel cam gibi mi duruyor (bembeyaz kart değil), bulanıklık şimdi uygun mu?

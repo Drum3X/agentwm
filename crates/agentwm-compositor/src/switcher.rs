@@ -818,6 +818,10 @@ pub const RIM_RADIAL: f32 = 0.02;
 pub const RIM_BEND_CURVE: f32 = 4.0;
 /// How far the rim's own refraction reaches (design units; the kit's surface pane: 44).
 pub const RIM_REFRACT: f32 = 12.0;
+/// The panel's blur and how much of it shows (the kit's surface pane: 10.25 and 0.89): about
+/// half, so shapes behind stay softly recognisable, as macOS Tahoe's Alt-Tab glass.
+pub const PANEL_BLUR: f32 = 5.0;
+pub const PANEL_BLUR_MIX: f32 = 0.7;
 
 /// The frosted liquid glass of a panel over `body` with `corner`, light or dark as `dark`:
 /// the kit's surface pane (blur, frost, hairline rim, its material) with a gentle rim bend,
@@ -833,6 +837,9 @@ pub fn panel_glass(body: [f32; 4], corner: f32, dark: f32) -> agentwm_gfx::liqui
     lens.fixed_color = true;
     lens.tune.bend_curve = RIM_BEND_CURVE;
     if let Some(r) = lens.refraction.as_mut() {
+        r.frost = frosted::DARK_FROST + (frosted::LIGHT_FROST - frosted::DARK_FROST) * light;
+        r.blur = PANEL_BLUR;
+        r.blur_mix = PANEL_BLUR_MIX;
         r.radial = RIM_RADIAL;
         r.refract = RIM_REFRACT;
         r.dispersion = 0.0;
@@ -1002,12 +1009,17 @@ mod tests {
         for dark in [0.0, 0.5, 1.0] {
             let lens = panel_glass(body, PANEL_RADIUS, dark);
             let r = lens.refraction.unwrap();
-            // Frosted and blurred as the kit's surface glass, with its hairline rim.
-            assert_eq!(
-                (r.frost, r.blur, r.blur_mix),
-                (kr.frost, kr.blur, kr.blur_mix)
+            // Frosted, with about half the kit's blur so shapes behind stay softly
+            // recognisable, and less frost on a light page than on a dark one.
+            assert_eq!((r.blur, r.blur_mix), (PANEL_BLUR, PANEL_BLUR_MIX));
+            assert!(r.blur <= kr.blur / 2.0 && r.blur_mix < kr.blur_mix);
+            assert!(
+                r.frost >= 0.3 && r.frost <= kr.frost && r.blur >= 4.0,
+                "misty"
             );
-            assert!(r.frost > 0.3 && r.blur > 5.0, "misty, not clear");
+            if dark < 0.1 {
+                assert!(r.frost < kr.frost, "a light page shows through more");
+            }
             assert!(lens.border.is_some() && lens.border_alpha > 0.0);
             assert_eq!(lens.kind, agentwm_gfx::liquid::Kind::Surface);
             assert_eq!(lens.radius, PANEL_RADIUS);
@@ -1023,8 +1035,8 @@ mod tests {
                 assert!((0.1..0.3).contains(&c), "dark grey glass, not black: {c}");
             } else if dark < 0.1 {
                 assert!(
-                    (0.88..0.97).contains(&c),
-                    "light misty grey, not white: {c}"
+                    (0.6..0.85).contains(&c),
+                    "light grey under thin frost, not a white card: {c}"
                 );
             }
         }

@@ -4684,10 +4684,12 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
             "{tone}: {n} apps"
         );
     };
-    // Beside each icon, inside its selection's room.
+    // Beside each icon, inside its selection's room: a few points down its left side.
     let beside = |i: usize| {
         let r = strip.icons[i].1;
-        ((r.x - r.w * 0.07) as u32, (r.y + r.h / 2.) as u32)
+        [0.03f64, 0.07, 0.11].into_iter().flat_map(move |k| {
+            [0.25f64, 0.5, 0.75].map(|v| ((r.x - r.w * k) as u32, (r.y + r.h * v) as u32))
+        })
     };
     for (tone, colour, rgb) in [
         ("light", "e8e8ee", [0xe8, 0xe8, 0xee]),
@@ -4756,18 +4758,19 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
         // The selection's glass bends the icon under it out to its rim, so beside the icon its
         // room looks different from the plain panel (a little, clear glass over frosted): it
         // left icon 1 and rests by icon 2.
-        let light = |shot: &Image, i: usize| {
-            let (x, y) = beside(i);
-            shot.rgb(x, y).iter().map(|c| *c as i32).sum::<i32>()
+        let differ = |a: &Image, b: &Image, i: usize| -> u32 {
+            beside(i)
+                .map(|(x, y)| {
+                    let s = |shot: &Image| shot.rgb(x, y).iter().map(|c| *c as i32).sum::<i32>();
+                    s(a).abs_diff(s(b))
+                })
+                .sum()
         };
         assert!(
-            light(&open, 1).abs_diff(light(&moved, 1)) > 4
-                && light(&moved, 2).abs_diff(light(&open, 2)) > 4,
-            "{tone}: the selection never moved from icon 1 to icon 2: {} {} then {} {}",
-            light(&open, 1),
-            light(&open, 2),
-            light(&moved, 1),
-            light(&moved, 2)
+            differ(&open, &moved, 1) > 12 && differ(&moved, &open, 2) > 12,
+            "{tone}: the selection never moved from icon 1 to icon 2: {} {}",
+            differ(&open, &moved, 1),
+            differ(&moved, &open, 2)
         );
         // No spikes: just inside the selector's rim, the middle of each side looks like the
         // same side a quarter along (the icon is not drawn out to the rim there).
@@ -5482,6 +5485,202 @@ fn alt_tab_is_frosted_glass_whose_rim_draws_no_hooks_over_sharp_lines() {
             }
         }
     }
+}
+
+/// Over light pages (white, light grey, pastel, a light window with text) the Alt-Tab panel is
+/// light frosted glass, not a flat white card: nothing in it clips to white, it differs a little
+/// from the page and what is behind still shows in it softly. Dark and colourful pages are shot
+/// too. Prints the panel's pixel statistics; saves the shots to target/karsilastirma/l6/alttab8/
+/// (the file prefix comes from AGENTWM_SHOT_PREFIX, for before/after comparisons).
+#[test]
+#[cfg(feature = "glass")]
+fn alt_tab_panel_is_light_frosted_glass_over_light_pages_and_never_a_white_card() {
+    const ALT: u32 = 56;
+    const TAB: u32 = 15;
+    const ESC: u32 = 1;
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/karsilastirma/l6/alttab8");
+    std::fs::create_dir_all(&out).unwrap();
+    let prefix = std::env::var("AGENTWM_SHOT_PREFIX").unwrap_or_default();
+    let n = 3u64;
+    let band = agentwm_layout::switcher::Switcher::new(
+        (0..n)
+            .map(|i| agentwm_layout::switcher::Candidate {
+                id: agentwm_layout::WindowId(i),
+                stamp: Some(10 - i),
+                app_id: Some(format!("app{i}")),
+                on_workspace: true,
+                on_output: true,
+                width: 1.,
+                height: 1.,
+            })
+            .collect(),
+    )
+    .strip(agentwm_layout::Rect::new(0., 0., 1280., 720.))
+    .band;
+    let lum = |c: [u8; 3]| 0.2126 * c[0] as f64 + 0.7152 * c[1] as f64 + 0.0722 * c[2] as f64;
+    type Page = fn(u32, u32) -> [u8; 3];
+    let pages: [(&str, bool, Page); 6] = [
+        ("white", true, |_, _| [255, 255, 255]),
+        ("lightgrey", true, |_, _| [230, 230, 234]),
+        ("pastel", true, |x, y| {
+            const C: [[u8; 3]; 4] = [
+                [250, 222, 230],
+                [214, 236, 255],
+                [226, 248, 222],
+                [255, 244, 210],
+            ];
+            C[((x + y / 2) / 90) as usize % 4]
+        }),
+        ("text", true, |x, y| {
+            let word = (x / 9 * 7 + y / 12 * 3) % 11 != 0;
+            if (3..8).contains(&(y % 12)) && x % 9 < 5 && word {
+                [34, 34, 40]
+            } else {
+                [252, 252, 252]
+            }
+        }),
+        ("dark", false, |x, _| {
+            if x % 160 < 40 {
+                [60, 60, 70]
+            } else {
+                [28, 28, 32]
+            }
+        }),
+        ("colour", false, |x, y| {
+            const C: [[u8; 3]; 6] = [
+                [230, 40, 40],
+                [250, 200, 30],
+                [40, 190, 80],
+                [30, 170, 230],
+                [60, 60, 220],
+                [210, 50, 200],
+            ];
+            C[((x + y) / 48) as usize % 6]
+        }),
+    ];
+    let mut failures = Vec::new();
+    for (name, light, page) in pages {
+        let file = wallpaper(&format!("alttab8-{name}"), page);
+        let agentwm = Agentwm::start(
+            &format!("alttab8-{name}"),
+            &format!(
+                "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n\
+                 [input.keyboard]\nlayout = \"us\"\n",
+                file.display()
+            ),
+        );
+        agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
+        agentwm.wait_for(|s| s.rgb(20, 20) == page(20, 20), "the wallpaper");
+        let tap = |code: u32| {
+            agentwm.key(code, true);
+            agentwm.key(code, false);
+        };
+        agentwm.action("focus-workspace 1");
+        for i in 0..n {
+            let app = format!("app{i}");
+            agentwm.spawn_client(&app, "808080");
+            agentwm.wait_for_window(&app);
+        }
+        agentwm.action("focus-workspace 2");
+        agentwm.wait_for(
+            |s| {
+                (100..1200)
+                    .step_by(37)
+                    .all(|x| s.rgb(x, 100) == page(x, 100))
+            },
+            "the empty workspace",
+        );
+        agentwm.key(ALT, true);
+        tap(TAB);
+        std::thread::sleep(Duration::from_millis(1500));
+        let shot = agentwm.screenshot();
+        std::fs::copy(
+            agentwm.dir.join("shot.png"),
+            out.join(format!("{prefix}{name}.png")),
+        )
+        .unwrap();
+        // With an earlier run's shot saved as before-<page>.png, the panel of both side by side.
+        let before = out.join(format!("before-{name}.png"));
+        if prefix.is_empty() && before.exists() {
+            let (x, y) = (band.x as u32 - 40, band.y as u32 - 40);
+            let (w, h) = (band.w as u32 + 80, band.h as u32 + 80);
+            let then = image::open(&before).unwrap().to_rgba8();
+            let now = image::open(out.join(format!("{name}.png")))
+                .unwrap()
+                .to_rgba8();
+            let mut both = image::RgbaImage::new(w * 2 + 8, h);
+            image::imageops::replace(
+                &mut both,
+                &image::imageops::crop_imm(&then, x, y, w, h).to_image(),
+                0,
+                0,
+            );
+            image::imageops::replace(
+                &mut both,
+                &image::imageops::crop_imm(&now, x, y, w, h).to_image(),
+                (w + 8) as i64,
+                0,
+            );
+            both.save(out.join(format!("compare-{name}.png"))).unwrap();
+        }
+        tap(ESC);
+        agentwm.key(ALT, false);
+
+        // The panel above the icons, away from its rim.
+        let (bx, by, br) = (band.x as u32, band.y as u32, band.right() as u32);
+        let (mut glass, mut behind) = (Vec::new(), Vec::new());
+        let mut white = 0usize;
+        for y in (by + 4)..(by + 14) {
+            for x in (bx + 30)..(br - 30) {
+                let c = shot.rgb(x, y);
+                if c.iter().all(|v| *v >= 250) {
+                    white += 1;
+                }
+                glass.push(lum(c));
+                behind.push(lum(page(x, y)));
+            }
+        }
+        let count = glass.len() as f64;
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let spread = |v: &[f64]| {
+            let m = mean(v);
+            (v.iter().map(|l| (l - m).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
+        };
+        let (gm, pm) = (mean(&glass), mean(&behind));
+        let max = glass.iter().cloned().fold(0.0, f64::max);
+        let white_share = white as f64 / count;
+        eprintln!(
+            "{prefix}{name}: panel lum mean {gm:.1} max {max:.1} spread {:.2}, page mean {pm:.1} \
+             spread {:.2}, near-white share {white_share:.3}",
+            spread(&glass),
+            spread(&behind)
+        );
+        if light {
+            if white_share > 0.0 || max >= 249.0 {
+                failures.push(format!("{name}: the panel clips to white (max {max:.1})"));
+            }
+            // Light glass sits a little below the light page (its paper, the lightest of it),
+            // never above it as a white card.
+            let paper = behind.iter().cloned().fold(0.0, f64::max);
+            if !(pm - 40.0..=paper - 3.0).contains(&gm) {
+                failures.push(format!(
+                    "{name}: the panel ({gm:.1}) is not a little darker than the page ({paper:.1})"
+                ));
+            }
+            if spread(&behind) > 2.0 && spread(&glass) < spread(&behind) * 0.1 {
+                failures.push(format!(
+                    "{name}: nothing of what is behind shows in the panel (spread {:.2} of {:.2})",
+                    spread(&glass),
+                    spread(&behind)
+                ));
+            }
+        } else if gm < 15.0 {
+            failures.push(format!("{name}: the panel is black ({gm:.1})"));
+        }
+        drop(agentwm);
+        let _ = std::fs::remove_file(&file);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
