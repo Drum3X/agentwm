@@ -20,6 +20,16 @@ pub struct Theme {
     pub icon_theme: Option<String>,
     /// The tint of the glass agentwm draws (its own UI and the shell's glass).
     pub glass: GlassTint,
+    /// Whether agentwm's own glass (Alt-Tab) is dark or light material, as macOS's system
+    /// appearance: what is behind the glass only nudges it, it does not pick it.
+    pub appearance: Appearance,
+}
+
+/// The system appearance agentwm's own glass is made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Appearance {
+    Dark,
+    Light,
 }
 
 /// The glass's tint: a main colour from the theme, and a faint hint of what is behind each glass
@@ -195,6 +205,7 @@ pub(crate) struct RawTheme {
     glass_tint: Option<String>,
     glass_tint_amount: Option<f32>,
     background_tint: Option<f32>,
+    appearance: Option<String>,
 }
 
 pub(crate) fn merge(base: RawTheme, user: RawTheme) -> Result<Theme, Error> {
@@ -263,9 +274,19 @@ pub(crate) fn merge(base: RawTheme, user: RawTheme) -> Result<Theme, Error> {
             BACKGROUND_TINT,
         )?,
     };
+    let appearance = match user.appearance.or(base.appearance).as_deref() {
+        None | Some("dark") => Appearance::Dark,
+        Some("light") => Appearance::Light,
+        Some(other) => {
+            return Err(Error(format!(
+                "theme.appearance: unknown value {other:?} (dark or light)"
+            )));
+        }
+    };
     Ok(Theme {
         accent,
         glass,
+        appearance,
         accent2: color("accent2", user.accent2, accent2)?,
         background: color("background", user.background, background)?,
         agent: color("agent", user.agent, agent)?,
@@ -381,5 +402,18 @@ mod tests {
         assert!(Config::parse("[theme]\nglass_tint = \"teal-ish\"\n").is_err());
         assert!(Config::parse("[theme]\nbackground_tint = 1.5\n").is_err());
         assert!(Config::parse("[theme]\nglass_tint_amount = -0.1\n").is_err());
+    }
+
+    #[test]
+    fn the_appearance_is_dark_by_default_takes_light_and_refuses_others() {
+        assert_eq!(
+            Config::parse("").unwrap().theme.appearance,
+            Appearance::Dark
+        );
+        let light = Config::parse("[theme]\nappearance = \"light\"\n").unwrap();
+        assert_eq!(light.theme.appearance, Appearance::Light);
+        let dark = Config::parse("[theme]\nappearance = \"dark\"\n").unwrap();
+        assert_eq!(dark.theme.appearance, Appearance::Dark);
+        assert!(Config::parse("[theme]\nappearance = \"auto\"\n").is_err());
     }
 }

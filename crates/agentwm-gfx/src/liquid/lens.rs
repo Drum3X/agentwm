@@ -102,6 +102,11 @@ pub struct Lens {
     /// preserves surface fade-in/fade-out on `border_alpha`.
     #[serde(default = "default_one")]
     pub surface_opacity: f32,
+    /// A vibrancy material's backdrop range `[floor, cap]` (macOS's lighten/darken tint layer,
+    /// see agentwm-compositor's `switcher::Material`): what shows through is clamped to it in
+    /// place of the kit's face remap, before the fill (`color` at `refraction.frost`) covers it.
+    #[serde(default)]
+    pub backdrop_range: Option<[f32; 2]>,
 }
 
 fn default_one() -> f32 {
@@ -359,6 +364,7 @@ impl Lens {
             tabs_lens: false,
             fixed_color: false,
             surface_opacity: 1.0,
+            backdrop_range: None,
         }
     }
 
@@ -824,6 +830,12 @@ impl Lens {
         u.push(("uSurface", F3(self.surface)));
         u.push(("uColor", F3(self.color)));
         u.push(("uEdgeClear", F1(self.edge_clear)));
+        u.push((
+            "uBackdropRange",
+            F3(self
+                .backdrop_range
+                .map_or([0.0, 1.0, 0.0], |[lo, hi]| [lo, hi, 1.0])),
+        ));
         u.push(("uBorder", F3(self.border.unwrap_or(self.color))));
         let outlined = self
             .outline

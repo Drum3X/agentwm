@@ -102,10 +102,11 @@ pub struct Look {
     /// How light the page under the label's glass came out (f32 bits, NaN while unknown), as
     /// the renderer last read it.
     pub light: std::sync::Arc<std::sync::atomic::AtomicU32>,
-    /// The label's text colour, from light glass (0) to dark (1).
+    /// The glass's material and the label's text colour, from light (0) to dark (1).
     dark: f32,
-    /// Whether the page under this opening has been read yet.
-    known: bool,
+    /// The theme's appearance (0 light, 1 dark): what `dark` goes to. The page under the panel
+    /// does not pick it, as on macOS.
+    pub appearance: f32,
 }
 
 /// One frame of the switcher, logical from the screen's corner.
@@ -153,8 +154,8 @@ impl Default for Look {
             moving: false,
             drawn: None,
             light: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(f32::NAN.to_bits())),
-            dark: 0.0,
-            known: false,
+            dark: 1.0,
+            appearance: 1.0,
         }
     }
 }
@@ -233,25 +234,12 @@ impl Look {
             .map(|(_, r, _)| selection_rect(*r))
             .collect();
         let goal = rects.get(shown.selected).map_or(0.0, |r| r[0]);
-        // What was read at the last opening is another page's tone (the windows or wallpaper
-        // under it may have changed since): a fresh opening forgets it and takes the first
-        // tone read of the page under it now at once. Easing from the old tone made the panel
-        // grey on a light page first and then creep to its light look over most of a second.
+        // The material is the appearance's: an opening takes it at once, and only a changed
+        // appearance (the config saved while open) eases over to the other one.
+        let target = self.appearance.clamp(0.0, 1.0);
         if fresh {
-            self.light
-                .store(f32::NAN.to_bits(), std::sync::atomic::Ordering::Relaxed);
-            self.known = false;
+            self.dark = target;
         }
-        let light = f32::from_bits(self.light.load(std::sync::atomic::Ordering::Relaxed));
-        if !self.known && !light.is_nan() {
-            self.dark = 1.0 - light;
-            self.known = true;
-        }
-        let target = if light.is_nan() {
-            self.dark
-        } else {
-            1.0 - light
-        };
         let step = |look: &mut Look, dt: f32| {
             let dt = dt.min(MAX_DT);
             let mut moving = look.motion.step(dt);
@@ -718,6 +706,10 @@ impl State {
             .map_or(1.0 / 60.0, |m| 1000.0 / m.refresh.max(1000) as f32);
         let dt = self.switcher_look.tick(now, refresh);
         let settle = !self.config.animations.enabled;
+        self.switcher_look.appearance = match self.config.theme.appearance {
+            agentwm_config::Appearance::Dark => 1.0,
+            agentwm_config::Appearance::Light => 0.0,
+        };
         let frame = self.switcher_look.step(shown, dt, settle)?;
         let glass = cfg!(feature = "glass") && self.config.glass.enabled;
         let dark = if glass { frame.dark } else { 1.0 };
@@ -849,13 +841,16 @@ pub fn panel_glass(body: [f32; 4], corner: f32, dark: f32) -> agentwm_gfx::liqui
     use crate::own_ui::frosted;
     let [x, y, w, h] = body;
     let light = 1.0 - dark.clamp(0.0, 1.0);
+    let m = Material::eased(dark);
     let mut lens = agentwm_gfx::liquid::Lens::surface_pane(x, y, w, h, corner, SURFACE);
     lens.on_page_eased(frosted::fallback(dark), light);
-    lens.color = [frosted::DARK_GLASS + (frosted::LIGHT_GLASS - frosted::DARK_GLASS) * light; 3];
+    lens.color = [m.fill; 3];
     lens.fixed_color = true;
+    lens.backdrop_range = Some(m.range);
+    lens.tune.saturation = m.saturation;
     lens.tune.bend_curve = RIM_BEND_CURVE;
     if let Some(r) = lens.refraction.as_mut() {
-        r.frost = frosted::DARK_FROST + (frosted::LIGHT_FROST - frosted::DARK_FROST) * light;
+        r.frost = m.fill_alpha;
         r.blur = PANEL_BLUR;
         r.blur_mix = PANEL_BLUR_MIX;
         r.radial = RIM_RADIAL;
@@ -864,6 +859,66 @@ pub fn panel_glass(body: [f32; 4], corner: f32, dark: f32) -> agentwm_gfx::liqui
         r.magnify = 0.0;
     }
     lens
+}
+
+/// The panel's vibrancy material, after macOS's NSVisualEffectView recipe (docs/LIQUIDGLASS.md
+/// §9): the blurred backdrop more saturated, then a tint layer blended lighten (dark material:
+/// nothing darker than `range[0]` shows through) or darken (light material: nothing lighter than
+/// `range[1]`), then a grey fill over it at `fill_alpha`. Dark material thus comes out lighter
+/// over a bright page and light material darker over a dark one, by what shows through the
+/// fill, without the page ever picking light or dark.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Material {
+    pub saturation: f32,
+    pub range: [f32; 2],
+    pub fill: f32,
+    pub fill_alpha: f32,
+}
+
+impl Material {
+    /// Dark: the `dark` effect of the DIY NSVisualEffectView (lighten tint white 0.16, fill
+    /// white 0.12), its fill thicker (0.45 there) so the panel stays dark grey over white.
+    pub const DARK: Material = Material {
+        saturation: 1.8,
+        range: [0.16, 1.0],
+        fill: 0.12,
+        fill_alpha: 0.62,
+    };
+    /// Light: its `light` effect as it is (darken tint white 0.94, fill white 0.97 at 0.70).
+    pub const LIGHT: Material = Material {
+        saturation: 1.8,
+        range: [0.0, 0.94],
+        fill: 0.97,
+        fill_alpha: 0.70,
+    };
+
+    /// The material from light (0) to dark (1), for an appearance changing while open.
+    pub fn eased(dark: f32) -> Material {
+        let t = dark.clamp(0.0, 1.0);
+        let (l, d) = (Material::LIGHT, Material::DARK);
+        if t <= 0.0 || t >= 1.0 {
+            return if t > 0.5 { d } else { l };
+        }
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        Material {
+            saturation: mix(l.saturation, d.saturation),
+            range: [mix(l.range[0], d.range[0]), mix(l.range[1], d.range[1])],
+            fill: mix(l.fill, d.fill),
+            fill_alpha: mix(l.fill_alpha, d.fill_alpha),
+        }
+    }
+
+    /// What it shows over a (blurred) backdrop, as the glass shader works it out before its
+    /// light: saturation around Rec. 709 luma, the tint layer's range, then the fill.
+    #[cfg(test)]
+    pub fn over(&self, backdrop: [f32; 3]) -> [f32; 3] {
+        let luma = 0.2126 * backdrop[0] + 0.7152 * backdrop[1] + 0.0722 * backdrop[2];
+        backdrop.map(|c| {
+            let c = (luma + (c - luma) * self.saturation).max(0.0);
+            let c = c.clamp(self.range[0], self.range[1]);
+            c + (self.fill - c) * self.fill_alpha
+        })
+    }
 }
 
 /// The line under the strip, as the kit's text on glass.
@@ -1031,13 +1086,12 @@ mod tests {
             // recognisable, and less frost on a light page than on a dark one.
             assert_eq!((r.blur, r.blur_mix), (PANEL_BLUR, PANEL_BLUR_MIX));
             assert!(r.blur <= kr.blur / 2.0 && r.blur_mix < kr.blur_mix);
-            assert!(
-                r.frost >= 0.3 && r.frost <= kr.frost && r.blur >= 4.0,
-                "misty"
-            );
-            if dark < 0.1 {
-                assert!(r.frost < kr.frost, "a light page shows through more");
-            }
+            assert!(r.blur >= 4.0, "misty");
+            // The appearance's material: its fill, range and saturation.
+            let m = Material::eased(dark);
+            assert_eq!(r.frost, m.fill_alpha);
+            assert_eq!(lens.backdrop_range, Some(m.range));
+            assert_eq!(lens.tune.saturation, m.saturation);
             assert!(lens.border.is_some() && lens.border_alpha > 0.0);
             assert_eq!(lens.kind, agentwm_gfx::liquid::Kind::Surface);
             assert_eq!(lens.radius, PANEL_RADIUS);
@@ -1048,15 +1102,7 @@ mod tests {
             assert_eq!((r.dispersion, r.magnify), (0.0, 0.0));
             // Its own colour, so the probe does not turn it white or black.
             assert!(lens.fixed_color);
-            let c = lens.color[0];
-            if dark > 0.9 {
-                assert!((0.1..0.3).contains(&c), "dark grey glass, not black: {c}");
-            } else if dark < 0.1 {
-                assert!(
-                    (0.6..0.85).contains(&c),
-                    "light grey under thin frost, not a white card: {c}"
-                );
-            }
+            assert_eq!(lens.color, [m.fill; 3]);
         }
         // The shell's own surface glass keeps the kit's values.
         assert_eq!((kr.radial, kit.tune.bend_curve), (0.065, 12.0));
@@ -1276,45 +1322,79 @@ mod tests {
     }
 
     #[test]
-    fn the_labels_text_follows_the_glass_it_came_out_on() {
+    fn the_material_comes_from_the_appearance_not_the_page_under_it() {
         let mut look = Look::default();
-        let f = look.step(Some(shown(0, Some("x"))), 0.0, true).unwrap();
-        assert_eq!(f.dark, 0.0, "dark text until the glass is read");
+        let open = |look: &mut Look| look.step(Some(shown(0, Some("x"))), DT, false).unwrap();
+        // Whatever the probe reads, the dark appearance gives dark glass at once.
         look.light
-            .store(0.1f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
-        let f = look.step(Some(shown(0, Some("x"))), DT, false).unwrap();
-        assert!(
-            (f.dark - 0.9).abs() < 1e-3,
-            "the first read is taken at once"
-        );
-        // A page turning under it while it is open eases.
+            .store(1.0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(open(&mut look).dark, 1.0);
+        for _ in 0..200 {
+            assert_eq!(
+                open(&mut look).dark,
+                1.0,
+                "it does not drift while held open"
+            );
+        }
+        look.step(None, 0.0, true);
+        // Light appearance: a new opening is light at once, also over a dark page.
+        look.appearance = 0.0;
         look.light
-            .store(0.9f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
-        let f = look.step(Some(shown(0, Some("x"))), DT, false).unwrap();
-        assert!(f.dark > 0.1 && f.dark < 0.9 && look.moving, "it fades");
+            .store(0.0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        let f = open(&mut look);
+        assert!(f.fresh);
+        assert_eq!(f.dark, 0.0);
+        // Changed while open (the config saved): it eases over, then rests.
+        look.appearance = 1.0;
+        let f = open(&mut look);
+        assert!(f.dark > 0.0 && f.dark < 1.0 && look.moving);
         let f = look.step(Some(shown(0, Some("x"))), 0.0, true).unwrap();
-        assert!((f.dark - 0.1).abs() < 1e-3);
+        assert_eq!(f.dark, 1.0);
+    }
+
+    fn luma(c: [f32; 3]) -> f32 {
+        0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
     }
 
     #[test]
-    fn a_new_opening_takes_the_tone_of_the_page_under_it_now_not_the_last_ones() {
-        let mut look = Look::default();
-        let open = |look: &mut Look| look.step(Some(shown(0, None)), DT, false).unwrap();
-        open(&mut look);
-        look.light
-            .store(0.0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(open(&mut look).dark, 1.0, "dark page");
-        look.step(None, 0.0, true);
-        // Opened again over a light page: the dark page's tone is forgotten...
-        let f = open(&mut look);
-        assert!(f.fresh);
-        assert!(f32::from_bits(look.light.load(std::sync::atomic::Ordering::Relaxed)).is_nan());
-        // ...and the first read of this page is taken at once, without easing from dark.
-        look.light
-            .store(1.0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
-        let f = open(&mut look);
-        assert!(!f.fresh);
-        assert_eq!(f.dark, 0.0);
+    fn dark_glass_lightens_over_bright_pages_and_light_glass_darkens_over_dark_ones() {
+        let (white, black) = ([1.0; 3], [0.0; 3]);
+        let d = Material::DARK;
+        let (dw, db) = (luma(d.over(white)), luma(d.over(black)));
+        assert!(dw > db + 0.2, "dark glass is lighter over white: {dw} {db}");
+        assert!(
+            dw < 0.5 && db > 0.1,
+            "but stays dark grey, not black: {dw} {db}"
+        );
+        let l = Material::LIGHT;
+        let (lw, lb) = (luma(l.over(white)), luma(l.over(black)));
+        assert!(lb < lw - 0.2, "light glass is darker over black: {lw} {lb}");
+        assert!(
+            lb > 0.6 && lw < 0.98,
+            "but stays light, not white: {lw} {lb}"
+        );
+        // Over any page the two never meet: dark is always darker than light.
+        let pages = [
+            white,
+            [0.8; 3],
+            [0.25; 3],
+            black,
+            [0.9, 0.2, 0.1],
+            [0.1, 0.4, 0.95],
+            [0.2, 0.85, 0.3],
+        ];
+        for p in pages {
+            let (dc, lc) = (d.over(p), l.over(p));
+            assert!(luma(dc) + 0.15 < luma(lc), "{p:?}: {dc:?} {lc:?}");
+            for c in dc.into_iter().chain(lc) {
+                assert!((0.0..=1.0).contains(&c));
+            }
+            // What shows through is bounded by the fill: a nudge, not a change of tone.
+            assert!((luma(dc) - d.fill).abs() <= (1.0 - d.fill_alpha) + 1e-4);
+            assert!((luma(lc) - l.fill).abs() <= (1.0 - l.fill_alpha) + 1e-4);
+        }
+        assert_eq!(Material::eased(1.0), d);
+        assert_eq!(Material::eased(0.0), l);
     }
 
     /// Not a check: the CPU cost of a switcher frame (the look's step, its lenses and painting

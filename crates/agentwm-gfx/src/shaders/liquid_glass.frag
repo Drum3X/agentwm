@@ -28,6 +28,8 @@ uniform float uOutlineWidth;
 uniform sampler2D uBack, uFront;
 uniform float uTextured, uRefract, uMag, uDisp, uBlurCenter, uBlurEdge, uBlurShift, uFrost, uFrostBlur, uFrostMix;
 uniform float uFrostEdge, uSaturation, uBendCurve, uEdgeBand;
+// A vibrancy material's backdrop range: floor, cap, on (lens.rs `backdrop_range`).
+uniform vec3 uBackdropRange;
 uniform vec2 uRadial;
 uniform vec4 uBezel;
 uniform float uBezelShine;
@@ -655,7 +657,8 @@ void main() {
   }
 
   // Face (rust-glass): vibrancy and the backdrop's range remapped for light or dark glass.
-  if (uTextured > 0.5) glass = mix(glass, rgFace(glass), lit);
+  if (uTextured > 0.5 && uBackdropRange.z > 0.5) glass = clamp(glass, vec3(uBackdropRange.x), vec3(uBackdropRange.y));
+  else if (uTextured > 0.5) glass = mix(glass, rgFace(glass), lit);
   vec3 seenThrough = glass;
 
   // Frosted resting state: a still lens is the flat highlight colour.

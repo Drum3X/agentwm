@@ -9,17 +9,6 @@
 
 /// The colours of the switcher's frosted liquid glass (`switcher::panel_glass`).
 pub mod frosted {
-    /// The glass's own colour on a dark page: dark grey, as the kit Card's dark glass (40/255),
-    /// so the panel is misty and not black.
-    pub const DARK_GLASS: f32 = 40.0 / 255.0;
-    /// And on a light page a light grey under less frost than on a dark one. The glass face
-    /// already lifts what is behind towards white, so 0.93 under 0.6 frost made the panel a flat
-    /// near-white card, brighter than a light grey page. This keeps it a little darker than a
-    /// light page with what is behind still showing, as macOS's light glass.
-    pub const LIGHT_GLASS: f32 = 0.70;
-    /// How much of the glass's own colour covers what is behind, on a light and a dark page.
-    pub const LIGHT_FROST: f32 = 0.3;
-    pub const DARK_FROST: f32 = 0.6;
     /// What the frosted glass averages to over a common page, light and dark: the colour of the
     /// solid panel without glass and the page the selection's lens is made for.
     pub const FALLBACK_LIGHT: [f32; 3] = [0.878, 0.881, 0.890];
