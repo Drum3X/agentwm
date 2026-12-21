@@ -52,7 +52,8 @@ pub type Banner = (MemoryRenderBuffer, (i32, i32));
 /// user's windows agents work in, each with a tag naming the agent.
 #[derive(Default)]
 pub struct Overlay {
-    pub banner: Option<Banner>,
+    /// A notice, a question or a step handed to the user.
+    pub banner: Option<crate::pieces::PieceView>,
     /// Window rectangles in global logical coordinates.
     pub frames: Vec<(Rectangle<i32, Logical>, Banner)>,
     /// While the session is locked: the screen's lock surface, once there is one. Nothing
@@ -68,7 +69,7 @@ pub struct Overlay {
     /// The recent windows switcher, on the screen it is open on.
     pub switcher: Option<crate::switcher::SwitcherView>,
     /// The tag in the top right corner while a program shares the screen.
-    pub sharing: Option<Banner>,
+    pub sharing: Option<crate::pieces::PieceView>,
     /// Glass islands, logical from the screen's corner.
     pub glass: Vec<crate::glass::View>,
     /// The compositor's own panels (notices, the switcher) lie on glass.
@@ -163,68 +164,29 @@ where
     }
     let (screen, turned) =
         oriented(output).unwrap_or((Size::from((output_width, output_width)), false));
-    let output_width = if output.is_some() {
-        screen.w
-    } else {
-        output_width
-    };
     let mut out = Vec::new();
-    if let Some((buffer, (w, h))) = &overlay.banner {
-        let top = (16.0 * output_scale).round();
-        let at = Point::<f64, Physical>::from((((output_width - w) / 2) as f64, top));
-        match MemoryRenderBufferRenderElement::from_buffer(
+    // The question, the step handed over and the share tag lie in front of everything, agents'
+    // windows and programs' glass included.
+    for view in overlay.banner.iter().chain(&overlay.sharing) {
+        out.extend(piece_elements(
             renderer,
-            at,
-            buffer,
-            None,
-            None,
-            None,
-            Kind::Unspecified,
-        ) {
-            Ok(e) => out.push(OutputElement::Notice(e)),
-            Err(e) => tracing::warn!("cannot draw the notice: {e:?}"),
-        }
-        if overlay.glass_ui {
-            let r = crate::notice::glass_radius(*h as f32, output_scale as f32);
-            let s = output_scale as f32;
-            let rect = [
-                at.x as f32 / s,
-                at.y as f32 / s,
-                *w as f32 / s,
-                *h as f32 / s,
-            ];
-            out.extend(
-                crate::glass::panel(&[(rect, r / s)], false)
-                    .into_iter()
-                    .flat_map(|v| {
-                        crate::glass::GlassElement::of(
-                            renderer,
-                            &[v],
-                            output_scale,
-                            screen,
-                            crate::glass::PANELS,
-                            turned,
-                        )
-                    })
-                    .map(OutputElement::Glass),
-            );
-        }
+            view,
+            output_scale,
+            screen,
+            output
+                .is_some()
+                .then_some(turned)
+                .filter(|_| overlay.glass_ui),
+        ));
     }
-    if let Some((buffer, (w, _))) = &overlay.sharing {
-        let margin = (16.0 * output_scale).round();
-        let at = Point::<f64, Physical>::from(((output_width - w) as f64 - margin, margin));
-        match MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            at,
-            buffer,
-            None,
-            None,
-            None,
+    if let Some(dim) = overlay.banner.as_ref().map(|v| v.dim).filter(|d| *d > 0.0) {
+        out.push(OutputElement::Fill(SolidColorRenderElement::new(
+            dim_id().clone(),
+            Rectangle::new((0, 0).into(), screen),
+            (dim * 1000.0) as usize,
+            [0.0, 0.0, 0.0, dim],
             Kind::Unspecified,
-        ) {
-            Ok(e) => out.push(OutputElement::Notice(e)),
-            Err(e) => tracing::warn!("cannot draw the sharing tag: {e:?}"),
-        }
+        )));
     }
     if let Some(view) = &overlay.switcher {
         out.extend(switcher_elements(
@@ -767,15 +729,12 @@ impl State {
         let focused =
             self.user_outputs().len() <= 1 || output.name() == self.workspaces.focused_screen();
         let scale = output.current_scale().integer_scale();
-        let banner = match (focused, output.current_mode()) {
-            (true, Some(mode)) => self.notice_picture(mode.size.w, scale),
-            _ => None,
-        };
+        let banner = self.banner_view(output, scale, focused && output.current_mode().is_some());
         let fullscreen = self.fullscreen_screens.contains(&output.name());
         let sharing = if self.is_agent_output(output) {
             None
         } else {
-            self.sharing_picture(scale)
+            self.sharing_view(output, scale)
         };
         let switcher = self.switcher_view(output, scale);
         self.step_glass();
@@ -1300,6 +1259,63 @@ where
         [0.0, 0.0, 0.0, 1.0],
         Kind::Unspecified,
     )));
+    out
+}
+
+/// The id of the dim behind a question.
+fn dim_id() -> &'static Id {
+    static ID: std::sync::OnceLock<Id> = std::sync::OnceLock::new();
+    ID.get_or_init(Id::new)
+}
+
+/// A notice, question or share tag, front to back: its content, its panel (the shadow, or the
+/// solid panel without glass), and its frosted glass when `turned` says glass is on.
+fn piece_elements<R>(
+    renderer: &mut R,
+    view: &crate::pieces::PieceView,
+    output_scale: f64,
+    screen: Size<i32, Physical>,
+    turned: Option<bool>,
+) -> Vec<OutputElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem + AsGles,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let px = |v: f32| (v as f64 * output_scale).round();
+    let mut out = Vec::new();
+    for (buffer, rect) in [&view.content, &view.panel] {
+        let size = Size::<i32, Logical>::from((
+            rect[2].round().max(1.0) as i32,
+            rect[3].round().max(1.0) as i32,
+        ));
+        match MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            Point::<f64, Physical>::from((px(rect[0]), px(rect[1]))),
+            buffer,
+            (view.alpha < 0.999).then_some(view.alpha),
+            None,
+            Some(size),
+            Kind::Unspecified,
+        ) {
+            Ok(e) => out.push(OutputElement::Notice(e)),
+            Err(e) => tracing::warn!("cannot draw a notice: {e:?}"),
+        }
+    }
+    if let (Some(turned), Some(lens)) = (turned, &view.frost) {
+        if view.fresh {
+            crate::glass::forget_reads(renderer, view.slot);
+        }
+        let (made, _) = crate::glass::own_elements(
+            renderer,
+            lens,
+            view.alpha,
+            view.slot,
+            output_scale,
+            screen,
+            turned,
+        );
+        out.extend(made.into_iter().map(OutputElement::Liquid));
+    }
     out
 }
 

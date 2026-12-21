@@ -12,10 +12,7 @@ use std::{
 use agentwm_agent::permissions::{Access, Answer, Lasts, Permissions, Rule, Status, Target};
 use agentwm_ipc::{GrantInfo, Reply};
 
-use crate::{
-    notice::{Notice, NoticeKind},
-    state::State,
-};
+use crate::{pieces::Content, state::State};
 
 /// Keys pressed this soon after a question appears answer nothing: the user was typing.
 const SETTLE: Duration = Duration::from_millis(600);
@@ -38,7 +35,7 @@ pub struct Asking {
     /// The file's modification time when last read, to take in the user's edits.
     stamp: Option<SystemTime>,
     /// The question on screen, when it appeared, and its banner.
-    shown: Option<(u64, Instant, Notice)>,
+    shown: Option<(u64, Instant, Content)>,
     /// A step an agent handed to the user, shown while no question is.
     hand_over: Option<HandOver>,
     next_hand_over: u64,
@@ -47,7 +44,7 @@ pub struct Asking {
 struct HandOver {
     ticket: u64,
     agent: String,
-    notice: Notice,
+    content: Content,
     /// Whether the user did it, once they said.
     done: Option<bool>,
 }
@@ -80,14 +77,14 @@ impl Asking {
     }
 
     /// The banner of the question on screen.
-    pub fn notice_mut(&mut self) -> Option<&mut Notice> {
-        match &mut self.shown {
-            Some((_, _, n)) => Some(n),
+    pub fn content(&self) -> Option<&Content> {
+        match &self.shown {
+            Some((_, _, c)) => Some(c),
             None => self
                 .hand_over
-                .as_mut()
+                .as_ref()
                 .filter(|h| h.done.is_none())
-                .map(|h| &mut h.notice),
+                .map(|h| &h.content),
         }
     }
 
@@ -203,13 +200,10 @@ impl State {
         a.hand_over = Some(HandOver {
             ticket: a.next_hand_over,
             agent: agent.to_string(),
-            notice: Notice::new(
-                NoticeKind::Question,
-                format!(
-                    "{agent} ajanı bunu senin yapmanı istiyor:\n{}\n\nSuper+Enter  yaptım      Super+Backspace  yapmayacağım",
-                    text.trim()
-                ),
-            ),
+            content: Content::HandOver {
+                agent: agent.to_string(),
+                text: text.trim().to_string(),
+            },
             done: None,
         });
         Reply::Asked {
@@ -245,17 +239,12 @@ impl State {
             return;
         }
         self.asking.shown = next.map(|q| {
-            let reason = if q.reason.trim().is_empty() {
-                String::new()
-            } else {
-                format!("\nGerekçesi: {}", q.reason.trim())
+            let content = Content::Question {
+                agent: q.rule.agent.clone(),
+                what: describe(&q.rule),
+                reason: q.reason.trim().to_string(),
             };
-            let text = format!(
-                "{} ajanı izin istiyor: {}.{reason}\n\n1  bir kez      2  10 dakika      3  bu oturumda      4  her zaman      Esc  hayır",
-                q.rule.agent,
-                describe(&q.rule)
-            );
-            (q.ticket, Instant::now(), Notice::new(NoticeKind::Question, text))
+            (q.ticket, Instant::now(), content)
         });
     }
 

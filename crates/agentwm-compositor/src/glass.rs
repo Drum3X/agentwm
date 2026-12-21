@@ -9,7 +9,7 @@
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 
 use agentwm_gfx::{
-    Glass, Group, MAX_SHAPES, Shape,
+    Glass, Group, MAX_SHAPES,
     jelly::{self, Body, Feel, Presence},
 };
 use smithay::{
@@ -633,8 +633,6 @@ const LIGHT_REACH: f32 = 400.0;
 const LIGHT_EASE: f32 = 0.12;
 const BACKDROPS: [&str; MAX_SHAPES] = ["backdrop0", "backdrop1", "backdrop2", "backdrop3"];
 
-/// Glass of the compositor's own panels is numbered from here, after the islands.
-pub const PANELS: usize = MAX_ISLANDS;
 const ALL: usize = MAX_ISLANDS + 8;
 
 /// The id of the glass drawn from copy `slot`.
@@ -1188,33 +1186,6 @@ impl Island {
             .fold(0.0, f32::max);
         self.joined = self.span > ARRIVED;
     }
-}
-
-/// Glass under one of the compositor's own panels: `shapes` are logical from the screen's
-/// corner with their radii. A lens is the glass of something picked, as a control under a
-/// finger.
-pub fn panel(shapes: &[([f32; 4], f32)], lens: bool) -> Option<View> {
-    let shapes: Vec<Shape> = shapes
-        .iter()
-        .take(MAX_SHAPES)
-        .map(|([x, y, w, h], r)| Shape::new(agentwm_gfx::Rect::new(*x, *y, *w, *h), *r))
-        .collect();
-    let size = shapes
-        .iter()
-        .map(|s| s.rect.w.min(s.rect.h))
-        .fold(f32::INFINITY, f32::min);
-    let glass = if lens {
-        Glass::lens()
-    } else {
-        Glass::default()
-    };
-    Some(View {
-        glass: glass.sized(if size.is_finite() { size } else { 40.0 }),
-        group: Group { shapes, blend: 0.0 },
-        glow: 0.0,
-        glint: None,
-        blur: 0,
-    })
 }
 
 /// The logical size of the screen called `output`.

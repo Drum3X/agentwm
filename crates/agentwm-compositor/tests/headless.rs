@@ -964,38 +964,53 @@ fn greenish([r, g, b]: [u8; 3]) -> bool {
     g > 80 && r < 60 && b < 90
 }
 
+/// Whether the notice at the top of the screen has an icon of `colour` (red for an error,
+/// green for a note): enough such pixels where it lies.
+fn notice_icon(shot: &Image, colour: fn([u8; 3]) -> bool) -> bool {
+    let mut n = 0;
+    for y in (16..320).step_by(2) {
+        for x in (300..980).step_by(2) {
+            n += usize::from(colour(shot.rgb(x, y)));
+        }
+    }
+    n > 40
+}
+
 #[test]
 fn config_reloads_by_itself_and_errors_show_on_screen() {
     let agentwm = Agentwm::start("hot-reload", "");
     let cfg = agentwm.dir.join("cfg/agentwm/config.toml");
-    agentwm.spawn_client("red", "ff0000");
-    agentwm.expect_geometry("red", (8, 8, 628, 704));
+    agentwm.spawn_client("blue", "0000ff");
+    agentwm.expect_geometry("blue", (8, 8, 628, 704));
 
     // No reload command: agentwm notices the file changed.
     std::fs::write(&cfg, "[layout]\nouter_gap = 40\n").unwrap();
-    agentwm.expect_geometry("red", (40, 40, 596, 640));
+    agentwm.expect_geometry("blue", (40, 40, 596, 640));
     agentwm.wait_for(
-        |shot| greenish(shot.rgb(640, 30)),
-        "a green 'reloaded' banner",
+        |shot| notice_icon(shot, greenish),
+        "a green 'reloaded' notice",
     );
 
     // A broken file keeps the old settings and shows the error until it is fixed.
     std::fs::write(&cfg, "[layout]\nouter_gap = \"wide\"\n").unwrap();
-    agentwm.wait_for(|shot| reddish(shot.rgb(640, 30)), "a red error banner");
+    agentwm.wait_for(|shot| notice_icon(shot, reddish), "a red error notice");
     assert_eq!(
         agentwm.send(Request::Version),
         Reply::Version {
             version: env!("CARGO_PKG_VERSION").into()
         }
     );
-    agentwm.expect_geometry("red", (40, 40, 596, 640));
+    agentwm.expect_geometry("blue", (40, 40, 596, 640));
     std::thread::sleep(Duration::from_millis(3000));
-    assert!(reddish(agentwm.screenshot().rgb(640, 30)), "errors stay up");
+    assert!(
+        notice_icon(&agentwm.screenshot(), reddish),
+        "errors stay up"
+    );
 
     std::fs::write(&cfg, "[layout]\nouter_gap = 20\n").unwrap();
-    agentwm.expect_geometry("red", (20, 20, 616, 680));
+    agentwm.expect_geometry("blue", (20, 20, 616, 680));
     agentwm.wait_for(
-        |shot| greenish(shot.rgb(640, 30)),
+        |shot| notice_icon(shot, greenish) && !notice_icon(shot, reddish),
         "the error replaced by 'reloaded'",
     );
 }
@@ -1003,9 +1018,9 @@ fn config_reloads_by_itself_and_errors_show_on_screen() {
 #[test]
 fn a_broken_config_at_start_falls_back_to_the_defaults() {
     let agentwm = Agentwm::start("broken-start", "[layout]\ngap = [1, 2]\n");
-    agentwm.wait_for(|shot| reddish(shot.rgb(640, 30)), "a red error banner");
-    agentwm.spawn_client("red", "ff0000");
-    agentwm.expect_geometry("red", (8, 8, 628, 704));
+    agentwm.wait_for(|shot| notice_icon(shot, reddish), "a red error notice");
+    agentwm.spawn_client("blue", "0000ff");
+    agentwm.expect_geometry("blue", (8, 8, 628, 704));
 }
 
 fn outputs(agentwm: &Agentwm) -> Vec<(String, i32, i32, i32, i32, f64, bool)> {
@@ -2939,14 +2954,18 @@ fn agents_reach_the_users_desktop_only_after_the_user_says_yes() {
     };
     let banner = |agentwm: &Agentwm| {
         let shot = agentwm.screenshot();
-        // The question's banner, blue, at the top middle of the user's screen.
-        let [r, g, b] = shot.rgb(640, 24);
-        b > 100 && r < 80 && g < 110
+        // The question's dialog in the middle of the user's screen: there it differs from the
+        // screen below it, as dimmed as it is.
+        let (a, b) = (shot.rgb(640, 330), shot.rgb(640, 680));
+        a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > 10)
     };
 
     // Asking shows the question and changes nothing yet.
     let ticket = asked(ask(to_ws2(), None));
-    assert!(banner(&agentwm), "the question is on screen");
+    assert!(
+        wait_for(Duration::from_secs(3), || banner(&agentwm).then_some(())).is_some(),
+        "the question is on screen"
+    );
     assert_eq!(asked(ask(to_ws2(), Some(ticket))), ticket, "still waiting");
     assert!(agentwm.window("user").visible);
 
@@ -8668,5 +8687,590 @@ fn theme_grids() {
     }
     for line in report {
         println!("{line}");
+    }
+}
+
+/// The compositor's own pieces of L6b: a notice (the kit's Toast), a permission question (the
+/// kit's Dialog) and the screen-share tag (a red Badge on a frosted pill).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum OwnPiece {
+    Toast,
+    Prompt,
+    Tag,
+}
+
+impl OwnPiece {
+    const ALL: [OwnPiece; 3] = [OwnPiece::Toast, OwnPiece::Prompt, OwnPiece::Tag];
+
+    fn name(self) -> &'static str {
+        match self {
+            OwnPiece::Toast => "notification",
+            OwnPiece::Prompt => "prompt",
+            OwnPiece::Tag => "share-tag",
+        }
+    }
+
+    /// Where it lies on a 1280×720 screen, with room around it: `[x, y, w, h]`.
+    fn region(self) -> [u32; 4] {
+        match self {
+            OwnPiece::Toast => [300, 0, 680, 240],
+            OwnPiece::Prompt => [320, 160, 640, 400],
+            OwnPiece::Tag => [880, 0, 400, 80],
+        }
+    }
+
+    /// Only the piece itself, for measuring its tone.
+    fn body(self) -> [u32; 4] {
+        match self {
+            OwnPiece::Toast => [470, 24, 340, 40],
+            OwnPiece::Prompt => [470, 290, 340, 40],
+            OwnPiece::Tag => [1110, 18, 40, 4],
+        }
+    }
+}
+
+/// A compositor over `bg` in `appearance`, with the caster's log in its directory.
+fn piece_agentwm(
+    name: &str,
+    appearance: &str,
+    bg: &str,
+    extra: &str,
+    env: &[(&str, &str)],
+) -> Agentwm {
+    let wall = wallpaper(&format!("{name}-wall"), |x, y| piece_background(bg, x, y));
+    let config = format!(
+        "[theme]\nappearance = \"{appearance}\"\n[background]\nimage = \"{}\"\nfit = \"stretch\"\n\
+         [input.keyboard]\nlayout = \"us\"\n{extra}",
+        wall.display()
+    );
+    let agentwm = Agentwm::start_with_env(name, &config, env);
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
+    let want = piece_background(bg, 5, 715);
+    agentwm.wait_for(|s| close(s.rgb(5, 715), want), "the wallpaper");
+    agentwm
+}
+
+fn piece_background(name: &str, x: u32, y: u32) -> [u8; 3] {
+    match name {
+        "white" => [255; 3],
+        "lightgrey" => [200; 3],
+        "darkgrey" => [64; 3],
+        "black" => [0; 3],
+        _ => {
+            let h = x as f32 / 1280.0 * 6.0;
+            let c = |o: f32| {
+                let d = ((h - o).rem_euclid(6.0) - 3.0).abs();
+                (d - 1.0).clamp(0.0, 1.0)
+            };
+            let l = 0.35 + 0.5 * y as f32 / 720.0;
+            [c(0.0), c(2.0), c(4.0)].map(|v| ((v * 0.8 + 0.2) * l * 255.0).min(255.0) as u8)
+        }
+    }
+}
+
+/// Puts `piece` up: a config error (it stays), a question from agent "claude", or a program
+/// sharing the screen from another workspace. Gives the question's ticket.
+fn piece_open(agentwm: &Agentwm, piece: OwnPiece, appearance: &str) -> Option<u64> {
+    match piece {
+        OwnPiece::Toast => {
+            std::fs::write(
+                agentwm.dir.join("cfg/agentwm/config.toml"),
+                format!("[theme]\nappearance = \"{appearance}\"\n[layout]\nouter_gap = \"wide\"\n"),
+            )
+            .unwrap();
+            None
+        }
+        OwnPiece::Prompt => match piece_ask(agentwm, None) {
+            Reply::Asked { ticket } => Some(ticket),
+            other => panic!("no question: {other:?}"),
+        },
+        OwnPiece::Tag => {
+            let log = agentwm.dir.join("cast.log");
+            agentwm.action(&format!(
+                "spawn {CLIENT} --app-id caster --color 808080 --cast {}",
+                log.display()
+            ));
+            agentwm.wait_for_window("caster");
+            agentwm.action("focus-workspace 2");
+            wait_for(Duration::from_secs(10), || {
+                matches!(agentwm.send(Request::Casts), Reply::Casts { casts } if !casts.is_empty())
+                    .then_some(())
+            })
+            .expect("the cast was never listed");
+            None
+        }
+    }
+}
+
+fn piece_ask(agentwm: &Agentwm, ticket: Option<u64>) -> Reply {
+    agentwm.send(Request::UserDesktop {
+        agent: "claude".into(),
+        op: agentwm_ipc::UserOp::Action {
+            action: "focus-workspace 3".into(),
+        },
+        reason: "the user asked me to tidy up".into(),
+        ticket,
+    })
+}
+
+fn piece_crop(shot: &Image, [x, y, w, h]: [u32; 4]) -> (u32, u32, Vec<u8>) {
+    let mut out = Vec::with_capacity((w * h * 3) as usize);
+    for j in y..y + h {
+        for i in x..x + w {
+            out.extend(shot.rgb(i, j));
+        }
+    }
+    (w, h, out)
+}
+
+/// `piece` resting in `appearance` over `bg`, cropped to its region.
+fn piece_tile(piece: OwnPiece, appearance: &str, bg: &str) -> (u32, u32, Vec<u8>) {
+    let agentwm = piece_agentwm(
+        &format!("l6b-{}-{appearance}-{bg}", piece.name()),
+        appearance,
+        bg,
+        "[animations]\nenabled = false\n",
+        &[],
+    );
+    piece_open(&agentwm, piece, appearance);
+    // Past the tag's wait before it counts as sharing, and the glass's first reads.
+    std::thread::sleep(Duration::from_millis(2500));
+    piece_crop(&agentwm.screenshot(), piece.region())
+}
+
+fn luma_of(tile: &(u32, u32, Vec<u8>), [x, y, w, h]: [u32; 4], at: [u32; 2]) -> f64 {
+    let mut sum = 0.0;
+    for j in y..y + h {
+        for i in x..x + w {
+            let k = (((j - at[1]) * tile.0 + (i - at[0])) * 3) as usize;
+            let p = &tile.2[k..k + 3];
+            sum += 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+        }
+    }
+    sum / (w * h) as f64
+}
+
+/// Each piece takes the appearance's tone, not the page's: dark over a white page and light
+/// over a black one, and the dark appearance darker than the light one over both.
+#[test]
+#[cfg(feature = "glass")]
+fn own_pieces_take_the_appearance_over_white_and_black_pages() {
+    for piece in OwnPiece::ALL {
+        let [rx, ry, ..] = piece.region();
+        let mut lumas = Vec::new();
+        for bg in ["white", "black"] {
+            let d = piece_tile(piece, "dark", bg);
+            let l = piece_tile(piece, "light", bg);
+            let (d, l) = (
+                luma_of(&d, piece.body(), [rx, ry]),
+                luma_of(&l, piece.body(), [rx, ry]),
+            );
+            eprintln!("{} over {bg}: dark {d:.1} light {l:.1}", piece.name());
+            lumas.push((bg, d, l));
+        }
+        for (bg, d, l) in lumas {
+            if piece == OwnPiece::Tag {
+                // The badge is red in both; the frosted pill around it follows the appearance.
+                continue;
+            }
+            assert!(
+                d + 40.0 < l,
+                "{} over {bg}: dark {d:.1}, light {l:.1}",
+                piece.name()
+            );
+            if bg == "white" {
+                assert!(
+                    d < 128.0,
+                    "{}: dark glass turned light on white",
+                    piece.name()
+                );
+            } else {
+                assert!(
+                    l > 128.0,
+                    "{}: light glass turned dark on black",
+                    piece.name()
+                );
+            }
+        }
+    }
+}
+
+/// With animations on, each piece shows where it goes and, once gone, leaves the screen as it
+/// was: no glass, shadow or fade left behind.
+#[test]
+#[cfg(feature = "glass")]
+fn own_pieces_come_and_go_without_a_trail() {
+    for piece in OwnPiece::ALL {
+        for bg in ["white", "colourful"] {
+            let name = format!("l6b-trail-{}-{bg}", piece.name());
+            let agentwm = piece_agentwm(&name, "dark", bg, "", &[]);
+            if piece == OwnPiece::Tag {
+                // The caster's window goes to another workspace, so the page shows as before.
+                agentwm.action("focus-workspace 2");
+                std::thread::sleep(Duration::from_millis(500));
+                agentwm.action("focus-workspace 1");
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            let region = piece.region();
+            let before = piece_crop(&agentwm.screenshot(), region);
+            let differs = |a: &(u32, u32, Vec<u8>), b: &(u32, u32, Vec<u8>)| {
+                a.2.iter()
+                    .zip(&b.2)
+                    .filter(|(x, y)| x.abs_diff(**y) > 6)
+                    .count()
+            };
+            let ticket = match piece {
+                // A short note: it goes by itself.
+                OwnPiece::Toast => {
+                    let cfg = agentwm.dir.join("cfg/agentwm/config.toml");
+                    let mut text = std::fs::read_to_string(&cfg).unwrap();
+                    text.push_str("\n# touched\n");
+                    std::fs::write(&cfg, text).unwrap();
+                    None
+                }
+                _ => piece_open(&agentwm, piece, "dark"),
+            };
+            let shown = wait_for(Duration::from_secs(10), || {
+                let now = piece_crop(&agentwm.screenshot(), region);
+                (differs(&before, &now) > 2000).then_some(())
+            });
+            assert!(shown.is_some(), "{name}: never shown");
+            match piece {
+                OwnPiece::Toast => {}
+                OwnPiece::Prompt => {
+                    std::thread::sleep(Duration::from_millis(700));
+                    agentwm.key(1, true);
+                    agentwm.key(1, false);
+                    assert!(matches!(piece_ask(&agentwm, ticket), Reply::Error { .. }));
+                }
+                OwnPiece::Tag => {
+                    std::thread::sleep(Duration::from_millis(500));
+                    agentwm.action("stop-casts");
+                }
+            }
+            let gone = wait_for(Duration::from_secs(10), || {
+                let now = piece_crop(&agentwm.screenshot(), region);
+                (differs(&before, &now) == 0).then_some(())
+            });
+            if gone.is_none() {
+                let now = piece_crop(&agentwm.screenshot(), region);
+                panic!("{name}: {} pixels stayed changed", differs(&before, &now));
+            }
+        }
+    }
+}
+
+/// One frame of a piece as the headless screen traced it (`pieces.txt`).
+#[derive(Debug, Clone, Copy)]
+struct PieceFrame {
+    cycle: u64,
+    which: u64,
+    dt: f64,
+    scale: f64,
+    alpha: f64,
+    paints: u64,
+}
+
+fn piece_frames(dir: &Path) -> Vec<PieceFrame> {
+    let text = std::fs::read_to_string(dir.join("pieces.txt")).unwrap_or_default();
+    text.lines()
+        .map(|l| {
+            let v: Vec<f64> = l.split(' ').map(|w| w.parse().unwrap()).collect();
+            PieceFrame {
+                cycle: v[0] as u64,
+                which: v[3] as u64,
+                dt: v[4],
+                scale: v[5],
+                alpha: v[6],
+                paints: v[7] as u64,
+            }
+        })
+        .collect()
+}
+
+/// On a stepped 144 Hz clock each piece's opening moves by exactly one refresh a frame, only
+/// forward, is painted on the CPU once (its first frame), and then rests without painting or
+/// moving. The prompt's and a notice's frames are saved as contact sheets under
+/// target/karsilastirma/l6/l6b/frames/.
+#[test]
+#[cfg(feature = "glass")]
+fn own_pieces_move_evenly_on_every_refresh_and_rest_without_painting() {
+    const REFRESH: f64 = 1000.0 / 144.0;
+    let out =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/karsilastirma/l6/l6b/frames");
+    std::fs::create_dir_all(&out).unwrap();
+    for piece in [OwnPiece::Prompt, OwnPiece::Tag, OwnPiece::Toast] {
+        let name = format!("l6b-pace-{}", piece.name());
+        let dir = std::env::temp_dir().join(format!("agentwm-trace-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let agentwm = piece_agentwm(
+            &name,
+            "dark",
+            "colourful",
+            "",
+            &[
+                ("AGENTWM_HEADLESS_HZ", "144"),
+                ("AGENTWM_HEADLESS_STEPPED", "1"),
+                ("AGENTWM_HEADLESS_TRACE", dir.to_str().unwrap()),
+                ("AGENTWM_HEADLESS_DUMP", "1"),
+            ],
+        );
+        // A config error: it stays until the config is fixed, then the note that it was
+        // reloaded takes its place and goes by itself.
+        let good = std::fs::read_to_string(agentwm.dir.join("cfg/agentwm/config.toml")).unwrap();
+        let ticket = piece_open(&agentwm, piece, "dark");
+        let which = u64::from(piece == OwnPiece::Tag);
+        let mine = || -> Vec<PieceFrame> {
+            piece_frames(&dir)
+                .into_iter()
+                .filter(|f| f.which == which)
+                .collect()
+        };
+        // The headless screen draws every refresh; at rest those frames neither move it nor
+        // paint anything on the CPU.
+        let rested = wait_for(Duration::from_secs(60), || {
+            let f = mine();
+            let n = f.len();
+            (n > 30
+                && f[n - 30..].iter().all(|g| {
+                    g.alpha == 1.0 && g.scale == f[n - 1].scale && g.paints == f[n - 1].paints
+                }))
+            .then_some(())
+        });
+        assert!(rested.is_some(), "{name}: never came to rest");
+        let frames = mine();
+        let opened = frames
+            .iter()
+            .position(|f| f.alpha > 0.999 && f.scale > 0.999 && f.scale < 1.001)
+            .unwrap_or(frames.len() - 1);
+        let opening = &frames[..=opened];
+        eprintln!(
+            "{name}: {} frames opening, moved by {:?}",
+            opening.len(),
+            opening.iter().map(|f| f.dt).collect::<Vec<_>>()
+        );
+        assert!(opening.len() > 15, "{name}: {} frames", opening.len());
+        for f in opening {
+            assert!(
+                (f.dt - REFRESH).abs() < 0.05,
+                "{name}: moved by {:.3} ms",
+                f.dt
+            );
+        }
+        for w in opening.windows(2) {
+            assert!(w[1].alpha >= w[0].alpha, "{name}: faded back");
+            assert_eq!(
+                w[1].cycle,
+                w[0].cycle + 1,
+                "{name}: a refresh without a frame"
+            );
+        }
+        assert_eq!(
+            opening.last().unwrap().paints,
+            opening[0].paints,
+            "{name}: painted again while opening"
+        );
+        // Close it, and wait for the frame after it went.
+        match piece {
+            OwnPiece::Toast => {
+                std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), &good).unwrap()
+            }
+            OwnPiece::Prompt => {
+                std::thread::sleep(Duration::from_millis(700));
+                agentwm.key(1, true);
+                agentwm.key(1, false);
+                let _ = piece_ask(&agentwm, ticket);
+            }
+            OwnPiece::Tag => agentwm.action("stop-casts"),
+        }
+        let gone = wait_for(Duration::from_secs(60), || {
+            (mine().last()?.scale == 0.0).then_some(())
+        });
+        assert!(gone.is_some(), "{name}: never went");
+        let frames = mine();
+        let closing: Vec<_> = frames[opened..]
+            .iter()
+            .filter(|f| f.alpha < 0.999)
+            .collect();
+        // The note that replaces a toast arrives first; only the last leaving is checked.
+        let from = closing
+            .windows(2)
+            .rposition(|w| w[1].alpha > w[0].alpha)
+            .map_or(0, |i| i + 1);
+        for w in closing[from..].windows(2) {
+            assert!(w[1].alpha <= w[0].alpha, "{name}: closing went back");
+        }
+        if piece != OwnPiece::Tag {
+            piece_sheet(
+                &dir,
+                &frames[..=opened]
+                    .iter()
+                    .chain(closing.iter().copied())
+                    .map(|f| f.cycle)
+                    .collect::<Vec<_>>(),
+                piece.region(),
+                &out.join(format!("{}.png", piece.name())),
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Every second of the dumped frames `cycles`, cropped to `region`, in rows of six.
+fn piece_sheet(dir: &Path, cycles: &[u64], [x, y, w, h]: [u32; 4], path: &Path) {
+    let picked: Vec<u64> = cycles.iter().step_by(2).copied().collect();
+    let cols = 6u32;
+    let rows = (picked.len() as u32).div_ceil(cols);
+    let (tw, th) = (w / 2, h / 2);
+    let mut sheet = image::RgbaImage::from_pixel(
+        cols * (tw + 4),
+        rows * (th + 4),
+        image::Rgba([128, 128, 128, 255]),
+    );
+    for (i, cycle) in picked.iter().enumerate() {
+        let Ok(full) = image::open(dir.join(format!("p{cycle:06}.png"))) else {
+            continue;
+        };
+        let tile = image::imageops::resize(
+            &image::imageops::crop_imm(&full.to_rgba8(), x, y, w, h).to_image(),
+            tw,
+            th,
+            image::imageops::FilterType::Triangle,
+        );
+        let (c, r) = (i as u32 % cols, i as u32 / cols);
+        image::imageops::replace(
+            &mut sheet,
+            &tile,
+            (c * (tw + 4)) as i64,
+            (r * (th + 4)) as i64,
+        );
+    }
+    sheet.save(path).unwrap();
+}
+
+/// Agent input never answers the redrawn question nor stops the share tag: neither the agent
+/// seat's keys and pointer sent straight, nor the MCP tools click, key, type_text and wm_action.
+#[test]
+fn agent_input_cannot_answer_the_prompt_or_stop_the_share_tag() {
+    use agentwm_ipc::SeatEvent;
+    use serde_json::json;
+    let agentwm = Agentwm::start("l6b-agent-input", "[animations]\nenabled = false\n");
+    agentwm.spawn_client("user", "0000ff");
+    agentwm.wait_for_window("user");
+    let log = agentwm.dir.join("cast.log");
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id caster --cast {}",
+        log.display()
+    ));
+    agentwm.wait_for_window("caster");
+    let casts = |agentwm: &Agentwm| match agentwm.send(Request::Casts) {
+        Reply::Casts { casts } => casts.len(),
+        other => panic!("unexpected reply {other:?}"),
+    };
+    wait_for(Duration::from_secs(5), || {
+        (casts(&agentwm) > 0).then_some(())
+    })
+    .expect("the cast was never listed");
+    let tagged = |agentwm: &Agentwm| {
+        let [r, g, b] = agentwm.screenshot().rgb(1250, 24);
+        r > 150 && g < 60 && b < 60
+    };
+    wait_for(Duration::from_secs(3), || tagged(&agentwm).then_some(())).expect("no tag");
+    let Reply::Asked { ticket } = piece_ask(&agentwm, None) else {
+        panic!("no question")
+    };
+    std::thread::sleep(Duration::from_millis(700));
+
+    // Straight to the agent's seat: every kind of event, aimed at the dialog's buttons and
+    // the tag (on the agent's own screen they land elsewhere anyway).
+    let mut events = Vec::new();
+    for (x, y) in [(530.0, 420.0), (750.0, 420.0), (1200.0, 34.0)] {
+        events.push(SeatEvent::Motion { x, y });
+        events.push(SeatEvent::Button {
+            button: 0x110,
+            pressed: true,
+        });
+        events.push(SeatEvent::Button {
+            button: 0x110,
+            pressed: false,
+        });
+    }
+    for code in [1, 2, 3, 4, 5, 28, 14] {
+        events.push(SeatEvent::Key {
+            code,
+            pressed: true,
+        });
+        events.push(SeatEvent::Key {
+            code,
+            pressed: false,
+        });
+    }
+    events.push(SeatEvent::Text { text: "1".into() });
+    events.push(SeatEvent::Keys {
+        keys: vec!["Escape".into()],
+    });
+    events.push(SeatEvent::Keys {
+        keys: vec!["Super_L".into(), "Return".into()],
+    });
+    for event in events {
+        let reply = agentwm.send(Request::AgentInput {
+            agent: "claude".into(),
+            event: event.clone(),
+        });
+        assert!(
+            matches!(piece_ask(&agentwm, Some(ticket)), Reply::Asked { .. }),
+            "{event:?} ({reply:?}) answered the question"
+        );
+    }
+
+    // Through the MCP server, as an agent really sends it.
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    for (tool, args) in [
+        ("click", json!({ "x": 750.0, "y": 420.0 })),
+        ("click", json!({ "x": 530.0, "y": 420.0 })),
+        ("click", json!({ "x": 1200.0, "y": 34.0 })),
+        ("key", json!({ "keys": "1" })),
+        ("key", json!({ "keys": "esc" })),
+        ("key", json!({ "keys": "super+enter" })),
+        ("type_text", json!({ "text": "1234" })),
+        ("wm_action", json!({ "action": "stop-casts" })),
+    ] {
+        let _ = mcp.call_raw(tool, args.clone());
+        assert!(
+            matches!(piece_ask(&agentwm, Some(ticket)), Reply::Asked { .. }),
+            "{tool} {args} answered the question"
+        );
+        assert_eq!(casts(&agentwm), 1, "{tool} {args} stopped the cast");
+    }
+    assert!(tagged(&agentwm), "the tag is still up");
+
+    // The user's own key answers it ("1": once), and only the user's action stops the cast.
+    agentwm.key(2, true);
+    agentwm.key(2, false);
+    assert_eq!(piece_ask(&agentwm, Some(ticket)), Reply::Ok);
+    agentwm.action("stop-casts");
+    assert_eq!(casts(&agentwm), 0);
+}
+
+/// The three pieces in both appearances over five pages: one grid each under
+/// target/karsilastirma/l6/l6b/ (rows: dark, light; columns: white, light grey, dark grey,
+/// black, colourful).
+#[test]
+#[ignore]
+#[cfg(feature = "glass")]
+fn own_pieces_grids() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/karsilastirma/l6/l6b");
+    std::fs::create_dir_all(&base).unwrap();
+    for piece in OwnPiece::ALL {
+        let rows: Vec<Vec<_>> = ["dark", "light"]
+            .iter()
+            .map(|appearance| {
+                THEME_BACKGROUNDS
+                    .iter()
+                    .map(|bg| piece_tile(piece, appearance, bg))
+                    .collect()
+            })
+            .collect();
+        theme_grid(&base.join(format!("{}.png", piece.name())), &rows);
     }
 }

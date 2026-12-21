@@ -34,8 +34,6 @@ impl GlassElement {
     }
 }
 
-pub const PANELS: usize = 0;
-
 pub type Lenses = Vec<()>;
 pub enum LiquidElement {}
 pub enum ControlElement {}
@@ -70,10 +68,6 @@ pub fn liquid_elements<R: AsGles>(
     _turned: bool,
 ) -> Vec<LiquidElement> {
     Vec::new()
-}
-
-pub fn panel(_shapes: &[([f32; 4], f32)], _lens: bool) -> Option<View> {
-    None
 }
 
 impl State {

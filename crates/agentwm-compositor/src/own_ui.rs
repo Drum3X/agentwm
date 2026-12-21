@@ -71,6 +71,11 @@ impl OwnUi {
         self.ui.get_or_insert_with(|| Ui::new(Fonts::system()))
     }
 
+    /// How big `node` lays out, logical pixels.
+    pub fn measure(&mut self, node: &Node) -> [f32; 2] {
+        self.ui().measure(node)
+    }
+
     /// Paints `node` as sheet `name` at `scale`, its text in the colours for glass `dark` of the
     /// way from light (0) to dark (1); `surface` is the page colour its glass is made for.
     pub fn paint(

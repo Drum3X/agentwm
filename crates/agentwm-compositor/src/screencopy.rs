@@ -54,10 +54,8 @@ pub struct Screencopy {
     toplevels: HashMap<WindowId, (ForeignToplevelHandle, String, String)>,
     /// Each with when it started: one that lasts is a screen being shared.
     sessions: Vec<(Session, std::time::Instant)>,
-    /// The corner tag naming who shares, with the text it was drawn for.
-    pub tag: Option<crate::notice::Notice>,
     /// Set while a picture for a program is drawn: it leaves the tag out.
-    untagged: bool,
+    pub untagged: bool,
     pending: Vec<(SessionRef, Frame)>,
     timer: bool,
 }
@@ -72,7 +70,6 @@ impl Screencopy {
             capture: ImageCopyCaptureState::new_with_filter::<State, _>(dh, user),
             toplevels: HashMap::new(),
             sessions: Vec::new(),
-            tag: None,
             untagged: false,
             pending: Vec::new(),
             timer: false,
@@ -417,28 +414,15 @@ impl State {
         count
     }
 
-    /// The corner tag while a program shares the screen.
-    pub fn sharing_picture(&mut self, scale: i32) -> Option<crate::render::Banner> {
-        if self.screencopy.untagged {
-            return None;
-        }
+    /// The words of the corner tag while a program shares the screen.
+    pub fn sharing_text(&self) -> Option<String> {
         let casts = self.casts();
         if casts.is_empty() {
-            self.screencopy.tag = None;
             return None;
         }
         let mut programs: Vec<&str> = casts.iter().map(|(p, _)| p.as_str()).collect();
         programs.dedup();
-        let text = format!("Ekran paylaşılıyor: {}", programs.join(", "));
-        if self.screencopy.tag.as_ref().is_none_or(|t| t.text != text) {
-            self.screencopy.tag = Some(crate::notice::Notice::new(
-                crate::notice::NoticeKind::Sharing,
-                text,
-            ));
-        }
-        let tag = self.screencopy.tag.as_mut()?;
-        let (buffer, size) = tag.picture(&mut self.fonts, 500, scale);
-        Some((buffer.clone(), size))
+        Some(format!("Ekran paylaşılıyor: {}", programs.join(", ")))
     }
 }
 

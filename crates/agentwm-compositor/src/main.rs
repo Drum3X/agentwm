@@ -34,6 +34,7 @@ mod output_management;
 mod outputs;
 mod own_ui;
 mod panel;
+mod pieces;
 mod preview;
 mod render;
 mod screencopy;

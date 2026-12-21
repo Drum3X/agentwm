@@ -170,6 +170,8 @@ pub struct State {
     pub switcher: Option<crate::switcher::SwitcherUi>,
     /// How the switcher's glass moves; it keeps drawing while the switcher goes.
     pub switcher_look: crate::switcher::Look,
+    /// The notices, questions and share tag as drawn, with their motion.
+    pub pieces: crate::pieces::Pieces,
     /// The compositor's own interface drawn with agentwm-ui.
     pub own_ui: crate::own_ui::OwnUi,
     /// What a key pressed while it is open asked of it, done once the key is handled.
@@ -413,6 +415,7 @@ impl State {
             focus_stamps: Default::default(),
             switcher: None,
             switcher_look: Default::default(),
+            pieces: Default::default(),
             own_ui: Default::default(),
             pending_switcher: None,
             events: Default::default(),
@@ -590,30 +593,6 @@ impl State {
             }
             keyboard.change_repeat_info(kb.repeat_rate, kb.repeat_delay);
         }
-    }
-
-    /// The banner to draw on an output `width` physical pixels wide, if there is one.
-    pub fn notice_picture(
-        &mut self,
-        width: i32,
-        scale: i32,
-    ) -> Option<(
-        smithay::backend::renderer::element::memory::MemoryRenderBuffer,
-        (i32, i32),
-    )> {
-        let on_glass = cfg!(feature = "glass") && self.config.glass.enabled;
-        if self.notice.as_ref().is_some_and(|n| n.expired()) {
-            self.notice = None;
-        }
-        let notice = if self.banner_shown() {
-            self.asking.notice_mut()?
-        } else {
-            self.notice.as_mut()?
-        };
-        notice.set_glass(on_glass);
-        let max = (width - 32 * scale).max(64) as u32;
-        let (buffer, size) = notice.picture(&mut self.fonts, max, scale);
-        Some((buffer.clone(), size))
     }
 
     /// Registers a new window. It is placed on its first commit, once the client has sent its

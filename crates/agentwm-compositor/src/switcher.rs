@@ -188,6 +188,18 @@ pub const FEEL: agentwm_gfx::liquid::DialogFeel = agentwm_gfx::liquid::DialogFee
 /// rather than making them jump.
 const MAX_DT: f32 = 1.0 / 30.0;
 
+/// [`Look::tick`] for any piece of the compositor's own interface: `last` is when it last
+/// moved on, `moving` whether it was moving then.
+pub fn refresh_step(last: &mut Option<Duration>, moving: bool, now: Duration, refresh: f32) -> f32 {
+    let since = last.map_or(0.0, |last| now.saturating_sub(last).as_secs_f32());
+    *last = Some(now);
+    let refresh = refresh.clamp(1.0 / 1000.0, MAX_DT);
+    if !moving {
+        return refresh;
+    }
+    ((since / refresh).round().max(1.0) * refresh).min(MAX_DT)
+}
+
 impl Look {
     /// The time to move on by for a frame drawn at `now` on a screen that refreshes every
     /// `refresh` seconds. Frames reach the screen on its refreshes, so the time moved is a whole
@@ -195,15 +207,7 @@ impl Look {
     /// uneven. Nothing is drawn while the switcher rests, so the time since its last frame is
     /// not time it moved: the first frame after rest moves by one refresh.
     pub fn tick(&mut self, now: Duration, refresh: f32) -> f32 {
-        let since = self
-            .last
-            .map_or(0.0, |last| now.saturating_sub(last).as_secs_f32());
-        self.last = Some(now);
-        let refresh = refresh.clamp(1.0 / 1000.0, MAX_DT);
-        if !self.moving {
-            return refresh;
-        }
-        ((since / refresh).round().max(1.0) * refresh).min(MAX_DT)
+        refresh_step(&mut self.last, self.moving, now, refresh)
     }
 
     /// Moves on by `dt` seconds with the switcher showing `shown` (None once it closed), and

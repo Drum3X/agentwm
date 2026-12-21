@@ -79,6 +79,8 @@ struct Screen {
     age: usize,
     /// Whether the last frame had the switcher in it, for the trace.
     traced: bool,
+    /// The same for the banner and the share tag.
+    traced_pieces: [bool; 2],
 }
 
 pub fn init(
@@ -204,6 +206,7 @@ impl State {
                     cycle: 0,
                     age: 0,
                     traced: false,
+                    traced_pieces: [false; 2],
                 },
             );
         }
@@ -236,6 +239,61 @@ impl State {
             )
             .ok()?;
         screen.age = usize::from(damaged);
+        if let Some(trace) = trace() {
+            let _ = data.renderer.with_context(|gl| unsafe { gl.Finish() });
+            let took = frame_start.elapsed();
+            let shown = [overlay.banner.is_some(), overlay.sharing.is_some()];
+            let was = std::mem::replace(&mut screen.traced_pieces, shown);
+            let mut dump = false;
+            for (i, piece) in [&self.pieces.banner, &self.pieces.tag]
+                .into_iter()
+                .enumerate()
+            {
+                if !(shown[i] || was[i]) {
+                    continue;
+                }
+                dump = true;
+                let [dt, s, a] = piece.drawn.filter(|_| shown[i]).unwrap_or_default();
+                let line = format!(
+                    "{} {:.3} {:.3} {} {:.4} {:.5} {:.5} {}\n",
+                    screen.cycle,
+                    frame_start.duration_since(trace.0).as_secs_f64() * 1000.0,
+                    took.as_secs_f64() * 1000.0,
+                    i,
+                    dt * 1000.0,
+                    s,
+                    a,
+                    self.own_ui.paints.len(),
+                );
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(trace.1.join("pieces.txt"))
+                {
+                    let _ = f.write_all(line.as_bytes());
+                }
+            }
+            if dump && std::env::var_os("AGENTWM_HEADLESS_DUMP").is_some() {
+                use smithay::backend::renderer::ExportMem;
+                let rect = smithay::utils::Rectangle::from_size((mode.size.w, mode.size.h).into());
+                let bytes = data
+                    .renderer
+                    .copy_framebuffer(&framebuffer, rect, Fourcc::Abgr8888)
+                    .ok()
+                    .and_then(|m| data.renderer.map_texture(&m).ok().map(|b| b.to_vec()));
+                if let Some(bytes) = bytes {
+                    let path = trace.1.join(format!("p{:06}.png", screen.cycle));
+                    let _ = crate::render::write_png(
+                        &path,
+                        mode.size.w as u32,
+                        mode.size.h as u32,
+                        &bytes,
+                        false,
+                    );
+                }
+            }
+        }
         if let Some(trace) = trace() {
             let _ = data.renderer.with_context(|gl| unsafe { gl.Finish() });
             let took = frame_start.elapsed();
