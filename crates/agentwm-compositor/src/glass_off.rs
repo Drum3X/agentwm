@@ -139,6 +139,11 @@ impl<R: AsGles> RenderElement<R> for GlassElement {
         match *self {}
     }
 }
+impl LiquidElement {
+    pub fn settle(&mut self, _screen: u64) {
+        match *self {}
+    }
+}
 impl Element for LiquidElement {
     fn id(&self) -> &Id {
         match *self {}
@@ -270,3 +275,7 @@ pub fn set_tint(_tint: &agentwm_config::GlassTint) {}
 pub fn set_appearance(_appearance: agentwm_config::Appearance) {}
 
 pub fn warm_liquid<R>(_renderer: &mut R) {}
+
+pub fn copies_and_reads() -> (usize, usize) {
+    (0, 0)
+}

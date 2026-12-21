@@ -345,3 +345,20 @@ Durum (2026-12-20): araştırıldı, Alt-Tab'da yapıldı (L6a düzeltme 8). Sah
 - **Açık:** doygunluk 1,8; aralık [0, 0,94]; dolgu 0,97 beyaz, %70 (gist'teki `light` aynen).
 - Doygunluk gist'teki 2,5 yerine 1,8 (renkli zeminde 2,5 bizim daha az bulanık camımızda çiğ duruyordu; çıkarım). Bulanıklık, sahibinin daha önce istediği yarı bulanıklıkta bırakıldı (`PANEL_BLUR` 5), Apple'ın 30'u değil.
 - Temanın tinti ve arkadakinin izi (bölüm 8) dolgudan sonra, eskisi gibi çok hafif ekleniyor.
+
+## 10. Camın maliyeti (2026-12-21)
+
+Sahibi 144 Hz ekranda compositor'ın kendi cam parçaları (bildirim, izin sorusu, paylaşım etiketi, Alt-Tab) ekrandayken bütün pencere yöneticisinin FPS'inin düştüğünü gördü. Görünüm değişmeden üç sebep giderildi.
+
+- **Her karede yeniden kopya:** her `LiquidElement` her karede yeni bir commit sayacı alıyordu; bu yüzden herhangi bir sebeple çizilen her karede (bir pencerenin animasyonu, video, kayan terminal) her camın altı, kenar payıyla birlikte yeniden kopyalanıyor (`BlitFramebuffer`), mipmap'leri yeniden yapılıyor ve yeniden bulanıklaştırılıyordu. Artık cam smithay'in "framebuffer effect" yolunu kullanıyor (`is_framebuffer_effect`, `capture_framebuffer`): hasar izleyici altını yalnızca altındaki öğelerin hasarı camın okuduğu alanla (gövde ve gölgelendiricinin okuduğu pay; artık öğenin geometrisi bu alan) kesişince yeniden kopyalatıyor. Camın commit'i yalnızca kendi şekli, değerleri, yeri ya da solması değişince değişiyor (`LiquidElement::settle`, ekran ve yuva başına anahtar). Durgun camın altı kopyalanmıyor; çizilmesi gerekince (ör. üstündeki bir şey değişti) eski kopyadan, yalnızca hasarlı dikdörtgenlere çiziliyor. Kopya dokuları ekran başına ayrı.
+- **Yoklama (probe):** her çizilen karede kopya, mipmap ve PBO'ya `glReadPixels` yapıyordu (~0,6 ms). Artık yalnızca altı değiştiğinde ve en az 100 ms arayla (`probe::READ_EVERY`) okuyor; okunacak bir şey bekliyorsa 100 ms dolunca bir kare istiyor. Kendi tonunun değişmesi (okumadan sonra) yeni okuma istemiyor, yoksa kendini besleyen bir döngü oluyordu. Yolda bir okuma varken kareler yalnızca 0,5 sn boyunca istenebiliyor (`FENCE_WAIT`); dönmeyen bir fence ekranı sonsuza dek çizdiremez.
+- **Programlara giden görüntüler:** ekran paylaşımında her kare için yeni bir hasar izleyiciyle baştan çiziliyordu; bu her camı her karede yeniden kopyalatıyordu. Artık ekran başına bir izleyici saklanıyor; görüntü yine tam çiziliyor ama cam altı yalnızca değişince kopyalanıyor.
+- **İzin sorusunun karartması:** commit'i karartma değerine bağlı; yalnızca solarken her karede bütün ekranı yeniden çizdiriyor, durgunken değil. L6c'de (Dynamic Island) karartma tümden kalkıyor.
+- **Ölçüm** (başsız, 1280×720, 144 Hz, yalnızca değişeni çizen hasar modu, debug derleme, gerçek GPU; kare süresi ortalama / p95, iki koşunun ortalaması; önce → sonra):
+  - Üstte duran hata bildirimi, uzakta (sağ alt çeyrekte) animasyonlu pencere: 1,24 / 2,26 ms → 0,80 / 1,45 ms; saniyede 0 kopya, 0 okuma.
+  - Aynısı, pencere camın altında: 3,75 / 6,05 → 3,62 / 6,01 ms (alt gerçekten değiştiği için kopya gerekiyor; okumalar saniyede ~2–3).
+  - İzin sorusu ve bildirim, altında animasyonlu pencere: 3,54 / 9,80 → 3,32 / 6,06 ms.
+  - İzin sorusu ve bildirim, hiçbir şey kıpırdamıyor: 3,62 / 5,11 → 1,98 / 3,28 ms; 0 kopya.
+  - Ekran paylaşılırken shell'in camı, altında animasyonlu pencere: 2,40 / 3,75 → 2,26 / 3,85 ms.
+  - Ölçümler gürültülü (aynı makinede başka iş var); en büyük kazanç, camdan uzakta bir şey değişirken ve durgunken.
+- **Kanıt:** başsız `resting_glass_is_copied_only_when_what_is_under_it_changes` (uzakta animasyon varken 1 sn'de 0 kopya, 0 okuma; altında animasyon varken kopya var, okuma en çok 12; eski kodda saniyede 144 kopya), ölçüm `glass_cost` (`--ignored`), test istemcisine `--animate`. Önceki cam, görünüm ve hız testleri geçiyor; `theme_grids` kareleri önceki derlemeyle karşılaştırıldı (aşağıda).

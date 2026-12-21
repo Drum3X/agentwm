@@ -37,6 +37,8 @@
 //! "presented refresh=NS" (the screen's refresh interval in nanoseconds) or "discarded".
 //! `--frames PATH` keeps asking for frame callbacks, as an animating program does, committing
 //! without changes, and logs "frame" for each one it gets.
+//! `--animate` redraws the whole window in a new shade on every frame callback, as a video
+//! or an animating program does.
 //!
 //! Taken from kwm-compositor (github.com/Drum3X/kwm, 645c13d).
 
@@ -104,6 +106,9 @@ struct App {
     copy_size: (i32, i32),
     presentation: Option<(WpPresentation, QueueHandle<App>)>,
     frames: Option<std::fs::File>,
+    animate: bool,
+    size: (u32, u32),
+    tick: u32,
     exit: bool,
 }
 
@@ -122,6 +127,7 @@ fn main() {
     let mut fullscreen = false;
     let mut log_input = None;
     let mut lock_pointer = false;
+    let mut animate = false;
     let mut lock_session = None;
     let mut panel = None;
     let mut gamma = None;
@@ -144,6 +150,10 @@ fn main() {
         }
         if arg == "--fullscreen" {
             fullscreen = true;
+            continue;
+        }
+        if arg == "--animate" {
+            animate = true;
             continue;
         }
         if arg == "--lock-pointer" {
@@ -240,6 +250,9 @@ fn main() {
         copy_size: (0, 0),
         presentation: None,
         frames: None,
+        animate,
+        size: (0, 0),
+        tick: 0,
         panel_seat: None,
         exit: false,
     };
@@ -487,7 +500,8 @@ impl WindowHandler for App {
             configure.new_size.1.map_or(200, |v| v.get()),
         ));
         let (w, h) = (w.max(self.min.0), h.max(self.min.1));
-        if self.frames.is_some() {
+        self.size = (w, h);
+        if self.frames.is_some() || self.animate {
             let surface = window.wl_surface().clone();
             surface.frame(
                 qh,
@@ -563,6 +577,20 @@ impl CompositorHandler for App {
     ) {
         if self.is_dialog(Some(surface)) {
             self.menu = None;
+        }
+        if self.animate && surface == self.window.wl_surface() {
+            self.tick = self.tick.wrapping_add(1);
+            let v = (self.tick * 7 % 200 + 28) as u8;
+            let color = u32::from_be_bytes([0xff, v, 255 - v, 128]);
+            let (w, h) = self.size;
+            let surface = surface.clone();
+            self.fill(&surface, w, h, color);
+            surface.frame(
+                qh,
+                smithay_client_toolkit::compositor::FrameCallbackData(surface.clone()),
+            );
+            surface.commit();
+            return;
         }
         if surface == self.window.wl_surface()
             && let Some(file) = &mut self.frames

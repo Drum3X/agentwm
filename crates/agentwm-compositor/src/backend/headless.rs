@@ -240,6 +240,19 @@ impl State {
             .ok()?;
         screen.age = usize::from(damaged);
         if let Some(trace) = trace() {
+            // What glass cost this frame: copies of what is behind and probe reads, in all.
+            let (copies, reads) = crate::glass::copies_and_reads();
+            let line = format!("{} {copies} {reads}\n", screen.cycle);
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(trace.1.join(format!("glass-{name}.txt")))
+            {
+                let _ = f.write_all(line.as_bytes());
+            }
+        }
+        if let Some(trace) = trace() {
             let _ = data.renderer.with_context(|gl| unsafe { gl.Finish() });
             let took = frame_start.elapsed();
             let shown = [overlay.banner.is_some(), overlay.sharing.is_some()];

@@ -69,7 +69,20 @@ pub struct Probe {
     measured: Option<f32>,
     /// When the last read came back.
     read_at: Option<Instant>,
+    /// When the last read was started, and whether what is under it changed since.
+    started: Option<Instant>,
+    wanted: bool,
 }
+
+/// Reads are started no more often than this: the tint changes almost invisibly, so a short
+/// delay costs nothing to look at, and a read every frame costs a copy and a mipmap chain.
+pub const READ_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How long frames keep coming for a read on its way.
+const FENCE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How many reads were started, for tests of what drawing costs.
+pub static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 pub type Shared = Rc<RefCell<Probe>>;
 
@@ -127,7 +140,17 @@ impl Probe {
             if self.colour.is_some_and(|c| far(c, m)) {
                 SETTLING.store(true, Ordering::Relaxed);
             }
-        } else if self.slots.iter().any(|s| s.fence.is_some()) {
+        } else if self.slots.iter().any(|s| s.fence.is_some())
+            && self
+                .started
+                .is_some_and(|s| now.saturating_duration_since(s) < FENCE_WAIT)
+        {
+            // A read on its way keeps frames coming until it is back, but never for long: a
+            // fence that does not come back must not keep the screen drawing.
+            SETTLING.store(true, Ordering::Relaxed);
+        }
+        if self.wanted && !self.due(now) {
+            // The next read is due soon: a frame then takes it.
             SETTLING.store(true, Ordering::Relaxed);
         }
         if let Some(c) = self.colour {
@@ -207,6 +230,26 @@ impl Probe {
         self.lean = None;
         self.measured = None;
         self.read_at = None;
+        self.started = None;
+        self.wanted = true;
+    }
+
+    /// Whether a read may start now: none was started for `READ_EVERY`.
+    pub fn due(&self, now: Instant) -> bool {
+        self.started
+            .is_none_or(|s| now.saturating_duration_since(s) >= READ_EVERY)
+    }
+
+    /// What is under it changed (or it forgot): a read is wanted once one is due.
+    pub fn wanted(&self) -> bool {
+        self.wanted
+    }
+
+    pub fn want(&mut self) {
+        self.wanted = true;
+        if !self.due(Instant::now()) {
+            SETTLING.store(true, Ordering::Relaxed);
+        }
     }
 
     /// How light a page the first shape is on, eased: 0 dark, 1 light.
@@ -261,9 +304,13 @@ impl Probe {
             }
             let k = self.next;
             if self.slots[k].fence.is_some() {
+                self.wanted = true;
                 return;
             }
             self.next = (k + 1) % SLOTS;
+            self.wanted = false;
+            self.started = Some(Instant::now());
+            READS.fetch_add(1, Ordering::Relaxed);
 
             let (mut read, mut draw) = (0, 0);
             gl.GetIntegerv(ffi::READ_FRAMEBUFFER_BINDING, &mut read);

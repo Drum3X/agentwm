@@ -112,6 +112,13 @@ pub fn liquid_elements<R: AsGles>(
 /// the islands', its panels' and programs'.
 pub const OWN_UI: usize = 1 << 12;
 
+/// How many times glass copied what is behind it and how many probe reads it started, since
+/// the compositor started.
+pub fn copies_and_reads() -> (usize, usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (liquid::COPIES.load(Relaxed), probe::READS.load(Relaxed))
+}
+
 /// Makes the glass copying into `slot` forget the page it read, for glass of the compositor's
 /// own interface that shows again over what may be another page.
 pub fn forget_reads<R: AsGles>(renderer: &mut R, slot: usize) {

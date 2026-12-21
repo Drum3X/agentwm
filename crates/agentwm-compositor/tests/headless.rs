@@ -9252,6 +9252,169 @@ fn agent_input_cannot_answer_the_prompt_or_stop_the_share_tag() {
     assert_eq!(casts(&agentwm), 0);
 }
 
+/// The glass copies and probe reads the headless screen counted so far (`glass-*.txt` in the
+/// trace directory): `(cycle, copies, reads)` of the last frame drawn.
+fn glass_counts(dir: &Path) -> Option<(u64, u64, u64)> {
+    let file = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("glass-"))?;
+    let text = std::fs::read_to_string(file.path()).ok()?;
+    let v: Vec<u64> = text
+        .lines()
+        .last()?
+        .split(' ')
+        .map(|w| w.parse().unwrap())
+        .collect();
+    Some((v[0], v[1], v[2]))
+}
+
+/// A compositor drawing only what changed at 144 Hz, tracing its glass, with an animating
+/// window: alone, or with `far` the last of three in a dwindle layout (the bottom right
+/// quarter, far from the top of the screen). The glass resting at the top is a config error
+/// that stays, or with `cast` the screen shared by a program from workspace 2.
+fn glass_cost_agentwm(name: &str, dir: &Path, far: bool, cast: bool) -> Agentwm {
+    let _ = std::fs::remove_dir_all(dir);
+    let agentwm = piece_agentwm(
+        name,
+        "dark",
+        "colourful",
+        "",
+        &[
+            ("AGENTWM_HEADLESS_DAMAGE", "1"),
+            ("AGENTWM_HEADLESS_HZ", "144"),
+            ("AGENTWM_HEADLESS_TRACE", dir.to_str().unwrap()),
+        ],
+    );
+    if cast {
+        agentwm.action("focus-workspace 2");
+        let log = agentwm.dir.join("cast.log");
+        agentwm.action(&format!(
+            "spawn {CLIENT} --app-id caster --color 808080 --cast {}",
+            log.display()
+        ));
+        agentwm.wait_for_window("caster");
+        wait_for(Duration::from_secs(10), || {
+            matches!(agentwm.send(Request::Casts), Reply::Casts { casts } if !casts.is_empty())
+                .then_some(())
+        })
+        .expect("the cast was never listed");
+        agentwm.action("focus-workspace 1");
+    } else {
+        piece_open(&agentwm, OwnPiece::Toast, "dark");
+    }
+    if far {
+        agentwm.action("set-layout dwindle");
+        for (id, colour) in [("still-a", "e0e0e0"), ("still-b", "c0c0c0")] {
+            agentwm.spawn_client(id, colour);
+            agentwm.wait_for_window(id);
+        }
+    }
+    agentwm.action(&format!("spawn {CLIENT} --app-id moving --animate"));
+    agentwm.wait_for_window("moving");
+    agentwm
+}
+
+/// Resting glass is not copied again, nor read, while only a region far from it changes; with
+/// a window changing under it, it is copied as often as it is drawn but read at most every
+/// 100 ms.
+#[test]
+#[cfg(feature = "glass")]
+fn resting_glass_is_copied_only_when_what_is_under_it_changes() {
+    let dir = std::env::temp_dir().join(format!("agentwm-glass-copies-{}", std::process::id()));
+    let agentwm = glass_cost_agentwm("glass-copies", &dir, true, false);
+    std::thread::sleep(Duration::from_millis(2500));
+    let (c0, copies0, reads0) = glass_counts(&dir).expect("no trace");
+    std::thread::sleep(Duration::from_millis(1000));
+    let (c1, copies1, reads1) = glass_counts(&dir).expect("no trace");
+    eprintln!(
+        "far away: {} frames, {} copies, {} reads",
+        c1 - c0,
+        copies1 - copies0,
+        reads1 - reads0
+    );
+    assert!(
+        c1 - c0 > 60,
+        "the moving window drew only {} frames",
+        c1 - c0
+    );
+    assert_eq!(copies1, copies0, "resting glass was copied again");
+    assert_eq!(reads1, reads0, "resting glass was read again");
+    // Now the moving window alone, under the glass.
+    agentwm.action("set-layout monocle");
+    std::thread::sleep(Duration::from_millis(1500));
+    let (c0, copies0, reads0) = glass_counts(&dir).unwrap();
+    std::thread::sleep(Duration::from_millis(1000));
+    let (c1, copies1, reads1) = glass_counts(&dir).unwrap();
+    eprintln!(
+        "under it: {} frames, {} copies, {} reads",
+        c1 - c0,
+        copies1 - copies0,
+        reads1 - reads0
+    );
+    // Copied each time the window under it drew anew (as often as a loaded machine lets it).
+    assert!(copies1 - copies0 >= 20, "not copied as it changed");
+    assert!(reads1 > reads0, "never read what changed under it");
+    assert!(
+        reads1 - reads0 <= 12,
+        "{} reads in a second",
+        reads1 - reads0
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What frames cost with glass resting, with a window animating far from it and under it, and
+/// with the shell's glass: `cargo test --test headless glass_cost -- --ignored --nocapture`.
+#[test]
+#[ignore]
+#[cfg(feature = "glass")]
+fn glass_cost() {
+    let dir = std::env::temp_dir().join(format!("agentwm-glass-cost-{}", std::process::id()));
+    let stats = |agentwm: &Agentwm, what: &str| {
+        std::thread::sleep(Duration::from_millis(1500));
+        let before = glass_counts(&dir).unwrap_or_default();
+        agentwm.send(Request::FrameStats { start: true });
+        std::thread::sleep(Duration::from_millis(2000));
+        let Reply::FrameStats { screens } = agentwm.send(Request::FrameStats { start: false })
+        else {
+            panic!("no stats");
+        };
+        let after = glass_counts(&dir).unwrap_or_default();
+        for s in screens {
+            println!(
+                "{what}: {} frames, draw mean {:.3} ms p95 {:.3} ms max {:.3} ms; \
+                 {} glass copies, {} probe reads",
+                s.frames,
+                s.draw_ms_mean,
+                s.draw_ms_p95,
+                s.draw_ms_max,
+                after.1 - before.1,
+                after.2 - before.2
+            );
+        }
+    };
+    let agentwm = glass_cost_agentwm("glass-cost", &dir, true, false);
+    stats(&agentwm, "notice resting, window animating far from it");
+    agentwm.action("set-layout monocle");
+    stats(&agentwm, "notice resting, window animating under it");
+    let _ = piece_ask(&agentwm, None);
+    stats(
+        &agentwm,
+        "question and notice resting, window animating under them",
+    );
+    agentwm.action("close-window");
+    stats(&agentwm, "question and notice resting, nothing moving");
+    drop(agentwm);
+    let shell = glass_cost_agentwm("glass-cost-shell", &dir, false, true);
+    shell.action(&format!("spawn {SHELL}"));
+    stats(
+        &shell,
+        "screen shared and shell glass, window animating under them",
+    );
+    drop(shell);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The three pieces in both appearances over five pages: one grid each under
 /// target/karsilastirma/l6/l6b/ (rows: dark, light; columns: white, light grey, dark grey,
 /// black, colourful).

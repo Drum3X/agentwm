@@ -283,6 +283,17 @@ where
     {
         out.insert(0, OutputElement::Sweep(sweep));
     }
+    let screen_key = output.map_or(0, |o| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        o.name().hash(&mut h);
+        h.finish()
+    });
+    for e in &mut out {
+        if let OutputElement::Liquid(glass) = e {
+            glass.settle(screen_key);
+        }
+    }
     out
 }
 
@@ -912,11 +923,27 @@ where
     let mut framebuffer = renderer.bind(&mut buffer).context("binding the buffer")?;
     // Drawn as on the screen itself, turned as it is, then turned back upright below.
     let turn = output.current_transform();
-    let mut tracker =
-        OutputDamageTracker::new(mode.size, output.current_scale().fractional_scale(), turn);
-    tracker
+    // A tracker of its own per screen, kept between pictures: each picture is drawn whole, but
+    // glass copies what is behind it again only when that changed since the last picture.
+    thread_local! {
+        static TRACKERS: std::cell::RefCell<std::collections::HashMap<String, OutputDamageTracker>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    let scale = output.current_scale().fractional_scale();
+    let key = format!("{} {:?} {scale} {turn:?}", output.name(), mode.size);
+    let mut tracker = TRACKERS
+        .with(|t| t.borrow_mut().remove(&key))
+        .unwrap_or_else(|| OutputDamageTracker::new(mode.size, scale, turn));
+    let drawn = tracker
         .render_output(renderer, &mut framebuffer, 0, &elements, banner.background)
-        .map_err(|e| anyhow!("rendering: {e:?}"))?;
+        .map(|_| ())
+        .map_err(|e| anyhow!("rendering: {e:?}"));
+    TRACKERS.with(|t| {
+        let mut t = t.borrow_mut();
+        t.retain(|k, _| !k.starts_with(&format!("{} ", output.name())));
+        t.insert(key, tracker);
+    });
+    drawn?;
     let mapping = renderer
         .copy_framebuffer(&framebuffer, Rectangle::from_size(size), Fourcc::Abgr8888)
         .context("reading the buffer")?;

@@ -25,8 +25,9 @@ struct Program {
     places: HashMap<&'static str, i32>,
     quad: u32,
     clear: u32,
-    /// Each glass's copy of what is behind, with room for its mipmaps: by slot, its size.
-    copies: HashMap<usize, (u32, i32, i32)>,
+    /// Each glass's copy of what is behind, with room for its mipmaps: by screen and slot, its
+    /// size and whether it holds a copy yet.
+    copies: HashMap<(u64, usize), (u32, i32, i32, bool)>,
 }
 
 /// Made the first time a GL context draws liquid glass; None when it could not be.
@@ -125,11 +126,12 @@ unsafe fn make(gl: &ffi::Gles2) -> Result<Program, String> {
 }
 
 impl Program {
-    /// The copy texture of `slot`, `w` by `h` with every mip level, made or remade to that size.
-    unsafe fn copy(&mut self, gl: &ffi::Gles2, slot: usize, w: i32, h: i32) -> u32 {
-        if let Some(&(tex, cw, ch)) = self.copies.get(&slot) {
+    /// The copy texture of `slot`, `w` by `h` with every mip level, made or remade to that size,
+    /// and whether it holds a copy yet.
+    unsafe fn copy(&mut self, gl: &ffi::Gles2, slot: (u64, usize), w: i32, h: i32) -> (u32, bool) {
+        if let Some(&(tex, cw, ch, held)) = self.copies.get(&slot) {
             if (cw, ch) == (w, h) {
-                return tex;
+                return (tex, held);
             }
             unsafe { gl.DeleteTextures(1, &tex) };
         }
@@ -141,8 +143,8 @@ impl Program {
             gl.TexStorage2D(ffi::TEXTURE_2D, levels, ffi::RGBA8, w, h);
             gl.BindTexture(ffi::TEXTURE_2D, 0);
         }
-        self.copies.insert(slot, (tex, w, h));
-        tex
+        self.copies.insert(slot, (tex, w, h, false));
+        (tex, false)
     }
 
     unsafe fn place(&mut self, gl: &ffi::Gles2, name: &'static str) -> i32 {
@@ -223,6 +225,21 @@ pub struct LiquidElement {
     fade: f32,
     /// Added to the colour of the glass: the theme tint and the hint of what is behind it.
     tint: [f32; 3],
+    /// The screen whose copy it uses, set by `settle`.
+    screen: u64,
+    /// Set by `settle`: whether a copy taken now may show a changed backdrop.
+    fresh_backdrop: bool,
+}
+
+/// How many times glass copied what is behind it, for tests of what drawing costs.
+pub static COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Each glass's key, place and commit as last drawn, by screen and slot.
+type Settled = HashMap<(u64, usize), (u64, u64, CommitCounter)>;
+
+thread_local! {
+    static SETTLED: RefCell<Settled> =
+        RefCell::new(HashMap::new());
 }
 
 impl LiquidElement {
@@ -241,6 +258,79 @@ impl LiquidElement {
         self
     }
 
+    /// Everything it draws from apart from what is behind it: its shape, its params, its place
+    /// and its fade. Two frames with the same key draw the same over the same backdrop.
+    fn key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for (name, value) in self.lens.uniforms(&self.frame) {
+            name.hash(&mut h);
+            let v: &[f32] = match &value {
+                Value::F1(a) => std::slice::from_ref(a),
+                Value::F2(a) => a,
+                Value::F3(a) => a,
+                Value::F4(a) => a,
+            };
+            for x in v {
+                x.to_bits().hash(&mut h);
+            }
+        }
+        for r in [self.canvas, self.copy] {
+            (r.loc.x, r.loc.y, r.size.w, r.size.h).hash(&mut h);
+        }
+        (self.held.w, self.held.h).hash(&mut h);
+        self.fade.to_bits().hash(&mut h);
+        self.tint.map(f32::to_bits).hash(&mut h);
+        self.lens.probe_only.hash(&mut h);
+        h.finish()
+    }
+
+    /// Gives it its commit on the screen `screen`: a new one only when what it draws from
+    /// changed, or when its probe wants a read that is due (the damage tracker then copies what
+    /// is behind it again, and the read is taken from that copy). Otherwise it keeps the last,
+    /// and the damage tracker copies what is behind it only when something there changed.
+    pub fn settle(&mut self, screen: u64) {
+        use std::hash::{Hash, Hasher};
+        self.screen = screen;
+        let key = self.key();
+        let place = {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            let l = &self.lens;
+            for v in [
+                l.left, l.top, l.width, l.height, l.cx, l.cy, l.hx, l.hy, l.radius,
+            ] {
+                v.to_bits().hash(&mut h);
+            }
+            for r in [self.canvas, self.copy] {
+                (r.loc.x, r.loc.y, r.size.w, r.size.h).hash(&mut h);
+            }
+            h.finish()
+        };
+        let read = self.probe.as_ref().is_some_and(|(p, ..)| {
+            let p = p.borrow();
+            p.wanted() && p.due(std::time::Instant::now())
+        });
+        let (commit, bumped, moved) = SETTLED.with(|s| {
+            let mut s = s.borrow_mut();
+            let mut moved = false;
+            let entry = s.entry((screen, self.slot)).or_insert_with(|| {
+                moved = true;
+                (key, place, CommitCounter::default())
+            });
+            moved |= entry.1 != place;
+            let bumped = entry.0 != key || read || moved;
+            if bumped {
+                *entry = (key, place, entry.2);
+                entry.2.increment();
+            }
+            (entry.2, bumped, moved)
+        });
+        self.commit = commit;
+        // Copied again because only its own tone changed (as after a read): what is behind is
+        // the same, so that copy wants no read of its own.
+        self.fresh_backdrop = !bumped || moved;
+    }
+
     /// The glass of `lenses` on a screen of `screen` physical size (as drawn) and `scale`; the
     /// copies of what is behind are numbered from `first`.
     pub fn of<R: AsGles>(
@@ -251,11 +341,10 @@ impl LiquidElement {
         first: usize,
         turned: bool,
     ) -> Vec<LiquidElement> {
-        static FRAME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let Some(program) = ready(renderer.gles()) else {
             return Vec::new();
         };
-        let commit = CommitCounter::from(FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let commit = CommitCounter::default();
         let whole = Rectangle::from_size(screen);
         let mut out = Vec::new();
         let mut tones: Vec<Tone> = vec![None; lenses.len()];
@@ -350,6 +439,8 @@ impl LiquidElement {
                 light,
                 fade: 1.0,
                 tint: [0.0; 3],
+                screen: 0,
+                fresh_backdrop: true,
             });
         }
         // Lenses that inherit another lens's tone (e.g. a detached popup surface taking its
@@ -407,7 +498,11 @@ impl Element for LiquidElement {
         Rectangle::from_size((self.held.w as f64, self.held.h as f64).into())
     }
     fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
-        self.area
+        // All it reads: the damage tracker copies it again when anything under it changed.
+        self.copy
+    }
+    fn is_framebuffer_effect(&self) -> bool {
+        true
     }
     fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
         OpaqueRegions::default()
@@ -443,13 +538,149 @@ pub(super) fn rows(m: [[f64; 3]; 2]) -> ([f32; 3], [f32; 3]) {
     (m[0].map(|v| v as f32), m[1].map(|v| v as f32))
 }
 
+/// What a probe reads and for which shapes.
+type ProbeAt = (super::probe::Shared, [f32; 2], Vec<super::probe::Outline>);
+
+impl LiquidElement {
+    /// The body as the copy holds it, turned with the screen, in logical px, for its probe.
+    fn probe_at(
+        &self,
+        turn: smithay::utils::Transform,
+        screen: Size<i32, Physical>,
+        fbc: Rectangle<i32, Physical>,
+    ) -> Option<ProbeAt> {
+        let to_fb = |p: [f64; 2]| {
+            let q = turn
+                .transform_point_in(Point::<f64, Physical>::from((p[0], p[1])), &screen.to_f64());
+            [q.x, q.y]
+        };
+        self.probe.as_ref().map(|(probe, body, radius, scale)| {
+            let a = to_fb([body.loc.x, body.loc.y]);
+            let b = to_fb([body.loc.x + body.size.w, body.loc.y + body.size.h]);
+            let s = *scale;
+            let rect = [
+                ((a[0].min(b[0]) - fbc.loc.x as f64) / s) as f32,
+                ((a[1].min(b[1]) - fbc.loc.y as f64) / s) as f32,
+                ((a[0] - b[0]).abs() / s) as f32,
+                ((a[1] - b[1]).abs() / s) as f32,
+            ];
+            let size = [
+                (fbc.size.w as f64 / s) as f32,
+                (fbc.size.h as f64 / s) as f32,
+            ];
+            let shape = if self.lens.over && self.lens.fixed_color {
+                fixed_color_probe_shape(rect, size)
+            } else {
+                (rect, *radius)
+            };
+            (probe.clone(), size, vec![shape])
+        })
+    }
+}
+
+/// Copies what the framebuffer holds at `fbc` into the copy of `slot`, makes its mipmaps for
+/// the frost; when what is behind may have changed (`changed`), its probe wants a read, taken
+/// now if one is due.
+///
+/// # Safety
+/// Needs the renderer's GL context current, with the framebuffer to copy bound for drawing.
+unsafe fn capture(
+    gl: &ffi::Gles2,
+    program: &mut Program,
+    slot: (u64, usize),
+    fbc: Rectangle<i32, Physical>,
+    probe_at: Option<&ProbeAt>,
+    changed: bool,
+) {
+    unsafe {
+        let (tex, _) = program.copy(gl, slot, fbc.size.w, fbc.size.h);
+        if let Some(entry) = program.copies.get_mut(&slot) {
+            entry.3 = true;
+        }
+        COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let scissor = gl.IsEnabled(ffi::SCISSOR_TEST) == ffi::TRUE;
+        gl.Disable(ffi::SCISSOR_TEST);
+        let (mut read, mut draw) = (0, 0);
+        gl.GetIntegerv(ffi::READ_FRAMEBUFFER_BINDING, &mut read);
+        gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut draw);
+        let mut fbo = 0;
+        gl.GenFramebuffers(1, &mut fbo);
+        gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, draw as u32);
+        gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, fbo);
+        gl.FramebufferTexture2D(
+            ffi::DRAW_FRAMEBUFFER,
+            ffi::COLOR_ATTACHMENT0,
+            ffi::TEXTURE_2D,
+            tex,
+            0,
+        );
+        gl.BlitFramebuffer(
+            fbc.loc.x,
+            fbc.loc.y,
+            fbc.loc.x + fbc.size.w,
+            fbc.loc.y + fbc.size.h,
+            0,
+            0,
+            fbc.size.w,
+            fbc.size.h,
+            ffi::COLOR_BUFFER_BIT,
+            ffi::NEAREST,
+        );
+        gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, read as u32);
+        gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, draw as u32);
+        gl.DeleteFramebuffers(1, &fbo);
+        if let Some((probe, size, outlines)) = probe_at {
+            let mut p = probe.borrow_mut();
+            if changed {
+                p.want();
+            }
+            if p.wanted() && p.due(std::time::Instant::now()) {
+                p.read(gl, tex, fbc.size.w, fbc.size.h, *size, outlines);
+            }
+        }
+        gl.BindTexture(ffi::TEXTURE_2D, tex);
+        gl.GenerateMipmap(ffi::TEXTURE_2D);
+        gl.BindTexture(ffi::TEXTURE_2D, 0);
+        if scissor {
+            gl.Enable(ffi::SCISSOR_TEST);
+        }
+    }
+}
+
 impl<R: AsGles> RenderElement<R> for LiquidElement {
+    fn capture_framebuffer(
+        &self,
+        frame: &mut R::Frame<'_, '_>,
+        _src: Rectangle<f64, Buffer>,
+        _dst: Rectangle<i32, Physical>,
+        _cache: &smithay::utils::user_data::UserDataMap,
+    ) -> Result<(), R::Error> {
+        let frame_gl = R::gles_frame(frame);
+        let turn = frame_gl.transformation();
+        let screen = frame_gl.output_size();
+        let fbc = turn.transform_rect_in(self.copy, &screen);
+        if (fbc.size.w, fbc.size.h) != (self.held.w, self.held.h) {
+            return Ok(());
+        }
+        let probe_at = self.probe_at(turn, screen, fbc);
+        let made = self.program.clone();
+        let slot = (self.screen, self.slot);
+        let fresh = self.fresh_backdrop;
+        frame_gl
+            .with_context(|gl| unsafe {
+                if let Some(program) = made.borrow_mut().as_mut() {
+                    capture(gl, program, slot, fbc, probe_at.as_ref(), fresh);
+                }
+            })
+            .map_err(R::from_gles)
+    }
+
     fn draw(
         &self,
         frame: &mut R::Frame<'_, '_>,
         _src: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
-        _damage: &[Rectangle<i32, Physical>],
+        damage: &[Rectangle<i32, Physical>],
         _opaque_regions: &[Rectangle<i32, Physical>],
         _cache: Option<&smithay::utils::user_data::UserDataMap>,
     ) -> Result<(), R::Error> {
@@ -458,7 +689,7 @@ impl<R: AsGles> RenderElement<R> for LiquidElement {
         let screen = frame_gl.output_size();
         let native = turn.transform_size(screen);
         let held = self.held;
-        let fb = turn.transform_rect_in(dst, &screen);
+        let fb = turn.transform_rect_in(self.area, &screen);
         let fbc = turn.transform_rect_in(self.copy, &screen);
         if (fbc.size.w, fbc.size.h) != (held.w, held.h) {
             return Ok(());
@@ -523,28 +754,7 @@ impl<R: AsGles> RenderElement<R> for LiquidElement {
         uniforms.push(("uBackY", Value::F3(back_y)));
         uniforms.push(("uAroundX", Value::F3(around_x)));
         uniforms.push(("uAroundY", Value::F3(around_y)));
-        // The body as the copy holds it, turned with the screen, in logical px.
-        let probe_at = self.probe.as_ref().map(|(probe, body, radius, scale)| {
-            let a = to_fb([body.loc.x, body.loc.y]);
-            let b = to_fb([body.loc.x + body.size.w, body.loc.y + body.size.h]);
-            let s = *scale;
-            let rect = [
-                ((a[0].min(b[0]) - fbc.loc.x as f64) / s) as f32,
-                ((a[1].min(b[1]) - fbc.loc.y as f64) / s) as f32,
-                ((a[0] - b[0]).abs() / s) as f32,
-                ((a[1] - b[1]).abs() / s) as f32,
-            ];
-            let size = [
-                (fbc.size.w as f64 / s) as f32,
-                (fbc.size.h as f64 / s) as f32,
-            ];
-            let shape = if self.lens.over && self.lens.fixed_color {
-                fixed_color_probe_shape(rect, size)
-            } else {
-                (rect, *radius)
-            };
-            (probe.clone(), size, vec![shape])
-        });
+        let probe_at = self.probe_at(turn, screen, fbc);
         let made = self.program.clone();
         frame_gl
             .with_context(|gl| unsafe {
@@ -552,43 +762,22 @@ impl<R: AsGles> RenderElement<R> for LiquidElement {
                 let Some(program) = made.as_mut() else {
                     return;
                 };
-                let tex = program.copy(gl, self.slot, fbc.size.w, fbc.size.h);
-                let (mut read, mut draw) = (0, 0);
-                gl.GetIntegerv(ffi::READ_FRAMEBUFFER_BINDING, &mut read);
-                gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut draw);
+                let (tex, filled) =
+                    program.copy(gl, (self.screen, self.slot), fbc.size.w, fbc.size.h);
                 let scissor = gl.IsEnabled(ffi::SCISSOR_TEST) == ffi::TRUE;
+                let mut boxed = [0i32; 4];
+                gl.GetIntegerv(ffi::SCISSOR_BOX, boxed.as_mut_ptr());
                 gl.Disable(ffi::SCISSOR_TEST);
-                // The copy of what is behind, and its mipmaps for the frost.
-                let mut fbo = 0;
-                gl.GenFramebuffers(1, &mut fbo);
-                gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, draw as u32);
-                gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, fbo);
-                gl.FramebufferTexture2D(
-                    ffi::DRAW_FRAMEBUFFER,
-                    ffi::COLOR_ATTACHMENT0,
-                    ffi::TEXTURE_2D,
-                    tex,
-                    0,
-                );
-                gl.BlitFramebuffer(
-                    fbc.loc.x,
-                    fbc.loc.y,
-                    fbc.loc.x + fbc.size.w,
-                    fbc.loc.y + fbc.size.h,
-                    0,
-                    0,
-                    fbc.size.w,
-                    fbc.size.h,
-                    ffi::COLOR_BUFFER_BIT,
-                    ffi::NEAREST,
-                );
-                gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, read as u32);
-                gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, draw as u32);
-                gl.DeleteFramebuffers(1, &fbo);
-                if let Some((probe, size, outlines)) = &probe_at {
-                    probe
-                        .borrow_mut()
-                        .read(gl, tex, fbc.size.w, fbc.size.h, *size, outlines);
+                if !filled {
+                    // Drawn before the damage tracker asked it to copy what is behind.
+                    capture(
+                        gl,
+                        program,
+                        (self.screen, self.slot),
+                        fbc,
+                        probe_at.as_ref(),
+                        true,
+                    );
                 }
                 if self.lens.probe_only {
                     if scissor {
@@ -597,7 +786,6 @@ impl<R: AsGles> RenderElement<R> for LiquidElement {
                     return;
                 }
                 gl.BindTexture(ffi::TEXTURE_2D, tex);
-                gl.GenerateMipmap(ffi::TEXTURE_2D);
                 gl.TexParameteri(
                     ffi::TEXTURE_2D,
                     ffi::TEXTURE_MIN_FILTER,
@@ -658,7 +846,16 @@ impl<R: AsGles> RenderElement<R> for LiquidElement {
                 gl.Viewport(0, 0, native.w, native.h);
                 gl.Enable(ffi::BLEND);
                 gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
-                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                // Only where the screen is drawn anew: elsewhere it already shows this glass.
+                gl.Enable(ffi::SCISSOR_TEST);
+                for d in damage {
+                    let r =
+                        turn.transform_rect_in(Rectangle::new(dst.loc + d.loc, d.size), &screen);
+                    gl.Scissor(r.loc.x, r.loc.y, r.size.w, r.size.h);
+                    gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                }
+                gl.Scissor(boxed[0], boxed[1], boxed[2], boxed[3]);
+                gl.Disable(ffi::SCISSOR_TEST);
                 gl.DisableVertexAttribArray(0);
                 gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
                 gl.BindVertexArray(vao as u32);
