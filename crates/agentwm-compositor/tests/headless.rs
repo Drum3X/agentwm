@@ -8490,7 +8490,7 @@ fn theme_page_tiles(
         )
     };
     let agentwm = Agentwm::start(
-        &format!("theme-{page}-{appearance}-{}", backgrounds.join("-")),
+        &format!("theme-{page}-{appearance}-{}", backgrounds.len()),
         &config(backgrounds[0]),
     );
     agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
@@ -8605,6 +8605,22 @@ fn the_appearance_not_the_page_picks_light_or_dark() {
         let d = theme_alttab_tile("dark", bg);
         let l = theme_alttab_tile("light", bg);
         theme_assert_order(&format!("alt-tab {bg}"), &[d], &[l]);
+    }
+}
+
+/// Light cards that open over a white page read that page: their glass is near white, not the
+/// grey of a read taken before the page was under them and never taken again.
+#[test]
+#[cfg(feature = "glass")]
+fn glass_reads_the_page_it_opens_over() {
+    let tile = theme_page_tiles("cards", "light", &["white"]).remove(0);
+    let at = |x: u32, y: u32| {
+        let i = ((y * tile.0 + x) * 3) as usize;
+        [tile.2[i], tile.2[i + 1], tile.2[i + 2]]
+    };
+    for (x, y) in [(200, 112), (80, 112), (160, 40)] {
+        let p = at(x, y);
+        assert!(p.iter().all(|&c| c >= 245), "card at {x},{y} is {p:?}");
     }
 }
 

@@ -234,8 +234,9 @@ pub struct LiquidElement {
 /// How many times glass copied what is behind it, for tests of what drawing costs.
 pub static COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Each glass's key, place and commit as last drawn, by screen and slot.
-type Settled = HashMap<(u64, usize), (u64, u64, CommitCounter)>;
+/// Each glass's key, place and commit as last drawn, and whether a copy since its last read went
+/// unread, by screen and slot.
+type Settled = HashMap<(u64, usize), (u64, u64, CommitCounter, bool)>;
 
 thread_local! {
     static SETTLED: RefCell<Settled> =
@@ -310,25 +311,29 @@ impl LiquidElement {
             let p = p.borrow();
             p.wanted() && p.due(std::time::Instant::now())
         });
-        let (commit, bumped, moved) = SETTLED.with(|s| {
+        let (commit, fresh) = SETTLED.with(|s| {
             let mut s = s.borrow_mut();
             let mut moved = false;
             let entry = s.entry((screen, self.slot)).or_insert_with(|| {
                 moved = true;
-                (key, place, CommitCounter::default())
+                (key, place, CommitCounter::default(), false)
             });
             moved |= entry.1 != place;
-            let bumped = entry.0 != key || read || moved;
+            let toned = entry.0 != key && !moved;
+            // Copies taken while only its own tone changed are not read (that would feed
+            // itself), but what is behind may have changed in one of those frames too: once the
+            // tone rests, one copy is read to make sure.
+            let confirm = !moved && !toned && !read && entry.3;
+            let bumped = moved || toned || read || confirm;
             if bumped {
-                *entry = (key, place, entry.2);
+                let unread = (entry.3 || toned) && !(moved || read || confirm);
+                *entry = (key, place, entry.2, unread);
                 entry.2.increment();
             }
-            (entry.2, bumped, moved)
+            (entry.2, !bumped || moved || confirm)
         });
         self.commit = commit;
-        // Copied again because only its own tone changed (as after a read): what is behind is
-        // the same, so that copy wants no read of its own.
-        self.fresh_backdrop = !bumped || moved;
+        self.fresh_backdrop = fresh;
     }
 
     /// The glass of `lenses` on a screen of `screen` physical size (as drawn) and `scale`; the
