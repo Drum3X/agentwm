@@ -983,3 +983,8 @@ Beğenmediğin her şeyi (renk, boyut, hız, his) yazman yeterli.
     1. Bir ajandan masaüstü izni iste: liste göze hoş mu, fareyle ve oklarla seçmek rahat mı?
     2. Bir programla ekranı paylaş, bu sırada izin iste: kırmızı noktanın sağa ayrılıp geri erimesi nasıl görünüyor?
     3. Gündelik kullanımda adanın başlığına ve büyüyüp küçülmesine bak.
+- L6d (kütüphanede Island bileşeni, galeride): adanın yeni hâli önce kütüphaneye eklendi; compositor'daki ada henüz değişmedi. Galeride deneyebilirsin.
+  - Ajan testleri gösterdi: durgun ada kitin düğmesi (üzerine gelince şişiyor, kenar ışığı imleci izliyor, basınca parlıyor, tıklama geliyor); mesaja büyüyüp × ile küçülüyor; listede satır üzerine gelince vurgulanıyor, tıklama, oklar + Enter, rakam ve Esc çalışıyor; "!" ve paylaşım adacıkları ayrılıp geri eriyor, büyükken ikisi birden yanında; durgunken hiç çizim yok. Izgaralar `target/karsilastirma/l6/island-lib/`.
+  - Elle denemen gereken (kurulu sürümle, bir terminalde):
+    1. `agentwm-shell --gallery island 300,120` (kapatmak için terminalde Ctrl+C).
+    2. Adanın üstünde fareyi gezdir ve bas; Message, List, Error (!), Sharing düğmeleriyle büyümeyi, listeyi (fare, oklar, rakam, Esc) ve adacıkları dene. Görünüş ve his kütüphanenin düğmeleri gibi mi?

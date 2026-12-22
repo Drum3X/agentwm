@@ -54,6 +54,10 @@ impl Ui {
                 [s[0].max(min[0]), s[1].max(min[1])]
             }
             Node::Space { size } => *size,
+            Node::Island { area, .. } => *area,
+            Node::SelectList { options, width, .. } => {
+                [*width, options.len() as f32 * SELECT_OPTION_H]
+            }
             Node::Line {
                 text,
                 style,
@@ -264,7 +268,7 @@ impl Ui {
         items
     }
 
-    fn place(&mut self, node: &Node, at: [f32; 2], dark: f32, out: &mut Vec<Item>) {
+    pub(crate) fn place(&mut self, node: &Node, at: [f32; 2], dark: f32, out: &mut Vec<Item>) {
         let size = self.measure(node);
         match node {
             Node::Row {
@@ -310,6 +314,35 @@ impl Ui {
                     alpha: 1.0,
                 });
             }
+            Node::Island {
+                id,
+                label,
+                max_label,
+                size: s,
+                material,
+                content,
+                islets,
+                area,
+            } => self.place_island(
+                *id,
+                label,
+                *max_label,
+                *s,
+                *material,
+                content.as_deref(),
+                islets,
+                *area,
+                at,
+                dark,
+                out,
+            ),
+            Node::SelectList {
+                id,
+                options,
+                width,
+                start,
+                keys,
+            } => self.place_select_list(*id, options, *width, *start, *keys, at, dark, out),
             Node::OnPage { id, child } => {
                 out.push(Item::Probe {
                     id: *id,
@@ -424,6 +457,14 @@ impl Ui {
                     .and_then(|i| options.get(i))
                     .map_or(placeholder.as_str(), |o| o.label.as_str());
                 let value_run = self.fonts.shape(shown, &Style::new(15.0, 500));
+                let hints: Vec<Option<Run>> = options
+                    .iter()
+                    .map(|o| {
+                        o.hint
+                            .as_ref()
+                            .map(|h| self.fonts.shape(h, &Style::new(13.0, 500)))
+                    })
+                    .collect();
                 let opt_runs: Vec<(Run, bool)> = options
                     .iter()
                     .enumerate()
@@ -451,6 +492,7 @@ impl Ui {
                     panel,
                     value_run,
                     options: opt_runs,
+                    hints,
                     selected,
                     hovered,
                     dark,

@@ -154,7 +154,7 @@ impl Ui {
         }
     }
 
-    fn paint_shifted(
+    pub(crate) fn paint_shifted(
         &mut self,
         items: &[Item],
         shift: [f32; 2],
@@ -198,6 +198,14 @@ impl Ui {
                 }
                 match &items[i] {
                     Item::Probe { .. } => {}
+                    Item::Island { .. } => {
+                        let own = self.paint_island(items, i, shift, scale, layer, width);
+                        i += 1 + own;
+                        continue;
+                    }
+                    item @ Item::SelectList { .. } => {
+                        self.paint_select_list(item, shift, scale, layer, width)
+                    }
                     Item::Text {
                         run,
                         x,
@@ -326,6 +334,7 @@ impl Ui {
                         panel,
                         value_run,
                         options,
+                        hints,
                         hovered,
                         dark,
                         text_colour,
@@ -472,6 +481,22 @@ impl Ui {
                                 layer,
                                 width,
                             );
+                            if let Some(Some(h)) = hints.get(idx) {
+                                let hb = rect[1] - shift[1]
+                                    + oy
+                                    + (rect[3] - h.height()) / 2.0
+                                    + h.ascent;
+                                self.fonts.paint(
+                                    h,
+                                    rect[0] - shift[0] + rect[2] - SELECT_OPTION_PAD_X - h.width,
+                                    hb,
+                                    scale,
+                                    Tokens::for_dark(*dark).text_secondary,
+                                    alpha,
+                                    layer,
+                                    width,
+                                );
+                            }
                         }
                     }
                     Item::DropdownMenu {

@@ -199,6 +199,7 @@ impl Ui {
                     .step(*body, r, btn_ptr, dt);
             }
         }
+        moving |= self.step_islands(items, pointer, bg_pointer, released_button, dt);
         for item in items {
             if let Item::Badge { id, body, .. } = item {
                 let over = bg_pointer.at.is_some_and(|[x, y]| {
@@ -1302,6 +1303,9 @@ impl Ui {
     /// Delivers a keyboard event to the focused [`Node::Input`], [`Node::Search`], or open [`Node::Dialog`].
     /// Returns `true` if state changed and a redraw is needed.
     pub fn key(&mut self, items: &[Item], key: Key) -> bool {
+        if self.key_lists(items, key) {
+            return true;
+        }
         // Open modal dialog intercepts Escape, Enter, and text input when it has a field.
         for item in items {
             if let Item::Dialog {

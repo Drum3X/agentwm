@@ -36,8 +36,12 @@ impl Ui {
         let mut out = Vec::new();
         // Last, so they are drawn first and read the page before any glass is over it.
         let mut probes = Vec::new();
+        // Where each item's lenses begin in `out`, for the islands below.
+        let mut marks = Vec::with_capacity(items.len() + 1);
         for item in items {
+            marks.push(out.len());
             match item {
+                Item::Island { .. } => out.extend(self.island_lenses(item, surface)),
                 Item::Glass {
                     id,
                     body,
@@ -302,6 +306,26 @@ impl Ui {
                 _ => {}
             }
         }
+        marks.push(out.len());
+        // Glass inside an island's content fades with it and lies over the island.
+        for (i, item) in items.iter().enumerate() {
+            let Item::Island {
+                label, contents, ..
+            } = item
+            else {
+                continue;
+            };
+            let mut at = i + 1 + label.0;
+            for &(n, alpha, _) in contents {
+                let end = (at + n).min(items.len());
+                for (_, l) in &mut out[marks[at]..marks[end]] {
+                    *l = l.clone().with_opacity(alpha);
+                }
+                at = end;
+            }
+            let own = marks[i + 1] - marks[i];
+            out[marks[i]..marks[at]].rotate_left(own);
+        }
         out.extend(probes);
         let mut front = dialog_overlays;
         front.extend(toast_overlays);
@@ -406,7 +430,7 @@ impl Ui {
 }
 
 /// Applies a [`Material`] to a base button lens.
-fn apply_material(mut lens: Lens, material: Material) -> Lens {
+pub(crate) fn apply_material(mut lens: Lens, material: Material) -> Lens {
     match material {
         Material::Card => lens,
         Material::Clear { tint } => {

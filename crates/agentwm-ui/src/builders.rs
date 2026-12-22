@@ -234,6 +234,8 @@ pub fn tabs(id: u32, options: Vec<&str>, initial: usize, size: Size) -> Node {
 pub struct SelectOption {
     pub label: String,
     pub disabled: bool,
+    /// A key shown at the row's end (for example the number that picks it).
+    pub hint: Option<String>,
 }
 
 /// One row inside a [`Node::DropdownMenu`].
@@ -379,5 +381,77 @@ pub fn badge(id: u32, word: &str, fill: Rgb, ink: Rgb) -> Node {
         word: word.into(),
         fill,
         ink,
+    }
+}
+
+/// Which side of a [`Node::Island`] an islet buds off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+/// What an islet shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IsletMark {
+    /// A bold word in white (for example "!").
+    Word(String),
+    /// A dot of this colour.
+    Dot(Rgb),
+}
+
+/// A small round islet that buds off a [`Node::Island`] as a liquid droplet; a button of its
+/// own (its id is reported by [`crate::Ui::take_clicked_buttons`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Islet {
+    pub id: u32,
+    pub side: Side,
+    /// Glass tinted wholly in this colour; `None` for the island's own glass.
+    pub tint: Option<Rgb>,
+    pub mark: IsletMark,
+}
+
+/// The Island: a [`button`] that holds `label` (cut short to `max_label` with an ellipsis) at
+/// rest and grows to hold `content` when given; it hangs from the top centre of `area` and buds
+/// `islets` beside it. A press at rest reports `id` as a clicked button.
+#[allow(clippy::too_many_arguments)]
+pub fn island(
+    id: u32,
+    label: &str,
+    max_label: f32,
+    size: Size,
+    material: Material,
+    content: Option<Node>,
+    islets: Vec<Islet>,
+    area: [f32; 2],
+) -> Node {
+    Node::Island {
+        id,
+        label: label.into(),
+        max_label,
+        size,
+        material,
+        content: content.map(Box::new),
+        islets,
+        area,
+    }
+}
+
+/// A Select's option list on its own, `width` wide, its highlight starting on `start`. With
+/// `keys` it answers Up, Down, Enter, a row's number and Escape while it is laid out; choices
+/// are reported by [`crate::Ui::take_chosen`].
+pub fn select_list(
+    id: u32,
+    options: Vec<SelectOption>,
+    width: f32,
+    start: usize,
+    keys: bool,
+) -> Node {
+    Node::SelectList {
+        id,
+        options,
+        width,
+        start,
+        keys,
     }
 }

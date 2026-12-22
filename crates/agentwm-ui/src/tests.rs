@@ -390,18 +390,22 @@ fn select_opens_picks_an_option_and_paints_within_144hz_budget() {
             SelectOption {
                 label: "Standard".into(),
                 disabled: false,
+                hint: None,
             },
             SelectOption {
                 label: "Express".into(),
                 disabled: false,
+                hint: None,
             },
             SelectOption {
                 label: "Same day".into(),
                 disabled: false,
+                hint: None,
             },
             SelectOption {
                 label: "Pickup (closed today)".into(),
                 disabled: true,
+                hint: None,
             },
         ],
     );
@@ -1218,10 +1222,12 @@ fn overlay_lenses_hoist_above_earlier_widgets_and_preserve_tone_of() {
                     SelectOption {
                         label: "One".into(),
                         disabled: false,
+                        hint: None,
                     },
                     SelectOption {
                         label: "Two".into(),
                         disabled: false,
+                        hint: None,
                     },
                 ],
             ),

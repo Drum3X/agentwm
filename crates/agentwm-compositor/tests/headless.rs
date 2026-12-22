@@ -9793,3 +9793,463 @@ fn glass_cost() {
     drop(shell);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The shell's gallery Island page (`--gallery island 100,100`), and its log.
+#[cfg(feature = "glass")]
+struct IslandPage {
+    agentwm: Agentwm,
+    log: PathBuf,
+}
+
+#[cfg(feature = "glass")]
+impl IslandPage {
+    fn open(agentwm: Agentwm) -> IslandPage {
+        let log = agentwm.dir.join("shell.log");
+        agentwm.action(&format!(
+            "spawn {SHELL} --gallery island 100,100 --log {}",
+            log.display()
+        ));
+        let page = IslandPage { agentwm, log };
+        wait_for(Duration::from_secs(10), || page.line()).expect("the island page never drew");
+        page
+    }
+
+    fn lines(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn drawn(&self) -> usize {
+        self.lines()
+            .iter()
+            .filter(|l| l.starts_with("drawn"))
+            .count()
+    }
+
+    fn line(&self) -> Option<String> {
+        self.lines()
+            .into_iter()
+            .rev()
+            .find(|l| l.starts_with("island "))
+    }
+
+    /// The values of `key=` in the last line, as numbers.
+    fn nums(line: &str, key: &str) -> Option<Vec<f32>> {
+        line.split(' ')
+            .find_map(|w| w.strip_prefix(&format!("{key}=")))
+            .map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect())
+    }
+
+    fn now(&self, key: &str) -> Option<Vec<f32>> {
+        Self::nums(&self.line()?, key)
+    }
+
+    fn said(&self) -> String {
+        self.line()
+            .and_then(|l| {
+                l.split(' ')
+                    .find_map(|w| w.strip_prefix("said="))
+                    .map(str::to_string)
+            })
+            .unwrap_or_default()
+    }
+
+    /// A rect `[x, y, w, h]` from the log on the screen.
+    fn screen(&self, r: &[f32]) -> [f64; 4] {
+        let o = self.now("origin").unwrap();
+        [
+            (r[0] - o[0] + 100.0) as f64,
+            (r[1] - o[1] + 100.0) as f64,
+            r[2] as f64,
+            r[3] as f64,
+        ]
+    }
+
+    /// The rect of glass `id`, or of islet or row `key=id:…`, on the screen.
+    fn rect_of(&self, key: &str, id: u32) -> Option<[f64; 4]> {
+        let line = self.line()?;
+        let r: Vec<f32> = line.split(' ').find_map(|w| {
+            let v = w.strip_prefix(&format!("{key}={id}:"))?;
+            let v = v.rsplit(':').next()?;
+            Some(v.split(',').filter_map(|x| x.parse().ok()).collect())
+        })?;
+        Some(self.screen(&r))
+    }
+
+    fn islet(&self, id: u32) -> Option<f32> {
+        let line = self.line()?;
+        line.split(' ').find_map(|w| {
+            let v = w.strip_prefix(&format!("islet={id}:"))?;
+            v.split(':').next()?.parse().ok()
+        })
+    }
+
+    fn body(&self) -> [f64; 4] {
+        self.screen(&self.now("body").unwrap())
+    }
+
+    fn point(&self, at: (f64, f64)) {
+        self.agentwm
+            .send(Request::PointerMotion { x: at.0, y: at.1 });
+    }
+
+    fn click(&self, at: (f64, f64)) {
+        self.point(at);
+        std::thread::sleep(Duration::from_millis(150));
+        shots_click(&self.agentwm);
+    }
+
+    fn click_glass(&self, id: u32) {
+        let r = self
+            .rect_of("glass", id)
+            .unwrap_or_else(|| panic!("no glass {id}"));
+        self.click(centre_of(r));
+    }
+
+    fn until(&self, what: &str, ok: impl Fn(&IslandPage) -> bool) {
+        wait_for(Duration::from_secs(10), || ok(self).then_some(()))
+            .unwrap_or_else(|| panic!("never: {what}; last: {:?}", self.line()));
+    }
+
+    fn rest(&self) {
+        wait_for(Duration::from_secs(15), || {
+            let a = self.drawn();
+            std::thread::sleep(Duration::from_millis(800));
+            (self.drawn() == a).then_some(())
+        })
+        .expect("the island page never came to rest");
+    }
+}
+
+#[cfg(feature = "glass")]
+fn centre_of(r: [f64; 4]) -> (f64, f64) {
+    (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+}
+
+/// How much two screenshots differ inside `[x, y, w, h]`.
+#[cfg(feature = "glass")]
+fn shot_diff(a: &Image, b: &Image, r: [f64; 4]) -> u64 {
+    let mut sum = 0u64;
+    for y in r[1] as u32..(r[1] + r[3]) as u32 {
+        for x in r[0] as u32..(r[0] + r[2]) as u32 {
+            let (p, q) = (a.rgb(x, y), b.rgb(x, y));
+            sum += (0..3).map(|k| p[k].abs_diff(q[k]) as u64).sum::<u64>();
+        }
+    }
+    sum
+}
+
+/// The gallery's Island page: at rest it is the kit's button (its rim light follows the
+/// pointer, a press lights it), it grows into a message with a close button and a Select list
+/// answered by pointer and keys, it buds a red "!" islet and a share islet that part and melt
+/// back, and it rests without drawing.
+#[test]
+#[cfg(feature = "glass")]
+fn the_island_page_is_a_button_that_grows_lists_and_buds_islets() {
+    const DOWN: u32 = 108;
+    const ENTER: u32 = 28;
+    const ESC: u32 = 1;
+    const ONE: u32 = 2;
+    let agentwm = piece_agentwm("islp", "dark", "lightgrey", "", &[]);
+    let page = IslandPage::open(agentwm);
+    page.rest();
+    let rested = page.drawn();
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(page.drawn(), rested, "drawn at rest");
+    // Rest: a pill 32 px high, the kit's button under the pointer.
+    let rest = page.body();
+    assert_eq!(rest[3], 32.0);
+    let shot_away = page.agentwm.screenshot();
+    page.point((rest[0] + 12.0, rest[1] + 16.0));
+    page.until("hover", |p| p.now("feel").unwrap()[0] > 0.5);
+    std::thread::sleep(Duration::from_millis(400));
+    let shot_left = page.agentwm.screenshot();
+    page.point((rest[0] + rest[2] - 12.0, rest[1] + 16.0));
+    std::thread::sleep(Duration::from_millis(600));
+    let shot_right = page.agentwm.screenshot();
+    let around = [rest[0] - 4.0, rest[1] - 4.0, rest[2] + 8.0, rest[3] + 8.0];
+    let lit = shot_diff(&shot_left, &shot_right, around);
+    eprintln!(
+        "rim: away→left {} left→right {lit}",
+        shot_diff(&shot_away, &shot_left, around)
+    );
+    assert!(
+        lit > 2000,
+        "the rim light does not follow the pointer ({lit})"
+    );
+    page.agentwm.send(Request::PointerButton {
+        button: 272,
+        pressed: true,
+    });
+    page.until("the press light", |p| {
+        let f = p.now("feel").unwrap();
+        f[1] > 0.2 && f[2] > 0.3
+    });
+    let shot_pressed = page.agentwm.screenshot();
+    assert!(
+        shot_diff(&shot_right, &shot_pressed, around) > 2000,
+        "no press glow"
+    );
+    page.agentwm.send(Request::PointerButton {
+        button: 272,
+        pressed: false,
+    });
+    page.until("the click", |p| p.said() == "island_pressed");
+    // A message with the kit's close button; the close button is a button of its own.
+    page.click_glass(601);
+    page.until("grown", |p| {
+        p.body()[2] > rest[2] + 60.0 && p.rect_of("glass", 620).is_some()
+    });
+    page.rest();
+    let close = page.rect_of("glass", 620).unwrap();
+    let grown = page.body();
+    assert!(close[0] + close[2] <= grown[0] + grown[2] && close[0] >= grown[0]);
+    page.point(centre_of(close));
+    page.until("the close button's hover", |p| {
+        p.now("feel620").is_some_and(|f| f[0] > 0.5)
+    });
+    page.click(centre_of(close));
+    page.until("back to rest", |p| (p.body()[2] - rest[2]).abs() < 0.5);
+    // The list: hover a row, click it.
+    page.click_glass(602);
+    page.until("rows", |p| p.rect_of("row", 3).is_some());
+    page.rest();
+    assert!(
+        page.line().unwrap().contains(" hl=1"),
+        "starts on the second row"
+    );
+    let row = page.rect_of("row", 2).unwrap();
+    page.point(centre_of(row));
+    page.until("row hover", |p| p.line().unwrap().contains(" hl=2"));
+    page.click(centre_of(row));
+    page.until("chosen by click", |p| p.said() == "chose_For_10_minutes");
+    page.until("the list closed", |p| p.rect_of("row", 0).is_none());
+    // By keys: arrows and Enter, a number, Escape.
+    for (keys, want) in [
+        (&[DOWN, DOWN, ENTER][..], "chose_Always"),
+        (&[ONE][..], "chose_Deny"),
+        (&[ESC][..], "dismissed"),
+    ] {
+        page.click_glass(602);
+        page.until("rows", |p| p.rect_of("row", 3).is_some());
+        page.point((5.0, 700.0));
+        std::thread::sleep(Duration::from_millis(300));
+        for &k in keys {
+            page.agentwm.key(k, true);
+            page.agentwm.key(k, false);
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        page.until(want, |p| p.said() == want);
+    }
+    // The "!" islet parts off on the left and the share islet on the right.
+    page.click_glass(603);
+    let mut parts = Vec::new();
+    wait_for(Duration::from_secs(5), || {
+        let s = page.islet(610)?;
+        parts.push(s);
+        (s >= 1.0).then_some(())
+    })
+    .expect("the ! islet never parted");
+    assert!(
+        parts.iter().any(|&s| s > 0.05 && s < 0.95),
+        "it jumped apart: {parts:?}"
+    );
+    let bang = page.rect_of("islet", 610).unwrap();
+    assert!(bang[0] + bang[2] <= page.body()[0]);
+    page.click_glass(604);
+    page.until("the share islet", |p| p.islet(611) == Some(1.0));
+    let dot = page.rect_of("islet", 611).unwrap();
+    assert!(dot[0] >= page.body()[0] + page.body()[2]);
+    // Both beside it while it is grown.
+    page.click_glass(601);
+    page.until("grown with both", |p| {
+        p.body()[2] > rest[2] + 60.0 && p.islet(610) == Some(1.0) && p.islet(611) == Some(1.0)
+    });
+    page.rest();
+    let bang = page.rect_of("islet", 610).unwrap();
+    // A click on the "!" melts it back in.
+    page.point(centre_of(bang));
+    page.until("the islet's hover", |p| {
+        p.now("feel610").is_some_and(|f| f[0] > 0.5)
+    });
+    page.click(centre_of(bang));
+    let mut back = Vec::new();
+    wait_for(Duration::from_secs(5), || match page.islet(610) {
+        Some(s) => {
+            back.push(s);
+            None
+        }
+        None => Some(()),
+    })
+    .expect("the ! islet never melted back");
+    assert!(back.iter().any(|&s| s > 0.05 && s < 0.95), "{back:?}");
+    // At rest again: nothing drawn.
+    page.point((5.0, 700.0));
+    page.rest();
+    let rested = page.drawn();
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(page.drawn(), rested, "drawn at rest at the end");
+}
+
+/// Puts the Island page in `state` with clicks and the pointer.
+#[cfg(feature = "glass")]
+fn island_page_state(page: &IslandPage, state: &str) {
+    let rest = page.body();
+    match state {
+        "hover" => page.point((rest[0] + 16.0, rest[1] + 10.0)),
+        "press" => {
+            page.point((rest[0] + 16.0, rest[1] + 10.0));
+            std::thread::sleep(Duration::from_millis(400));
+            page.agentwm.send(Request::PointerButton {
+                button: 272,
+                pressed: true,
+            });
+        }
+        "message" => page.click_glass(601),
+        "list" => {
+            page.click_glass(602);
+            page.until("rows", |p| p.rect_of("row", 3).is_some());
+            page.rest();
+            page.point(centre_of(page.rect_of("row", 3).unwrap()));
+        }
+        "islets" => {
+            page.click_glass(603);
+            page.click_glass(604);
+            page.point((5.0, 700.0));
+        }
+        "islets-grown" => {
+            page.click_glass(603);
+            page.click_glass(604);
+            page.click_glass(601);
+            page.point((5.0, 700.0));
+        }
+        _ => page.point((5.0, 700.0)),
+    }
+}
+
+/// The Island page in each state in both appearances over five pages: one grid each under
+/// target/karsilastirma/l6/island-lib/ (rows: dark, light; columns: white, light grey, dark
+/// grey, black, colourful).
+#[test]
+#[ignore]
+#[cfg(feature = "glass")]
+fn island_lib_grids() {
+    let base =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/karsilastirma/l6/island-lib");
+    std::fs::create_dir_all(&base).unwrap();
+    let states = [
+        "rest",
+        "hover",
+        "press",
+        "message",
+        "list",
+        "islets",
+        "islets-grown",
+    ];
+    for (n, state) in states.iter().enumerate() {
+        let rows: Vec<Vec<_>> = ["dark", "light"]
+            .iter()
+            .map(|appearance| {
+                THEME_BACKGROUNDS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, bg)| {
+                        let name = format!("ilg{n}{}{i}", &appearance[..1]);
+                        let agentwm = piece_agentwm(&name, appearance, bg, "", &[]);
+                        let page = IslandPage::open(agentwm);
+                        page.rest();
+                        island_page_state(&page, state);
+                        std::thread::sleep(Duration::from_millis(1500));
+                        piece_crop(&page.agentwm.screenshot(), [90, 84, 660, 260])
+                    })
+                    .collect()
+            })
+            .collect();
+        theme_grid(&base.join(format!("{state}.png")), &rows);
+    }
+}
+
+/// Frame by frame on a stepped clock (1/144 s a frame): growing into the message and
+/// shrinking back, the "!" islet parting and melting back, hover and press. Sheets under
+/// target/karsilastirma/l6/island-lib/frames/, one row of frames per motion.
+#[test]
+#[ignore]
+#[cfg(feature = "glass")]
+fn island_lib_frames() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/karsilastirma/l6/island-lib/frames");
+    std::fs::create_dir_all(&base).unwrap();
+    for appearance in ["dark", "light"] {
+        let clock =
+            std::env::temp_dir().join(format!("agentwm-ilf-{appearance}-{}", std::process::id()));
+        std::fs::write(&clock, "0").unwrap();
+        let agentwm = piece_agentwm(
+            &format!("ilf{}", &appearance[..1]),
+            appearance,
+            "colourful",
+            "",
+            &[("AGENTWM_SHELL_CLOCK", clock.to_str().unwrap())],
+        );
+        let page = IslandPage::open(agentwm);
+        let mut t = 0.0f64;
+        let mut advance = |dt: f64| {
+            t += dt;
+            let next = clock.with_extension("next");
+            std::fs::write(&next, format!("{t}")).unwrap();
+            std::fs::rename(&next, &clock).unwrap();
+            std::thread::sleep(Duration::from_millis(120));
+        };
+        advance(3.0);
+        let region = [100, 84, 640, 200];
+        let frames = |advance: &mut dyn FnMut(f64), every: u32, n: u32| {
+            let mut row = Vec::new();
+            for _ in 0..n {
+                advance(every as f64 / 144.0);
+                row.push(theme_crop(&page.agentwm.screenshot(), region));
+            }
+            row
+        };
+        let settle = |advance: &mut dyn FnMut(f64)| advance(3.0);
+        let sheet = |name: &str, rows: Vec<Vec<(u32, u32, Vec<u8>)>>| {
+            theme_grid(&base.join(format!("{name}-{appearance}.png")), &rows);
+        };
+        // Grow and shrink: every 3 frames.
+        page.click_glass(601);
+        let grow = frames(&mut advance, 3, 10);
+        settle(&mut advance);
+        page.click_glass(620);
+        let shrink = frames(&mut advance, 3, 10);
+        settle(&mut advance);
+        sheet("grow-shrink", vec![grow, shrink]);
+        // The "!" parts and melts back: every 4 frames.
+        page.click_glass(603);
+        let split = frames(&mut advance, 4, 10);
+        settle(&mut advance);
+        page.click(centre_of(page.rect_of("islet", 610).unwrap()));
+        let merge = frames(&mut advance, 4, 10);
+        settle(&mut advance);
+        sheet("islet-split-merge", vec![split, merge]);
+        // Hover, then a press held and let go: every 3 frames.
+        let rest = page.body();
+        page.point((rest[0] + 16.0, rest[1] + 10.0));
+        std::thread::sleep(Duration::from_millis(150));
+        let hover = frames(&mut advance, 3, 10);
+        page.agentwm.send(Request::PointerButton {
+            button: 272,
+            pressed: true,
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        let press = frames(&mut advance, 3, 10);
+        page.agentwm.send(Request::PointerButton {
+            button: 272,
+            pressed: false,
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        let release = frames(&mut advance, 3, 10);
+        sheet("hover-press", vec![hover, press, release]);
+        let _ = std::fs::remove_file(&clock);
+    }
+}

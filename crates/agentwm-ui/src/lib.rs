@@ -23,6 +23,7 @@ mod widgets;
 pub use builders::*;
 pub(crate) use paint::{blit_transformed, blit_transformed_clipped, fill_alpha};
 use state::*;
+pub use widgets::island::IsletItem;
 use widgets::{action_button, counter as counter_widget, date_reel, slide_to_confirm};
 
 use action_button::{ActionButtonState, ActionResetState};
@@ -401,6 +402,26 @@ pub enum Node {
         style: Style,
         colour: Colour,
     },
+    /// The Island: a glass button holding `label` at rest that grows to hold `content`, and
+    /// buds `islets` beside it as liquid droplets; it hangs from the top centre of `area`.
+    Island {
+        id: u32,
+        label: String,
+        max_label: f32,
+        size: Size,
+        material: Material,
+        content: Option<Box<Node>>,
+        islets: Vec<Islet>,
+        area: [f32; 2],
+    },
+    /// A Select's option list on its own (rows, highlight, hover), answering keys if `keys`.
+    SelectList {
+        id: u32,
+        options: Vec<SelectOption>,
+        width: f32,
+        start: usize,
+        keys: bool,
+    },
     Space {
         size: [f32; 2],
     },
@@ -449,6 +470,32 @@ impl Size {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
+    /// A [`Node::Island`] as it is this frame: its body and corner; the label's and content's
+    /// items follow it (`label` items, then each content's count and opacity, the content
+    /// fading out first).
+    Island {
+        id: u32,
+        body: [f32; 4],
+        radius: f32,
+        material: Material,
+        resting: bool,
+        /// How far it has grown out of its resting pill (0 to 1), and how dark it is.
+        grown: f32,
+        dark: f32,
+        label: (usize, f32),
+        contents: Vec<(usize, f32, [f32; 4])>,
+        islets: Vec<IsletItem>,
+    },
+    /// A [`Node::SelectList`]: its rows (label, hint, disabled, place) and its highlight.
+    SelectList {
+        id: u32,
+        rows: Vec<(Run, Option<Run>, bool, [f32; 4])>,
+        highlighted: Option<usize>,
+        selected: Option<usize>,
+        keys: bool,
+        dark: f32,
+        text_colour: Rgb,
+    },
     Fill {
         rect: [f32; 4],
         radius: f32,
@@ -497,6 +544,8 @@ pub enum Item {
         panel: [f32; 4],
         value_run: Run,
         options: Vec<(Run, bool)>,
+        /// Each option's key hint, shown at the row's end.
+        hints: Vec<Option<Run>>,
         selected: Option<usize>,
         hovered: Option<usize>,
         dark: f32,
@@ -742,6 +791,10 @@ pub struct Ui {
     pub(crate) was_down: bool,
     /// How dark each glass turned out (0 light to 1 dark), where the program was told.
     pub(crate) darks: HashMap<u32, f32>,
+    pub(crate) islands: HashMap<u32, widgets::island::IslandState>,
+    pub(crate) lists: HashMap<u32, widgets::island::ListState>,
+    /// Rows chosen from select lists since last taken: (list, row), `None` for Escape.
+    pub(crate) chosen: Vec<(u32, Option<usize>)>,
 }
 
 impl Ui {
@@ -754,6 +807,9 @@ impl Ui {
             badges: HashMap::new(),
             grabbed: None,
             was_down: false,
+            islands: HashMap::new(),
+            lists: HashMap::new(),
+            chosen: Vec::new(),
             darks: HashMap::new(),
             buttons: HashMap::new(),
             selects: HashMap::new(),
@@ -934,6 +990,28 @@ impl Ui {
 
     pub fn take_clicked_buttons(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.clicked_buttons)
+    }
+
+    /// Drains the rows chosen from [`Node::SelectList`]s since the last call: (list id, row),
+    /// `None` when Escape dismissed the list.
+    pub fn take_chosen(&mut self) -> Vec<(u32, Option<usize>)> {
+        std::mem::take(&mut self.chosen)
+    }
+
+    /// A [`Node::Island`]'s size now, and how far each islet has parted (0 melted in, 1 apart).
+    #[allow(clippy::type_complexity)]
+    pub fn island_now(&self, id: u32) -> Option<([f32; 2], Vec<(u32, f32)>)> {
+        self.islands.get(&id).map(|s| s.now())
+    }
+
+    /// How a glass button (or island, or islet) is moving now: hover swell, press, press light.
+    pub fn button_feel(&self, id: u32) -> Option<[f32; 3]> {
+        self.buttons.get(&id).map(|b| b.feel())
+    }
+
+    /// The highlighted row of a [`Node::SelectList`].
+    pub fn list_highlighted(&self, id: u32) -> Option<usize> {
+        self.lists.get(&id).and_then(|s| s.highlighted)
     }
 
     /// Sets the focused widget id (e.g. for keyboard activation of [`Node::ActionButton`] or [`Node::SlideToConfirm`]).

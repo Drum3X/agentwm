@@ -326,6 +326,11 @@ impl Button {
         }
     }
 
+    /// How it moves now: its hover swell, its press, and its press light (each 0 to about 1).
+    pub fn feel(&self) -> [f32; 3] {
+        [self.grow_x.x, self.press.x, self.light.x]
+    }
+
     /// Whether `at` is on the button's body `[x, y, w, h]` with `radius` corners.
     pub fn over(body: [f32; 4], radius: f32, at: [f32; 2]) -> bool {
         let [x, y, w, h] = body;

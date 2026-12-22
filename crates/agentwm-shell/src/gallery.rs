@@ -192,18 +192,22 @@ pub(crate) fn gallery_with_readout(
                 agentwm_ui::SelectOption {
                     label: "Standard".into(),
                     disabled: false,
+                    hint: None,
                 },
                 agentwm_ui::SelectOption {
                     label: "Express".into(),
                     disabled: false,
+                    hint: None,
                 },
                 agentwm_ui::SelectOption {
                     label: "Same day".into(),
                     disabled: false,
+                    hint: None,
                 },
                 agentwm_ui::SelectOption {
                     label: "Pickup (closed today)".into(),
                     disabled: true,
+                    hint: None,
                 },
             ],
         ),
@@ -761,6 +765,7 @@ pub(crate) fn gallery_with_readout(
         }
         "counter" => counter_demo(readout.as_deref().unwrap_or("week")),
         "sweep" => agentwm_ui::sweep_demo(0, 2, false, true),
+        "island" => island_page(&IslandDemo::default()),
         _ => Node::Space { size: [0.0, 0.0] },
     }
 }
@@ -977,4 +982,251 @@ fn counter_demo(range: &str) -> Node {
         pad: [0.0; 4],
         align: Align::Center,
     }
+}
+
+/// The Island page's buttons, the island's own ids and its content's.
+pub(crate) const ISLAND: u32 = 600;
+const ISLAND_MESSAGE: u32 = 601;
+const ISLAND_LIST: u32 = 602;
+const ISLAND_ERROR: u32 = 603;
+const ISLAND_SHARE: u32 = 604;
+const ISLAND_BANG: u32 = 610;
+const ISLAND_DOT: u32 = 611;
+const ISLAND_CLOSE: u32 = 620;
+const ISLAND_ROWS: u32 = 630;
+const ISLAND_ANSWERS: [(&str, &str); 4] = [
+    ("Deny", "1"),
+    ("Once", "2"),
+    ("For 10 minutes", "3"),
+    ("Always", "4"),
+];
+
+/// What the Island page shows: grown into a message or a list, its "!" islet, sharing.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct IslandDemo {
+    message: bool,
+    list: bool,
+    bang: bool,
+    sharing: bool,
+    said: Option<String>,
+}
+
+impl IslandDemo {
+    /// Takes the page's clicks and the list's choices; true if anything changed.
+    pub(crate) fn take(&mut self, clicked: &[u32], chosen: &[(u32, Option<usize>)]) -> bool {
+        let was = self.clone();
+        for &id in clicked {
+            match id {
+                ISLAND_MESSAGE => {
+                    self.message = !self.message;
+                    self.list = false;
+                }
+                ISLAND_LIST => {
+                    self.list = !self.list;
+                    self.message = false;
+                }
+                ISLAND_ERROR | ISLAND_BANG => self.bang = !self.bang,
+                ISLAND_SHARE => self.sharing = !self.sharing,
+                ISLAND_CLOSE => self.message = false,
+                ISLAND => self.said = Some("island pressed".into()),
+                ISLAND_DOT => self.said = Some("share islet pressed".into()),
+                _ => {}
+            }
+        }
+        for &(list, row) in chosen {
+            if list == ISLAND_ROWS {
+                self.list = false;
+                self.said = Some(match row {
+                    Some(r) => format!("chose {}", ISLAND_ANSWERS[r].0),
+                    None => "dismissed".into(),
+                });
+            }
+        }
+        *self != was
+    }
+}
+
+/// The Island page: the island over its area, and buttons that put it in each state.
+pub(crate) fn island_page(demo: &IslandDemo) -> Node {
+    use agentwm_ui::{
+        Icon, Islet, IsletMark, Material, SelectOption, Side, Size, button, island, select_list,
+    };
+    let red = agentwm_gfx::theme::Tokens::LIGHT.destructive;
+    let close = Node::Glass {
+        id: ISLAND_CLOSE,
+        child: Box::new(Node::Icon {
+            icon: Icon::Close,
+            size: 16.0,
+            colour: Colour::TEXT,
+            filled: false,
+        }),
+        radius: None,
+        min: [32.0, 32.0],
+        material: Material::CLEAR,
+    };
+    let content = if demo.message {
+        Some(Node::Row {
+            children: vec![
+                Node::Text {
+                    text: "Config error: line 12, unknown key \"gaps\"".into(),
+                    style: Style::new(14.0, 500),
+                    colour: Colour::TEXT,
+                },
+                close,
+            ],
+            gap: 12.0,
+            pad: [8.0, 8.0, 8.0, 20.0],
+            align: Align::Center,
+        })
+    } else if demo.list {
+        Some(Node::Column {
+            children: vec![
+                Node::Text {
+                    text: "An agent asks to use your browser".into(),
+                    style: Style::new(14.0, 600),
+                    colour: Colour::TEXT,
+                },
+                select_list(
+                    ISLAND_ROWS,
+                    ISLAND_ANSWERS
+                        .iter()
+                        .map(|(label, key)| SelectOption {
+                            label: (*label).into(),
+                            disabled: false,
+                            hint: Some((*key).into()),
+                        })
+                        .collect(),
+                    320.0,
+                    1,
+                    true,
+                ),
+            ],
+            gap: 8.0,
+            pad: [16.0, 6.0, 6.0, 6.0],
+            align: Align::Start,
+        })
+    } else {
+        None
+    };
+    let mut islets = Vec::new();
+    if demo.bang {
+        islets.push(Islet {
+            id: ISLAND_BANG,
+            side: Side::Left,
+            tint: Some(red),
+            mark: IsletMark::Word("!".into()),
+        });
+    }
+    if demo.sharing {
+        islets.push(Islet {
+            id: ISLAND_DOT,
+            side: Side::Right,
+            tint: None,
+            mark: IsletMark::Dot(red),
+        });
+    }
+    let toggle = |id, word: &str, on: bool| {
+        button(
+            id,
+            word,
+            Size::Medium,
+            if on {
+                Material::Tinted {
+                    fill: [0.08, 0.36, 0.99],
+                    border: None,
+                }
+            } else {
+                Material::CLEAR
+            },
+            if on {
+                Colour::Fixed([1.0; 3])
+            } else {
+                Colour::TEXT
+            },
+            None,
+        )
+    };
+    Node::Column {
+        children: vec![
+            island(
+                ISLAND,
+                "agentwm — docs/LIQUIDGLASS.md: Island, a window title far too long to fit",
+                240.0,
+                Size::Small,
+                Material::CLEAR,
+                content,
+                islets,
+                [640.0, 240.0],
+            ),
+            Node::Row {
+                children: vec![
+                    toggle(ISLAND_MESSAGE, "Message", demo.message),
+                    toggle(ISLAND_LIST, "List", demo.list),
+                    toggle(ISLAND_ERROR, "Error (!)", demo.bang),
+                    toggle(ISLAND_SHARE, "Sharing", demo.sharing),
+                ],
+                gap: 10.0,
+                pad: [0.0; 4],
+                align: Align::Center,
+            },
+            Node::Text {
+                text: demo.said.clone().unwrap_or_default(),
+                style: Style::new(14.0, 500),
+                colour: Colour::TEXT,
+            },
+        ],
+        gap: 16.0,
+        pad: [0.0; 4],
+        align: Align::Center,
+    }
+}
+
+/// One line about the Island page as drawn, for tests: where the island and the page's glass
+/// are (surface px, and the page's corner `origin`), how its button feels, its islets, the
+/// list's highlight and what was last said.
+pub(crate) fn island_log(
+    items: &[agentwm_ui::Item],
+    ui: &agentwm_ui::Ui,
+    demo: &IslandDemo,
+    origin: [f32; 2],
+) -> String {
+    use agentwm_ui::Item;
+    use std::fmt::Write;
+    let r = |b: &[f32; 4]| format!("{:.1},{:.1},{:.1},{:.1}", b[0], b[1], b[2], b[3]);
+    let mut out = format!("island origin={:.1},{:.1}", origin[0], origin[1]);
+    for item in items {
+        match item {
+            Item::Island { body, islets, .. } => {
+                let _ = write!(out, " body={}", r(body));
+                for i in islets {
+                    let _ = write!(out, " islet={}:{:.3}:{}", i.id, i.part, r(&i.rect()));
+                }
+            }
+            Item::Glass { id, body, .. } => {
+                let _ = write!(out, " glass={id}:{}", r(body));
+            }
+            Item::SelectList { rows, .. } => {
+                for (n, row) in rows.iter().enumerate() {
+                    let _ = write!(out, " row={n}:{}", r(&row.3));
+                }
+            }
+            _ => {}
+        }
+    }
+    let f = ui.button_feel(ISLAND).unwrap_or_default();
+    let _ = write!(out, " feel={:.3},{:.3},{:.3}", f[0], f[1], f[2]);
+    for id in [ISLAND_BANG, ISLAND_DOT, ISLAND_CLOSE] {
+        if let Some(f) = ui.button_feel(id) {
+            let _ = write!(out, " feel{id}={:.3},{:.3},{:.3}", f[0], f[1], f[2]);
+        }
+    }
+    if let Some(h) = ui.list_highlighted(ISLAND_ROWS) {
+        let _ = write!(out, " hl={h}");
+    }
+    let _ = write!(
+        out,
+        " said={}",
+        demo.said.as_deref().unwrap_or("-").replace(' ', "_")
+    );
+    out
 }

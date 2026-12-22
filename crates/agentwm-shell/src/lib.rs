@@ -121,6 +121,8 @@ struct Shell {
     /// instead of the frame times, for frame-by-frame comparisons; and its last reading.
     outside_clock: Option<(String, Option<f64>)>,
     shown: String,
+    /// The Island page's state.
+    island_demo: gallery::IslandDemo,
     log: Option<std::fs::File>,
 }
 
@@ -235,6 +237,7 @@ pub fn run(options: Options) {
                 | "action"
                 | "slide"
                 | "date-reel"
+                | "island"
         )
     });
     layer.set_keyboard_interactivity(if takes_keys {
@@ -285,6 +288,7 @@ pub fn run(options: Options) {
         last: None,
         last_draw: None,
         shown: String::new(),
+        island_demo: gallery::IslandDemo::default(),
         outside_clock: std::env::var("AGENTWM_SHELL_CLOCK").ok().map(|p| (p, None)),
         log: options.log.map(|p| std::fs::File::create(p).expect("log")),
     };
@@ -422,6 +426,7 @@ impl Shell {
     fn gallery_page(&self, name: &str) -> Node {
         let page = match &self.sweep {
             Some(sweep) => sweep.node(&self.ui, self.dark() || self.plain),
+            None if name == "island" => gallery::island_page(&self.island_demo),
             None => gallery_with_readout(
                 name,
                 &self.date_reel_default,
@@ -643,6 +648,8 @@ impl Shell {
                 sweep.step(dt)
             };
         }
+        let chosen = self.ui.take_chosen();
+        preset_clicked |= self.island_demo.take(&clicked, &chosen);
         for bid in clicked {
             let iso = match bid {
                 161 => Some(in_an_hour()),
@@ -671,6 +678,10 @@ impl Shell {
         let items = self.ui.layout(&node, at, mix);
         let t_layout2 = now_inst.elapsed();
         let lenses = self.ui.lenses_with_ids(&items, PAGE);
+        if self.gallery.as_ref().is_some_and(|g| g.0 == "island") {
+            let line = gallery::island_log(&items, &self.ui, &self.island_demo, at);
+            self.write(format_args!("{line}"));
+        }
         let controls = self.ui.controls(&items);
         let t_lenses = now_inst.elapsed();
         self.lens_ids = lenses.iter().map(|(id, _)| *id).collect();
