@@ -170,8 +170,10 @@ pub struct State {
     pub switcher: Option<crate::switcher::SwitcherUi>,
     /// How the switcher's glass moves; it keeps drawing while the switcher goes.
     pub switcher_look: crate::switcher::Look,
-    /// The notices, questions and share tag as drawn, with their motion.
-    pub pieces: crate::pieces::Pieces,
+    /// The Dynamic Island: notices, questions and who shares the screen, with their motion.
+    pub island: crate::island::Island,
+    /// Buttons of the user's pointer the island took when pressed: their release is its too.
+    pub island_buttons: HashSet<u32>,
     /// The compositor's own interface drawn with agentwm-ui.
     pub own_ui: crate::own_ui::OwnUi,
     /// What a key pressed while it is open asked of it, done once the key is handled.
@@ -415,7 +417,8 @@ impl State {
             focus_stamps: Default::default(),
             switcher: None,
             switcher_look: Default::default(),
-            pieces: Default::default(),
+            island: Default::default(),
+            island_buttons: HashSet::new(),
             own_ui: Default::default(),
             pending_switcher: None,
             events: Default::default(),

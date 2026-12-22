@@ -85,7 +85,7 @@ impl State {
             || !self.closing.is_empty()
             || self.glass_animating(now)
             || self.switcher_look.moving
-            || self.pieces.moving()
+            || self.island.moving()
             || self.wallpaper_fading()
             || self
                 .anims

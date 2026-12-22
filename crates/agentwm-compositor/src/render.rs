@@ -52,8 +52,8 @@ pub type Banner = (MemoryRenderBuffer, (i32, i32));
 /// user's windows agents work in, each with a tag naming the agent.
 #[derive(Default)]
 pub struct Overlay {
-    /// A notice, a question or a step handed to the user.
-    pub banner: Option<crate::pieces::PieceView>,
+    /// The Dynamic Island: a notice, a question, a step handed to the user, who shares.
+    pub island: Option<crate::island::IslandView>,
     /// Window rectangles in global logical coordinates.
     pub frames: Vec<(Rectangle<i32, Logical>, Banner)>,
     /// While the session is locked: the screen's lock surface, once there is one. Nothing
@@ -68,8 +68,6 @@ pub struct Overlay {
     pub blur_layers: Vec<String>,
     /// The recent windows switcher, on the screen it is open on.
     pub switcher: Option<crate::switcher::SwitcherView>,
-    /// The tag in the top right corner while a program shares the screen.
-    pub sharing: Option<crate::pieces::PieceView>,
     /// Glass islands, logical from the screen's corner.
     pub glass: Vec<crate::glass::View>,
     /// The compositor's own panels (notices, the switcher) lie on glass.
@@ -165,10 +163,9 @@ where
     let (screen, turned) =
         oriented(output).unwrap_or((Size::from((output_width, output_width)), false));
     let mut out = Vec::new();
-    // The question, the step handed over and the share tag lie in front of everything, agents'
-    // windows and programs' glass included.
-    for view in overlay.banner.iter().chain(&overlay.sharing) {
-        out.extend(piece_elements(
+    // The island lies in front of everything, agents' windows and programs' glass included.
+    if let Some(view) = &overlay.island {
+        out.extend(island_elements(
             renderer,
             view,
             output_scale,
@@ -178,15 +175,6 @@ where
                 .then_some(turned)
                 .filter(|_| overlay.glass_ui),
         ));
-    }
-    if let Some(dim) = overlay.banner.as_ref().map(|v| v.dim).filter(|d| *d > 0.0) {
-        out.push(OutputElement::Fill(SolidColorRenderElement::new(
-            dim_id().clone(),
-            Rectangle::new((0, 0).into(), screen),
-            (dim * 1000.0) as usize,
-            [0.0, 0.0, 0.0, dim],
-            Kind::Unspecified,
-        )));
     }
     if let Some(view) = &overlay.switcher {
         out.extend(switcher_elements(
@@ -719,7 +707,7 @@ impl State {
         let wallpaper = self.wallpaper(output);
         if self.locked() {
             return Overlay {
-                banner: None,
+                island: None,
                 frames: Vec::new(),
                 lock: Some(self.lock_surface(output)),
                 fullscreen: false,
@@ -727,7 +715,6 @@ impl State {
                 agent,
                 wallpaper: None,
                 blur_layers: Vec::new(),
-                sharing: None,
                 switcher: None,
                 glass: Vec::new(),
                 glass_ui: false,
@@ -740,13 +727,17 @@ impl State {
         let focused =
             self.user_outputs().len() <= 1 || output.name() == self.workspaces.focused_screen();
         let scale = output.current_scale().integer_scale();
-        let banner = self.banner_view(output, scale, focused && output.current_mode().is_some());
-        let fullscreen = self.fullscreen_screens.contains(&output.name());
-        let sharing = if self.is_agent_output(output) {
+        // Agents' screens have no island, and a picture for a program leaves it out (and does
+        // not move it on).
+        let island = if self.is_agent_output(output)
+            || self.screencopy.untagged
+            || crate::island::hidden_for_tests(self.backend_kind)
+        {
             None
         } else {
-            self.sharing_view(output, scale)
+            self.island_view(output, scale, focused && output.current_mode().is_some())
         };
+        let fullscreen = self.fullscreen_screens.contains(&output.name());
         let switcher = self.switcher_view(output, scale);
         self.step_glass();
         let liquid = self.glass_lenses(&output.name());
@@ -762,7 +753,7 @@ impl State {
             .retain(|_, t| t.at.elapsed() < crate::touch::FRAME_FOR);
         let Some(area) = self.space.output_geometry(output) else {
             return Overlay {
-                banner,
+                island,
                 frames: Vec::new(),
                 lock: None,
                 fullscreen,
@@ -770,7 +761,6 @@ impl State {
                 agent,
                 wallpaper,
                 blur_layers: self.config.background.blur_layers.clone(),
-                sharing,
                 switcher,
                 glass,
                 glass_ui,
@@ -794,7 +784,7 @@ impl State {
         }
         frames.truncate(MAX_FRAMES);
         Overlay {
-            banner,
+            island,
             frames,
             lock: None,
             fullscreen,
@@ -802,7 +792,6 @@ impl State {
             agent,
             wallpaper,
             blur_layers: self.config.background.blur_layers.clone(),
-            sharing,
             switcher,
             glass,
             glass_ui,
@@ -1289,17 +1278,11 @@ where
     out
 }
 
-/// The id of the dim behind a question.
-fn dim_id() -> &'static Id {
-    static ID: std::sync::OnceLock<Id> = std::sync::OnceLock::new();
-    ID.get_or_init(Id::new)
-}
-
-/// A notice, question or share tag, front to back: its content, its panel (the shadow, or the
-/// solid panel without glass), and its frosted glass when `turned` says glass is on.
-fn piece_elements<R>(
+/// The Dynamic Island, front to back: its pictures (content, highlight, the "!" and the share
+/// dot), then its glass when `turned` says glass is on, else its plain panels.
+fn island_elements<R>(
     renderer: &mut R,
-    view: &crate::pieces::PieceView,
+    view: &crate::island::IslandView,
     output_scale: f64,
     screen: Size<i32, Physical>,
     turned: Option<bool>,
@@ -1310,32 +1293,52 @@ where
 {
     let px = |v: f32| (v as f64 * output_scale).round();
     let mut out = Vec::new();
-    for (buffer, rect) in [&view.content, &view.panel] {
+    let pictures = view.pictures.iter().map(|(b, r, a, c)| (b, *r, *a, *c));
+    let plain = view.plain.iter().map(|(b, r)| (b, *r, 1.0, None));
+    for (buffer, rect, alpha, clip) in pictures.chain(plain) {
+        if alpha <= 0.001 {
+            continue;
+        }
+        // The part of the picture inside its clip, and that part of the picture itself.
+        let (shown, src) = match clip {
+            Some([cx, cy, cw, ch]) => {
+                let x0 = rect[0].max(cx).round();
+                let y0 = rect[1].max(cy).round();
+                let x1 = (rect[0] + rect[2]).min(cx + cw).round();
+                let y1 = (rect[1] + rect[3]).min(cy + ch).round();
+                if x1 - x0 < 1.0 || y1 - y0 < 1.0 {
+                    continue;
+                }
+                let src = Rectangle::<f64, Logical>::new(
+                    Point::from(((x0 - rect[0]) as f64, (y0 - rect[1]) as f64)),
+                    Size::from(((x1 - x0) as f64, (y1 - y0) as f64)),
+                );
+                ([x0, y0, x1 - x0, y1 - y0], Some(src))
+            }
+            None => (rect, None),
+        };
         let size = Size::<i32, Logical>::from((
-            rect[2].round().max(1.0) as i32,
-            rect[3].round().max(1.0) as i32,
+            shown[2].round().max(1.0) as i32,
+            shown[3].round().max(1.0) as i32,
         ));
         match MemoryRenderBufferRenderElement::from_buffer(
             renderer,
-            Point::<f64, Physical>::from((px(rect[0]), px(rect[1]))),
+            Point::<f64, Physical>::from((px(shown[0]), px(shown[1]))),
             buffer,
-            (view.alpha < 0.999).then_some(view.alpha),
-            None,
+            (alpha < 0.999).then_some(alpha),
+            src,
             Some(size),
             Kind::Unspecified,
         ) {
             Ok(e) => out.push(OutputElement::Notice(e)),
-            Err(e) => tracing::warn!("cannot draw a notice: {e:?}"),
+            Err(e) => tracing::warn!("cannot draw the island: {e:?}"),
         }
     }
-    if let (Some(turned), Some(lens)) = (turned, &view.frost) {
-        if view.fresh {
-            crate::glass::forget_reads(renderer, view.slot);
-        }
+    if let (Some(turned), Some(lens)) = (turned, &view.glass) {
         let (made, _) = crate::glass::own_elements(
             renderer,
             lens,
-            view.alpha,
+            1.0,
             view.slot,
             output_scale,
             screen,

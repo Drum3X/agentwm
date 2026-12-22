@@ -1,6 +1,6 @@
 //! agentwm's shell: islands of Liquid Glass UI along the screen, drawn by the shell and laid on
-//! glass agentwm draws under them (agentwm-glass-v1). So far one island, the clock, at the top
-//! of each screen's middle.
+//! glass agentwm draws under them (agentwm-glass-v1). So far only the old clock island at the
+//! top of each screen's middle, off unless `--clock` asks for it, and the galleries.
 
 mod gallery;
 mod kept;
@@ -63,10 +63,14 @@ pub struct Options {
     /// Instead of the islands, a gallery of components over the whole screen, laid out from
     /// a point, for setting them beside the kit's: `buttons`.
     pub gallery: Option<(String, [f32; 2])>,
+    /// The old clock island at the top centre (off by default: agentwm draws its Dynamic
+    /// Island there).
+    pub clock: bool,
 }
 
 struct Shell {
     gallery: Option<(String, [f32; 2])>,
+    clock: bool,
     sweep: Option<sweep::SweepDemo>,
     size: (u32, u32),
     registry: RegistryState,
@@ -242,6 +246,7 @@ pub fn run(options: Options) {
     let pool = SlotPool::new((SURFACE.0 * SURFACE.1 * 4) as usize, &shm).expect("shm pool");
     let mut shell = Shell {
         gallery,
+        clock: options.clock,
         sweep,
         size,
         registry: RegistryState::new(&globals),
@@ -554,7 +559,13 @@ impl Shell {
         let (node, at) = match &self.gallery {
             Some((name, at)) => (self.gallery_page(name), *at),
             None => {
-                let node = island(&self.shown);
+                // The clock is off unless asked for: agentwm's own Dynamic Island is at the
+                // top centre now.
+                let node = if self.clock {
+                    island(&self.shown)
+                } else {
+                    Node::Space { size: [0.0, 0.0] }
+                };
                 let size = self.ui.measure(&node);
                 let at = [
                     ((self.size.0 as f32 - size[0]) / 2.0).round(),

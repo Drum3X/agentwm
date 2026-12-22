@@ -329,7 +329,9 @@ impl State {
                 } else {
                     ButtonState::Released
                 };
+                self.synthetic_input = true;
                 self.pointer_button(button, state, InputTime::now());
+                self.synthetic_input = false;
                 if self.needs_relayout {
                     self.relayout();
                 }

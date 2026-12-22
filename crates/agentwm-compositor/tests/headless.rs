@@ -14,6 +14,8 @@ use agentwm_ipc::{Reply, Request, SeatEvent, WindowInfo};
 const AGENTWM: &str = env!("CARGO_BIN_EXE_agentwm");
 const CLIENT: &str = env!("CARGO_BIN_EXE_agentwm-test-client");
 const GLASS_CLIENT: &str = env!("CARGO_BIN_EXE_agentwm-glass-client");
+/// Hides the Dynamic Island, for tests of glass that lies where it is.
+const NO_ISLAND: &[(&str, &str)] = &[("AGENTWM_HEADLESS_NO_ISLAND", "1")];
 const SHELL: &str = env!("CARGO_BIN_EXE_agentwm-shell");
 const CLEAR: [u8; 3] = [31, 31, 36];
 
@@ -180,7 +182,16 @@ impl Agentwm {
         })
         .is_none()
         {
-            panic!("never saw {what}");
+            let shot = self.screenshot();
+            let h = shot.data.len() as u32 / 4 / shot.width;
+            let path = std::env::temp_dir().join(format!(
+                "never-saw-{}.png",
+                self.dir.file_name().unwrap().to_string_lossy()
+            ));
+            if let Some(img) = image::RgbaImage::from_raw(shot.width, h, shot.data) {
+                let _ = img.save(&path);
+            }
+            panic!("never saw {what} (last screen: {})", path.display());
         }
     }
 
@@ -1713,7 +1724,7 @@ fn windows_get_rounded_corners_rings_and_shadows() {
     const MAGENTA: [u8; 3] = [255, 0, 255];
     const CYAN: [u8; 3] = [0, 255, 255];
     const BLACK: [u8; 3] = [0, 0, 0];
-    let agentwm = Agentwm::start(
+    let agentwm = Agentwm::start_with_env(
         "decoration",
         "[layout]\ndefault = \"master\"\ngap = 16\nouter_gap = 16\n\
          [animations]\nenabled = false\n\
@@ -1723,6 +1734,8 @@ fn windows_get_rounded_corners_rings_and_shadows() {
          color = \"#000000\"\ninactive_color = \"#000000\"\n\
          [[rules]]\napp_id = \"^float$\"\nfloating = true\nwidth = 300\nheight = 200\n\
          [[rules]]\napp_id = \"^plain$\"\nborder = false\nshadow = false\ncorner_radius = 0\n",
+        // The island lies over the top corner of the right window.
+        NO_ISLAND,
     );
     agentwm.spawn_client("red", "ff0000");
     agentwm.wait_for_window("red");
@@ -2954,9 +2967,9 @@ fn agents_reach_the_users_desktop_only_after_the_user_says_yes() {
     };
     let banner = |agentwm: &Agentwm| {
         let shot = agentwm.screenshot();
-        // The question's dialog in the middle of the user's screen: there it differs from the
-        // screen below it, as dimmed as it is.
-        let (a, b) = (shot.rgb(640, 330), shot.rgb(640, 680));
+        // The question's list hangs from the island at the top: there it differs from the
+        // window below it.
+        let (a, b) = (shot.rgb(640, 200), shot.rgb(640, 680));
         a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > 10)
     };
 
@@ -4488,10 +4501,7 @@ fn a_tag_shows_who_shares_the_screen_and_a_key_stops_them() {
         Reply::Casts { casts } => casts,
         other => panic!("unexpected reply {other:?}"),
     };
-    let tagged = |agentwm: &Agentwm| {
-        let [r, g, b] = agentwm.screenshot().rgb(1250, 24);
-        r > 150 && g < 60 && b < 60
-    };
+    let tagged = |agentwm: &Agentwm| island_red(&agentwm.screenshot()) > 8;
     assert!(casts(&agentwm).is_empty());
     assert!(!tagged(&agentwm));
 
@@ -4513,15 +4523,26 @@ fn a_tag_shows_who_shares_the_screen_and_a_key_stops_them() {
     assert!(listed[0].program.starts_with("agentwm-test"), "{listed:?}");
     assert!(listed[0].shares.starts_with("HEADLESS"), "{listed:?}");
     wait_for(Duration::from_secs(3), || tagged(&agentwm).then_some(()))
-        .expect("no red tag in the corner");
-    // What programs capture leaves the tag out: the other side of a call does not see it.
+        .expect("no red dot on the island");
+    // What programs capture leaves the island out: the other side of a call does not see it.
     let out = agentwm.dir.join("shared.ppm");
     agentwm.action(&format!("spawn sh -c 'grim -t ppm {}'", out.display()));
     let (w, _, rgb) = wait_for(Duration::from_secs(10), || read_ppm(&out)).expect("grim ran");
-    let i = (24 * w + 1250) * 3;
+    let shared = Image {
+        width: w as u32,
+        data: rgb
+            .chunks(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+    };
+    assert_eq!(
+        island_red(&shared),
+        0,
+        "the island is in the shared picture"
+    );
     assert!(
-        rgb[i] < 150 || rgb[i + 1] > 60,
-        "the tag is in the shared picture"
+        (300..630).all(|x| close(shared.rgb(x, 24), [0, 0, 255])),
+        "something of the island is in the shared picture"
     );
 
     agentwm.action("stop-casts");
@@ -7268,7 +7289,7 @@ fn a_program_puts_glass_under_its_surface_and_agents_cannot() {
         "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
         wall.display()
     );
-    let agentwm = Agentwm::start("glass-surface", &config);
+    let agentwm = Agentwm::start_with_env("glass-surface", &config, NO_ISLAND);
     agentwm.wait_for(|s| s.rgb(5, 5) == WALL, "the wallpaper");
     agentwm.send(Request::PointerMotion { x: 5.0, y: 300.0 });
     let file = |name: &str| agentwm.dir.join(format!("{name}.log"));
@@ -7540,10 +7561,10 @@ fn glass_fades_between_light_and_dark_as_what_is_behind_turns() {
             wall.display()
         )
     };
-    let agentwm = Agentwm::start("glass-tone", &config(&light));
+    let agentwm = Agentwm::start_with_env("glass-tone", &config(&light), NO_ISLAND);
     agentwm.wait_for(|s| s.rgb(5, 5) == LIGHT, "the light wallpaper");
     agentwm.send(Request::PointerMotion { x: 5.0, y: 600.0 });
-    agentwm.action(&format!("spawn {SHELL}"));
+    agentwm.action(&format!("spawn {SHELL} --clock"));
     // The island's glass, beside its text.
     let at = (604, 26);
     agentwm.wait_for(
@@ -7709,17 +7730,18 @@ fn keep_shot(agentwm: &Agentwm, name: &str) {
 fn the_shell_shows_the_time_on_a_glass_island_at_the_top() {
     const WALL: [u8; 3] = [40, 42, 50];
     let wall = wallpaper("shell-clock", |_, _| WALL);
-    let agentwm = Agentwm::start(
+    let agentwm = Agentwm::start_with_env(
         "shell-clock",
         &format!(
             "[background]\nimage = \"{}\"\nfit = \"stretch\"\n[animations]\nenabled = false\n",
             wall.display()
         ),
+        NO_ISLAND,
     );
     agentwm.wait_for(|s| s.rgb(5, 5) == WALL, "the wallpaper");
     agentwm.send(Request::PointerMotion { x: 5.0, y: 400.0 });
     let log = agentwm.dir.join("shell.log");
-    agentwm.action(&format!("spawn {SHELL} --log {}", log.display()));
+    agentwm.action(&format!("spawn {SHELL} --clock --log {}", log.display()));
     // Over a dark wallpaper the glass comes out dark, agentwm says so, and the shell draws the
     // time in white on it.
     wait_for(Duration::from_secs(10), || {
@@ -8495,7 +8517,7 @@ fn theme_page_tiles(
     );
     agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
     if page == "island" {
-        agentwm.action(&format!("spawn {SHELL}"));
+        agentwm.action(&format!("spawn {SHELL} --clock"));
     } else {
         agentwm.action(&format!("spawn {SHELL} --gallery {page} 100,100"));
     }
@@ -8706,45 +8728,6 @@ fn theme_grids() {
     }
 }
 
-/// The compositor's own pieces of L6b: a notice (the kit's Toast), a permission question (the
-/// kit's Dialog) and the screen-share tag (a red Badge on a frosted pill).
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum OwnPiece {
-    Toast,
-    Prompt,
-    Tag,
-}
-
-impl OwnPiece {
-    const ALL: [OwnPiece; 3] = [OwnPiece::Toast, OwnPiece::Prompt, OwnPiece::Tag];
-
-    fn name(self) -> &'static str {
-        match self {
-            OwnPiece::Toast => "notification",
-            OwnPiece::Prompt => "prompt",
-            OwnPiece::Tag => "share-tag",
-        }
-    }
-
-    /// Where it lies on a 1280×720 screen, with room around it: `[x, y, w, h]`.
-    fn region(self) -> [u32; 4] {
-        match self {
-            OwnPiece::Toast => [300, 0, 680, 240],
-            OwnPiece::Prompt => [320, 160, 640, 400],
-            OwnPiece::Tag => [880, 0, 400, 80],
-        }
-    }
-
-    /// Only the piece itself, for measuring its tone.
-    fn body(self) -> [u32; 4] {
-        match self {
-            OwnPiece::Toast => [470, 24, 340, 40],
-            OwnPiece::Prompt => [470, 290, 340, 40],
-            OwnPiece::Tag => [1110, 18, 40, 4],
-        }
-    }
-}
-
 /// A compositor over `bg` in `appearance`, with the caster's log in its directory.
 fn piece_agentwm(
     name: &str,
@@ -8784,40 +8767,6 @@ fn piece_background(name: &str, x: u32, y: u32) -> [u8; 3] {
     }
 }
 
-/// Puts `piece` up: a config error (it stays), a question from agent "claude", or a program
-/// sharing the screen from another workspace. Gives the question's ticket.
-fn piece_open(agentwm: &Agentwm, piece: OwnPiece, appearance: &str) -> Option<u64> {
-    match piece {
-        OwnPiece::Toast => {
-            std::fs::write(
-                agentwm.dir.join("cfg/agentwm/config.toml"),
-                format!("[theme]\nappearance = \"{appearance}\"\n[layout]\nouter_gap = \"wide\"\n"),
-            )
-            .unwrap();
-            None
-        }
-        OwnPiece::Prompt => match piece_ask(agentwm, None) {
-            Reply::Asked { ticket } => Some(ticket),
-            other => panic!("no question: {other:?}"),
-        },
-        OwnPiece::Tag => {
-            let log = agentwm.dir.join("cast.log");
-            agentwm.action(&format!(
-                "spawn {CLIENT} --app-id caster --color 808080 --cast {}",
-                log.display()
-            ));
-            agentwm.wait_for_window("caster");
-            agentwm.action("focus-workspace 2");
-            wait_for(Duration::from_secs(10), || {
-                matches!(agentwm.send(Request::Casts), Reply::Casts { casts } if !casts.is_empty())
-                    .then_some(())
-            })
-            .expect("the cast was never listed");
-            None
-        }
-    }
-}
-
 fn piece_ask(agentwm: &Agentwm, ticket: Option<u64>) -> Reply {
     agentwm.send(Request::UserDesktop {
         agent: "claude".into(),
@@ -8839,304 +8788,763 @@ fn piece_crop(shot: &Image, [x, y, w, h]: [u32; 4]) -> (u32, u32, Vec<u8>) {
     (w, h, out)
 }
 
-/// `piece` resting in `appearance` over `bg`, cropped to its region.
-fn piece_tile(piece: OwnPiece, appearance: &str, bg: &str) -> (u32, u32, Vec<u8>) {
-    let agentwm = piece_agentwm(
-        &format!("l6b-{}-{appearance}-{bg}", piece.name()),
-        appearance,
-        bg,
-        "[animations]\nenabled = false\n",
-        &[],
-    );
-    piece_open(&agentwm, piece, appearance);
-    // Past the tag's wait before it counts as sharing, and the glass's first reads.
-    std::thread::sleep(Duration::from_millis(2500));
-    piece_crop(&agentwm.screenshot(), piece.region())
+fn luma(p: [u8; 3]) -> f64 {
+    0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64
 }
 
-fn luma_of(tile: &(u32, u32, Vec<u8>), [x, y, w, h]: [u32; 4], at: [u32; 2]) -> f64 {
+/// The mean brightness of `[x, y, w, h]` of a screenshot.
+fn luma_in(shot: &Image, [x, y, w, h]: [u32; 4]) -> f64 {
     let mut sum = 0.0;
     for j in y..y + h {
         for i in x..x + w {
-            let k = (((j - at[1]) * tile.0 + (i - at[0])) * 3) as usize;
-            let p = &tile.2[k..k + 3];
-            sum += 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+            sum += luma(shot.rgb(i, j));
         }
     }
     sum / (w * h) as f64
 }
 
-/// Each piece takes the appearance's tone, not the page's: dark over a white page and light
-/// over a black one, and the dark appearance darker than the light one over both.
-#[test]
-#[cfg(feature = "glass")]
-fn own_pieces_take_the_appearance_over_white_and_black_pages() {
-    for piece in OwnPiece::ALL {
-        let [rx, ry, ..] = piece.region();
-        let mut lumas = Vec::new();
-        for bg in ["white", "black"] {
-            let d = piece_tile(piece, "dark", bg);
-            let l = piece_tile(piece, "light", bg);
-            let (d, l) = (
-                luma_of(&d, piece.body(), [rx, ry]),
-                luma_of(&l, piece.body(), [rx, ry]),
-            );
-            eprintln!("{} over {bg}: dark {d:.1} light {l:.1}", piece.name());
-            lumas.push((bg, d, l));
-        }
-        for (bg, d, l) in lumas {
-            if piece == OwnPiece::Tag {
-                // The badge is red in both; the frosted pill around it follows the appearance.
-                continue;
-            }
-            assert!(
-                d + 40.0 < l,
-                "{} over {bg}: dark {d:.1}, light {l:.1}",
-                piece.name()
-            );
-            if bg == "white" {
-                assert!(
-                    d < 128.0,
-                    "{}: dark glass turned light on white",
-                    piece.name()
-                );
-            } else {
-                assert!(
-                    l > 128.0,
-                    "{}: light glass turned dark on black",
-                    piece.name()
-                );
-            }
-        }
+/// Breaks the config file (the error keeps the old settings and stays on the island); gives
+/// the good text back, to fix it with.
+fn island_error(agentwm: &Agentwm) -> String {
+    let cfg = agentwm.dir.join("cfg/agentwm/config.toml");
+    let good = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(&cfg, format!("{good}\n[layout]\nouter_gap = \"wide\"\n")).unwrap();
+    good
+}
+
+/// Touches the config file, so a short "reloaded" note comes and goes by itself.
+fn island_note(agentwm: &Agentwm) {
+    let cfg = agentwm.dir.join("cfg/agentwm/config.toml");
+    let mut text = std::fs::read_to_string(&cfg).unwrap();
+    text.push_str("\n# touched\n");
+    std::fs::write(&cfg, text).unwrap();
+}
+
+/// A program sharing the screen from workspace 1, the user on workspace 2.
+fn island_cast(agentwm: &Agentwm) {
+    let log = agentwm.dir.join("cast.log");
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id caster --color 808080 --cast {}",
+        log.display()
+    ));
+    agentwm.wait_for_window("caster");
+    wait_for(Duration::from_secs(10), || {
+        matches!(agentwm.send(Request::Casts), Reply::Casts { casts } if !casts.is_empty())
+            .then_some(())
+    })
+    .expect("the cast was never listed");
+    agentwm.action("focus-workspace 2");
+}
+
+fn casts_of(agentwm: &Agentwm) -> usize {
+    match agentwm.send(Request::Casts) {
+        Reply::Casts { casts } => casts.len(),
+        other => panic!("unexpected reply {other:?}"),
     }
 }
 
-/// With animations on, each piece shows where it goes and, once gone, leaves the screen as it
-/// was: no glass, shadow or fade left behind.
-#[test]
-#[cfg(feature = "glass")]
-fn own_pieces_come_and_go_without_a_trail() {
-    for piece in OwnPiece::ALL {
-        for bg in ["white", "colourful"] {
-            let name = format!("l6b-trail-{}-{bg}", piece.name());
-            let agentwm = piece_agentwm(&name, "dark", bg, "", &[]);
-            if piece == OwnPiece::Tag {
-                // The caster's window goes to another workspace, so the page shows as before.
-                agentwm.action("focus-workspace 2");
-                std::thread::sleep(Duration::from_millis(500));
-                agentwm.action("focus-workspace 1");
-            }
-            std::thread::sleep(Duration::from_millis(500));
-            let region = piece.region();
-            let before = piece_crop(&agentwm.screenshot(), region);
-            let differs = |a: &(u32, u32, Vec<u8>), b: &(u32, u32, Vec<u8>)| {
-                a.2.iter()
-                    .zip(&b.2)
-                    .filter(|(x, y)| x.abs_diff(**y) > 6)
-                    .count()
-            };
-            let ticket = match piece {
-                // A short note: it goes by itself.
-                OwnPiece::Toast => {
-                    let cfg = agentwm.dir.join("cfg/agentwm/config.toml");
-                    let mut text = std::fs::read_to_string(&cfg).unwrap();
-                    text.push_str("\n# touched\n");
-                    std::fs::write(&cfg, text).unwrap();
-                    None
-                }
-                _ => piece_open(&agentwm, piece, "dark"),
-            };
-            let shown = wait_for(Duration::from_secs(10), || {
-                let now = piece_crop(&agentwm.screenshot(), region);
-                (differs(&before, &now) > 2000).then_some(())
-            });
-            assert!(shown.is_some(), "{name}: never shown");
-            match piece {
-                OwnPiece::Toast => {}
-                OwnPiece::Prompt => {
-                    std::thread::sleep(Duration::from_millis(700));
-                    agentwm.key(1, true);
-                    agentwm.key(1, false);
-                    assert!(matches!(piece_ask(&agentwm, ticket), Reply::Error { .. }));
-                }
-                OwnPiece::Tag => {
-                    std::thread::sleep(Duration::from_millis(500));
-                    agentwm.action("stop-casts");
-                }
-            }
-            let gone = wait_for(Duration::from_secs(10), || {
-                let now = piece_crop(&agentwm.screenshot(), region);
-                (differs(&before, &now) == 0).then_some(())
-            });
-            if gone.is_none() {
-                let now = piece_crop(&agentwm.screenshot(), region);
-                panic!("{name}: {} pixels stayed changed", differs(&before, &now));
-            }
-        }
+/// The user's own click at `(x, y)`.
+fn user_click(agentwm: &Agentwm, x: f64, y: f64) {
+    agentwm.send(Request::PointerMotion { x, y });
+    for pressed in [true, false] {
+        agentwm.send(Request::PointerButton {
+            button: 0x110,
+            pressed,
+        });
     }
 }
 
-/// One frame of a piece as the headless screen traced it (`pieces.txt`).
+fn user_tap(agentwm: &Agentwm, code: u32) {
+    agentwm.key(code, true);
+    agentwm.key(code, false);
+}
+
+/// How many red pixels lie in the band at the top of the screen where the island is.
+fn island_red(shot: &Image) -> usize {
+    let mut n = 0;
+    for y in 8..48 {
+        for x in 300..980 {
+            n += usize::from(reddish(shot.rgb(x, y)));
+        }
+    }
+    n
+}
+
+/// The red pixels of `[x, y, w, h]`.
+fn red_in(shot: &Image, [x, y, w, h]: [u32; 4]) -> usize {
+    let mut n = 0;
+    for j in y..y + h {
+        for i in x..x + w {
+            n += usize::from(reddish(shot.rgb(i, j)));
+        }
+    }
+    n
+}
+
+/// The runs of row `y` that differ from the page `bg`: the island's body and the islands
+/// beside it, left to right (runs closer than 3 px are one).
+fn island_runs(shot: &Image, y: u32, bg: [u8; 3]) -> Vec<(u32, u32)> {
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for x in 200..1080 {
+        let p = shot.rgb(x, y);
+        if p.iter().zip(bg).all(|(a, b)| a.abs_diff(b) <= 24) {
+            continue;
+        }
+        match runs.last_mut() {
+            Some((_, end)) if x - *end <= 3 => *end = x,
+            _ => runs.push((x, x)),
+        }
+    }
+    runs
+}
+
+/// How wide the island's body is, near its top (above any words), over a page `bg`.
+fn island_width(shot: &Image, bg: [u8; 3]) -> u32 {
+    island_runs(shot, 13, bg)
+        .into_iter()
+        .find(|(a, b)| *a <= 640 && *b >= 640)
+        .map_or(0, |(a, b)| b - a + 1)
+}
+
+/// How far down the island reaches at `x`, over a page `bg`.
+fn island_bottom(shot: &Image, x: u32, bg: [u8; 3]) -> u32 {
+    (40..700)
+        .find(|y| {
+            shot.rgb(x, *y)
+                .iter()
+                .zip(bg)
+                .all(|(a, b)| a.abs_diff(b) <= 6)
+        })
+        .unwrap_or(0)
+}
+
+/// The middle of row `i` of the question's list (five rows), from the island's bottom.
+fn list_row(bottom: u32, i: u32) -> u32 {
+    bottom - 12 - (5 - i) * 36 - (4 - i) * 2 + 18
+}
+
+/// The row of the five whose left end, where no words are, is the brightest: the highlight.
+fn highlighted_row(shot: &Image, bottom: u32) -> usize {
+    let lumas: Vec<f64> = (0..5)
+        .map(|i| luma_in(shot, [446, list_row(bottom, i) - 8, 10, 16]))
+        .collect();
+    (0..5)
+        .max_by(|a, b| lumas[*a].total_cmp(&lumas[*b]))
+        .unwrap()
+}
+
+/// At rest the island is a small pill: empty with no window, with a short title as small, and
+/// a long title cut to its widest.
+#[test]
+#[cfg(feature = "glass")]
+fn the_island_rests_as_a_pill_with_the_focused_windows_title_cut_short() {
+    let off = "[animations]\nenabled = false\n";
+    let agentwm = piece_agentwm("isl-rest", "dark", "white", off, &[]);
+    let width = || {
+        std::thread::sleep(Duration::from_millis(400));
+        island_width(&agentwm.screenshot(), [255; 3])
+    };
+    let empty = width();
+    assert!((86..=108).contains(&empty), "empty pill {empty} wide");
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id short --title Kısa --color ffffff"
+    ));
+    agentwm.wait_for_window("short");
+    let short = width();
+    assert!((86..=108).contains(&short), "short title {short} wide");
+    let long = "Çok uzun bir pencere başlığı ki hiçbir zaman bitmiyor ve bitmeyecek de";
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id long --title '{long}' --color ffffff"
+    ));
+    agentwm.wait_for_window("long");
+    agentwm.action("set-layout monocle");
+    let cut = width();
+    assert!((255..=300).contains(&cut), "long title {cut} wide");
+}
+
+/// An error grows the island and stays until the user closes it, with Esc or its close
+/// button; closed, it waits as a red "!" beside the island, which opens it again when
+/// clicked; once the config is fixed the "!" goes.
+#[test]
+#[cfg(feature = "glass")]
+fn an_error_stays_until_closed_and_waits_as_a_red_bang_until_fixed() {
+    let off = "[animations]\nenabled = false\n";
+    let agentwm = piece_agentwm("isl-err", "dark", "white", off, &[]);
+    let white = [255; 3];
+    let good = island_error(&agentwm);
+    let open = |agentwm: &Agentwm| {
+        let shot = agentwm.screenshot();
+        island_width(&shot, white) >= 270 && island_red(&shot) > 40
+    };
+    // The "!" beside a rest pill 100 wide: its middle at 640 - 50 - 10 - 16.
+    let bang = |agentwm: &Agentwm| {
+        let shot = agentwm.screenshot();
+        island_width(&shot, white) < 120 && red_in(&shot, [550, 12, 28, 24]) > 100
+    };
+    agentwm.wait_for(|_| open(&agentwm), "the error on the island");
+    std::thread::sleep(Duration::from_millis(3000));
+    assert!(open(&agentwm), "the error stays");
+
+    user_tap(&agentwm, 1);
+    agentwm.wait_for(|_| bang(&agentwm), "the error closed into a red \"!\"");
+    user_click(&agentwm, 564.0, 24.0);
+    agentwm.wait_for(|_| open(&agentwm), "the \"!\" clicked open again");
+
+    // Its close button, at the right end of the island's first line.
+    let runs = island_runs(&agentwm.screenshot(), 13, white);
+    let (_, right) = runs.last().copied().unwrap();
+    user_click(&agentwm, right as f64 - 14.0, 32.0);
+    agentwm.wait_for(|_| bang(&agentwm), "the close button closed it");
+
+    std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), good).unwrap();
+    agentwm.wait_for(
+        |shot| island_red(shot) == 0 && red_in(shot, [530, 0, 80, 60]) == 0,
+        "the \"!\" gone once fixed",
+    );
+}
+
+/// An agent's question takes the island and grows it into a list: Hayır, Bir kez, 10 dakika,
+/// Bu oturumda, Her zaman, the highlight on Bir kez. The user answers with a click on a row,
+/// a number key, Up/Down and Enter, or Esc for no.
+#[test]
+#[cfg(feature = "glass")]
+fn the_question_is_a_list_the_user_answers_by_click_key_or_arrows() {
+    let off = "[animations]\nenabled = false\n";
+    let agentwm = piece_agentwm("isl-ask", "dark", "white", off, &[]);
+    let white = [255; 3];
+    let ask = || -> (u64, u32) {
+        let Reply::Asked { ticket } = piece_ask(&agentwm, None) else {
+            panic!("no question")
+        };
+        let bottom = wait_for(Duration::from_secs(5), || {
+            let b = island_bottom(&agentwm.screenshot(), 450, white);
+            (b > 200).then_some(b)
+        })
+        .expect("no list");
+        std::thread::sleep(Duration::from_millis(700));
+        (ticket, bottom)
+    };
+    let granted = |ticket| piece_ask(&agentwm, Some(ticket)) == Reply::Ok;
+    let gone = || {
+        agentwm.wait_for(
+            |shot| island_bottom(shot, 640, white) < 60,
+            "the list gone back into the island",
+        )
+    };
+
+    // Esc: no.
+    let (ticket, bottom) = ask();
+    let shot = agentwm.screenshot();
+    assert_eq!(
+        highlighted_row(&shot, bottom),
+        1,
+        "the highlight starts on Bir kez"
+    );
+    assert!((365..=404).contains(&island_width(&shot, white)));
+    user_tap(&agentwm, 1);
+    assert!(!granted(ticket), "Esc said no");
+    gone();
+
+    // Enter on the highlight: once.
+    let (ticket, _) = ask();
+    user_tap(&agentwm, 28);
+    assert!(granted(ticket), "Enter on Bir kez");
+
+    // Down, then Up twice: the highlight on Hayır; Enter says no.
+    let (ticket, bottom) = ask();
+    user_tap(&agentwm, 108);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(highlighted_row(&agentwm.screenshot(), bottom), 2);
+    user_tap(&agentwm, 103);
+    user_tap(&agentwm, 103);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(highlighted_row(&agentwm.screenshot(), bottom), 0);
+    user_tap(&agentwm, 28);
+    assert!(!granted(ticket), "Enter on Hayır");
+
+    // A click on Hayır, then on Bir kez.
+    let (ticket, bottom) = ask();
+    user_click(&agentwm, 640.0, list_row(bottom, 0) as f64);
+    assert!(!granted(ticket), "a click on Hayır");
+    let (ticket, bottom) = ask();
+    user_click(&agentwm, 640.0, list_row(bottom, 1) as f64);
+    assert!(granted(ticket), "a click on Bir kez");
+
+    // The number key 1: once.
+    let (ticket, _) = ask();
+    user_tap(&agentwm, 2);
+    assert!(granted(ticket), "the key 1");
+
+    // Down twice and Enter: 10 dakika, so the next ask needs no question.
+    let (ticket, _) = ask();
+    user_tap(&agentwm, 108);
+    user_tap(&agentwm, 108);
+    user_tap(&agentwm, 28);
+    assert!(granted(ticket), "10 dakika");
+    assert_eq!(piece_ask(&agentwm, None), Reply::Ok, "10 minutes allowed");
+    gone();
+}
+
+/// While a program shares the screen the island widens to a red dot and who shares. When
+/// something else needs the island the dot parts into a small island on the right, and melts
+/// back once that ends. Neither is in the picture programs get.
+#[test]
+#[cfg(feature = "glass")]
+fn sharing_widens_the_island_and_parts_beside_what_else_needs_it() {
+    let off = "[animations]\nenabled = false\n";
+    let agentwm = piece_agentwm("isl-share", "dark", "white", off, &[]);
+    let white = [255; 3];
+    island_cast(&agentwm);
+    let merged = |shot: &Image| {
+        let runs = island_runs(shot, 13, white);
+        runs.len() == 1 && island_width(shot, white) > 200 && island_red(shot) > 20
+    };
+    agentwm.wait_for(merged, "the island widened with the red dot");
+    // A question takes the island; the dot waits on the right, in a circle of its own.
+    let Reply::Asked { ticket } = piece_ask(&agentwm, None) else {
+        panic!("no question")
+    };
+    let apart = |shot: &Image| {
+        let runs = island_runs(shot, 13, white);
+        runs.len() == 2 && {
+            let (a, b) = runs[1];
+            (16..=40).contains(&(b - a + 1)) && red_in(shot, [a, 16, b - a + 1, 16]) > 20
+        }
+    };
+    agentwm.wait_for(apart, "the dot apart on the right");
+    let runs = island_runs(&agentwm.screenshot(), 13, white);
+    assert!(runs[1].0 > 840 + 6, "beside the list, not on it: {runs:?}");
+
+    // What programs capture has none of it.
+    let out = agentwm.dir.join("shared.ppm");
+    agentwm.action(&format!("spawn sh -c 'grim -t ppm {}'", out.display()));
+    let (w, _, rgb) = wait_for(Duration::from_secs(10), || read_ppm(&out)).expect("grim ran");
+    let shared = Image {
+        width: w as u32,
+        data: rgb
+            .chunks(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+    };
+    assert!(
+        (0..400).all(|y| (300..980).all(|x| close(shared.rgb(x, y), white))),
+        "the island is in the shared picture"
+    );
+
+    std::thread::sleep(Duration::from_millis(700));
+    user_tap(&agentwm, 1);
+    assert!(matches!(
+        piece_ask(&agentwm, Some(ticket)),
+        Reply::Error { .. }
+    ));
+    agentwm.wait_for(merged, "the dot melted back in once the question went");
+    // A note: apart again, and back in once the note goes by itself.
+    island_note(&agentwm);
+    agentwm.wait_for(apart, "the dot apart beside the note");
+    agentwm.wait_for(merged, "the dot back once the note went");
+    // The stop key still stops it.
+    agentwm.action("stop-casts");
+    agentwm.wait_for(
+        |shot| island_red(shot) == 0 && island_width(shot, white) < 120,
+        "the island back at rest",
+    );
+}
+
+/// Agent input reaches nothing of the island: neither the agent seat's keys and pointer sent
+/// straight, nor the MCP tools click, key, type_text, element_action and wm_action, answer the
+/// question or move its highlight, close or open the error, or stop the cast.
+#[test]
+#[cfg(feature = "glass")]
+fn agent_input_cannot_answer_the_island_or_stop_the_share() {
+    use agentwm_ipc::SeatEvent;
+    use serde_json::json;
+    let off = "[animations]\nenabled = false\n";
+    let agentwm = piece_agentwm("isl-agent", "dark", "white", off, &[]);
+    let white = [255; 3];
+    island_cast(&agentwm);
+    island_error(&agentwm);
+    agentwm.wait_for(
+        |shot| island_width(shot, white) >= 270,
+        "the error on the island",
+    );
+    let Reply::Asked { ticket } = piece_ask(&agentwm, None) else {
+        panic!("no question")
+    };
+    let bottom = wait_for(Duration::from_secs(5), || {
+        let b = island_bottom(&agentwm.screenshot(), 450, white);
+        (b > 200).then_some(b)
+    })
+    .expect("no list");
+    std::thread::sleep(Duration::from_millis(700));
+    let waiting = || matches!(piece_ask(&agentwm, Some(ticket)), Reply::Asked { .. });
+    let unmoved = || highlighted_row(&agentwm.screenshot(), bottom) == 1;
+    // Every row, the "!" on the left, the dot on the right and where the close button is.
+    let mut places: Vec<(f64, f64)> = (0..5)
+        .map(|i| (640.0, list_row(bottom, i) as f64))
+        .collect();
+    places.extend([(414.0, 24.0), (866.0, 24.0), (918.0, 32.0), (564.0, 24.0)]);
+
+    let mut events = Vec::new();
+    for (x, y) in &places {
+        events.push(SeatEvent::Motion { x: *x, y: *y });
+        for pressed in [true, false] {
+            events.push(SeatEvent::Button {
+                button: 0x110,
+                pressed,
+            });
+        }
+    }
+    for code in [1, 2, 3, 4, 5, 28, 96, 14, 103, 108] {
+        for pressed in [true, false] {
+            events.push(SeatEvent::Key { code, pressed });
+        }
+    }
+    events.push(SeatEvent::Text { text: "1".into() });
+    for keys in [
+        vec!["Escape"],
+        vec!["Return"],
+        vec!["Up"],
+        vec!["Down"],
+        vec!["Super_L", "Return"],
+    ] {
+        events.push(SeatEvent::Keys {
+            keys: keys.into_iter().map(String::from).collect(),
+        });
+    }
+    for event in events {
+        let reply = agentwm.send(Request::AgentInput {
+            agent: "claude".into(),
+            event: event.clone(),
+        });
+        assert!(waiting(), "{event:?} ({reply:?}) answered the question");
+    }
+    assert!(unmoved(), "agent keys moved the highlight");
+
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    let mut calls: Vec<(&str, serde_json::Value)> = places
+        .iter()
+        .map(|(x, y)| ("click", json!({ "x": x, "y": y })))
+        .collect();
+    for keys in ["1", "4", "esc", "enter", "up", "down", "super+enter"] {
+        calls.push(("key", json!({ "keys": keys })));
+    }
+    calls.extend([
+        ("type_text", json!({ "text": "1234\n" })),
+        (
+            "element_action",
+            json!({ "window": 1, "element": "Bir kez" }),
+        ),
+        ("wm_action", json!({ "action": "stop-casts" })),
+    ]);
+    for (tool, args) in &calls {
+        let _ = mcp.call_raw(tool, args.clone());
+        assert!(waiting(), "{tool} {args} answered the question");
+        assert_eq!(casts_of(&agentwm), 1, "{tool} {args} stopped the cast");
+    }
+    assert!(unmoved(), "MCP calls moved the highlight");
+
+    // The user's own key answers it; the error opens on the island, and agents can neither
+    // close it nor, closed, open it again.
+    user_tap(&agentwm, 2);
+    assert_eq!(piece_ask(&agentwm, Some(ticket)), Reply::Ok);
+    let open = |agentwm: &Agentwm| island_width(&agentwm.screenshot(), white) >= 270;
+    agentwm.wait_for(|_| open(&agentwm), "the error open");
+    let runs = island_runs(&agentwm.screenshot(), 13, white);
+    let close_x = runs.iter().find(|(a, b)| *a <= 640 && *b >= 640).unwrap().1 as f64 - 14.0;
+    let at_close = [
+        SeatEvent::Motion {
+            x: close_x,
+            y: 32.0,
+        },
+        SeatEvent::Button {
+            button: 0x110,
+            pressed: true,
+        },
+        SeatEvent::Button {
+            button: 0x110,
+            pressed: false,
+        },
+        SeatEvent::Key {
+            code: 1,
+            pressed: true,
+        },
+        SeatEvent::Key {
+            code: 1,
+            pressed: false,
+        },
+    ];
+    for event in at_close.iter().cloned() {
+        agentwm.send(Request::AgentInput {
+            agent: "claude".into(),
+            event,
+        });
+    }
+    let _ = mcp.call_raw("click", json!({ "x": close_x, "y": 32.0 }));
+    let _ = mcp.call_raw("key", json!({ "keys": "esc" }));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(open(&agentwm), "agent input closed the error");
+    user_tap(&agentwm, 1);
+    // The "!" beside the island widened for the share: the first run of its top row, red.
+    let bang_x = |agentwm: &Agentwm| {
+        let shot = agentwm.screenshot();
+        let runs = island_runs(&shot, 13, white);
+        let (a, b) = *runs.first()?;
+        (runs.len() >= 2 && red_in(&shot, [a, 12, b - a + 1, 24]) > 100)
+            .then_some((a + b) as f64 / 2.0)
+    };
+    let bang = |agentwm: &Agentwm| bang_x(agentwm).is_some();
+    agentwm.wait_for(|_| bang(&agentwm), "the user's Esc closed it");
+    let bx = bang_x(&agentwm).unwrap();
+    for event in [
+        SeatEvent::Motion { x: bx, y: 24.0 },
+        SeatEvent::Button {
+            button: 0x110,
+            pressed: true,
+        },
+        SeatEvent::Button {
+            button: 0x110,
+            pressed: false,
+        },
+    ] {
+        agentwm.send(Request::AgentInput {
+            agent: "claude".into(),
+            event,
+        });
+    }
+    let _ = mcp.call_raw("click", json!({ "x": bx, "y": 24.0 }));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        bang(&agentwm) && island_runs(&agentwm.screenshot(), 13, white).len() == 2,
+        "agent input opened the error"
+    );
+    assert_eq!(casts_of(&agentwm), 1);
+    // Only the user's action stops the cast.
+    agentwm.action("stop-casts");
+    assert_eq!(casts_of(&agentwm), 0);
+}
+
+/// One frame of the island as the headless screen traced it (`island.txt`).
 #[derive(Debug, Clone, Copy)]
-struct PieceFrame {
+struct IslandFrame {
     cycle: u64,
-    which: u64,
+    took: f64,
     dt: f64,
-    scale: f64,
+    w: f64,
+    h: f64,
     alpha: f64,
+    left: f64,
+    right: f64,
     paints: u64,
 }
 
-fn piece_frames(dir: &Path) -> Vec<PieceFrame> {
-    let text = std::fs::read_to_string(dir.join("pieces.txt")).unwrap_or_default();
+fn island_frames(dir: &Path) -> Vec<IslandFrame> {
+    let text = std::fs::read_to_string(dir.join("island.txt")).unwrap_or_default();
     text.lines()
-        .map(|l| {
-            let v: Vec<f64> = l.split(' ').map(|w| w.parse().unwrap()).collect();
-            PieceFrame {
+        .filter_map(|l| {
+            let v: Vec<f64> = l.split(' ').filter_map(|w| w.parse().ok()).collect();
+            (v.len() == 10).then(|| IslandFrame {
                 cycle: v[0] as u64,
-                which: v[3] as u64,
-                dt: v[4],
-                scale: v[5],
+                took: v[2],
+                dt: v[3],
+                w: v[4],
+                h: v[5],
                 alpha: v[6],
-                paints: v[7] as u64,
-            }
+                left: v[7],
+                right: v[8],
+                paints: v[9] as u64,
+            })
         })
         .collect()
 }
 
-/// On a stepped 144 Hz clock each piece's opening moves by exactly one refresh a frame, only
-/// forward, is painted on the CPU once (its first frame), and then rests without painting or
-/// moving. The prompt's and a notice's frames are saved as contact sheets under
-/// target/karsilastirma/l6/l6b/frames/.
+/// The frames of the next motion of the island: what `act` set off, until it rests again.
+fn island_motion(dir: &Path, act: impl FnOnce()) -> Vec<IslandFrame> {
+    let from = island_frames(dir).len();
+    act();
+    let mut last = (from, std::time::Instant::now());
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let n = island_frames(dir).len();
+        if n != last.0 {
+            last = (n, std::time::Instant::now());
+        } else if n > from && last.1.elapsed() > Duration::from_millis(600) {
+            break;
+        }
+        assert!(
+            last.1.elapsed() < Duration::from_secs(20),
+            "the island never moved"
+        );
+    }
+    island_frames(dir)[from..].to_vec()
+}
+
+/// On a stepped 144 Hz clock every motion of the island moves by exactly one refresh a frame
+/// on every refresh, paints on the CPU only when its content changes (never while it morphs
+/// nor at rest), and comes to rest. Each motion is saved as a contact sheet under
+/// target/karsilastirma/l6/island/frames/: a note growing and shrinking back, an error closing
+/// into the "!" and the "!" melting back, a question opening, and the share dot parting and
+/// melting back.
 #[test]
 #[cfg(feature = "glass")]
-fn own_pieces_move_evenly_on_every_refresh_and_rest_without_painting() {
+fn the_island_moves_on_every_refresh_and_rests_without_painting() {
     const REFRESH: f64 = 1000.0 / 144.0;
     let out =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/karsilastirma/l6/l6b/frames");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/karsilastirma/l6/island/frames");
     std::fs::create_dir_all(&out).unwrap();
-    for piece in [OwnPiece::Prompt, OwnPiece::Tag, OwnPiece::Toast] {
-        let name = format!("l6b-pace-{}", piece.name());
-        let dir = std::env::temp_dir().join(format!("agentwm-trace-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let agentwm = piece_agentwm(
-            &name,
-            "dark",
-            "colourful",
-            "",
-            &[
-                ("AGENTWM_HEADLESS_HZ", "144"),
-                ("AGENTWM_HEADLESS_STEPPED", "1"),
-                ("AGENTWM_HEADLESS_TRACE", dir.to_str().unwrap()),
-                ("AGENTWM_HEADLESS_DUMP", "1"),
-            ],
-        );
-        // A config error: it stays until the config is fixed, then the note that it was
-        // reloaded takes its place and goes by itself.
-        let good = std::fs::read_to_string(agentwm.dir.join("cfg/agentwm/config.toml")).unwrap();
-        let ticket = piece_open(&agentwm, piece, "dark");
-        let which = u64::from(piece == OwnPiece::Tag);
-        let mine = || -> Vec<PieceFrame> {
-            piece_frames(&dir)
-                .into_iter()
-                .filter(|f| f.which == which)
-                .collect()
-        };
-        // The headless screen draws every refresh; at rest those frames neither move it nor
-        // paint anything on the CPU.
-        let rested = wait_for(Duration::from_secs(60), || {
-            let f = mine();
-            let n = f.len();
-            (n > 30
-                && f[n - 30..].iter().all(|g| {
-                    g.alpha == 1.0 && g.scale == f[n - 1].scale && g.paints == f[n - 1].paints
-                }))
-            .then_some(())
-        });
-        assert!(rested.is_some(), "{name}: never came to rest");
-        let frames = mine();
-        let opened = frames
-            .iter()
-            .position(|f| f.alpha > 0.999 && f.scale > 0.999 && f.scale < 1.001)
-            .unwrap_or(frames.len() - 1);
-        let opening = &frames[..=opened];
+    let dir = std::env::temp_dir().join(format!("agentwm-isl-pace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let agentwm = piece_agentwm(
+        "isl-pace",
+        "dark",
+        "colourful",
+        "",
+        &[
+            ("AGENTWM_HEADLESS_HZ", "144"),
+            ("AGENTWM_HEADLESS_STEPPED", "1"),
+            ("AGENTWM_HEADLESS_TRACE", dir.to_str().unwrap()),
+            ("AGENTWM_HEADLESS_DUMP", "1"),
+        ],
+    );
+    std::thread::sleep(Duration::from_millis(1000));
+    let check = |name: &str, frames: &[IslandFrame], region: [u32; 4]| {
+        let moving: Vec<_> = frames.iter().filter(|f| f.dt > 0.0).collect();
         eprintln!(
-            "{name}: {} frames opening, moved by {:?}",
-            opening.len(),
-            opening.iter().map(|f| f.dt).collect::<Vec<_>>()
+            "{name}: {} frames, paints {:?}, took mean {:.2} ms max {:.2} ms",
+            moving.len(),
+            frames
+                .iter()
+                .map(|f| f.paints)
+                .collect::<std::collections::BTreeSet<_>>(),
+            moving.iter().map(|f| f.took).sum::<f64>() / moving.len().max(1) as f64,
+            moving.iter().map(|f| f.took).fold(0.0, f64::max),
         );
-        assert!(opening.len() > 15, "{name}: {} frames", opening.len());
-        for f in opening {
+        assert!(moving.len() > 10, "{name}: {} frames", moving.len());
+        for f in &moving {
             assert!(
                 (f.dt - REFRESH).abs() < 0.05,
                 "{name}: moved by {:.3} ms",
                 f.dt
             );
         }
-        for w in opening.windows(2) {
-            assert!(w[1].alpha >= w[0].alpha, "{name}: faded back");
+        // (A long gap is the island resting between two motions.)
+        for w in moving.windows(2).filter(|w| w[1].cycle < w[0].cycle + 50) {
             assert_eq!(
                 w[1].cycle,
                 w[0].cycle + 1,
                 "{name}: a refresh without a frame"
             );
         }
-        assert_eq!(
-            opening.last().unwrap().paints,
-            opening[0].paints,
-            "{name}: painted again while opening"
+        let last = frames.last().unwrap();
+        assert!(last.alpha > 0.999, "{name}: rests half shown: {last:?}");
+        // Painted only on the frame its content changed (the error that is fixed is
+        // followed by the note that it reloaded): the morph moves pictures, it paints nothing.
+        let changes = 1 + u64::from(name == "error-fixed");
+        let painted: std::collections::BTreeSet<_> = frames.iter().map(|f| f.paints).collect();
+        assert!(
+            painted.len() as u64 <= changes,
+            "{name}: painted again while it moved: {painted:?}"
         );
-        // Close it, and wait for the frame after it went.
-        match piece {
-            OwnPiece::Toast => {
-                std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), &good).unwrap()
-            }
-            OwnPiece::Prompt => {
-                std::thread::sleep(Duration::from_millis(700));
-                agentwm.key(1, true);
-                agentwm.key(1, false);
-                let _ = piece_ask(&agentwm, ticket);
-            }
-            OwnPiece::Tag => agentwm.action("stop-casts"),
-        }
-        let gone = wait_for(Duration::from_secs(60), || {
-            (mine().last()?.scale == 0.0).then_some(())
-        });
-        assert!(gone.is_some(), "{name}: never went");
-        let frames = mine();
-        let closing: Vec<_> = frames[opened..]
-            .iter()
-            .filter(|f| f.alpha < 0.999)
-            .collect();
-        // The note that replaces a toast arrives first; only the last leaving is checked.
-        let from = closing
-            .windows(2)
-            .rposition(|w| w[1].alpha > w[0].alpha)
-            .map_or(0, |i| i + 1);
-        for w in closing[from..].windows(2) {
-            assert!(w[1].alpha <= w[0].alpha, "{name}: closing went back");
-        }
-        if piece != OwnPiece::Tag {
-            piece_sheet(
-                &dir,
-                &frames[..=opened]
-                    .iter()
-                    .chain(closing.iter().copied())
-                    .map(|f| f.cycle)
-                    .collect::<Vec<_>>(),
-                piece.region(),
-                &out.join(format!("{}.png", piece.name())),
-            );
-        }
-        let _ = std::fs::remove_dir_all(&dir);
+        piece_sheet(
+            &dir,
+            &frames.iter().map(|f| f.cycle).collect::<Vec<_>>(),
+            region,
+            &out.join(format!("{name}.png")),
+        );
+    };
+    let wide = [340, 0, 600, 100];
+
+    // A note grows the island and it shrinks back by itself.
+    let grow = island_motion(&dir, || island_note(&agentwm));
+    let peak = grow.iter().map(|f| f.w).fold(0.0, f64::max);
+    assert!(peak > 200.0, "the note grew it to {peak}");
+    let mut grow = grow;
+    if grow.last().unwrap().w > 110.0 {
+        grow.extend(island_motion(&dir, || {}));
     }
+    let rest = grow.last().unwrap();
+    assert!(rest.w < 110.0 && rest.h < 33.0, "back at rest: {rest:?}");
+    check("note-grow-shrink", &grow, wide);
+
+    // An error, closed with Esc: the "!" parts on the left as a droplet.
+    let mut good = String::new();
+    let open = island_motion(&dir, || good = island_error(&agentwm));
+    check("error-open", &open, wide);
+    let split = island_motion(&dir, || user_tap(&agentwm, 1));
+    let end = split.last().unwrap();
+    assert!(end.left > 0.999, "the \"!\" apart: {end:?}");
+    assert!(
+        split
+            .windows(2)
+            .any(|w| w[0].left < 0.5 && w[1].left >= 0.5),
+        "it parts over the motion"
+    );
+    check("bang-split", &split, [340, 0, 600, 100]);
+    // Clicked, it melts back as the error opens again.
+    let merge = island_motion(&dir, || user_click(&agentwm, 564.0, 24.0));
+    assert!(merge.last().unwrap().left < 0.002, "the \"!\" melted in");
+    check("bang-merge", &merge, wide);
+
+    // Fixed: the error goes and the note that it reloaded comes.
+    let cfg = agentwm.dir.join("cfg/agentwm/config.toml");
+    let fixed = island_motion(&dir, || std::fs::write(&cfg, &good).unwrap());
+    check("error-fixed", &fixed, wide);
+    if fixed.last().unwrap().w > 110.0 {
+        let _ = island_motion(&dir, || {});
+    }
+
+    // A question opens the list downward.
+    let mut ticket = 0;
+    let ask = island_motion(&dir, || {
+        if let Reply::Asked { ticket: t } = piece_ask(&agentwm, None) {
+            ticket = t;
+        }
+    });
+    assert!(ask.last().unwrap().h > 250.0, "the list opened");
+    check("question-open", &ask, [300, 0, 680, 340]);
+    let answer = island_motion(&dir, || {
+        std::thread::sleep(Duration::from_millis(700));
+        user_tap(&agentwm, 1);
+    });
+    assert!(matches!(
+        piece_ask(&agentwm, Some(ticket)),
+        Reply::Error { .. }
+    ));
+    check("question-close", &answer, [300, 0, 680, 340]);
+
+    // Sharing: the island widens, and the dot parts beside a note and melts back.
+    // (Casting changes workspaces and so the title too: only its sheet is kept.)
+    let share = island_motion(&dir, || island_cast(&agentwm));
+    piece_sheet(
+        &dir,
+        &share.iter().map(|f| f.cycle).collect::<Vec<_>>(),
+        wide,
+        &out.join("share-widen.png"),
+    );
+    std::thread::sleep(Duration::from_millis(1500));
+    let part = island_motion(&dir, || island_note(&agentwm));
+    assert!(
+        part.iter().any(|f| f.right > 0.999),
+        "the dot parted beside the note"
+    );
+    let mut both = part.clone();
+    if both.last().unwrap().right > 0.002 {
+        both.extend(island_motion(&dir, || {}));
+    }
+    assert!(both.last().unwrap().right < 0.002, "the dot melted back");
+    piece_sheet(
+        &dir,
+        &both.iter().map(|f| f.cycle).collect::<Vec<_>>(),
+        wide,
+        &out.join("share-split-merge.png"),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Every second of the dumped frames `cycles`, cropped to `region`, in rows of six.
 fn piece_sheet(dir: &Path, cycles: &[u64], [x, y, w, h]: [u32; 4], path: &Path) {
     let picked: Vec<u64> = cycles.iter().step_by(2).copied().collect();
     let cols = 6u32;
-    let rows = (picked.len() as u32).div_ceil(cols);
+    let rows = (picked.len() as u32).div_ceil(cols).max(1);
     let (tw, th) = (w / 2, h / 2);
     let mut sheet = image::RgbaImage::from_pixel(
         cols * (tw + 4),
@@ -9164,110 +9572,65 @@ fn piece_sheet(dir: &Path, cycles: &[u64], [x, y, w, h]: [u32; 4], path: &Path) 
     sheet.save(path).unwrap();
 }
 
-/// Agent input never answers the redrawn question nor stops the share tag: neither the agent
-/// seat's keys and pointer sent straight, nor the MCP tools click, key, type_text and wm_action.
+/// Each state of the island in both appearances over five pages: one grid each under
+/// target/karsilastirma/l6/island/ (rows: dark, light; columns: white, light grey, dark grey,
+/// black, colourful).
 #[test]
-fn agent_input_cannot_answer_the_prompt_or_stop_the_share_tag() {
-    use agentwm_ipc::SeatEvent;
-    use serde_json::json;
-    let agentwm = Agentwm::start("l6b-agent-input", "[animations]\nenabled = false\n");
-    agentwm.spawn_client("user", "0000ff");
-    agentwm.wait_for_window("user");
-    let log = agentwm.dir.join("cast.log");
-    agentwm.action(&format!(
-        "spawn {CLIENT} --app-id caster --cast {}",
-        log.display()
-    ));
-    agentwm.wait_for_window("caster");
-    let casts = |agentwm: &Agentwm| match agentwm.send(Request::Casts) {
-        Reply::Casts { casts } => casts.len(),
-        other => panic!("unexpected reply {other:?}"),
-    };
-    wait_for(Duration::from_secs(5), || {
-        (casts(&agentwm) > 0).then_some(())
-    })
-    .expect("the cast was never listed");
-    let tagged = |agentwm: &Agentwm| {
-        let [r, g, b] = agentwm.screenshot().rgb(1250, 24);
-        r > 150 && g < 60 && b < 60
-    };
-    wait_for(Duration::from_secs(3), || tagged(&agentwm).then_some(())).expect("no tag");
-    let Reply::Asked { ticket } = piece_ask(&agentwm, None) else {
-        panic!("no question")
-    };
-    std::thread::sleep(Duration::from_millis(700));
-
-    // Straight to the agent's seat: every kind of event, aimed at the dialog's buttons and
-    // the tag (on the agent's own screen they land elsewhere anyway).
-    let mut events = Vec::new();
-    for (x, y) in [(530.0, 420.0), (750.0, 420.0), (1200.0, 34.0)] {
-        events.push(SeatEvent::Motion { x, y });
-        events.push(SeatEvent::Button {
-            button: 0x110,
-            pressed: true,
-        });
-        events.push(SeatEvent::Button {
-            button: 0x110,
-            pressed: false,
-        });
+#[ignore]
+#[cfg(feature = "glass")]
+fn island_grids() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/karsilastirma/l6/island");
+    std::fs::create_dir_all(&base).unwrap();
+    let states = [
+        "rest",
+        "note",
+        "error",
+        "bang",
+        "question",
+        "share",
+        "share-beside",
+    ];
+    for (n, state) in states.iter().enumerate() {
+        let region = match *state {
+            "question" | "share-beside" => [300, 0, 680, 340],
+            _ => [300, 0, 680, 110],
+        };
+        let rows: Vec<Vec<_>> = ["dark", "light"]
+            .iter()
+            .map(|appearance| {
+                THEME_BACKGROUNDS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, bg)| {
+                        let off = "[animations]\nenabled = false\n";
+                        let name = format!("isg{n}{}{i}", &appearance[..1]);
+                        let agentwm = piece_agentwm(&name, appearance, bg, off, &[]);
+                        match *state {
+                            "note" => island_note(&agentwm),
+                            "error" => drop(island_error(&agentwm)),
+                            "bang" => {
+                                drop(island_error(&agentwm));
+                                std::thread::sleep(Duration::from_millis(800));
+                                user_tap(&agentwm, 1);
+                            }
+                            "question" => drop(piece_ask(&agentwm, None)),
+                            "share" => island_cast(&agentwm),
+                            "share-beside" => {
+                                island_cast(&agentwm);
+                                drop(piece_ask(&agentwm, None));
+                            }
+                            _ => {}
+                        }
+                        // Past the glass's first reads; a note is still up.
+                        std::thread::sleep(Duration::from_millis(900));
+                        piece_crop(&agentwm.screenshot(), region)
+                    })
+                    .collect()
+            })
+            .collect();
+        theme_grid(&base.join(format!("{state}.png")), &rows);
     }
-    for code in [1, 2, 3, 4, 5, 28, 14] {
-        events.push(SeatEvent::Key {
-            code,
-            pressed: true,
-        });
-        events.push(SeatEvent::Key {
-            code,
-            pressed: false,
-        });
-    }
-    events.push(SeatEvent::Text { text: "1".into() });
-    events.push(SeatEvent::Keys {
-        keys: vec!["Escape".into()],
-    });
-    events.push(SeatEvent::Keys {
-        keys: vec!["Super_L".into(), "Return".into()],
-    });
-    for event in events {
-        let reply = agentwm.send(Request::AgentInput {
-            agent: "claude".into(),
-            event: event.clone(),
-        });
-        assert!(
-            matches!(piece_ask(&agentwm, Some(ticket)), Reply::Asked { .. }),
-            "{event:?} ({reply:?}) answered the question"
-        );
-    }
-
-    // Through the MCP server, as an agent really sends it.
-    let mut mcp = McpClient::start(&agentwm, "claude");
-    for (tool, args) in [
-        ("click", json!({ "x": 750.0, "y": 420.0 })),
-        ("click", json!({ "x": 530.0, "y": 420.0 })),
-        ("click", json!({ "x": 1200.0, "y": 34.0 })),
-        ("key", json!({ "keys": "1" })),
-        ("key", json!({ "keys": "esc" })),
-        ("key", json!({ "keys": "super+enter" })),
-        ("type_text", json!({ "text": "1234" })),
-        ("wm_action", json!({ "action": "stop-casts" })),
-    ] {
-        let _ = mcp.call_raw(tool, args.clone());
-        assert!(
-            matches!(piece_ask(&agentwm, Some(ticket)), Reply::Asked { .. }),
-            "{tool} {args} answered the question"
-        );
-        assert_eq!(casts(&agentwm), 1, "{tool} {args} stopped the cast");
-    }
-    assert!(tagged(&agentwm), "the tag is still up");
-
-    // The user's own key answers it ("1": once), and only the user's action stops the cast.
-    agentwm.key(2, true);
-    agentwm.key(2, false);
-    assert_eq!(piece_ask(&agentwm, Some(ticket)), Reply::Ok);
-    agentwm.action("stop-casts");
-    assert_eq!(casts(&agentwm), 0);
 }
-
 /// The glass copies and probe reads the headless screen counted so far (`glass-*.txt` in the
 /// trace directory): `(cycle, copies, reads)` of the last frame drawn.
 fn glass_counts(dir: &Path) -> Option<(u64, u64, u64)> {
@@ -9317,7 +9680,7 @@ fn glass_cost_agentwm(name: &str, dir: &Path, far: bool, cast: bool) -> Agentwm 
         .expect("the cast was never listed");
         agentwm.action("focus-workspace 1");
     } else {
-        piece_open(&agentwm, OwnPiece::Toast, "dark");
+        drop(island_error(&agentwm));
     }
     if far {
         agentwm.action("set-layout dwindle");
@@ -9422,34 +9785,11 @@ fn glass_cost() {
     stats(&agentwm, "question and notice resting, nothing moving");
     drop(agentwm);
     let shell = glass_cost_agentwm("glass-cost-shell", &dir, false, true);
-    shell.action(&format!("spawn {SHELL}"));
+    shell.action(&format!("spawn {SHELL} --clock"));
     stats(
         &shell,
         "screen shared and shell glass, window animating under them",
     );
     drop(shell);
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// The three pieces in both appearances over five pages: one grid each under
-/// target/karsilastirma/l6/l6b/ (rows: dark, light; columns: white, light grey, dark grey,
-/// black, colourful).
-#[test]
-#[ignore]
-#[cfg(feature = "glass")]
-fn own_pieces_grids() {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/karsilastirma/l6/l6b");
-    std::fs::create_dir_all(&base).unwrap();
-    for piece in OwnPiece::ALL {
-        let rows: Vec<Vec<_>> = ["dark", "light"]
-            .iter()
-            .map(|appearance| {
-                THEME_BACKGROUNDS
-                    .iter()
-                    .map(|bg| piece_tile(piece, appearance, bg))
-                    .collect()
-            })
-            .collect();
-        theme_grid(&base.join(format!("{}.png", piece.name())), &rows);
-    }
 }

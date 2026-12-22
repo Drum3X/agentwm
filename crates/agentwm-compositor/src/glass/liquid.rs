@@ -231,6 +231,13 @@ pub struct LiquidElement {
     fresh_backdrop: bool,
 }
 
+/// A value as the key holds it: rounded to 1/4096, far below what a frame can show, so that a
+/// tone eased a last few float bits after a read does not count as a change (that change would
+/// bring a copy, the copy a read, and the read the next such change, about ten times a second).
+fn fine(x: f32) -> i64 {
+    (x as f64 * 4096.0).round() as i64
+}
+
 /// How many times glass copied what is behind it, for tests of what drawing costs.
 pub static COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -273,15 +280,15 @@ impl LiquidElement {
                 Value::F4(a) => a,
             };
             for x in v {
-                x.to_bits().hash(&mut h);
+                fine(*x).hash(&mut h);
             }
         }
         for r in [self.canvas, self.copy] {
             (r.loc.x, r.loc.y, r.size.w, r.size.h).hash(&mut h);
         }
         (self.held.w, self.held.h).hash(&mut h);
-        self.fade.to_bits().hash(&mut h);
-        self.tint.map(f32::to_bits).hash(&mut h);
+        fine(self.fade).hash(&mut h);
+        self.tint.map(fine).hash(&mut h);
         self.lens.probe_only.hash(&mut h);
         h.finish()
     }

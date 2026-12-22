@@ -363,6 +363,23 @@ pub fn copy_into(
     .unwrap_or(false)
 }
 
+/// A program's name in full: the kernel cuts `comm` to 15 bytes, so a name that long is taken
+/// from the program's file when that begins the same way.
+fn program_name(pid: u32) -> Option<String> {
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    let comm = comm.trim().to_string();
+    if comm.len() < 15 {
+        return Some(comm);
+    }
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+    let file = exe
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .map(|n| n.trim_end_matches(" (deleted)").to_string());
+    Some(file.filter(|f| f.starts_with(&comm)).unwrap_or(comm))
+}
+
 impl State {
     /// The programs sharing a screen or a window now, and what each shares.
     pub fn casts(&self) -> Vec<(String, String)> {
@@ -374,7 +391,7 @@ impl State {
                 let program = session
                     .client()
                     .and_then(|c| c.get_credentials(&self.display_handle).ok())
-                    .and_then(|c| std::fs::read_to_string(format!("/proc/{}/comm", c.pid)).ok())
+                    .and_then(|c| program_name(c.pid as u32))
                     .map_or_else(
                         || "?".to_string(),
                         |name| match name.trim() {

@@ -553,6 +553,7 @@ impl Lens {
         }
         if let Some(mat) = self.blob.as_mut().and_then(|b| b.material.as_mut())
             && self.kind != Kind::Tinted
+            && !self.fixed_color
         {
             mat.color = Some([t; 3]);
             mat.border_shade = 1.0 - t;

@@ -1,4 +1,5 @@
-//! agentwm's shell (crates/agentwm-shell). Usage: agentwm-shell [--log PATH] [--gallery NAME X,Y]
+//! agentwm's shell (crates/agentwm-shell). Usage: agentwm-shell [--log PATH] [--clock] [--gallery NAME X,Y]
+//! `--clock` shows the old clock island at the top centre.
 //! `--log` writes a line each time it draws, for tests.
 //! `--gallery NAME X,Y` shows a gallery of components laid out from (X, Y) instead of the
 //! islands, to set them beside the kit's site: `buttons`.
@@ -9,6 +10,7 @@ fn main() {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--log" => options.log = args.next(),
+            "--clock" => options.clock = true,
             "--gallery" => {
                 let name = args.next().unwrap_or_default();
                 let at = args.next().unwrap_or_default();

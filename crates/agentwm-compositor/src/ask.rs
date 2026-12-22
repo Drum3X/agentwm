@@ -12,7 +12,7 @@ use std::{
 use agentwm_agent::permissions::{Access, Answer, Lasts, Permissions, Rule, Status, Target};
 use agentwm_ipc::{GrantInfo, Reply};
 
-use crate::{pieces::Content, state::State};
+use crate::{island::Content, state::State};
 
 /// Keys pressed this soon after a question appears answer nothing: the user was typing.
 const SETTLE: Duration = Duration::from_millis(600);
@@ -196,6 +196,10 @@ impl State {
             };
         }
         a.next_hand_over += 1;
+        if a.shown.is_none() {
+            self.island.highlight = 0;
+        }
+        let a = &mut self.asking;
         let text: String = text.chars().take(300).collect();
         a.hand_over = Some(HandOver {
             ticket: a.next_hand_over,
@@ -230,7 +234,8 @@ impl State {
         true
     }
 
-    /// Puts the oldest waiting question on screen, or takes the answered one away.
+    /// Puts the oldest waiting question on screen, or takes the answered one away. A new
+    /// question's highlight starts on "Bir kez"; a handed-over step's on its first row.
     pub fn show_question(&mut self) {
         let next = self.asking.questions.shown().cloned();
         let same =
@@ -238,6 +243,11 @@ impl State {
         if same {
             return;
         }
+        self.island.highlight = if next.is_some() {
+            crate::island::QUESTION_START
+        } else {
+            0
+        };
         self.asking.shown = next.map(|q| {
             let content = Content::Question {
                 agent: q.rule.agent.clone(),
@@ -248,22 +258,53 @@ impl State {
         });
     }
 
-    /// A key press of the user's own keyboard: while a question is shown every key goes here,
-    /// and 1, 2, 3 or Esc answer once it has been up a moment. True when it was taken.
+    /// A key press of the user's own keyboard: while a question is shown every key goes here.
+    /// Once it has been up a moment 1–4 or Esc answer, Up and Down move the highlight over
+    /// the island's list and Enter picks the highlighted row. True when it was taken.
     pub fn question_key(&mut self, code: u32) -> bool {
+        const KEY_ENTER: u32 = 28;
+        const KEY_KP_ENTER: u32 = 96;
+        const KEY_UP: u32 = 103;
+        const KEY_DOWN: u32 = 108;
         let Some((_, since, _)) = &self.asking.shown else {
             return false;
         };
         if since.elapsed() < SETTLE {
             return true;
         }
-        let answer = match code {
-            KEY_1 => Answer::Once,
-            KEY_2 => Answer::For(TIMED),
-            KEY_3 => Answer::Session,
-            KEY_4 => Answer::Always,
-            KEY_ESC => Answer::Deny,
+        let row = match code {
+            KEY_ESC => 0,
+            KEY_1 => 1,
+            KEY_2 => 2,
+            KEY_3 => 3,
+            KEY_4 => 4,
+            KEY_ENTER | KEY_KP_ENTER => self.island.highlight,
+            KEY_UP | KEY_DOWN => {
+                let last = crate::island::QUESTION_ROWS.len() - 1;
+                let h = &mut self.island.highlight;
+                *h = if code == KEY_UP {
+                    h.saturating_sub(1)
+                } else {
+                    (*h + 1).min(last)
+                };
+                self.redraw_requested = true;
+                return true;
+            }
             _ => return true,
+        };
+        self.answer_question(row);
+        true
+    }
+
+    /// Answers the question on screen with row `row` of its list (Hayır, Bir kez, 10 dakika,
+    /// Bu oturumda, Her zaman).
+    fn answer_question(&mut self, row: usize) {
+        let answer = match row {
+            1 => Answer::Once,
+            2 => Answer::For(TIMED),
+            3 => Answer::Session,
+            4 => Answer::Always,
+            _ => Answer::Deny,
         };
         let now = Instant::now();
         if let Some((rule, answer)) = self.asking.questions.answer_shown(answer, now)
@@ -273,7 +314,21 @@ impl State {
         }
         self.asking.shown = None;
         self.show_question();
-        true
+        self.redraw_requested = true;
+    }
+
+    /// The user's own click on row `row` of the island's list: it answers the question, or
+    /// the handed-over step (done, or will not do it), as the row's key would.
+    pub fn answer_row(&mut self, row: usize) {
+        if let Some((_, since, _)) = &self.asking.shown {
+            if since.elapsed() >= SETTLE {
+                self.answer_question(row);
+            }
+        } else if let Some(h) = &mut self.asking.hand_over
+            && h.done.is_none()
+        {
+            h.done = Some(row == 0);
+        }
     }
 
     /// What agents may do on the user's desktop now; with `agent`, only its own.

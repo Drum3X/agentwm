@@ -189,6 +189,11 @@ impl State {
                     state.suppressed_keys.insert(raw);
                     return FilterResult::Intercept(None);
                 }
+                // The user's Esc closes an open error on the island; it goes nowhere else.
+                if grants && raw.saturating_sub(8) == 1 && state.island_escape() {
+                    state.suppressed_keys.insert(raw);
+                    return FilterResult::Intercept(None);
+                }
                 if mods.logo && state.hand_over_key(raw.saturating_sub(8)) {
                     state.suppressed_keys.insert(raw);
                     return FilterResult::Intercept(None);
@@ -403,6 +408,20 @@ impl State {
             let event = agentwm_ipc::SeatEvent::Button { button, pressed };
             self.takeover_input(event, pointer.current_location());
             return;
+        }
+        // The island answers only the user's own pointer, and takes the whole click: the
+        // release of a press it took goes nowhere either.
+        match state {
+            ButtonState::Pressed
+                if may_grant(self.synthetic_input, self.backend_kind)
+                    && !self.locked()
+                    && self.island_click(pointer.current_location()) =>
+            {
+                self.island_buttons.insert(button);
+                return;
+            }
+            ButtonState::Released if self.island_buttons.remove(&button) => return,
+            _ => {}
         }
         self.glass_button(button, state == ButtonState::Pressed);
         if self.controls_take_button(state == ButtonState::Pressed) {

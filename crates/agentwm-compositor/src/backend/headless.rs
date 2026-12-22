@@ -79,7 +79,7 @@ struct Screen {
     age: usize,
     /// Whether the last frame had the switcher in it, for the trace.
     traced: bool,
-    /// The same for the banner and the share tag.
+    /// The same for the island: whether it moved on the frame before.
     traced_pieces: [bool; 2],
 }
 
@@ -255,34 +255,32 @@ impl State {
         if let Some(trace) = trace() {
             let _ = data.renderer.with_context(|gl| unsafe { gl.Finish() });
             let took = frame_start.elapsed();
-            let shown = [overlay.banner.is_some(), overlay.sharing.is_some()];
-            let was = std::mem::replace(&mut screen.traced_pieces, shown);
-            let mut dump = false;
-            for (i, piece) in [&self.pieces.banner, &self.pieces.tag]
-                .into_iter()
-                .enumerate()
-            {
-                if !(shown[i] || was[i]) {
-                    continue;
-                }
-                dump = true;
-                let [dt, s, a] = piece.drawn.filter(|_| shown[i]).unwrap_or_default();
+            // The island, while it moves and on the frame it came to rest: when the frame
+            // began and how long it took, how far its motion went, its size, the content's
+            // opacity, how far the "!" and the share dot are apart, and how many CPU paints
+            // there were so far.
+            let moving = self.island.moving();
+            let was = std::mem::replace(&mut screen.traced_pieces, [moving, false])[0];
+            let dump = moving || was;
+            if let Some([dt, w, h, a, l, r]) = self.island.drawn(&name).filter(|_| dump) {
                 let line = format!(
-                    "{} {:.3} {:.3} {} {:.4} {:.5} {:.5} {}\n",
+                    "{} {:.3} {:.3} {:.4} {:.3} {:.3} {:.5} {:.5} {:.5} {}\n",
                     screen.cycle,
                     frame_start.duration_since(trace.0).as_secs_f64() * 1000.0,
                     took.as_secs_f64() * 1000.0,
-                    i,
                     dt * 1000.0,
-                    s,
+                    w,
+                    h,
                     a,
+                    l,
+                    r,
                     self.own_ui.paints.len(),
                 );
                 use std::io::Write;
                 if let Ok(mut f) = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
-                    .open(trace.1.join("pieces.txt"))
+                    .open(trace.1.join("island.txt"))
                 {
                     let _ = f.write_all(line.as_bytes());
                 }
