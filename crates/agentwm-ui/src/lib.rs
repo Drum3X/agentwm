@@ -46,6 +46,25 @@ pub use widgets::sweep::{
 
 pub type Rgb = [f32; 3];
 
+pub use agentwm_gfx::design::{self, TextStyle, text as ts};
+
+/// A list highlight as painted: its rect, the container's inset rect it must stay in, the
+/// slot of the one row it belongs to, and its fill.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaintedHighlight {
+    pub list: u32,
+    pub rect: [f32; 4],
+    pub inner: [f32; 4],
+    pub slot: [f32; 4],
+    pub colour: Rgb,
+    pub alpha: f32,
+}
+
+/// The type scale's `role` at `weight`, as a text style.
+pub fn text_style(role: TextStyle, weight: u16) -> Style {
+    Style::new(role.size, weight)
+}
+
 /// Keyboard events delivered to focused text/search fields in [`Ui::key`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -179,6 +198,15 @@ pub enum Node {
         ink: Rgb,
     },
     /// An icon `size` square; `filled` fills its shapes too.
+    /// A flat icon button for use inside glass (glass is never put on glass): the icon alone at
+    /// rest, a round faint fill under the pointer that darkens while pressed. `size` is its
+    /// diameter.
+    IconButton {
+        id: u32,
+        icon: Icon,
+        size: f32,
+        colour: Colour,
+    },
     Icon {
         icon: Icon,
         size: f32,
@@ -457,10 +485,10 @@ pub enum Size {
 impl Size {
     fn metrics(self) -> (f32, f32, f32) {
         match self {
-            Size::Small => (32.0, 16.0, 13.0),
-            Size::Medium => (40.0, 20.0, 14.0),
-            Size::Large => (48.0, 24.0, 15.0),
-            Size::ExtraLarge => (64.0, 32.0, 18.0),
+            Size::Small => (32.0, 16.0, ts::CALLOUT.size),
+            Size::Medium => (40.0, 20.0, ts::BODY.size),
+            Size::Large => (48.0, 24.0, ts::TITLE3.size),
+            Size::ExtraLarge => (64.0, 32.0, ts::TITLE2.size),
         }
     }
 }
@@ -520,6 +548,13 @@ pub enum Item {
         material: Material,
         /// Number of immediately following items that lie inside this glass.
         children: usize,
+    },
+    IconButton {
+        id: u32,
+        icon: Icon,
+        rect: [f32; 4],
+        colour: Rgb,
+        dark: f32,
     },
     Icon {
         icon: Icon,
@@ -768,6 +803,8 @@ pub struct Ui {
     pub(crate) action_resets: HashMap<u32, ActionResetState>,
     pub(crate) slides: HashMap<u32, SlideToConfirmState>,
     pub(crate) plain_buttons: HashMap<u32, PlainButtonState>,
+    /// Each flat icon button: hovered, and pressed (a press that began on it).
+    pub(crate) icon_buttons: HashMap<u32, (bool, bool)>,
     pub(crate) date_reels: HashMap<u32, DateReelState>,
     pub(crate) counters: HashMap<u32, CounterState>,
     /// Milliseconds stepped so far, the counters' clock.
@@ -795,6 +832,15 @@ pub struct Ui {
     pub(crate) lists: HashMap<u32, widgets::island::ListState>,
     /// Rows chosen from select lists since last taken: (list, row), `None` for Escape.
     pub(crate) chosen: Vec<(u32, Option<usize>)>,
+    /// The colour of a list row reached with the keyboard: the theme's accent.
+    pub(crate) accent: Option<Rgb>,
+    /// Each list highlight painted in the last frame: (highlight, the container's inset rect,
+    /// the row's slot), for tests of the design rules.
+    pub(crate) painted_highlights: Vec<PaintedHighlight>,
+    /// While an island paints its content: the inset rect of its body that list highlights
+    /// stay in, and whether this content is fading out (it shows no highlight then).
+    pub(crate) list_clip: Option<[f32; 4]>,
+    pub(crate) list_muted: bool,
 }
 
 impl Ui {
@@ -810,6 +856,10 @@ impl Ui {
             islands: HashMap::new(),
             lists: HashMap::new(),
             chosen: Vec::new(),
+            accent: None,
+            painted_highlights: Vec::new(),
+            list_clip: None,
+            list_muted: false,
             darks: HashMap::new(),
             buttons: HashMap::new(),
             selects: HashMap::new(),
@@ -827,6 +877,7 @@ impl Ui {
             action_resets: HashMap::new(),
             slides: HashMap::new(),
             plain_buttons: HashMap::new(),
+            icon_buttons: HashMap::new(),
             date_reels: HashMap::new(),
             counters: HashMap::new(),
             counter_clock: 0.0,
@@ -1009,9 +1060,34 @@ impl Ui {
         self.buttons.get(&id).map(|b| b.feel())
     }
 
+    /// Sets the theme's accent, the colour of list rows reached with the keyboard (the kit's
+    /// system blue until set).
+    pub fn set_accent(&mut self, accent: Rgb) {
+        self.accent = Some(accent);
+    }
+
+    /// The accent for glass `dark` of the way to dark.
+    pub(crate) fn accent(&self, dark: f32) -> Rgb {
+        self.accent
+            .unwrap_or_else(|| Tokens::for_dark(dark).system_blue)
+    }
+
+    /// A flat icon button's state: hovered, pressed.
+    pub fn icon_button_state(&self, id: u32) -> Option<(bool, bool)> {
+        self.icon_buttons.get(&id).copied()
+    }
+
+    /// The list highlights painted in the last frame.
+    pub fn painted_highlights(&self) -> &[PaintedHighlight] {
+        &self.painted_highlights
+    }
+
     /// The highlighted row of a [`Node::SelectList`].
     pub fn list_highlighted(&self, id: u32) -> Option<usize> {
-        self.lists.get(&id).and_then(|s| s.highlighted)
+        self.lists
+            .get(&id)
+            .and_then(|s| s.hl.shown())
+            .map(|(r, _)| r)
     }
 
     /// Sets the focused widget id (e.g. for keyboard activation of [`Node::ActionButton`] or [`Node::SlideToConfirm`]).

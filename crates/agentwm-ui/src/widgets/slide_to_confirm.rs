@@ -2,6 +2,7 @@
 //! mark painting, ported 1:1 from `src/components/liquid-glass/glass-slide-to-confirm.tsx` of
 //! github.com/bilalgursen/liquid-glass at ce60ac1, MIT.
 
+use crate::ts;
 pub use agentwm_gfx::liquid::SlideState;
 use agentwm_gfx::liquid::{
     Pointer, SlideKey, SlideLayout, SlideToConfirm,
@@ -67,25 +68,25 @@ pub(crate) fn slide_metrics(size: SlideSize) -> SlideMetrics {
         SlideSize::Small => SlideMetrics {
             h: 40.0,
             thumb: 32.0,
-            font: 13.0,
+            font: ts::CALLOUT.size,
             icon: 16.0,
         },
         SlideSize::Medium => SlideMetrics {
             h: 48.0,
             thumb: 40.0,
-            font: 14.0,
+            font: ts::BODY.size,
             icon: 18.0,
         },
         SlideSize::Large => SlideMetrics {
             h: 56.0,
             thumb: 48.0,
-            font: 15.0,
+            font: ts::TITLE3.size,
             icon: 20.0,
         },
         SlideSize::ExtraLarge => SlideMetrics {
             h: 96.0,
             thumb: 88.0,
-            font: 20.0,
+            font: ts::TITLE1.size,
             icon: 32.0,
         },
     }

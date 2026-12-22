@@ -2,6 +2,7 @@
 //! github.com/bilalgursen/liquid-glass at ce60ac1, MIT) and the page turn it plays
 //! (`sweepPage` of `glass-sweep.ts`, whose motion is `agentwm_gfx::liquid::sweep`).
 
+use crate::{text_style, ts};
 use agentwm_gfx::liquid::sweep::{SweepFrame, SweepFrom, Turn};
 use agentwm_text::Style;
 
@@ -44,7 +45,7 @@ pub fn sweep_demo(from: usize, set: usize, turned: bool, dark: bool) -> Node {
     let ink = if dark { [1.0; 3] } else { rgb("#171717") };
     let muted = if dark { rgb("#a3a3a3") } else { rgb("#525252") };
     let colors = SWEEP_SETS[set].1;
-    let mut pill = Style::new(12.0, 500);
+    let mut pill = text_style(ts::SUBHEADLINE, 500);
     pill.tracking = 0.0;
     let sets = Node::Row {
         children: SWEEP_SETS
@@ -110,13 +111,13 @@ pub fn sweep_demo(from: usize, set: usize, turned: bool, dark: bool) -> Node {
             None => "null".into(),
         }
     );
-    let mut code = Style::new(12.0, 400);
+    let mut code = text_style(ts::SUBHEADLINE, 400);
     code.families = vec!["Geist Mono".into(), "monospace".into()];
     let page = Node::Column {
         children: vec![
             Node::Text {
                 text: if turned { "Page two" } else { "Page one" }.into(),
-                style: Style::new(14.0, 500),
+                style: text_style(ts::BODY, 500),
                 colour: Colour::Fixed(ink),
             },
             Node::Text {

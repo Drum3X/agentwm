@@ -81,7 +81,7 @@ impl Ui {
                     [*length, thick]
                 }
             }
-            Node::Icon { size, .. } => [*size, *size],
+            Node::Icon { size, .. } | Node::IconButton { size, .. } => [*size, *size],
             Node::Item {
                 id,
                 icon: _,
@@ -107,12 +107,12 @@ impl Ui {
                 let label_h = if label.is_empty() {
                     0.0
                 } else {
-                    self.fonts.shape(label, &Style::new(14.0, 500)).height() + 8.0
+                    self.fonts.shape(label, &text_style(ts::BODY, 500)).height() + 8.0
                 };
                 [*width, label_h + SELECT_TRIGGER_H]
             }
             Node::DropdownMenu { label, .. } => {
-                let label_w = self.fonts.shape(label, &Style::new(15.0, 600)).width;
+                let label_w = self.fonts.shape(label, &text_style(ts::BODY, 600)).width;
                 // px-6 (24 either side) + 1 px clear border either side + gap-2 (8) + 16 px chevron.
                 [label_w + 2.0 * (24.0 + 1.0) + 8.0 + 16.0, SELECT_TRIGGER_H]
             }
@@ -135,7 +135,7 @@ impl Ui {
                     .and_then(|s| s.picked)
                     .and_then(|idx| actions.get(idx))
                     .map_or(label.as_str(), |a| a.label.as_str());
-                let w = self.fonts.shape(shown, &Style::new(15.0, 500)).width;
+                let w = self.fonts.shape(shown, &text_style(ts::BODY, 500)).width;
                 // px-5 (20 either side) + 1 px clear border either side + 16 px icon + gap-2 (8).
                 [w + 2.0 * (20.0 + 1.0) + 16.0 + 8.0, SELECT_TRIGGER_H]
             }
@@ -164,7 +164,7 @@ impl Ui {
                     .filter(|st| initial_value.is_some() && !st.saved_value.is_empty())
                     .map(|st| st.saved_value.as_str())
                     .unwrap_or(trigger_label.as_str());
-                let run = self.fonts.shape(label, &Style::new(15.0, 600));
+                let run = self.fonts.shape(label, &text_style(ts::BODY, 600));
                 let icon_w = if trigger_icon.is_some() {
                     18.0 + 8.0
                 } else {
@@ -192,7 +192,7 @@ impl Ui {
                 trigger_label,
                 ..
             } => {
-                let run = self.fonts.shape(trigger_label, &Style::new(15.0, 600));
+                let run = self.fonts.shape(trigger_label, &text_style(ts::BODY, 600));
                 let icon_w = if trigger_icon.is_some() {
                     18.0 + 8.0
                 } else {
@@ -212,7 +212,7 @@ impl Ui {
                 }
             }
             Node::ActionReset { label, .. } => {
-                let run = self.fonts.shape(label, &Style::new(14.0, 400));
+                let run = self.fonts.shape(label, &text_style(ts::BODY, 400));
                 [14.0 + 6.0 + run.width, run.height().max(20.0)]
             }
             Node::SlideToConfirm { size, width, .. } => [*width, slide_metrics(*size).h],
@@ -419,7 +419,7 @@ impl Ui {
                 fill,
                 ink,
             } => {
-                let mut style = Style::new(12.0, 600);
+                let mut style = text_style(ts::SUBHEADLINE, 600);
                 style.tracking = -0.01;
                 let run = self.fonts.shape(word, &style);
                 let offset = self.badges.get(id).map_or(0.0, |b| b.0);
@@ -446,7 +446,7 @@ impl Ui {
                 let (label_run, trigger_y) = if label.is_empty() {
                     (None, at[1])
                 } else {
-                    let run = self.fonts.shape(label, &Style::new(14.0, 500));
+                    let run = self.fonts.shape(label, &text_style(ts::BODY, 500));
                     let h = run.height();
                     (Some(run), at[1] + h + 8.0)
                 };
@@ -456,13 +456,13 @@ impl Ui {
                 let shown = selected
                     .and_then(|i| options.get(i))
                     .map_or(placeholder.as_str(), |o| o.label.as_str());
-                let value_run = self.fonts.shape(shown, &Style::new(15.0, 500));
+                let value_run = self.fonts.shape(shown, &text_style(ts::BODY, 500));
                 let hints: Vec<Option<Run>> = options
                     .iter()
                     .map(|o| {
                         o.hint
                             .as_ref()
-                            .map(|h| self.fonts.shape(h, &Style::new(13.0, 500)))
+                            .map(|h| self.fonts.shape(h, &text_style(ts::CALLOUT, 500)))
                     })
                     .collect();
                 let opt_runs: Vec<(Run, bool)> = options
@@ -471,7 +471,7 @@ impl Ui {
                     .map(|(i, o)| {
                         let weight = if selected == Some(i) { 600 } else { 500 };
                         (
-                            self.fonts.shape(&o.label, &Style::new(15.0, weight)),
+                            self.fonts.shape(&o.label, &text_style(ts::BODY, weight)),
                             o.disabled,
                         )
                     })
@@ -503,14 +503,14 @@ impl Ui {
             Node::DropdownMenu { id, label, entries } => {
                 let dark = self.darks.get(id).copied().unwrap_or(dark);
                 let text_colour = Colour::TEXT.pick(dark);
-                let label_run = self.fonts.shape(label, &Style::new(15.0, 600));
+                let label_run = self.fonts.shape(label, &text_style(ts::BODY, 600));
                 let control = [at[0], at[1], size[0], size[1]];
                 let mut inner_w = MENU_MIN_W - 2.0 * SELECT_PANEL_PAD;
                 let shaped: Vec<Option<Run>> = entries
                     .iter()
                     .map(|e| match e {
                         MenuEntry::Action { icon, label, .. } => {
-                            let run = self.fonts.shape(label, &Style::new(14.0, 500));
+                            let run = self.fonts.shape(label, &text_style(ts::BODY, 500));
                             let icon_w = if icon.is_some() { 16.0 + 10.0 } else { 0.0 };
                             inner_w = inner_w.max(run.width + icon_w + 2.0 * SELECT_OPTION_PAD_X);
                             Some(run)
@@ -609,13 +609,13 @@ impl Ui {
                 let shown = picked
                     .and_then(|idx| actions.get(idx))
                     .map_or(label.as_str(), |a| a.label.as_str());
-                let trigger_run = self.fonts.shape(shown, &Style::new(15.0, 500));
-                let title_run = self.fonts.shape(title, &Style::new(16.0, 600));
+                let trigger_run = self.fonts.shape(shown, &text_style(ts::BODY, 500));
+                let title_run = self.fonts.shape(title, &text_style(ts::TITLE3, 600));
                 let inner_w = (*pop_w - 2.0 * POPOVER_PAD).max(80.0);
                 let desc_runs = wrap_lines(
                     &mut self.fonts,
                     description,
-                    &Style::new(14.0, 400),
+                    &text_style(ts::BODY, 400),
                     inner_w,
                 );
                 let desc_line_h = 20.0;
@@ -635,7 +635,7 @@ impl Ui {
                     panel_y + POPOVER_PAD + title_run.height() + 4.0 + desc_h + POPOVER_GAP;
                 let mut laid_actions = Vec::with_capacity(actions.len());
                 for act in actions {
-                    let run = self.fonts.shape(&act.label, &Style::new(14.0, 600));
+                    let run = self.fonts.shape(&act.label, &text_style(ts::BODY, 600));
                     laid_actions.push((
                         act.icon,
                         run,
@@ -671,7 +671,7 @@ impl Ui {
                             destructive,
                             disabled,
                         } => {
-                            let run = self.fonts.shape(label, &Style::new(15.0, 500));
+                            let run = self.fonts.shape(label, &text_style(ts::BODY, 500));
                             let icon_w = if icon.is_some() { 16.0 + 10.0 } else { 0.0 };
                             max_row_w =
                                 max_row_w.max(icon_w + run.width + 2.0 * SELECT_OPTION_PAD_X);
@@ -1151,6 +1151,18 @@ impl Ui {
                     colour: colour.pick(dark),
                 });
             }
+            Node::IconButton {
+                id,
+                icon,
+                size,
+                colour,
+            } => out.push(Item::IconButton {
+                id: *id,
+                icon: *icon,
+                rect: [at[0], at[1], *size, *size],
+                colour: colour.pick(dark),
+                dark,
+            }),
             Node::Icon {
                 icon,
                 size,

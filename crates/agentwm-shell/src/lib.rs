@@ -17,7 +17,7 @@ use agentwm_protocols::client::{
     agentwm_glass_manager_v1::AgentwmGlassManagerV1,
     agentwm_glass_v1::{self, AgentwmGlassV1},
 };
-use agentwm_ui::{Align, Colour, Fonts, Item, Key, Node, Style, Ui};
+use agentwm_ui::{Align, Colour, Fonts, Item, Key, Node, Ui, text_style, ts};
 use gallery::{at_days_09, gallery, gallery_with_readout, in_an_hour, next_monday_09};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
@@ -407,7 +407,7 @@ fn island(time: &str) -> Node {
         child: Box::new(Node::Row {
             children: vec![Node::Text {
                 text: time.into(),
-                style: Style::new(15.0, 600),
+                style: text_style(ts::BODY, 600),
                 colour: Colour::TEXT,
             }],
             gap: 0.0,
@@ -993,6 +993,9 @@ impl Dispatch2<AgentwmGlassV1, Shell> for Quiet {
                     tint_amount as f32,
                     background_hint as f32,
                 ));
+                if let Some(t) = &shell.theme {
+                    shell.ui.set_accent(t.accent);
+                }
             }
             agentwm_glass_v1::Event::LensLight { index, light } => {
                 if let Some(&id) = shell.lens_ids.get(index as usize) {

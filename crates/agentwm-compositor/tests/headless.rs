@@ -8655,7 +8655,7 @@ fn glass_reads_the_page_it_opens_over() {
 #[ignore]
 #[cfg(feature = "glass")]
 fn theme_grids() {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/karsilastirma/l6/theme");
+    let base = grids_dir("l6/theme");
     let tiles_dir = std::env::var("AGENTWM_THEME_OUT")
         .map(PathBuf::from)
         .unwrap_or_else(|_| base.join("tiles"));
@@ -9579,7 +9579,7 @@ fn piece_sheet(dir: &Path, cycles: &[u64], [x, y, w, h]: [u32; 4], path: &Path) 
 #[ignore]
 #[cfg(feature = "glass")]
 fn island_grids() {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/karsilastirma/l6/island");
+    let base = grids_dir("l6/island");
     std::fs::create_dir_all(&base).unwrap();
     let states = [
         "rest",
@@ -9998,18 +9998,19 @@ fn the_island_page_is_a_button_that_grows_lists_and_buds_islets() {
         pressed: false,
     });
     page.until("the click", |p| p.said() == "island_pressed");
-    // A message with the kit's close button; the close button is a button of its own.
+    // A message with a flat close button (no glass on glass) of its own.
     page.click_glass(601);
     page.until("grown", |p| {
-        p.body()[2] > rest[2] + 60.0 && p.rect_of("glass", 620).is_some()
+        p.body()[2] > rest[2] + 30.0 && p.rect_of("icon", 620).is_some()
     });
     page.rest();
-    let close = page.rect_of("glass", 620).unwrap();
+    let close = page.rect_of("icon", 620).unwrap();
     let grown = page.body();
     assert!(close[0] + close[2] <= grown[0] + grown[2] && close[0] >= grown[0]);
     page.point(centre_of(close));
     page.until("the close button's hover", |p| {
-        p.now("feel620").is_some_and(|f| f[0] > 0.5)
+        p.line().unwrap().contains(" close=true,false")
+            && p.now("feel").is_some_and(|f| f.iter().all(|&v| v == 0.0))
     });
     page.click(centre_of(close));
     page.until("back to rest", |p| (p.body()[2] - rest[2]).abs() < 0.5);
@@ -10066,7 +10067,7 @@ fn the_island_page_is_a_button_that_grows_lists_and_buds_islets() {
     // Both beside it while it is grown.
     page.click_glass(601);
     page.until("grown with both", |p| {
-        p.body()[2] > rest[2] + 60.0 && p.islet(610) == Some(1.0) && p.islet(611) == Some(1.0)
+        p.body()[2] > rest[2] + 30.0 && p.islet(610) == Some(1.0) && p.islet(611) == Some(1.0)
     });
     page.rest();
     let bang = page.rect_of("islet", 610).unwrap();
@@ -10137,8 +10138,7 @@ fn island_page_state(page: &IslandPage, state: &str) {
 #[ignore]
 #[cfg(feature = "glass")]
 fn island_lib_grids() {
-    let base =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/karsilastirma/l6/island-lib");
+    let base = grids_dir("l6/island-lib");
     std::fs::create_dir_all(&base).unwrap();
     let states = [
         "rest",
@@ -10179,8 +10179,7 @@ fn island_lib_grids() {
 #[ignore]
 #[cfg(feature = "glass")]
 fn island_lib_frames() {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/karsilastirma/l6/island-lib/frames");
+    let base = grids_dir("l6/island-lib").join("frames");
     std::fs::create_dir_all(&base).unwrap();
     for appearance in ["dark", "light"] {
         let clock =
@@ -10220,7 +10219,9 @@ fn island_lib_frames() {
         page.click_glass(601);
         let grow = frames(&mut advance, 3, 10);
         settle(&mut advance);
-        page.click_glass(620);
+        page.click(centre_of(
+            page.rect_of("icon", 620).expect("the close button"),
+        ));
         let shrink = frames(&mut advance, 3, 10);
         settle(&mut advance);
         sheet("grow-shrink", vec![grow, shrink]);
@@ -10251,5 +10252,16 @@ fn island_lib_frames() {
         let release = frames(&mut advance, 3, 10);
         sheet("hover-press", vec![hover, press, release]);
         let _ = std::fs::remove_file(&clock);
+    }
+}
+
+/// Where a grid test saves its sheets: target/karsilastirma/`default`, or under
+/// `AGENTWM_GRIDS_DIR` (by the last part of `default`) to keep earlier sheets for comparison.
+fn grids_dir(default: &str) -> PathBuf {
+    match std::env::var_os("AGENTWM_GRIDS_DIR") {
+        Some(d) => PathBuf::from(d).join(Path::new(default).file_name().unwrap()),
+        None => Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/karsilastirma")
+            .join(default),
     }
 }

@@ -2,6 +2,7 @@
 //! `src/components/liquid-glass/glass-action-button.tsx` and `glass-layer.tsx` of
 //! github.com/bilalgursen/liquid-glass at ce60ac1, MIT.
 
+use crate::ts;
 pub(crate) use agentwm_gfx::liquid::tokens::cubic_bezier;
 use agentwm_gfx::liquid::{ActionButton, Button, DropletMode, Pointer};
 use agentwm_text::{Fonts, Run, Style};
@@ -60,7 +61,7 @@ pub(crate) fn action_metrics(size: Size) -> ActionMetrics {
         Size::Small => ActionMetrics {
             h: 32.0,
             pl: 16.0,
-            font: 13.0,
+            font: ts::CALLOUT.size,
             drop: 32.0,
             icon: 14.0,
             apart: 52.0,
@@ -70,7 +71,7 @@ pub(crate) fn action_metrics(size: Size) -> ActionMetrics {
         Size::Medium => ActionMetrics {
             h: 40.0,
             pl: 20.0,
-            font: 14.0,
+            font: ts::BODY.size,
             drop: 40.0,
             icon: 16.0,
             apart: 65.0,
@@ -80,7 +81,7 @@ pub(crate) fn action_metrics(size: Size) -> ActionMetrics {
         Size::Large => ActionMetrics {
             h: 48.0,
             pl: 24.0,
-            font: 15.0,
+            font: ts::TITLE3.size,
             drop: 48.0,
             icon: 18.0,
             apart: 78.0,
@@ -90,7 +91,7 @@ pub(crate) fn action_metrics(size: Size) -> ActionMetrics {
         Size::ExtraLarge => ActionMetrics {
             h: 64.0,
             pl: 32.0,
-            font: 18.0,
+            font: ts::TITLE2.size,
             drop: 64.0,
             icon: 24.0,
             apart: 104.0,

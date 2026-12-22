@@ -11,7 +11,7 @@ use smithay::{
 };
 
 const PADDING: u32 = 12;
-const FONT_PX: f32 = 15.0;
+const FONT_PX: f32 = agentwm_ui::ts::BODY.size;
 const MAX_LINES: usize = 12;
 const INFO_FOR: Duration = Duration::from_millis(2500);
 

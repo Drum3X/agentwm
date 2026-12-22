@@ -387,13 +387,13 @@ fn changed_rows(old: &[u8], new: &[u8], w: usize) -> Option<Rectangle<i32, Buffe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agentwm_ui::{Colour, Style};
+    use agentwm_ui::{Colour, text_style, ts};
 
     fn label(text: &str) -> Node {
         Node::Row {
             children: vec![Node::Text {
                 text: text.into(),
-                style: Style::new(14.0, 500),
+                style: text_style(ts::BODY, 500),
                 colour: Colour::TEXT,
             }],
             gap: 0.0,

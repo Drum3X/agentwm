@@ -2,7 +2,6 @@ use agentwm_gfx::liquid::{
     Button, DateReelKey, Motion, Pointer, SlideKey, SurfaceLight, SwipeOutcome, Tabs,
     controls::Touch, field::search_tune, overlay::toast as toast_tune,
 };
-use agentwm_text::Style;
 
 use crate::widgets::{action_button::ActionButtonSpec, slide_to_confirm::SlideSpec};
 use crate::*;
@@ -245,6 +244,13 @@ impl Ui {
                 } else {
                     None
                 };
+                moving |= list_highlight(
+                    &mut state.hl,
+                    state.popup.goal,
+                    state.hovered,
+                    p_ptr.down,
+                    dt,
+                );
                 if state.hovered != was_hovered {
                     moving = true;
                 }
@@ -296,6 +302,13 @@ impl Ui {
                 } else {
                     None
                 };
+                moving |= list_highlight(
+                    &mut state.hl,
+                    state.popup.goal,
+                    state.hovered,
+                    p_ptr.down,
+                    dt,
+                );
                 if state.hovered != was_hovered {
                     moving = true;
                 }
@@ -397,6 +410,13 @@ impl Ui {
                 } else {
                     None
                 };
+                moving |= list_highlight(
+                    &mut state.hl,
+                    state.popup.goal,
+                    state.hovered,
+                    p_ptr.down,
+                    dt,
+                );
                 if state.hovered != was_hovered {
                     moving = true;
                 }
@@ -567,19 +587,22 @@ impl Ui {
                         let cw = 10.0
                             + 14.0
                             + 6.0
-                            + self.fonts.shape(&lay.label, &Style::new(13.0, 500)).width
+                            + self
+                                .fonts
+                                .shape(&lay.label, &text_style(ts::CALLOUT, 500))
+                                .width
                             + 10.0;
                         [x + 44.0, y + (row_h - 26.0) / 2.0, cw, 26.0]
                     });
                 let over_chip = chip_rect.is_some_and(|cr| point_in(s_ptr.at, cr));
-                let list_y0 = y + row_h + 6.0;
+                let list_y0 = y + row_h + design::LIST_INSET;
                 let hit_row = if show_list && cur_h > row_h + 20.0 {
                     s_ptr.at.and_then(|[px, py]| {
                         (0..results.len()).find(|&idx| {
                             let ry = list_y0 + idx as f32 * SEARCH_ROW_H;
-                            ry + SEARCH_ROW_H <= y + cur_h - 4.0
-                                && px >= x + 6.0
-                                && px <= x + w - 6.0
+                            ry + SEARCH_ROW_H <= y + cur_h - design::LIST_INSET + 0.5
+                                && px >= x + design::LIST_INSET
+                                && px <= x + w - design::LIST_INSET
                                 && py >= ry
                                 && py < ry + SEARCH_ROW_H
                         })
@@ -594,6 +617,13 @@ impl Ui {
                     }
                     moving = true;
                 }
+                moving |= st.hl.pointer(hit_row);
+                let pressed = s_ptr.down && hit_row.is_some();
+                if st.hl.pressed != pressed {
+                    st.hl.pressed = pressed;
+                    moving = true;
+                }
+                moving |= st.hl.step(dt);
                 if !s_ptr.down {
                     st.pressed = false;
                 }
@@ -602,6 +632,7 @@ impl Ui {
                         st.active_layer = Some(d_idx);
                         self.focused = Some(*id);
                         st.highlighted = 0;
+                        st.hl = agentwm_gfx::design::Highlight::on(Some(0));
                         st.wait_timer = 0.0;
                         st.pressed = true;
                         moving = true;
@@ -609,6 +640,7 @@ impl Ui {
                         st.active_layer = None;
                         self.focused = Some(*id);
                         st.highlighted = 0;
+                        st.hl = agentwm_gfx::design::Highlight::on(Some(0));
                         st.wait_timer = 0.0;
                         st.pressed = true;
                         moving = true;
@@ -618,6 +650,7 @@ impl Ui {
                             st.buf.clear();
                             st.active_layer = None;
                             st.highlighted = 0;
+                            st.hl = agentwm_gfx::design::Highlight::on(Some(0));
                             st.wait_timer = 0.0;
                             st.pressed = true;
                             moving = true;
@@ -670,7 +703,7 @@ impl Ui {
                 let target_h = if show_list_now && st.melt_timer <= 0.0 {
                     let results_now = search_results(layers, &st.buf.text, st.active_layer, *limit);
                     let rows = results_now.len().max(1);
-                    row_h + 12.0 + rows as f32 * SEARCH_ROW_H
+                    row_h + 2.0 * design::LIST_INSET + rows as f32 * SEARCH_ROW_H
                 } else {
                     row_h
                 };
@@ -1207,6 +1240,28 @@ impl Ui {
                     prev_s.blur();
                 }
             }
+            if let Item::IconButton { id, rect, .. } = item {
+                let r = rect[2] / 2.0;
+                let inside = |at: Option<[f32; 2]>| {
+                    at.is_some_and(|[x, y]| {
+                        let (dx, dy) = (x - rect[0] - r, y - rect[1] - r);
+                        dx * dx + dy * dy <= r * r
+                    })
+                };
+                let st = self.icon_buttons.entry(*id).or_default();
+                let before = *st;
+                st.0 = inside(bg_pointer.at);
+                if bg_pointer.down && !self.was_down && st.0 {
+                    st.1 = true;
+                }
+                if !bg_pointer.down && st.1 {
+                    st.1 = false;
+                    if st.0 {
+                        self.clicked_buttons.push(*id);
+                    }
+                }
+                moving |= *st != before;
+            }
             if let Item::PlainButton { id, rect, .. } = item
                 && let Some(st) = self.plain_buttons.get_mut(id)
             {
@@ -1573,12 +1628,14 @@ impl Ui {
                         if !st.buf.text.is_empty() {
                             st.buf.clear();
                             st.highlighted = 0;
+                            st.hl = agentwm_gfx::design::Highlight::on(Some(0));
                             st.wait_timer = 0.0;
                             return true;
                         }
                         if st.active_layer.is_some() {
                             st.active_layer = None;
                             st.highlighted = 0;
+                            st.hl = agentwm_gfx::design::Highlight::on(Some(0));
                             st.wait_timer = 0.0;
                             return true;
                         }
@@ -1611,14 +1668,21 @@ impl Ui {
                     }
                     Key::Down => {
                         if !results.is_empty() {
-                            st.highlighted = (st.highlighted + 1) % results.len();
+                            if st.hl.shown().is_some() {
+                                st.highlighted = (st.highlighted + 1) % results.len();
+                            }
+                            st.hl.key(Some(st.highlighted));
                             return true;
                         }
                         return false;
                     }
                     Key::Up => {
                         if !results.is_empty() {
-                            st.highlighted = (st.highlighted + results.len() - 1) % results.len();
+                            if st.hl.shown().is_some() {
+                                st.highlighted =
+                                    (st.highlighted + results.len() - 1) % results.len();
+                            }
+                            st.hl.key(Some(st.highlighted));
                             return true;
                         }
                         return false;
@@ -1629,6 +1693,7 @@ impl Ui {
                             st.buf.clear();
                             st.active_layer = None;
                             st.highlighted = 0;
+                            st.hl = agentwm_gfx::design::Highlight::on(Some(0));
                             st.wait_timer = 0.0;
                             return true;
                         }
@@ -1637,6 +1702,7 @@ impl Ui {
                     Key::Backspace if st.buf.text.is_empty() => {
                         if st.active_layer.take().is_some() {
                             st.highlighted = 0;
+                            st.hl = agentwm_gfx::design::Highlight::on(Some(0));
                             return true;
                         }
                         return false;
@@ -1645,6 +1711,7 @@ impl Ui {
                         let changed = st.buf.handle(other);
                         if changed {
                             st.highlighted = 0;
+                            st.hl = agentwm_gfx::design::Highlight::on(Some(0));
                             st.wait_timer = 0.0;
                         }
                         return changed;
@@ -1776,4 +1843,27 @@ impl Ui {
         }
         moving
     }
+}
+
+/// Moves an open popup list's one highlight (docs/TASARIM.md): onto the row under the pointer
+/// at once, a step stronger while pressed, fading once the pointer has left; gone when shut.
+fn list_highlight(
+    hl: &mut agentwm_gfx::design::Highlight,
+    open: bool,
+    under: Option<usize>,
+    down: bool,
+    dt: f32,
+) -> bool {
+    if !open {
+        let was = hl.shown().is_some();
+        *hl = agentwm_gfx::design::Highlight::default();
+        return was;
+    }
+    let mut moving = hl.pointer(under);
+    let pressed = down && under.is_some();
+    if hl.pressed != pressed {
+        hl.pressed = pressed;
+        moving = true;
+    }
+    moving | hl.step(dt)
 }

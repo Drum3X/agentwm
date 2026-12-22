@@ -63,8 +63,13 @@ pub enum SwitcherOp {
 
 type Picture = smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 
-/// The kit's popover panel radius (`POPOVER_PANEL_RADIUS`), the panel's corners.
-pub const PANEL_RADIUS: f32 = 26.0;
+/// The panel's corners, concentric with the selection inside it (docs/TASARIM.md): the
+/// selection's corner plus the room between it and the panel's edge, for icons `icon` wide in
+/// a band `band_h` tall.
+pub fn panel_radius(icon: f64, band_h: f64) -> f32 {
+    let sel = icon * (1.0 + 2.0 * SELECTION_PAD);
+    agentwm_gfx::design::concentric(sel as f32 * SELECTION_CORNER, ((band_h - sel) / 2.0) as f32)
+}
 /// The resting selection's corner, as a share of its size.
 const SELECTION_CORNER: f32 = 0.24;
 /// Room around an icon its selection takes, as a share of the icon.
@@ -116,6 +121,8 @@ pub struct LookFrame {
     pub panel: [f32; 4],
     pub icons: Vec<(Rect, Option<Picture>)>,
     pub icon: f64,
+    /// The panel's corner at rest (it grows with `scale`).
+    pub radius: f32,
     /// How far it has come in (opacity) and how big it is.
     pub alpha: f32,
     pub scale: f32,
@@ -310,6 +317,7 @@ impl Look {
             panel: band,
             icons,
             icon: shown.icon * scale as f64,
+            radius: panel_radius(shown.icon, shown.band.h),
             alpha,
             scale,
             highlight,
@@ -636,8 +644,14 @@ impl State {
         };
         let size = [shown.band.w as f32, shown.band.h as f32];
         for dark in [0.0, 1.0] {
-            self.own_ui
-                .paint_panel("switcher-panel", size, PANEL_RADIUS, scale, dark, look);
+            self.own_ui.paint_panel(
+                "switcher-panel",
+                size,
+                panel_radius(shown.icon, shown.band.h),
+                scale,
+                dark,
+                look,
+            );
         }
     }
 
@@ -740,7 +754,7 @@ impl State {
         let panel = self.paint_plain(
             "switcher-panel",
             frame.panel,
-            PANEL_RADIUS,
+            frame.radius,
             &frame,
             scale,
             ink,
@@ -773,7 +787,7 @@ impl State {
         let selector = frame
             .highlight
             .map(|(r, corner, _)| selector_glass(r, corner, dark));
-        let frost = panel_glass(frame.strip, PANEL_RADIUS * frame.scale, dark);
+        let frost = panel_glass(frame.strip, frame.radius * frame.scale, dark);
         Some(SwitcherView {
             frame,
             label,
@@ -870,7 +884,7 @@ fn label_node(text: &str) -> agentwm_ui::Node {
     agentwm_ui::Node::Row {
         children: vec![agentwm_ui::Node::Text {
             text: text.to_string(),
-            style: agentwm_ui::Style::new(15.0, 500),
+            style: agentwm_ui::text_style(agentwm_ui::ts::BODY, 500),
             colour: agentwm_ui::Colour::TEXT,
         }],
         gap: 0.0,
@@ -992,6 +1006,16 @@ mod tests {
     }
 
     #[test]
+    fn the_panels_corner_is_concentric_with_the_selection() {
+        for (icon, band) in [(64.0, 112.0), (40.0, 70.0)] {
+            let sel = selection_rect(Rect::new(0.0, (band - icon) / 2.0, icon, icon));
+            let room = sel[1];
+            let r = panel_radius(icon, band);
+            assert!((r - (sel[3] * SELECTION_CORNER + room)).abs() < 1e-3, "{r}");
+        }
+    }
+
+    #[test]
     fn the_panel_follows_the_number_of_apps_and_is_not_glass() {
         let mut look = Look::default();
         let two = look.step(Some(shown_of(2, 0, None)), 0.0, true).unwrap();
@@ -1007,7 +1031,7 @@ mod tests {
         let painted = own.paint_panel(
             "p",
             size,
-            PANEL_RADIUS,
+            panel_radius(five.icon, five.strip[3] as f64),
             1,
             0.0,
             crate::own_ui::PanelLook::Glass,
@@ -1024,7 +1048,7 @@ mod tests {
             agentwm_gfx::liquid::Lens::surface_pane(400.0, 300.0, 480.0, 120.0, 26.0, SURFACE);
         let kr = kit.refraction.unwrap();
         for dark in [0.0, 0.5, 1.0] {
-            let lens = panel_glass(body, PANEL_RADIUS, dark);
+            let lens = panel_glass(body, panel_radius(64.0, 112.0), dark);
             let r = lens.refraction.unwrap();
             // Frosted, with about half the kit's blur so shapes behind stay softly
             // recognisable, and less frost on a light page than on a dark one.
@@ -1038,7 +1062,7 @@ mod tests {
             assert_eq!(lens.tune.saturation, m.saturation);
             assert!(lens.border.is_some() && lens.border_alpha > 0.0);
             assert_eq!(lens.kind, agentwm_gfx::liquid::Kind::Surface);
-            assert_eq!(lens.radius, PANEL_RADIUS);
+            assert_eq!(lens.radius, panel_radius(64.0, 112.0));
             // A gentle rim: far less pull and a softer fall-off than the kit's hooks.
             assert!(r.radial <= 0.02 && r.radial < kr.radial / 3.0);
             assert!(lens.tune.bend_curve <= 4.0 && lens.tune.bend_curve < kit.tune.bend_curve);
@@ -1061,7 +1085,7 @@ mod tests {
             background: 0.05,
         };
         let red = Some([0.9, 0.1, 0.1]);
-        let lens = panel_glass([0.0, 0.0, 300.0, 120.0], PANEL_RADIUS, 0.0);
+        let lens = panel_glass([0.0, 0.0, 300.0, 120.0], panel_radius(64.0, 112.0), 0.0);
         let frost = lens.refraction.unwrap().frost;
         let shift = crate::glass::tint_shift(&lens, &tint, red);
         let whole = tint.shift(red);
@@ -1363,7 +1387,7 @@ mod tests {
                 let began = std::time::Instant::now();
                 let f = look.step(Some(shown(sel, Some(title))), DT, false).unwrap();
                 let painted = own.paint("switcher-label", &label_node(title), 2, f.dark, SURFACE);
-                let _ = panel_glass(f.strip, PANEL_RADIUS, f.dark);
+                let _ = panel_glass(f.strip, f.radius * f.scale, f.dark);
                 std::hint::black_box((&painted.buffer, &f.highlight));
                 times.push(began.elapsed().as_secs_f64() * 1000.0);
             }

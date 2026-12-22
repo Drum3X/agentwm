@@ -4,6 +4,8 @@ Karar (2026-12-13): Apple'ın Liquid Glass'ını baştan kopyalamaktan vazgeçil
 
 Bu plan `liquidglass` dalında. Kullanıcı onaylayınca iş bu dalda yürür, her biten adım denenip onaylandıkça `main`'e birleştirilir.
 
+Bütün arayüzün boşlukları, köşeleri, yazı ölçeği, vurgusu ve cam katmanları için kural kitabı [TASARIM.md](TASARIM.md). Kitten gelen bir sayı onunla çelişirse TASARIM.md geçerli.
+
 ## 1. Kaynak
 
 - Proje: [bilalgursen/liquid-glass](https://github.com/bilalgursen/liquid-glass), MIT lisanslı. Taşıma `ce60ac1` sürümünden (v3.4) yapılır. Taşınan her dosyanın başına kaynak depo ve sürüm yazılır (AGENTS.md kuralı), lisans metni repoya eklenir.

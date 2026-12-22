@@ -13,7 +13,7 @@ fn ui() -> Ui {
 fn text(t: &str) -> Node {
     Node::Text {
         text: t.into(),
-        style: Style::new(14.0, 500),
+        style: text_style(ts::BODY, 500),
         colour: Colour::TEXT,
     }
 }
@@ -91,16 +91,17 @@ fn buttons_are_as_wide_and_tall_as_the_kit_lays_them_out() {
         fill: [1.0; 3],
         border: Some([0.0, 0.0, 0.0, 0.15]),
     };
-    // As the site lays out the props demo (px, from the browser).
+    // As the site lays out the props demo (px, from the browser), with the labels on the type
+    // scale of docs/TASARIM.md (sm 12, md 13, lg 15, xl 17).
     let cases = [
         ("Clear", Size::Large, Material::CLEAR, [88.67, 48.0]),
         ("Save", Size::Large, tinted, [83.56, 48.0]),
         ("Delete", Size::Large, tinted, [95.39, 48.0]),
         ("Share", Size::Large, bordered, [92.08, 48.0]),
-        ("sm", Size::Small, tinted, [50.66, 32.0]),
-        ("md", Size::Medium, tinted, [61.02, 40.0]),
+        ("sm", Size::Small, tinted, [49.22, 32.0]),
+        ("md", Size::Medium, tinted, [59.5, 40.0]),
         ("lg", Size::Large, tinted, [61.64, 48.0]),
-        ("xl", Size::ExtraLarge, tinted, [79.84, 64.0]),
+        ("xl", Size::ExtraLarge, tinted, [78.96, 64.0]),
     ];
     for (label, size, material, want) in cases {
         let got = ui.measure(&button(1, label, size, material, white, None));
@@ -2142,7 +2143,7 @@ fn date_reel_focus_ring_pressed_suppression_presets_and_invalid_color() {
 }
 
 fn counter_demo(value: f64) -> Node {
-    let mut style = Style::new(60.0, 600);
+    let mut style = text_style(ts::DISPLAY, 600);
     style.tabular_nums = true;
     style.tracking = -0.025;
     crate::counter(7, value, false, style, Colour::TEXT)
@@ -2278,4 +2279,76 @@ fn date_reel_rows_drawn_from_kept_pictures_match_rows_drawn_afresh() {
             assert!(fresh.iter().any(|p| p[3] > 0.0));
         }
     }
+}
+
+#[test]
+fn a_selects_highlight_stays_inside_its_panel_on_one_row_while_it_opens() {
+    let mut ui = ui();
+    let opt = |l: &str| SelectOption {
+        label: l.into(),
+        disabled: false,
+        hint: None,
+    };
+    let node = select(
+        61,
+        "Delivery",
+        "Choose",
+        vec![opt("Standard"), opt("Express"), opt("Same day")],
+    );
+    let items = ui.layout(&node, [40.0, 40.0], 0.0);
+    let Item::Select { control, panel, .. } = items[0].clone() else {
+        panic!("expected Select");
+    };
+    // The panel's corner is concentric with its rows, LIST_INSET in.
+    assert_eq!(
+        SELECT_PANEL_RADIUS,
+        design::concentric(SELECT_OPTION_RADIUS, design::LIST_INSET)
+    );
+    let rows = select_option_rects(panel, 3);
+    assert_eq!(rows[0][0] - panel[0], design::LIST_INSET);
+    assert_eq!(rows[0][1] + rows[0][3], rows[1][1], "rows touch");
+    let click = Pointer {
+        at: Some([control[0] + 60.0, control[1] + 24.0]),
+        down: true,
+    };
+    ui.step(&items, click, 1.0 / 144.0);
+    ui.step(
+        &items,
+        Pointer {
+            down: false,
+            ..click
+        },
+        1.0 / 144.0,
+    );
+    let (w, h) = (420usize, 420usize);
+    let mut seen = 0;
+    for f in 0..200 {
+        // The pointer waits on the second row while the list rises in, then walks the rows.
+        let row = if f < 60 { 1 } else { (f / 5) % 3 };
+        let r = rows[row];
+        let p = Pointer {
+            at: Some([r[0] + r[2] / 2.0, r[1] + r[3] / 2.0]),
+            down: false,
+        };
+        let items = ui.layout(&node, [40.0, 40.0], 0.0);
+        ui.step(&items, p, 1.0 / 144.0);
+        let items = ui.layout(&node, [40.0, 40.0], 0.0);
+        let mut layer = vec![[0.0; 4]; w * h];
+        ui.paint(&items, 1.0, &mut layer, w);
+        ui.paint_front(&items, 1.0, &mut layer, w);
+        let painted = ui.painted_highlights();
+        assert!(painted.len() <= 1, "frame {f}");
+        for hl in painted {
+            let inside = |a: [f32; 4], b: [f32; 4]| {
+                a[0] >= b[0] - 1e-3
+                    && a[1] >= b[1] - 1e-3
+                    && a[0] + a[2] <= b[0] + b[2] + 1e-3
+                    && a[1] + a[3] <= b[1] + b[3] + 1e-3
+            };
+            assert!(inside(hl.rect, hl.inner), "frame {f}: {hl:?}");
+            assert!(inside(hl.rect, hl.slot), "frame {f}: {hl:?}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 100, "{seen}");
 }

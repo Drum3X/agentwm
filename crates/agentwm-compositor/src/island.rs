@@ -15,11 +15,12 @@
 
 use std::{collections::HashMap, time::Duration};
 
+use agentwm_gfx::design;
 use agentwm_gfx::{
     liquid::{Blob, BlobMaterial, Lens, Motion, Spring, popup::morph},
     theme::Tokens,
 };
-use agentwm_ui::{Align, Colour, Node, Style};
+use agentwm_ui::{Align, Colour, Node, Style, text_style, ts};
 use smithay::{backend::renderer::element::memory::MemoryRenderBuffer, output::Output};
 
 use crate::{own_ui::OwnUi, state::State};
@@ -77,8 +78,8 @@ pub const REST_H: f32 = 32.0;
 /// The empty pill and the widest title.
 const EMPTY_W: f32 = 100.0;
 const TITLE_MAX: f32 = 260.0;
-/// The largest corner once it grows (iPhone's expanded island rounds about as much).
-const MAX_RADIUS: f32 = 30.0;
+/// The largest corner once it grows: concentric with the list's rows LIST_PAD in.
+const MAX_RADIUS: f32 = design::LIST_RADIUS;
 /// A side island's size (a circle this wide), and the gap it parts to.
 const SIDE: f32 = 32.0;
 const GAP: f32 = 10.0;
@@ -93,11 +94,11 @@ const ERROR_MAX: f32 = 640.0;
 const LIST_W: f32 = 400.0;
 /// Lines of an error shown at most.
 const MAX_LINES: usize = 10;
-/// A list row's height and the gap between rows.
-const ROW_H: f32 = 36.0;
-const ROW_GAP: f32 = 2.0;
-/// The list's inset from the island's edge.
-const LIST_PAD: f32 = 12.0;
+/// A list row's height and the gap between rows (none: hit areas touch).
+const ROW_H: f32 = design::ROW_H;
+const ROW_GAP: f32 = design::ROW_GAP;
+/// The list's inset from the island's edge: where its highlight sits.
+const LIST_PAD: f32 = design::LIST_INSET;
 
 /// The kit's red-600 and green-600, the same in both appearances.
 pub const RED: [f32; 3] = Tokens::LIGHT.destructive;
@@ -117,7 +118,7 @@ const SHRINK: Motion = Motion {
     omega: morph::CLOSE_SPEED,
     zeta: 1.0,
 };
-/// A side island melting back, and the highlight sliding: the morph's swing.
+/// A side island melting back: the morph's swing.
 const SPLIT: Motion = Motion {
     omega: morph::SWING_SPEED,
     zeta: morph::SWING_DAMPING,
@@ -162,6 +163,8 @@ struct Built {
     picture: Picture,
     size: [f32; 2],
     hits: Vec<(Hit, [f32; 4])>,
+    /// The list row painted white on the accent.
+    white: Option<usize>,
 }
 
 /// The sheets one screen's island paints into.
@@ -214,9 +217,8 @@ struct Screen {
     /// The "!" and the share dot, painted once per tone (with glass and without).
     bang: Option<(u8, bool, Picture)>,
     share: Option<(u8, Picture)>,
-    /// The list's highlight, painted once per tone and size.
-    highlight_picture: Option<((u8, u32, u32), Picture)>,
-    highlight: Spring,
+    /// The list's highlight, painted once per colour and size.
+    highlight_picture: Option<((u32, u32, u32), Picture)>,
     last: Option<Duration>,
     moving: bool,
     /// Where things were drawn last, logical from the screen's corner.
@@ -241,7 +243,6 @@ impl Screen {
             bang: None,
             share: None,
             highlight_picture: None,
-            highlight: Spring::at(0.0),
             last: None,
             moving: true,
             hits: Vec::new(),
@@ -256,8 +257,10 @@ pub struct Island {
     screens: HashMap<String, Screen>,
     /// The error the user closed: it waits as the red "!" until it changes or is fixed.
     pub closed: Option<String>,
-    /// The list row picked with the arrow keys.
+    /// The list row picked with the arrow keys, and whether the keys moved it (then it is the
+    /// accent).
     pub highlight: usize,
+    pub keyed: bool,
 }
 
 impl Island {
@@ -475,14 +478,20 @@ fn centred(child: Node, size: [f32; 2], own: &mut OwnUi) -> Node {
 
 /// The node for `content` at most `max_w` wide (the screen's room), with its controls' places
 /// from its corner, and its size.
-fn node(own: &mut OwnUi, content: &Content, max_w: f32) -> (Node, Hits, [f32; 2]) {
+/// `white`: the list row whose words are white on the accent (reached with the keyboard).
+fn node(
+    own: &mut OwnUi,
+    content: &Content,
+    max_w: f32,
+    white: Option<usize>,
+) -> (Node, Hits, [f32; 2]) {
     let mut hits = Vec::new();
     let node = match content {
         Content::Rest { title: None } => Node::Space {
             size: [EMPTY_W, REST_H],
         },
         Content::Rest { title: Some(t) } => {
-            let style = Style::new(13.0, 600);
+            let style = text_style(ts::CALLOUT, 600);
             let t = truncate(own, t, &style, TITLE_MAX.min(max_w - 32.0));
             let words = text(&t, style, Colour::TEXT);
             let w = own.measure(&words)[0] + 32.0;
@@ -493,7 +502,7 @@ fn node(own: &mut OwnUi, content: &Content, max_w: f32) -> (Node, Hits, [f32; 2]
             }
         }
         Content::Share { who } => {
-            let style = Style::new(13.0, 600);
+            let style = text_style(ts::CALLOUT, 600);
             let t = truncate(own, who, &style, NOTE_MAX.min(max_w - 48.0));
             pill_row(
                 vec![dot(), text(&t, style, Colour::TEXT)],
@@ -503,7 +512,7 @@ fn node(own: &mut OwnUi, content: &Content, max_w: f32) -> (Node, Hits, [f32; 2]
             )
         }
         Content::Info { text: t } => {
-            let style = Style::new(14.0, 500);
+            let style = text_style(ts::BODY, 500);
             let room = NOTE_MAX.min(max_w) - 32.0 - 22.0 - 10.0;
             let lines: Vec<Node> = wrap(own, t, &style, room)
                 .into_iter()
@@ -541,6 +550,7 @@ fn node(own: &mut OwnUi, content: &Content, max_w: f32) -> (Node, Hits, [f32; 2]
                 &format!("{agent} ajanı izin istiyor"),
                 &body,
                 &QUESTION_ROWS,
+                white,
                 max_w,
                 &mut hits,
             )
@@ -550,6 +560,7 @@ fn node(own: &mut OwnUi, content: &Content, max_w: f32) -> (Node, Hits, [f32; 2]
             &format!("{agent} ajanı bunu senin yapmanı istiyor:"),
             t,
             &HAND_OVER_ROWS,
+            white,
             max_w,
             &mut hits,
         ),
@@ -565,8 +576,8 @@ fn error_node(own: &mut OwnUi, t: &str, max_w: f32, hits: &mut Hits) -> Node {
     let mut lines = t.lines().skip_while(|l| l.trim().is_empty());
     let title = lines.next().unwrap_or_default().trim().to_string();
     let body: Vec<&str> = lines.collect();
-    let title_style = Style::new(14.0, 600);
-    let body_style = mono(12.0);
+    let title_style = text_style(ts::BODY, 600);
+    let body_style = mono(agentwm_ui::ts::SUBHEADLINE.size);
     // Left: 14 + icon 24 + 10; right: 10 + close 22 + 12.
     let room = max - 48.0 - 44.0;
     let mut rows: Vec<Node> = wrap(own, &title, &title_style, room)
@@ -600,14 +611,8 @@ fn error_node(own: &mut OwnUi, t: &str, max_w: f32, hits: &mut Hits) -> Node {
     let w = (48.0 + ww + 44.0).clamp(300.0, max).ceil();
     let h = (wh + 28.0).max(48.0).ceil();
     hits.push((Hit::Close, [w - 12.0 - 22.0 - 6.0, 7.0, 34.0, 34.0]));
-    let close = Node::PlainButton {
-        id: 0x4953_0002,
-        label: "×".into(),
-        size: [22.0, 22.0],
-        fill: [0.5; 3],
-        text: [1.0; 3],
-        style: Style::new(14.0, 600),
-    };
+    // A flat icon button: glass is never put on glass.
+    let close = agentwm_ui::icon_button(0x4953_0002, agentwm_ui::Icon::Close, 22.0, Colour::TEXT);
     Node::Row {
         children: vec![
             Node::Space { size: [0.0, h] },
@@ -644,13 +649,14 @@ fn list_node(
     title: &str,
     body: &str,
     rows: &[(&str, &str)],
+    white: Option<usize>,
     max_w: f32,
     hits: &mut Hits,
 ) -> Node {
     let w = LIST_W.min(max_w);
     let inner = w - 2.0 * (LIST_PAD + 8.0);
-    let title_style = Style::new(15.0, 600);
-    let body_style = Style::new(13.0, 400);
+    let title_style = text_style(ts::BODY, 600);
+    let body_style = text_style(ts::CALLOUT, 400);
     let mut head: Vec<Node> = wrap(own, title, &title_style, inner)
         .into_iter()
         .map(|l| text(&l, title_style.clone(), Colour::TEXT))
@@ -674,30 +680,40 @@ fn list_node(
         align: Align::Start,
     };
     let top = own.measure(&header)[1];
-    let label = Style::new(14.0, 500);
-    let key = Style::new(12.0, 500);
+    let label = text_style(ts::BODY, 500);
+    let key = text_style(ts::SUBHEADLINE, 500);
     let mut list = Vec::new();
     for (i, (word, keys)) in rows.iter().enumerate() {
         let y = top + i as f32 * (ROW_H + ROW_GAP);
         hits.push((Hit::Row(i), [LIST_PAD, y, w - 2.0 * LIST_PAD, ROW_H]));
+        let ink = if white == Some(i) {
+            Colour::Fixed([1.0; 3])
+        } else {
+            Colour::TEXT
+        };
         list.push(Node::Row {
             children: vec![
                 Node::Space { size: [0.0, ROW_H] },
                 Node::Apart {
                     children: vec![
-                        text(word, label.clone(), Colour::TEXT),
+                        text(word, label.clone(), ink),
                         Node::Dim {
                             alpha: 0.5,
-                            child: Box::new(text(keys, key.clone(), Colour::TEXT)),
+                            child: Box::new(text(keys, key.clone(), ink)),
                         },
                     ],
-                    length: w - 2.0 * (LIST_PAD + 12.0),
+                    length: w - 2.0 * (LIST_PAD + design::space::M),
                     vertical: false,
                     align: Align::Center,
                 },
             ],
             gap: 0.0,
-            pad: [0.0, LIST_PAD + 12.0, 0.0, LIST_PAD + 12.0],
+            pad: [
+                0.0,
+                LIST_PAD + design::space::M,
+                0.0,
+                LIST_PAD + design::space::M,
+            ],
             align: Align::Center,
         });
     }
@@ -824,6 +840,20 @@ pub fn glass(shapes: &Shapes, dark: f32) -> Lens {
     lens.cy = centre[1] - lens.top;
     lens
 }
+/// Where row `row`'s highlight is drawn for a content placed at `at` in an island whose body
+/// is `body`: the row's place, and the part of it that may show (inside that row, and inside
+/// the body LIST_PAD in). None when nothing of it shows.
+pub fn highlight_place(
+    rows: &[[f32; 4]],
+    row: usize,
+    at: [f32; 2],
+    body: [f32; 4],
+) -> Option<([f32; 4], [f32; 4])> {
+    let r = rows.get(row)?;
+    let rect = [at[0] + r[0], at[1] + r[1], r[2], r[3]];
+    let shown = design::clip_highlight(rect, rect, design::inset(body, LIST_PAD))?;
+    Some((rect, shown))
+}
 
 /// The new content shows as the island reaches its size: its opacity when the island is `w`
 /// by `h` on its way to `target`.
@@ -905,12 +935,21 @@ impl State {
         let name = output.name();
         let sheets = Sheets::of(&name);
         let highlight = self.island.highlight;
+        let accent = {
+            let a = self.config.theme.accent;
+            [a.r, a.g, a.b]
+        };
         let own = &mut self.own_ui;
         let screen = self.island.screens.entry(name).or_insert_with(Screen::new);
         let key: Key = (wants.main, ink, max_w as u32);
-        if screen.shown.as_ref().is_none_or(|b| b.key != key) {
+        let white = (self.island.keyed && key.0.is_list()).then_some(highlight);
+        let changed = screen.shown.as_ref().is_none_or(|b| b.key != key);
+        // The keys moving the accent repaint the words in place (the row under it turns white),
+        // without the fade of a new content.
+        let rewhite = !changed && screen.shown.as_ref().is_some_and(|b| b.white != white);
+        if changed || rewhite {
             let next = 1 - screen.sheet;
-            let (node, hits, size) = node(own, &key.0, max_w);
+            let (node, hits, size) = node(own, &key.0, max_w, white);
             let painted = own.paint(
                 sheets.main[next],
                 &node,
@@ -918,18 +957,16 @@ impl State {
                 tone,
                 Tokens::for_dark(tone).page,
             );
-            if let Some(old) = screen.shown.take() {
+            if changed && let Some(old) = screen.shown.take() {
                 let at = [((screen_w - old.size[0]) / 2.0).round(), TOP];
                 screen.fading = Some((old, at, screen.drawn[3]));
-            }
-            if key.0.is_list() {
-                screen.highlight = Spring::at(highlight as f32);
             }
             screen.shown = Some(Built {
                 key,
                 picture: painted.buffer,
                 size,
                 hits,
+                white,
             });
             screen.sheet = next;
             screen.moving = true;
@@ -942,7 +979,7 @@ impl State {
         {
             // On red glass the "!" alone; without glass a red disc.
             let mark = if glass {
-                text("!", Style::new(17.0, 800), Colour::TEXT)
+                text("!", text_style(ts::TITLE2, 800), Colour::TEXT)
             } else {
                 disc("!", RED, 24.0)
             };
@@ -969,13 +1006,11 @@ impl State {
             crate::switcher::refresh_step(&mut screen.last, screen.moving, now, refresh)
         };
         let [tw, th] = built.size;
-        let row = highlight as f32;
         if settle {
             screen.w = Spring::at(tw);
             screen.h = Spring::at(th);
             screen.left = Spring::at(f32::from(u8::from(screen.left_on)));
             screen.right = Spring::at(f32::from(u8::from(screen.right_on)));
-            screen.highlight = Spring::at(row);
             screen.fading = None;
             screen.moving = false;
         } else if dt > 0.0 {
@@ -997,7 +1032,6 @@ impl State {
                 part(screen.right_on),
                 dt,
             );
-            moving |= screen.highlight.step(row, SPLIT, dt);
             if let Some((_, _, a)) = &mut screen.fading {
                 *a -= dt / FADE_OUT;
                 if *a <= 0.0 {
@@ -1007,8 +1041,6 @@ impl State {
                 }
             }
             screen.moving = moving;
-        } else if !again && screen.highlight.x != row {
-            screen.moving = true;
         }
         let (w, h) = (screen.w.x.max(SIDE), screen.h.x.max(REST_H * 0.8));
         let alpha = content_alpha([w, h], [tw, th]);
@@ -1070,33 +1102,37 @@ impl State {
             .iter()
             .filter_map(|(h, r)| matches!(h, Hit::Row(_)).then_some(*r))
             .collect();
-        if let Some(first) = rows.first() {
-            // The highlighted row: the kit's list highlight under the words, sliding between
-            // rows. It is painted once and drawn after the words, so it lies under them.
-            let step = rows.get(1).map_or(0.0, |r| r[1] - first[1]);
-            let y = first[1] + step * screen.highlight.x;
-            let ink_of = Tokens::for_dark(tone).highlight;
-            let size_key = (ink, first[2] as u32, first[3] as u32);
+        if let Some(row) = rows.get(highlight) {
+            // The one highlighted row: neutral where it starts, the accent once the keys moved
+            // it. It moves to its row at once and never leaves the body, LIST_PAD in. It is
+            // painted once per colour and size (with the content, not while it grows) and drawn
+            // after the words, so it lies under them.
+            let (colour, opacity) = if white.is_some() {
+                (accent, 1.0)
+            } else {
+                let t = Tokens::for_dark(tone).highlight;
+                (t.color, t.alpha)
+            };
+            let bits = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u32;
+            let colour_key = (bits(colour[0]) << 16) | (bits(colour[1]) << 8) | bits(colour[2]);
+            let size_key = (colour_key, row[2] as u32, row[3] as u32);
             if screen
                 .highlight_picture
                 .as_ref()
                 .is_none_or(|(k, _)| *k != size_key)
             {
                 let fill = Node::Fill {
-                    size: [first[2], first[3]],
-                    radius: 10.0,
-                    colour: ink_of.color,
+                    size: [row[2], row[3]],
+                    radius: design::ROW_RADIUS,
+                    colour,
                 };
                 let painted = own.paint(sheets.highlight, &fill, scale, tone, [0.0; 3]);
                 screen.highlight_picture = Some((size_key, painted.buffer));
             }
-            if let Some((_, p)) = &screen.highlight_picture {
-                pictures.push((
-                    p.clone(),
-                    [at[0] + first[0], at[1] + y, first[2], first[3]],
-                    alpha * ink_of.alpha,
-                    Some(clip),
-                ));
+            if let Some((rect, shown)) = highlight_place(&rows, highlight, at, shapes.body)
+                && let Some((_, p)) = &screen.highlight_picture
+            {
+                pictures.push((p.clone(), rect, alpha * opacity, Some(shown)));
             }
         }
         if alpha > 0.5 {
@@ -1196,7 +1232,7 @@ impl State {
 mod tests {
     use super::*;
 
-    fn question() -> Content {
+    pub(super) fn question() -> Content {
         Content::Question {
             agent: "claude".into(),
             what: "x".into(),
@@ -1309,7 +1345,7 @@ mod tests {
     #[test]
     fn long_titles_are_cut_with_an_ellipsis_and_short_ones_kept() {
         let mut own = OwnUi::default();
-        let style = Style::new(13.0, 600);
+        let style = text_style(ts::CALLOUT, 600);
         assert_eq!(truncate(&mut own, "Terminal", &style, 260.0), "Terminal");
         let long = "a very long window title that goes on and on and on and never ends at all";
         let cut = truncate(&mut own, long, &style, 260.0);
@@ -1321,19 +1357,20 @@ mod tests {
                 title: Some(long.into()),
             },
             1000.0,
+            None,
         );
         assert!(
             size[0] <= TITLE_MAX + 32.0 + 1.0 && size[1] == REST_H,
             "{size:?}"
         );
-        let (_, _, empty) = node(&mut own, &Content::Rest { title: None }, 1000.0);
+        let (_, _, empty) = node(&mut own, &Content::Rest { title: None }, 1000.0, None);
         assert_eq!(empty, [EMPTY_W, REST_H]);
     }
 
     #[test]
     fn the_question_lists_its_answers_as_rows_with_their_keys() {
         let mut own = OwnUi::default();
-        let (_, hits, size) = node(&mut own, &question(), 1000.0);
+        let (_, hits, size) = node(&mut own, &question(), 1000.0, None);
         let rows: Vec<_> = hits
             .iter()
             .filter(|(h, _)| matches!(h, Hit::Row(_)))
@@ -1353,5 +1390,50 @@ mod tests {
         assert_eq!(content_alpha([400.0, 300.0], [400.0, 300.0]), 1.0);
         assert_eq!(content_alpha([100.0, 32.0], [400.0, 300.0]), 0.0);
         assert!(content_alpha([380.0, 290.0], [400.0, 300.0]) > 0.5);
+    }
+}
+
+#[cfg(test)]
+mod design_tests {
+    use super::*;
+
+    #[test]
+    fn the_list_highlight_stays_in_one_row_and_inside_the_body_as_it_grows() {
+        let mut own = OwnUi::default();
+        let (_, hits, size) = node(&mut own, &tests::question(), 1000.0, Some(2));
+        let rows: Vec<[f32; 4]> = hits
+            .iter()
+            .filter_map(|(h, r)| matches!(h, Hit::Row(_)).then_some(*r))
+            .collect();
+        // Rows touch, LIST_PAD in from the sides, and the corner is concentric with theirs.
+        for w in rows.windows(2) {
+            assert_eq!(w[0][1] + w[0][3], w[1][1]);
+        }
+        assert_eq!(rows[0][0], LIST_PAD);
+        assert_eq!(rows[0][0] + rows[0][2], size[0] - LIST_PAD);
+        assert_eq!(MAX_RADIUS, design::concentric(design::ROW_RADIUS, LIST_PAD));
+        // On the springs from the resting pill to the list, for every row the keys reach.
+        let screen_w = 1280.0;
+        let at = [((screen_w - size[0]) / 2.0).round(), TOP];
+        let (mut w, mut h) = (Spring::at(EMPTY_W), Spring::at(REST_H));
+        for frame in 0..200 {
+            w.step(size[0], GROW_W, 1.0 / 144.0);
+            h.step(size[1], GROW_H, 1.0 / 144.0);
+            let body = shapes(screen_w, [w.x, h.x], None, None).body;
+            let inner = design::inset(body, LIST_PAD);
+            for row in 0..rows.len() {
+                let Some((rect, shown)) = highlight_place(&rows, row, at, body) else {
+                    continue;
+                };
+                let within = |a: [f32; 4], b: [f32; 4]| {
+                    a[0] >= b[0] - 1e-3
+                        && a[1] >= b[1] - 1e-3
+                        && a[0] + a[2] <= b[0] + b[2] + 1e-3
+                        && a[1] + a[3] <= b[1] + b[3] + 1e-3
+                };
+                assert!(within(shown, inner), "frame {frame} row {row}");
+                assert!(within(shown, rect), "frame {frame} row {row}: one row only");
+            }
+        }
     }
 }

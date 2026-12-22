@@ -14,6 +14,7 @@ agentwm continues the Rust architecture of kwm (`~/Projects/kwm`, archived at gi
 - Never touch the user's running session: nested tests use their own temporary XDG dirs. Never write to the real `~/.config`.
 - When copying or adapting code from kwm or niri, say where it came from (repository and commit) at the top of the file (for a whole crate, in its `lib.rs`).
 - Keep comments to what the code cannot say itself.
+- All UI follows docs/TASARIM.md; new components and any design choice not covered there are decided with the owner first.
 - Docs in `docs/` are written in Turkish, in plain language. Code, identifiers, commit messages and this file are in English.
 - Commit and push on your own, without asking, once the checks above pass: one commit per finished, tested piece of work, pushed to `origin main`. Never force-push or rewrite pushed history.
 - GitHub CI runs only for finished stages. When a whole stage of `docs/ROADMAP.md` is done and approved, tag that commit `stage-N` and push the tag; that runs CI. Until then the local checks above are the gate.

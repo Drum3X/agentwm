@@ -299,6 +299,14 @@ impl Tokens {
         }
     }
 
+    /// A pressed list row: the highlight one step stronger.
+    pub fn highlight_pressed(&self) -> Ink {
+        Ink {
+            color: self.highlight.color,
+            alpha: (self.highlight.alpha * crate::design::PRESSED_STEP).min(1.0),
+        }
+    }
+
     /// The tokens for glass `dark` of the way from light (0) to dark (1): the class past the
     /// middle, as the painters pick it.
     pub fn for_dark(dark: f32) -> Tokens {

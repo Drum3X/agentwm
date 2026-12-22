@@ -2,6 +2,7 @@
 //! ported 1:1 from `src/components/liquid-glass/glass-date-reel.tsx` of
 //! github.com/bilalgursen/liquid-glass at ce60ac1, MIT.
 
+use crate::ts;
 use std::collections::HashMap;
 
 use agentwm_gfx::liquid::date_reel::{
@@ -15,7 +16,7 @@ use crate::{
 };
 
 const COL_PAD_X: f32 = 8.0; // px-2 -> 8px each side
-const FONT_SIZE: f32 = 18.0; // text-lg
+const FONT_SIZE: f32 = ts::TITLE2.size;
 const FOCUS_RADIUS: f32 = 12.0; // rounded-xl
 
 /// Convenience constructor for the kit's `GlassDateReel`.

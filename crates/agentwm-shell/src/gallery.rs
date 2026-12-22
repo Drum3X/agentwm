@@ -1,5 +1,5 @@
 use agentwm_text::Style;
-use agentwm_ui::{Align, Colour, Node};
+use agentwm_ui::{Align, Colour, Node, text_style, ts};
 
 use crate::{clock, today, wall_time};
 
@@ -308,7 +308,7 @@ pub(crate) fn gallery_with_readout(
             use agentwm_ui::{Material, checkbox, slider, switch};
             let label = |text: &str| Node::Text {
                 text: text.into(),
-                style: Style::new(14.0, 500),
+                style: text_style(ts::BODY, 500),
                 colour: Colour::TEXT,
             };
             Node::Glass {
@@ -581,7 +581,7 @@ pub(crate) fn gallery_with_readout(
                 tracking: 0.0,
                 tabular_nums: false,
             };
-            let mut clock_style = Style::new(72.0, 600);
+            let mut clock_style = text_style(ts::DISPLAY_LARGE, 600);
             clock_style.tracking = -0.025;
             // Words straight on the page: their ink follows the page under them.
             let clock_col = Node::Column {
@@ -598,7 +598,7 @@ pub(crate) fn gallery_with_readout(
                                 children: vec![
                                     Node::Text {
                                         text: "Time to ".into(),
-                                        style: Style::new(18.0, 300),
+                                        style: text_style(ts::TITLE2, 300),
                                         colour: muted,
                                     },
                                     Node::Text {
@@ -639,7 +639,7 @@ pub(crate) fn gallery_with_readout(
                         [288.0, 96.0],
                         rgb(249, 115, 22),
                         [1.0; 3],
-                        Style::new(20.0, 600),
+                        text_style(ts::TITLE1, 600),
                     ),
                     slide_to_confirm(
                         151,
@@ -701,7 +701,7 @@ pub(crate) fn gallery_with_readout(
         }
         "date-reel" => {
             use agentwm_ui::{DateReelLocale, DateReelMode, MinuteStep, date_reel};
-            let mut readout_style = Style::new(14.0, 400);
+            let mut readout_style = text_style(ts::BODY, 400);
             readout_style.tabular_nums = true;
             let readout_col = Colour::TERTIARY;
             Node::Column {
@@ -774,16 +774,17 @@ pub(crate) fn gallery_with_readout(
 fn cards() -> Node {
     use agentwm_ui::{Icon, Material};
     let ink = Colour::TEXT;
-    let line = |text: &str, size: f32, weight: u16, tracking: f32, height: f32| {
-        let mut style = Style::new(size, weight);
-        style.tracking = tracking;
-        Node::Line {
-            text: text.into(),
-            style,
-            colour: ink,
-            height,
-        }
-    };
+    let line =
+        |text: &str, role: agentwm_ui::TextStyle, weight: u16, tracking: f32, height: f32| {
+            let mut style = agentwm_ui::text_style(role, weight);
+            style.tracking = tracking;
+            Node::Line {
+                text: text.into(),
+                style,
+                colour: ink,
+                height,
+            }
+        };
     let dim = |node| Node::Dim {
         alpha: 0.6,
         child: Box::new(node),
@@ -831,7 +832,7 @@ fn cards() -> Node {
                     vec![
                         Node::Row {
                             children: vec![
-                                line("Istanbul", 13.0, 600, 0.0, 19.5),
+                                line("Istanbul", ts::CALLOUT, 600, 0.0, 19.5),
                                 Node::Icon {
                                     icon: Icon::Navigation,
                                     size: 10.0,
@@ -844,7 +845,7 @@ fn cards() -> Node {
                             align: Align::Center,
                         },
                         Node::Space { size: [0.0, 2.0] },
-                        line("16°", 44.0, 300, -0.04, 44.0),
+                        line("16°", ts::DISPLAY_SMALL, 300, -0.04, 44.0),
                     ],
                     0.0,
                 ),
@@ -857,8 +858,8 @@ fn cards() -> Node {
                             filled: true,
                         },
                         Node::Space { size: [0.0, 4.0] },
-                        line("Cloudy", 12.0, 600, 0.0, 16.5),
-                        dim(line("H:19° L:15°", 12.0, 600, 0.0, 16.5)),
+                        line("Cloudy", ts::SUBHEADLINE, 600, 0.0, 16.5),
+                        dim(line("H:19° L:15°", ts::SUBHEADLINE, 600, 0.0, 16.5)),
                     ],
                     0.0,
                 ),
@@ -876,8 +877,8 @@ fn cards() -> Node {
             },
             column(
                 vec![
-                    line(title, 13.0, 600, 0.0, 16.25),
-                    dim(line(note, 11.0, 500, 0.0, 16.5)),
+                    line(title, ts::CALLOUT, 600, 0.0, 16.25),
+                    dim(line(note, ts::SUBHEADLINE, 500, 0.0, 16.5)),
                 ],
                 0.0,
             ),
@@ -894,8 +895,8 @@ fn cards() -> Node {
             vec![
                 Node::Apart {
                     children: vec![
-                        line(day, 14.0, 600, 0.0, 21.0),
-                        line(&date.to_string(), 34.0, 600, -0.05, 34.0),
+                        line(day, ts::BODY, 600, 0.0, 21.0),
+                        line(&date.to_string(), ts::DISPLAY_MINI, 600, -0.05, 34.0),
                     ],
                     length: 214.0,
                     vertical: false,
@@ -931,13 +932,13 @@ fn counter_demo(range: &str) -> Node {
         .map_or((1, 52.1), |(i, r)| (i, r.2));
     // `tracking-tight` on the paragraph: -0.025em of its 60 px, inherited as px.
     let tight = -0.025 * 60.0;
-    let mut figure = Style::new(60.0, 600);
+    let mut figure = text_style(ts::DISPLAY, 600);
     figure.tabular_nums = true;
     figure.tracking = tight / 60.0;
-    let mut unit = Style::new(24.0, 500);
+    let mut unit = text_style(ts::LARGE_TITLE, 500);
     unit.tabular_nums = true;
     unit.tracking = tight / 24.0;
-    let label = Style::new(14.0, 400);
+    let label = text_style(ts::BODY, 400);
     Node::Column {
         children: vec![
             Node::Column {
@@ -1049,27 +1050,17 @@ impl IslandDemo {
 /// The Island page: the island over its area, and buttons that put it in each state.
 pub(crate) fn island_page(demo: &IslandDemo) -> Node {
     use agentwm_ui::{
-        Icon, Islet, IsletMark, Material, SelectOption, Side, Size, button, island, select_list,
+        Icon, Islet, IsletMark, Material, SelectOption, Side, Size, button, icon_button, island,
+        select_list,
     };
     let red = agentwm_gfx::theme::Tokens::LIGHT.destructive;
-    let close = Node::Glass {
-        id: ISLAND_CLOSE,
-        child: Box::new(Node::Icon {
-            icon: Icon::Close,
-            size: 16.0,
-            colour: Colour::TEXT,
-            filled: false,
-        }),
-        radius: None,
-        min: [32.0, 32.0],
-        material: Material::CLEAR,
-    };
+    let close = icon_button(ISLAND_CLOSE, Icon::Close, 32.0, Colour::TEXT);
     let content = if demo.message {
         Some(Node::Row {
             children: vec![
                 Node::Text {
                     text: "Config error: line 12, unknown key \"gaps\"".into(),
-                    style: Style::new(14.0, 500),
+                    style: text_style(ts::BODY, 500),
                     colour: Colour::TEXT,
                 },
                 close,
@@ -1083,7 +1074,7 @@ pub(crate) fn island_page(demo: &IslandDemo) -> Node {
             children: vec![
                 Node::Text {
                     text: "An agent asks to use your browser".into(),
-                    style: Style::new(14.0, 600),
+                    style: text_style(ts::BODY, 600),
                     colour: Colour::TEXT,
                 },
                 select_list(
@@ -1102,7 +1093,7 @@ pub(crate) fn island_page(demo: &IslandDemo) -> Node {
                 ),
             ],
             gap: 8.0,
-            pad: [16.0, 6.0, 6.0, 6.0],
+            pad: [16.0, 8.0, 8.0, 8.0],
             align: Align::Start,
         })
     } else {
@@ -1171,7 +1162,7 @@ pub(crate) fn island_page(demo: &IslandDemo) -> Node {
             },
             Node::Text {
                 text: demo.said.clone().unwrap_or_default(),
-                style: Style::new(14.0, 500),
+                style: text_style(ts::BODY, 500),
                 colour: Colour::TEXT,
             },
         ],
@@ -1205,6 +1196,9 @@ pub(crate) fn island_log(
             Item::Glass { id, body, .. } => {
                 let _ = write!(out, " glass={id}:{}", r(body));
             }
+            Item::IconButton { id, rect, .. } => {
+                let _ = write!(out, " icon={id}:{}", r(rect));
+            }
             Item::SelectList { rows, .. } => {
                 for (n, row) in rows.iter().enumerate() {
                     let _ = write!(out, " row={n}:{}", r(&row.3));
@@ -1215,7 +1209,10 @@ pub(crate) fn island_log(
     }
     let f = ui.button_feel(ISLAND).unwrap_or_default();
     let _ = write!(out, " feel={:.3},{:.3},{:.3}", f[0], f[1], f[2]);
-    for id in [ISLAND_BANG, ISLAND_DOT, ISLAND_CLOSE] {
+    if let Some((hover, press)) = ui.icon_button_state(ISLAND_CLOSE) {
+        let _ = write!(out, " close={hover},{press}");
+    }
+    for id in [ISLAND_BANG, ISLAND_DOT] {
         if let Some(f) = ui.button_feel(id) {
             let _ = write!(out, " feel{id}={:.3},{:.3},{:.3}", f[0], f[1], f[2]);
         }

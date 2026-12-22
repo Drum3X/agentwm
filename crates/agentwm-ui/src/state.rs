@@ -4,7 +4,7 @@ use agentwm_gfx::liquid::{
     AccordionMotion, Button, DialogMotion, Field, Opening, Pointer, Popup, Spring, SurfaceLight,
     ToasterMotion, controls::Control, overlay::toast as toast_tune,
 };
-use agentwm_text::{Fonts, Run, Style};
+use agentwm_text::{Fonts, Run};
 
 use crate::icons::Icon;
 use crate::*;
@@ -15,6 +15,7 @@ pub(crate) struct SelectState {
     pub(crate) popup: Popup,
     pub(crate) selected: Option<usize>,
     pub(crate) hovered: Option<usize>,
+    pub(crate) hl: agentwm_gfx::design::Highlight,
 }
 
 impl Default for SelectState {
@@ -23,6 +24,7 @@ impl Default for SelectState {
             popup: Popup::new(),
             selected: None,
             hovered: None,
+            hl: Default::default(),
         }
     }
 }
@@ -32,6 +34,7 @@ impl Default for SelectState {
 pub(crate) struct MenuState {
     pub(crate) popup: Popup,
     pub(crate) hovered: Option<usize>,
+    pub(crate) hl: agentwm_gfx::design::Highlight,
     pub(crate) last_action: Option<usize>,
 }
 
@@ -56,6 +59,7 @@ impl Default for PopoverState {
 pub(crate) struct GrowMenuState {
     pub(crate) popup: Popup,
     pub(crate) hovered: Option<usize>,
+    pub(crate) hl: agentwm_gfx::design::Highlight,
     pub(crate) last_action: Option<usize>,
 }
 
@@ -64,6 +68,7 @@ impl Default for GrowMenuState {
         GrowMenuState {
             popup: Popup::with_opening(Opening::Grow),
             hovered: None,
+            hl: Default::default(),
             last_action: None,
         }
     }
@@ -306,6 +311,7 @@ pub(crate) struct SearchState {
     pub(crate) was_apart: bool,
     pub(crate) highlighted: usize,
     pub(crate) hovered_row: Option<usize>,
+    pub(crate) hl: agentwm_gfx::design::Highlight,
     pub(crate) last_opened: Option<String>,
     pub(crate) last_results: Vec<(String, Option<String>, Icon)>,
     pub(crate) blink: f32,
@@ -323,6 +329,7 @@ impl SearchState {
             was_apart: false,
             highlighted: 0,
             hovered_row: None,
+            hl: agentwm_gfx::design::Highlight::on(Some(0)),
             last_opened: None,
             last_results: Vec::new(),
             blink: 0.0,
@@ -426,8 +433,8 @@ impl AccordionState {
             // `glass-accordion.tsx`: `px-6` (24 px padding each side), 16 px font-semibold question,
             // 16 px leading-[26px] answer + 10 px bottom padding (`pb-2.5`).
             let text_w = (width - 48.0).max(80.0);
-            let qstyle = Style::new(16.0, 600);
-            let astyle = Style::new(16.0, 400);
+            let qstyle = text_style(ts::TITLE3, 600);
+            let astyle = text_style(ts::TITLE3, 400);
             let mut questions = Vec::with_capacity(items.len());
             let mut answers = Vec::with_capacity(items.len());
             let mut body_heights = Vec::with_capacity(items.len());
@@ -564,26 +571,27 @@ pub(crate) const SELECT_TRIGGER_H: f32 = 48.0;
 pub(crate) const SELECT_PAD_LEFT: f32 = 20.0;
 pub(crate) const SELECT_PAD_RIGHT: f32 = 16.0;
 pub(crate) const SELECT_GAP: f32 = 12.0;
-pub(crate) const SELECT_PANEL_PAD: f32 = 6.0;
-pub(crate) const SELECT_PANEL_RADIUS: f32 = 24.0;
-pub(crate) const SELECT_OPTION_H: f32 = 40.0;
-pub(crate) const SELECT_OPTION_RADIUS: f32 = 16.0;
-pub(crate) const SELECT_OPTION_PAD_X: f32 = 14.0;
+pub(crate) const SELECT_PANEL_PAD: f32 = design::LIST_INSET;
+pub(crate) const SELECT_PANEL_RADIUS: f32 = design::LIST_RADIUS;
+pub(crate) const SELECT_OPTION_H: f32 = design::ROW_H;
+pub(crate) const SELECT_OPTION_RADIUS: f32 = design::ROW_RADIUS;
+pub(crate) const SELECT_OPTION_PAD_X: f32 = design::space::M;
 pub(crate) const MENU_MIN_W: f32 = 176.0;
-pub(crate) const MENU_ITEM_H: f32 = 40.0;
+pub(crate) const MENU_ITEM_H: f32 = design::ROW_H;
 pub(crate) const MENU_SEP_H: f32 = 9.0;
-pub(crate) const POPOVER_PANEL_RADIUS: f32 = 26.0;
+pub(crate) const POPOVER_PANEL_RADIUS: f32 =
+    design::concentric(POPOVER_ACTION_H / 2.0, POPOVER_PAD);
 pub(crate) const POPOVER_PAD: f32 = 16.0;
 pub(crate) const POPOVER_GAP: f32 = 12.0;
 pub(crate) const POPOVER_ACTION_H: f32 = 40.0;
-pub(crate) const POPOVER_ACTION_GAP: f32 = 6.0;
+pub(crate) const POPOVER_ACTION_GAP: f32 = design::space::S;
 pub(crate) const TABS_PAD: f32 = 4.0;
 pub(crate) const TABS_GAP: f32 = 4.0;
-pub(crate) const DIALOG_PAD_X: f32 = 22.0;
-pub(crate) const DIALOG_PAD_TOP: f32 = 23.0;
-pub(crate) const DIALOG_PAD_BOTTOM: f32 = 14.0;
+pub(crate) const DIALOG_PAD_X: f32 = design::space::XXL;
+pub(crate) const DIALOG_PAD_TOP: f32 = design::space::XXL;
+pub(crate) const DIALOG_PAD_BOTTOM: f32 = design::space::L;
 pub(crate) const DIALOG_BTN_H: f32 = 48.0;
-pub(crate) const DIALOG_BTN_GAP: f32 = 10.0;
+pub(crate) const DIALOG_BTN_GAP: f32 = design::space::M;
 pub(crate) const ACCORDION_HEADER_H: f32 = 44.0;
 pub(crate) const TOAST_W: f32 = 360.0;
 pub(crate) const TOAST_H: f32 = 72.0;
@@ -610,19 +618,23 @@ pub(crate) fn dialog_pane_height(
 ) -> f32 {
     let inner_w = (pane_width - 2.0 * DIALOG_PAD_X).max(40.0);
     let title_h = fonts
-        .shape(title, &Style::new(17.0, 600))
+        .shape(title, &text_style(ts::TITLE2, 600))
         .height()
         .max(20.0);
-    let desc_lines = wrap_lines(fonts, description, &Style::new(15.0, 400), inner_w)
+    let desc_lines = wrap_lines(fonts, description, &text_style(ts::BODY, 400), inner_w)
         .len()
         .max(1);
-    let input_h = if has_input { 10.0 + 44.0 } else { 0.0 };
+    let input_h = if has_input {
+        design::space::M + 44.0
+    } else {
+        0.0
+    };
     DIALOG_PAD_TOP
         + title_h
-        + 6.0
-        + desc_lines as f32 * 20.0
+        + design::space::S
+        + desc_lines as f32 * ts::BODY.line
         + input_h
-        + 18.0
+        + design::space::L
         + DIALOG_BTN_H
         + DIALOG_PAD_BOTTOM
 }
@@ -647,9 +659,9 @@ pub(crate) fn dialog_pane_rect(
 }
 
 pub(crate) fn dialog_button_rects(pane: [f32; 4], sc: f32) -> ([f32; 4], [f32; 4]) {
-    // `glass-dialog.tsx` lines 109–113 & 259 (`-mx-2` inside `px-[22px]` = 14 px from pane edge):
-    // 14 px inset + 24 px capsule radius = 38 px concentric pane corner radius.
-    let pad_x = 14.0 * sc;
+    // The buttons sit as far in from the sides as from the bottom, so their capsule corners are
+    // concentric with the pane (`overlay::dialog::RADIUS`).
+    let pad_x = DIALOG_PAD_BOTTOM * sc;
     let gap = DIALOG_BTN_GAP * sc;
     let pad_bottom = DIALOG_PAD_BOTTOM * sc;
     let btn_h = DIALOG_BTN_H * sc;
@@ -693,7 +705,7 @@ pub(crate) fn toast_close_rect(card: [f32; 4]) -> [f32; 4] {
 }
 
 pub(crate) fn toast_action_width(fonts: &mut Fonts, label: &str) -> f32 {
-    (fonts.shape(label, &Style::new(13.0, 600)).width + 28.0).max(48.0)
+    (fonts.shape(label, &text_style(ts::CALLOUT, 600)).width + 28.0).max(48.0)
 }
 
 pub(crate) fn toast_action_rect(card: [f32; 4], aw: f32) -> [f32; 4] {
@@ -708,9 +720,9 @@ pub(crate) fn toast_action_rect(card: [f32; 4], aw: f32) -> [f32; 4] {
 
 pub(crate) fn tabs_metrics(size: Size) -> (f32, f32, f32) {
     match size {
-        Size::Small => (28.0, 12.0, 12.0),
-        Size::Medium => (32.0, 14.0, 13.0),
-        Size::Large | Size::ExtraLarge => (40.0, 16.0, 14.0),
+        Size::Small => (28.0, 12.0, ts::SUBHEADLINE.size),
+        Size::Medium => (32.0, 14.0, ts::CALLOUT.size),
+        Size::Large | Size::ExtraLarge => (40.0, 16.0, ts::BODY.size),
     }
 }
 
@@ -739,13 +751,13 @@ pub(crate) fn slider_track(size: Size) -> f32 {
     }
 }
 
-pub(crate) const SEARCH_ROW_H: f32 = 40.0;
+pub(crate) const SEARCH_ROW_H: f32 = design::ROW_H;
 
 pub(crate) fn input_metrics(size: Size) -> (f32, f32, f32, f32) {
     match size {
-        Size::Small => (32.0, 12.0, 13.0, 14.0),
-        Size::Medium => (40.0, 16.0, 14.0, 16.0),
-        Size::Large | Size::ExtraLarge => (48.0, 18.0, 16.0, 18.0),
+        Size::Small => (32.0, 12.0, ts::CALLOUT.size, 14.0),
+        Size::Medium => (40.0, 16.0, ts::BODY.size, 16.0),
+        Size::Large | Size::ExtraLarge => (48.0, 18.0, ts::TITLE3.size, 18.0),
     }
 }
 

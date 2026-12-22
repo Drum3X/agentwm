@@ -61,8 +61,9 @@ pub mod dialog {
 
     /// Backdrop dim opacity when fully open (`DIM = 0.3`).
     pub const DIM: f32 = 0.3;
-    /// Dialog pane corner radius (`rounded-[38px]`).
-    pub const RADIUS: f32 = 38.0;
+    /// Dialog pane corner radius: concentric with its 48 px capsule buttons, 16 px in from the
+    /// edge (docs/TASARIM.md; the kit had `rounded-[38px]` with a 14 px inset).
+    pub const RADIUS: f32 = crate::design::concentric(24.0, crate::design::space::L);
     /// Enter spring (`omega = 16, zeta = 0.6`).
     pub const ENTER_SPRING: Motion = Motion {
         omega: 16.0,

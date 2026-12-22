@@ -14,8 +14,8 @@ use crate::paint::{blit_transformed_clipped, fill_alpha, shape_truncated};
 use crate::state::*;
 use crate::*;
 
-/// The largest corner once it grows.
-pub(crate) const MAX_RADIUS: f32 = 30.0;
+/// The largest corner once it grows: concentric with list rows LIST_INSET in.
+pub(crate) const MAX_RADIUS: f32 = agentwm_gfx::design::LIST_RADIUS;
 /// The gap an islet parts to.
 pub(crate) const GAP: f32 = 10.0;
 /// How soft the bridge to an islet is while it is close: it stretches into a neck and snaps.
@@ -241,7 +241,7 @@ impl IslandState {
 /// One select list's highlight across frames.
 #[derive(Default)]
 pub(crate) struct ListState {
-    pub(crate) highlighted: Option<usize>,
+    pub(crate) hl: agentwm_gfx::design::Highlight,
     pub(crate) selected: Option<usize>,
     pressed: Option<usize>,
     last_at: Option<[f32; 2]>,
@@ -394,20 +394,22 @@ impl Ui {
     ) {
         let text_colour = Colour::TEXT.pick(dark);
         let state = self.lists.entry(id).or_insert_with(|| ListState {
-            highlighted: Some(start.min(options.len().saturating_sub(1))),
+            hl: agentwm_gfx::design::Highlight::on(Some(
+                start.min(options.len().saturating_sub(1)),
+            )),
             ..ListState::default()
         });
-        let (highlighted, selected) = (state.highlighted, state.selected);
+        let (highlighted, selected) = (state.hl.shown().map(|(r, _)| r), state.selected);
         let rows = options
             .iter()
             .enumerate()
             .map(|(i, o)| {
                 let weight = if selected == Some(i) { 600 } else { 500 };
-                let run = self.fonts.shape(&o.label, &Style::new(15.0, weight));
+                let run = self.fonts.shape(&o.label, &text_style(ts::BODY, weight));
                 let hint = o
                     .hint
                     .as_ref()
-                    .map(|h| self.fonts.shape(h, &Style::new(13.0, 500)));
+                    .map(|h| self.fonts.shape(h, &text_style(ts::CALLOUT, 500)));
                 let rect = [
                     at[0],
                     at[1] + i as f32 * SELECT_OPTION_H,
@@ -488,13 +490,15 @@ impl Ui {
                     // The pointer moves the highlight only when it moves, so keys keep theirs.
                     if bg_pointer.at != st.last_at {
                         st.last_at = bg_pointer.at;
-                        if under.is_some() && under != st.highlighted {
-                            st.highlighted = under;
-                            moving = true;
-                        }
+                        moving |= st.hl.pointer(under);
                     }
                     if bg_pointer.down && !self.was_down {
                         st.pressed = under;
+                    }
+                    let pressed = bg_pointer.down && st.pressed.is_some() && st.pressed == under;
+                    if st.hl.pressed != pressed {
+                        st.hl.pressed = pressed;
+                        moving = true;
                     }
                     if !bg_pointer.down
                         && self.was_down
@@ -505,6 +509,7 @@ impl Ui {
                         self.chosen.push((*id, Some(row)));
                         moving = true;
                     }
+                    moving |= st.hl.step(dt);
                 }
                 _ => {}
             }
@@ -526,21 +531,22 @@ impl Ui {
             };
             let st = self.lists.entry(*id).or_default();
             let enabled: Vec<usize> = (0..rows.len()).filter(|&i| !rows[i].2).collect();
-            let at = st
-                .highlighted
-                .and_then(|h| enabled.iter().position(|&i| i == h));
+            let at = st.hl.row.and_then(|h| enabled.iter().position(|&i| i == h));
+            let shown = st.hl.shown().is_some();
             match key {
                 Key::Down | Key::Up => {
+                    // A faded highlight comes back on its row first.
                     let next = match (at, key) {
                         (None, _) => 0,
+                        (Some(p), _) if !shown => p,
                         (Some(p), Key::Down) => (p + 1).min(enabled.len().saturating_sub(1)),
                         (Some(p), _) => p.saturating_sub(1),
                     };
-                    st.highlighted = enabled.get(next).copied();
+                    st.hl.key(enabled.get(next).copied());
                     return true;
                 }
                 Key::Enter => {
-                    if let Some(h) = st.highlighted {
+                    if let Some((h, _)) = st.hl.shown() {
                         st.selected = Some(h);
                         self.chosen.push((*id, Some(h)));
                     }
@@ -553,7 +559,7 @@ impl Ui {
                 Key::Char(c) if c.is_ascii_digit() && c != '0' => {
                     let row = c as usize - '1' as usize;
                     if rows.get(row).is_some_and(|r| !r.2) {
-                        st.highlighted = Some(row);
+                        st.hl.key(Some(row));
                         st.selected = Some(row);
                         self.chosen.push((*id, Some(row)));
                         return true;
@@ -695,15 +701,26 @@ impl Ui {
         let dst = |r: [f32; 4]| [r[0] - shift[0], r[1] - shift[1], r[2], r[3]];
         let clip = Some((dst(*body), *radius));
         let mut at = i + 1;
-        let mut groups = vec![(label.0, label.1, *body, false)];
-        groups.extend(contents.iter().map(|&(n, a, r)| (n, a, r, true)));
-        for (n, alpha, rect, clipped) in groups {
+        let mut groups = vec![(label.0, label.1, *body, false, false)];
+        let last = contents.len().saturating_sub(1);
+        groups.extend(
+            contents
+                .iter()
+                .enumerate()
+                .map(|(k, &(n, a, r))| (n, a, r, true, k < last)),
+        );
+        for (n, alpha, rect, clipped, leaving) in groups {
             let end = (at + n).min(items.len());
             if n > 0 {
                 let pad = 2.0;
                 let lw = ((rect[2] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
                 let lh = ((rect[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
                 let mut local = vec![[0.0f32; 4]; lw * lh];
+                // Lists in the content keep their highlight inside the body, LIST_INSET in;
+                // content on its way out shows none, so only one highlight is ever seen.
+                self.list_clip = clipped
+                    .then(|| agentwm_gfx::design::inset(*body, agentwm_gfx::design::LIST_INSET));
+                self.list_muted = leaving;
                 self.paint_shifted(
                     &items[at..end],
                     [rect[0] - pad, rect[1] - pad],
@@ -712,6 +729,8 @@ impl Ui {
                     lw,
                     false,
                 );
+                self.list_clip = None;
+                self.list_muted = false;
                 let (o, s) = if clipped {
                     ([0.0; 2], [1.0; 2])
                 } else {
@@ -795,7 +814,7 @@ impl Ui {
         at - i - 1
     }
 
-    /// Paints a select list's rows as the Select paints its own.
+    /// Paints a select list's rows as the Select paints its own, and its one highlight.
     pub(crate) fn paint_select_list(
         &mut self,
         item: &Item,
@@ -805,8 +824,8 @@ impl Ui {
         width: usize,
     ) {
         let Item::SelectList {
+            id,
             rows,
-            highlighted,
             dark,
             text_colour,
             ..
@@ -814,14 +833,43 @@ impl Ui {
         else {
             return;
         };
+        let hl = self.lists.get(id).map(|s| s.hl).unwrap_or_default();
+        let all = rows.iter().fold(None::<[f32; 4]>, |acc, r| {
+            let r = r.3;
+            Some(match acc {
+                None => r,
+                Some(a) => {
+                    let x0 = a[0].min(r[0]);
+                    let y0 = a[1].min(r[1]);
+                    let x1 = (a[0] + a[2]).max(r[0] + r[2]);
+                    let y1 = (a[1] + a[3]).max(r[1] + r[3]);
+                    [x0, y0, x1 - x0, y1 - y0]
+                }
+            })
+        });
+        let inner = self.list_clip.or(all).unwrap_or_default();
+        let mut keyed_row = None;
+        if !self.list_muted
+            && let Some((row, _)) = hl.shown()
+            && let Some((_, _, false, rect)) = rows.get(row)
+        {
+            let rect = *rect;
+            let keyed = self.paint_highlight(
+                *id, &hl, rect, rect, inner, *dark, 1.0, shift, scale, layer, width,
+            );
+            if keyed {
+                keyed_row = Some(row);
+            }
+        }
         for (idx, (run, hint, disabled, rect)) in rows.iter().enumerate() {
             let r = [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]];
+            let on_accent = keyed_row == Some(idx);
             paint_option_row(
                 &mut self.fonts,
                 r,
                 run,
                 hint.as_ref(),
-                *highlighted == Some(idx) && !*disabled,
+                on_accent,
                 if *disabled { 0.4 } else { 1.0 },
                 *dark,
                 *text_colour,
@@ -833,14 +881,14 @@ impl Ui {
     }
 }
 
-/// One of a Select's rows: its highlight pill, its word and its key hint at the end.
+/// One of a Select's rows: its word and its key hint at the end; white on the accent.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_option_row(
     fonts: &mut agentwm_text::Fonts,
     rect: [f32; 4],
     run: &Run,
     hint: Option<&Run>,
-    highlighted: bool,
+    on_accent: bool,
     alpha: f32,
     dark: f32,
     text_colour: Rgb,
@@ -849,18 +897,11 @@ pub(crate) fn paint_option_row(
     width: usize,
 ) {
     let tokens = Tokens::for_dark(dark);
-    if highlighted {
-        let hl = tokens.highlight;
-        fill_alpha(
-            rect,
-            SELECT_OPTION_RADIUS,
-            hl.color,
-            hl.alpha * alpha,
-            scale,
-            layer,
-            width,
-        );
-    }
+    let (text_colour, hint_colour) = if on_accent {
+        ([1.0; 3], [1.0; 3])
+    } else {
+        (text_colour, tokens.text_secondary)
+    };
     let baseline = rect[1] + (rect[3] - run.height()) / 2.0 + run.ascent;
     fonts.paint(
         run,
@@ -879,7 +920,7 @@ pub(crate) fn paint_option_row(
             rect[0] + rect[2] - SELECT_OPTION_PAD_X - h.width,
             baseline,
             scale,
-            tokens.text_secondary,
+            hint_colour,
             alpha,
             layer,
             width,
@@ -953,10 +994,10 @@ mod tests {
             children: vec![
                 Node::Text {
                     text: "A long message that needs room".into(),
-                    style: Style::new(14.0, 500),
+                    style: text_style(ts::BODY, 500),
                     colour: Colour::TEXT,
                 },
-                button(520, "×", Size::Small, Material::CLEAR, Colour::TEXT, None),
+                icon_button(520, Icon::Close, 32.0, Colour::TEXT),
             ],
             gap: 12.0,
             pad: [12.0, 12.0, 12.0, 20.0],
@@ -979,7 +1020,7 @@ mod tests {
                 true,
             )],
             gap: 0.0,
-            pad: [6.0; 4],
+            pad: [agentwm_gfx::design::LIST_INSET; 4],
             align: Align::Start,
         }
     }
@@ -1102,16 +1143,22 @@ mod tests {
         run(&mut ui, &grown, at(spot, false), 3);
         assert!(ui.take_clicked_buttons().is_empty());
         assert_eq!(ui.button_feel(ID).unwrap()[1], 0.0);
-        // Its close button is a button of its own, with its hover and press.
+        // Its close button is a flat button of its own (no glass on glass), with its hover
+        // and press.
         let close = items
             .iter()
             .find_map(|i| match i {
-                Item::Glass { id: 520, body, .. } => Some(*body),
+                Item::IconButton { id: 520, rect, .. } => Some(*rect),
                 _ => None,
             })
             .unwrap();
         run(&mut ui, &grown, at(centre(close), false), 20);
-        assert!(ui.button_feel(520).unwrap()[0] > 0.5);
+        assert_eq!(ui.icon_button_state(520), Some((true, false)));
+        assert_eq!(
+            ui.button_feel(ID).unwrap()[0],
+            0.0,
+            "the island itself does not swell"
+        );
         run(&mut ui, &grown, at(centre(close), true), 3);
         run(&mut ui, &grown, at(centre(close), false), 1);
         assert_eq!(ui.take_clicked_buttons(), vec![520]);
@@ -1159,30 +1206,43 @@ mod tests {
     }
 
     #[test]
-    fn glass_inside_the_content_lies_over_the_island_and_fades_with_it() {
+    fn the_close_button_inside_the_glass_is_flat_with_no_glass_of_its_own() {
         let mut ui = ui();
         run(&mut ui, &node(None, vec![]), Pointer::default(), 2);
         let grown = node(Some(message()), vec![]);
-        let (items, alpha) = (0..200)
-            .find_map(|_| {
-                run(&mut ui, &grown, Pointer::default(), 1);
-                let items = ui.layout(&grown, [0.0, 0.0], 1.0);
-                let a = match &items[0] {
-                    Item::Island { contents, .. } => contents.first().map_or(0.0, |c| c.1),
-                    _ => panic!(),
-                };
-                (a > 0.05 && a < 0.95).then_some((items, a))
+        run(&mut ui, &grown, Pointer::default(), 300);
+        let items = ui.layout(&grown, [0.0, 0.0], 1.0);
+        let ids: Vec<u32> = ui
+            .lenses_with_ids(&items, [0.5; 3])
+            .iter()
+            .map(|l| l.0)
+            .collect();
+        assert_eq!(ids, vec![ID]);
+        let close = items
+            .iter()
+            .find_map(|i| match i {
+                Item::IconButton { rect, .. } => Some(*rect),
+                _ => None,
             })
             .unwrap();
-        assert!(alpha > 0.0 && alpha < 1.0, "{alpha}");
-        let lenses = ui.lenses_with_ids(&items, [0.5; 3]);
-        let ids: Vec<u32> = lenses.iter().map(|l| l.0).collect();
-        let close = ids.iter().position(|&i| i == 520).unwrap();
-        let body = ids.iter().position(|&i| i == ID).unwrap();
-        assert!(close < body, "{ids:?}");
-        assert!((lenses[close].1.surface_opacity - alpha).abs() < 1e-4);
+        // At rest only its mark; under the pointer a faint round fill, stronger when pressed.
+        let (w, h) = (AREA[0] as usize, 120);
+        let fill_at = |ui: &mut Ui| {
+            let items = ui.layout(&grown, [0.0, 0.0], 1.0);
+            let mut layer = vec![[0.0f32; 4]; w * h];
+            ui.paint(&items, 1.0, &mut layer, w);
+            layer[(close[1] + 3.0) as usize * w + (close[0] + close[2] / 2.0) as usize][3]
+        };
+        let rest = fill_at(&mut ui);
+        run(&mut ui, &grown, at(centre(close), false), 2);
+        let hover = fill_at(&mut ui);
+        run(&mut ui, &grown, at(centre(close), true), 2);
+        let press = fill_at(&mut ui);
+        assert!(
+            rest < 0.005 && hover > rest + 0.02 && press > hover + 0.01,
+            "{rest} {hover} {press}"
+        );
     }
-
     #[test]
     fn islets_bud_off_as_droplets_and_melt_back_in() {
         let mut ui = ui();
@@ -1335,5 +1395,167 @@ mod tests {
             panic!()
         };
         assert_eq!(contents.len(), 1);
+    }
+
+    fn list_with(id: u32, words: &[&str]) -> Node {
+        Node::Column {
+            children: vec![select_list(
+                id,
+                words
+                    .iter()
+                    .map(|w| SelectOption {
+                        label: (*w).into(),
+                        disabled: false,
+                        hint: None,
+                    })
+                    .collect(),
+                300.0,
+                1,
+                true,
+            )],
+            gap: 0.0,
+            pad: [agentwm_gfx::design::LIST_INSET; 4],
+            align: Align::Start,
+        }
+    }
+
+    fn rows_of(items: &[Item]) -> Vec<[f32; 4]> {
+        items
+            .iter()
+            .filter_map(|i| match i {
+                Item::SelectList { rows, .. } => Some(rows.iter().map(|r| r.3)),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    fn within(a: [f32; 4], b: [f32; 4]) -> bool {
+        a[0] >= b[0] - 1e-3
+            && a[1] >= b[1] - 1e-3
+            && a[0] + a[2] <= b[0] + b[2] + 1e-3
+            && a[1] + a[3] <= b[1] + b[3] + 1e-3
+    }
+
+    #[test]
+    fn the_highlight_lies_inside_the_body_on_one_row_while_it_opens_moves_and_crossfades() {
+        let mut ui = ui();
+        let a = node(Some(list_with(530, &["Deny", "Once", "Always"])), vec![]);
+        let b = node(Some(list_with(531, &["Done", "Will not"])), vec![]);
+        // Where the rows end up, to aim the pointer at.
+        let mut probe = Ui::new(agentwm_text::Fonts::from_env_dirs());
+        run(&mut probe, &a, Pointer::default(), 400);
+        let aim = rows_of(&probe.layout(&a, [0.0, 0.0], 1.0));
+        run(&mut ui, &node(None, vec![]), Pointer::default(), 2);
+        let (w, h) = (AREA[0] as usize, 220);
+        let mut seen = 0;
+        let mut frames = 0;
+        for (n, count) in [(&a, 240), (&b, 120), (&a, 120)] {
+            for f in 0..count {
+                // The pointer walks down the rows and back, a row every few frames.
+                let row = (f / 6) % aim.len();
+                let pointer = at(centre(aim[row]), false);
+                let items = ui.layout(n, [0.0, 0.0], 1.0);
+                ui.step(&items, pointer, DT);
+                let items = ui.layout(n, [0.0, 0.0], 1.0);
+                let body = body(&items);
+                let inner = agentwm_gfx::design::inset(body, agentwm_gfx::design::LIST_INSET);
+                let rows = rows_of(&items);
+                let mut layer = vec![[0.0f32; 4]; w * h];
+                ui.paint(&items, 1.0, &mut layer, w);
+                let painted = ui.painted_highlights();
+                assert!(painted.len() <= 1, "frame {frames}: {painted:?}");
+                for p in painted {
+                    assert_eq!(p.inner, inner, "frame {frames}");
+                    assert!(
+                        within(p.rect, inner),
+                        "frame {frames}: {p:?} out of {inner:?}"
+                    );
+                    assert!(rows.contains(&p.slot), "frame {frames}: not a row");
+                    assert!(within(p.rect, p.slot), "frame {frames}: over two rows");
+                    seen += 1;
+                }
+                frames += 1;
+            }
+        }
+        assert!(seen > 200, "{seen}");
+    }
+
+    #[test]
+    fn the_highlight_fades_when_the_pointer_leaves_and_comes_back_on_a_key() {
+        let mut ui = ui();
+        let accent = [0.9, 0.2, 0.6];
+        ui.set_accent(accent);
+        let n = node(Some(list()), vec![]);
+        run(&mut ui, &n, Pointer::default(), 400);
+        let rows = rows_of(&ui.layout(&n, [0.0, 0.0], 1.0));
+        run(&mut ui, &n, at(centre(rows[2]), false), 2);
+        assert_eq!(ui.list_highlighted(530), Some(2));
+        let (w, h) = (AREA[0] as usize, 220);
+        let paint = |ui: &mut Ui| {
+            let items = ui.layout(&n, [0.0, 0.0], 1.0);
+            let mut layer = vec![[0.0f32; 4]; w * h];
+            ui.paint(&items, 1.0, &mut layer, w);
+            ui.painted_highlights().to_vec()
+        };
+        let on = paint(&mut ui);
+        assert_eq!(on.len(), 1);
+        assert_ne!(on[0].colour, accent, "the pointer's highlight is neutral");
+        // Off the list: it fades out within the fade time.
+        let away = at([5.0, 200.0], false);
+        run(&mut ui, &n, away, 3);
+        let fading = paint(&mut ui);
+        assert!(fading.len() == 1 && fading[0].alpha < on[0].alpha);
+        run(&mut ui, &n, away, 30);
+        assert_eq!(ui.list_highlighted(530), None);
+        assert!(paint(&mut ui).is_empty());
+        assert!(
+            !run(&mut ui, &n, away, 2),
+            "nothing moves once it has faded"
+        );
+        // An arrow brings it back on its row, in the accent.
+        let items = ui.layout(&n, [0.0, 0.0], 1.0);
+        assert!(ui.key(&items, Key::Down));
+        assert_eq!(ui.list_highlighted(530), Some(2));
+        let back = paint(&mut ui);
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].colour, accent);
+        assert_eq!(back[0].slot, rows[2]);
+        let items = ui.layout(&n, [0.0, 0.0], 1.0);
+        ui.key(&items, Key::Up);
+        assert_eq!(ui.list_highlighted(530), Some(1));
+        // A press on a row is a step stronger than the hover.
+        run(&mut ui, &n, at(centre(rows[0]), false), 2);
+        let hover = paint(&mut ui)[0].alpha;
+        run(&mut ui, &n, at(centre(rows[0]), true), 2);
+        let pressed = paint(&mut ui)[0].alpha;
+        assert!(pressed > hover * 1.4, "{hover} {pressed}");
+    }
+
+    #[test]
+    fn the_islands_own_feel_is_off_while_its_content_is_open() {
+        let mut ui = ui();
+        let rest = node(None, vec![]);
+        run(&mut ui, &rest, Pointer::default(), 2);
+        let b = body(&ui.layout(&rest, [0.0, 0.0], 1.0));
+        run(&mut ui, &rest, at(centre(b), false), 60);
+        assert!(
+            ui.button_feel(ID).unwrap()[0] > 0.5,
+            "at rest it is a button"
+        );
+        let open = node(Some(list()), vec![]);
+        run(&mut ui, &open, Pointer::default(), 400);
+        let items = ui.layout(&open, [0.0, 0.0], 1.0);
+        let b = body(&items);
+        let rows = rows_of(&items);
+        // Over the body's edge, then over a row and pressing: only the row answers.
+        for spot in [[b[0] + 3.0, b[1] + b[3] / 2.0], centre(rows[0])] {
+            for down in [false, true] {
+                run(&mut ui, &open, at(spot, down), 30);
+                assert_eq!(ui.button_feel(ID).unwrap(), [0.0; 3], "{spot:?} {down}");
+            }
+            run(&mut ui, &open, at(spot, false), 2);
+        }
+        ui.take_chosen();
     }
 }

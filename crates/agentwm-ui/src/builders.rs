@@ -455,3 +455,13 @@ pub fn select_list(
         keys,
     }
 }
+
+/// A flat icon button `size` across, for controls inside glass (see [`Node::IconButton`]).
+pub fn icon_button(id: u32, icon: Icon, size: f32, colour: Colour) -> Node {
+    Node::IconButton {
+        id,
+        icon,
+        size,
+        colour,
+    }
+}

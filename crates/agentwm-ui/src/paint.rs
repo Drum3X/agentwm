@@ -12,6 +12,7 @@ impl Ui {
     /// Draws the base (non-overlay) text and icons of `items` into `layer` (premultiplied RGBA,
     /// `width` device pixels a row) at `scale`.
     pub fn paint(&mut self, items: &[Item], scale: f32, layer: &mut [[f32; 4]], width: usize) {
+        self.painted_highlights.clear();
         self.paint_shifted(items, [0.0, 0.0], scale, layer, width, false);
     }
 
@@ -240,6 +241,38 @@ impl Ui {
                         layer,
                         width,
                     ),
+                    Item::IconButton {
+                        id,
+                        icon,
+                        rect,
+                        colour,
+                        dark,
+                    } => {
+                        let r = [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]];
+                        let (hovered, pressed) =
+                            self.icon_buttons.get(id).copied().unwrap_or_default();
+                        let tokens = Tokens::for_dark(*dark);
+                        let ink = if pressed {
+                            Some(tokens.highlight_pressed())
+                        } else {
+                            hovered.then_some(tokens.highlight)
+                        };
+                        if let Some(ink) = ink {
+                            fill_alpha(r, r[2] / 2.0, ink.color, ink.alpha, scale, layer, width);
+                        }
+                        let s = (r[2] * 0.5).round();
+                        self.icons.paint(
+                            *icon,
+                            r[0] + (r[2] - s) / 2.0,
+                            r[1] + (r[3] - s) / 2.0,
+                            s,
+                            *colour,
+                            false,
+                            scale,
+                            layer,
+                            width,
+                        );
+                    }
                     Item::Icon {
                         icon,
                         at,
@@ -335,7 +368,7 @@ impl Ui {
                         value_run,
                         options,
                         hints,
-                        hovered,
+                        hovered: _,
                         dark,
                         text_colour,
                         label_colour,
@@ -449,19 +482,22 @@ impl Ui {
                             }
                             let alpha = if *disabled { op * 0.4 } else { op };
                             let oy = dy + ride_y;
-                            if *hovered == Some(idx) && !*disabled {
-                                let hl = Tokens::for_dark(*dark).highlight;
-                                let (bg, bg_a) = (hl.color, hl.alpha * op);
-                                fill_alpha(
-                                    [
-                                        rect[0] - shift[0],
-                                        rect[1] - shift[1] + oy,
-                                        rect[2],
-                                        rect[3],
-                                    ],
-                                    SELECT_OPTION_RADIUS,
-                                    bg,
-                                    bg_a,
+                            let hl = self.selects.get(id).map(|s| s.hl).unwrap_or_default();
+                            if hl.shown().is_some_and(|(r, _)| r == idx) && !*disabled {
+                                let ride = |r: [f32; 4], y: f32| [r[0], r[1] + y, r[2], r[3]];
+                                let inner = ride(
+                                    agentwm_gfx::design::inset(*panel, SELECT_PANEL_PAD),
+                                    ride_y,
+                                );
+                                self.paint_highlight(
+                                    *id,
+                                    &hl,
+                                    ride(rect, oy),
+                                    ride(rect, ride_y),
+                                    inner,
+                                    *dark,
+                                    op,
+                                    shift,
                                     scale,
                                     layer,
                                     width,
@@ -505,7 +541,7 @@ impl Ui {
                         panel,
                         label_run,
                         rows,
-                        hovered,
+                        hovered: _,
                         dark,
                         text_colour,
                     } => {
@@ -622,23 +658,29 @@ impl Ui {
                                     rect,
                                 } => {
                                     let col = if *destructive { red } else { *text_colour };
-                                    let alpha = if *disabled { op * 0.4 } else { op };
-                                    if *hovered == Some(idx) && !*disabled {
-                                        fill_alpha(
-                                            [
-                                                rect[0] - shift[0],
-                                                rect[1] - shift[1] + oy,
-                                                rect[2],
-                                                rect[3],
-                                            ],
-                                            SELECT_OPTION_RADIUS,
-                                            col,
-                                            0.10 * op,
+                                    let hl = self.menus.get(id).map(|s| s.hl).unwrap_or_default();
+                                    if hl.shown().is_some_and(|(r, _)| r == idx) && !*disabled {
+                                        let ride =
+                                            |r: [f32; 4], y: f32| [r[0], r[1] + y, r[2], r[3]];
+                                        let inner = ride(
+                                            agentwm_gfx::design::inset(*panel, SELECT_PANEL_PAD),
+                                            ride_y,
+                                        );
+                                        self.paint_highlight(
+                                            *id,
+                                            &hl,
+                                            ride(*rect, oy),
+                                            ride(*rect, ride_y),
+                                            inner,
+                                            *dark,
+                                            op,
+                                            shift,
                                             scale,
                                             layer,
                                             width,
                                         );
                                     }
+                                    let alpha = if *disabled { op * 0.4 } else { op };
                                     let mut tx = rect[0] - shift[0] + SELECT_OPTION_PAD_X;
                                     if let Some(ic) = icon {
                                         self.icons.paint_alpha(
@@ -996,7 +1038,7 @@ impl Ui {
                         control,
                         panel,
                         rows,
-                        hovered,
+                        hovered: _,
                         dark,
                         text_colour,
                     } => {
@@ -1088,6 +1130,8 @@ impl Ui {
                         }
                         if cv.opacity > 0.004 {
                             let red = Colour::DESTRUCTIVE.pick(*dark);
+                            let grow_hl = self.grow_menus.get(id).map(|s| s.hl).unwrap_or_default();
+                            let accent = self.accent(*dark);
                             let paint_rows =
                                 |fonts: &mut Fonts,
                                  icons: &mut Icons,
@@ -1109,16 +1153,28 @@ impl Ui {
                                                 let col =
                                                     if *destructive { red } else { *text_colour };
                                                 let alpha = if *disabled { op * 0.4 } else { op };
-                                                if *hovered == Some(idx) && !*disabled {
-                                                    fill_alpha(
-                                                        [rx, ry, rect[2], rect[3]],
-                                                        SELECT_OPTION_RADIUS,
-                                                        col,
-                                                        0.10 * op,
-                                                        scale,
-                                                        dst,
-                                                        w,
+                                                if grow_hl.shown().is_some_and(|(r, _)| r == idx)
+                                                    && !*disabled
+                                                {
+                                                    let row = [rx, ry, rect[2], rect[3]];
+                                                    let inner = agentwm_gfx::design::inset(
+                                                        [origin[0], origin[1], panel[2], panel[3]],
+                                                        SELECT_PANEL_PAD,
                                                     );
+                                                    if let Some((r, c, a, _)) = highlight_fill(
+                                                        &grow_hl, row, row, inner, *dark, accent,
+                                                        op,
+                                                    ) {
+                                                        fill_alpha(
+                                                            r,
+                                                            SELECT_OPTION_RADIUS.min(r[3] / 2.0),
+                                                            c,
+                                                            a,
+                                                            scale,
+                                                            dst,
+                                                            w,
+                                                        );
+                                                    }
                                                 }
                                                 let mut tx = rx + SELECT_OPTION_PAD_X;
                                                 if let Some(ic) = ic {
@@ -1357,7 +1413,7 @@ impl Ui {
                             droplets,
                             body_w,
                             cur_h,
-                            highlighted,
+                            _highlighted,
                             last_opened,
                             last_results,
                             show_caret,
@@ -1408,7 +1464,8 @@ impl Ui {
                         if let Some(l_idx) = active_layer
                             && let Some(lay) = layers.get(l_idx)
                         {
-                            let chip_run = self.fonts.shape(&lay.label, &Style::new(13.0, 500));
+                            let chip_run =
+                                self.fonts.shape(&lay.label, &text_style(ts::CALLOUT, 500));
                             let chip_w = 10.0 + 14.0 + 6.0 + chip_run.width + 10.0;
                             let chip_h = 26.0;
                             let chip_y = sy + (row_h - chip_h) / 2.0;
@@ -1452,7 +1509,7 @@ impl Ui {
                             }
                             _ => placeholder.clone(),
                         };
-                        let font = 16.0;
+                        let font = ts::TITLE3.size;
                         let max_text_x = sx + body_w - 14.0;
                         let avail_w = (max_text_x - tx).max(0.0);
                         let text_clip = [tx, sy, avail_w, row_h];
@@ -1598,9 +1655,9 @@ impl Ui {
                                 width,
                             );
                             let list_clip = [
-                                sx + 6.0,
+                                sx + agentwm_gfx::design::LIST_INSET,
                                 sy + row_h + 1.0,
-                                (w - 12.0).max(0.0),
+                                (w - 2.0 * agentwm_gfx::design::LIST_INSET).max(0.0),
                                 (cur_h - row_h - 5.0).max(0.0),
                             ];
                             // Subtle hairline separator under the search row.
@@ -1613,7 +1670,7 @@ impl Ui {
                                 layer,
                                 width,
                             );
-                            let list_y0 = sy + row_h + 6.0;
+                            let list_y0 = sy + row_h + agentwm_gfx::design::LIST_INSET;
                             let rows_to_draw: Vec<(String, Option<String>, Icon)> = if show_list {
                                 results
                                     .iter()
@@ -1625,7 +1682,8 @@ impl Ui {
                                 last_results
                             };
                             if rows_to_draw.is_empty() {
-                                let erun = self.fonts.shape("No results", &Style::new(14.0, 400));
+                                let erun =
+                                    self.fonts.shape("No results", &text_style(ts::BODY, 400));
                                 self.fonts.paint_clipped(
                                     &erun,
                                     sx + (w - erun.width) / 2.0,
@@ -1638,25 +1696,27 @@ impl Ui {
                                     width,
                                 );
                             } else {
-                                let hl = Tokens::for_dark(*dark).highlight;
-                                let (hl_bg, hl_a) = (hl.color, hl.alpha * list_alpha);
+                                let shl = self.searches.get(id).map(|s| s.hl).unwrap_or_default();
+                                let inset = agentwm_gfx::design::LIST_INSET;
+                                let inner = [
+                                    sx + inset,
+                                    list_y0,
+                                    (w - 2.0 * inset).max(0.0),
+                                    (sy + cur_h - inset - list_y0).max(0.0),
+                                ];
                                 for (idx, (label, desc, icon)) in rows_to_draw.iter().enumerate() {
                                     let ry = list_y0 + idx as f32 * SEARCH_ROW_H;
-                                    if ry >= sy + cur_h - 4.0 {
+                                    if ry >= sy + cur_h - inset {
                                         break;
                                     }
-                                    let row_h_vis = (sy + cur_h - 4.0 - ry).min(SEARCH_ROW_H);
-                                    if idx == highlighted && row_h_vis > 8.0 {
-                                        fill_alpha(
-                                            [sx + 6.0, ry, (w - 12.0).max(0.0), row_h_vis],
-                                            14.0_f32.min(row_h_vis / 2.0),
-                                            hl_bg,
-                                            hl_a,
-                                            scale,
-                                            layer,
-                                            width,
+                                    let row =
+                                        [sx + inset, ry, (w - 2.0 * inset).max(0.0), SEARCH_ROW_H];
+                                    let keyed = shl.shown().is_some_and(|(r, _)| r == idx)
+                                        && self.paint_highlight(
+                                            *id, &shl, row, row, inner, *dark, list_alpha,
+                                            [0.0; 2], scale, layer, width,
                                         );
-                                    }
+                                    let text_colour = &if keyed { [1.0; 3] } else { *text_colour };
                                     if ry + (SEARCH_ROW_H + 16.0) / 2.0 <= sy + cur_h - 4.0 {
                                         self.icons.paint_alpha(
                                             *icon,
@@ -1671,7 +1731,7 @@ impl Ui {
                                             width,
                                         );
                                     }
-                                    let lrun = self.fonts.shape(label, &Style::new(15.0, 500));
+                                    let lrun = self.fonts.shape(label, &text_style(ts::BODY, 500));
                                     let lbase =
                                         ry + (SEARCH_ROW_H - lrun.height()) / 2.0 + lrun.ascent;
                                     self.fonts.paint_clipped(
@@ -1686,7 +1746,9 @@ impl Ui {
                                         width,
                                     );
                                     if let Some(desc) = desc {
-                                        let drun = self.fonts.shape(desc, &Style::new(12.0, 400));
+                                        let drun = self
+                                            .fonts
+                                            .shape(desc, &text_style(ts::SUBHEADLINE, 400));
                                         self.fonts.paint_clipped(
                                             &drun,
                                             sx + w - 16.0 - drun.width,
@@ -1724,7 +1786,7 @@ impl Ui {
                         } else {
                             trigger_label.as_str()
                         };
-                        let lrun = self.fonts.shape(label, &Style::new(15.0, 600));
+                        let lrun = self.fonts.shape(label, &text_style(ts::BODY, 600));
                         let icon_w = if trigger_icon.is_some() {
                             18.0 + 8.0
                         } else {
@@ -1839,8 +1901,9 @@ impl Ui {
                             let qrun = match cache.as_ref().and_then(|c| c.questions.get(idx)) {
                                 Some(r) => r,
                                 None => {
-                                    qrun_owned =
-                                        self.fonts.shape(&it.question, &Style::new(16.0, 600));
+                                    qrun_owned = self
+                                        .fonts
+                                        .shape(&it.question, &text_style(ts::TITLE3, 600));
                                     &qrun_owned
                                 }
                             };
@@ -1894,7 +1957,7 @@ impl Ui {
                                         alines_owned = wrap_lines(
                                             &mut self.fonts,
                                             &it.answer,
-                                            &Style::new(16.0, 400),
+                                            &text_style(ts::TITLE3, 400),
                                             text_w,
                                         );
                                         alines_owned.as_slice()
@@ -1937,7 +2000,7 @@ impl Ui {
                             self.toasters.get(id).map_or(([0.0; 2], [1.0; 2]), |st| {
                                 st.trigger.transform(*trigger_rect)
                             });
-                        let lrun = self.fonts.shape(trigger_label, &Style::new(15.0, 600));
+                        let lrun = self.fonts.shape(trigger_label, &text_style(ts::BODY, 600));
                         let icon_w = if trigger_icon.is_some() {
                             18.0 + 8.0
                         } else {
@@ -2077,7 +2140,7 @@ impl Ui {
                             layer,
                             width,
                         );
-                        let run = self.fonts.shape(label, &Style::new(14.0, 400));
+                        let run = self.fonts.shape(label, &text_style(ts::BODY, 400));
                         self.fonts.paint(
                             &run,
                             sx + 14.0 + 6.0,
@@ -2282,7 +2345,7 @@ impl Ui {
             if head_op > 0.01 {
                 let hx = stack_x - shift[0];
                 let hy = TOAST_TOP - shift[1] + (1.0 - head_op) * 8.0;
-                let hrun = self.fonts.shape(title, &Style::new(15.0, 600));
+                let hrun = self.fonts.shape(title, &text_style(ts::BODY, 600));
                 self.fonts.paint(
                     &hrun,
                     hx + 16.0,
@@ -2303,7 +2366,7 @@ impl Ui {
                     let lh = ((less_r[3] + 2.0 * pad) * scale).ceil().max(1.0) as usize;
                     let mut local = vec![[0.0f32; 4]; lw * lh];
                     if show_less_a > 0.05 {
-                        let lrun = self.fonts.shape("Show less", &Style::new(13.0, 600));
+                        let lrun = self.fonts.shape("Show less", &text_style(ts::CALLOUT, 600));
                         self.fonts.paint(
                             &lrun,
                             pad + (less_r[2] - lrun.width) / 2.0,
@@ -2364,7 +2427,7 @@ impl Ui {
                         );
                     }
                     if clear_word_a > 0.05 {
-                        let crun = self.fonts.shape("Clear", &Style::new(13.0, 600));
+                        let crun = self.fonts.shape("Clear", &text_style(ts::CALLOUT, 600));
                         self.fonts.paint(
                             &crun,
                             pad + (clear_r[2] - crun.width) / 2.0,
@@ -2437,13 +2500,13 @@ impl Ui {
                 let trun = shape_truncated(
                     &mut self.fonts,
                     &spec.title,
-                    &Style::new(14.0, 600),
+                    &text_style(ts::BODY, 600),
                     max_text_w,
                 );
                 let drun = shape_truncated(
                     &mut self.fonts,
                     &spec.description,
-                    &Style::new(14.0, 400),
+                    &text_style(ts::BODY, 400),
                     max_text_w,
                 );
                 let block_h = trun.height() + 2.0 + drun.height();
@@ -2480,7 +2543,7 @@ impl Ui {
                         layer,
                         width,
                     );
-                    let arun = self.fonts.shape(act, &Style::new(13.0, 600));
+                    let arun = self.fonts.shape(act, &text_style(ts::CALLOUT, 600));
                     self.fonts.paint(
                         &arun,
                         ar[0] + (ar[2] - arun.width) / 2.0,
@@ -2619,7 +2682,7 @@ impl Ui {
             let inner_w = (pw - 2.0 * pad_x).max(40.0);
             let mut cur_y = py + DIALOG_PAD_TOP * sc;
 
-            let trun = self.fonts.shape(title, &Style::new(17.0, 600));
+            let trun = self.fonts.shape(title, &text_style(ts::TITLE2, 600));
             self.fonts.paint(
                 &trun,
                 px + pad_x,
@@ -2630,9 +2693,9 @@ impl Ui {
                 layer,
                 width,
             );
-            cur_y += trun.height() + 6.0 * sc;
+            cur_y += trun.height() + design::space::S * sc;
 
-            let dstyle = Style::new(15.0, 400);
+            let dstyle = text_style(ts::BODY, 400);
             let unscaled_inner_w = (*pane_width - 2.0 * DIALOG_PAD_X).max(40.0);
             let dlines = wrap_lines(&mut self.fonts, description, &dstyle, unscaled_inner_w);
             for line in &dlines {
@@ -2646,11 +2709,11 @@ impl Ui {
                     layer,
                     width,
                 );
-                cur_y += 20.0 * sc;
+                cur_y += ts::BODY.line * sc;
             }
 
             if *has_input {
-                cur_y += 10.0 * sc;
+                cur_y += design::space::M * sc;
                 let inp_h = 44.0 * sc;
                 let inp_r = [px + pad_x, cur_y, inner_w, inp_h];
                 let is_focused = open && self.focused == Some(*id);
@@ -2663,14 +2726,16 @@ impl Ui {
                     layer,
                     width,
                 );
-                let irun = self.fonts.shape(&cur_text, &Style::new(15.0, 400));
+                let irun = self.fonts.shape(&cur_text, &text_style(ts::BODY, 400));
                 let ix = inp_r[0] + 16.0 * sc;
                 let inp_avail_w = (inp_r[2] - 32.0 * sc).max(1.0);
                 let ibase = inp_r[1] + (inp_h - irun.height()) / 2.0 + irun.ascent;
                 let cw = if cur_prefix.is_empty() {
                     0.0
                 } else {
-                    self.fonts.shape(&cur_prefix, &Style::new(15.0, 400)).width
+                    self.fonts
+                        .shape(&cur_prefix, &text_style(ts::BODY, 400))
+                        .width
                 };
                 let scroll_x = if cw > inp_avail_w - 2.0 {
                     (cw - (inp_avail_w - 2.0)).max(0.0)
@@ -2742,7 +2807,7 @@ impl Ui {
                 layer,
                 width,
             );
-            let crun = self.fonts.shape(cancel_label, &Style::new(15.0, 600));
+            let crun = self.fonts.shape(cancel_label, &text_style(ts::BODY, 600));
             self.fonts.paint(
                 &crun,
                 cancel_r[0] + (cancel_r[2] - crun.width) / 2.0,
@@ -2783,7 +2848,7 @@ impl Ui {
                 layer,
                 width,
             );
-            let srun = self.fonts.shape(confirm_label, &Style::new(15.0, 600));
+            let srun = self.fonts.shape(confirm_label, &text_style(ts::BODY, 600));
             self.fonts.paint(
                 &srun,
                 confirm_r[0] + (confirm_r[2] - srun.width) / 2.0,
@@ -3445,5 +3510,77 @@ pub(crate) fn corner_len(a: f32, b: f32) -> f32 {
         a
     } else {
         h
+    }
+}
+
+/// A list row's highlight fill as docs/TASARIM.md has it: `row` as drawn now, kept inside its
+/// `slot` and the container's inset rect `inner`; the accent when the keyboard put it there, a
+/// stronger neutral when pressed, else the neutral highlight. `fade` is the row's own opacity.
+/// Gives the rect, colour and opacity, and whether it is the accent (its words turn white).
+pub(crate) fn highlight_fill(
+    hl: &agentwm_gfx::design::Highlight,
+    row: [f32; 4],
+    slot: [f32; 4],
+    inner: [f32; 4],
+    dark: f32,
+    accent: Rgb,
+    fade: f32,
+) -> Option<([f32; 4], Rgb, f32, bool)> {
+    let rect = agentwm_gfx::design::clip_highlight(row, slot, inner)?;
+    let tokens = Tokens::for_dark(dark);
+    let keyed = hl.reached == agentwm_gfx::design::Reached::Keyboard;
+    let (colour, alpha) = if keyed {
+        (accent, 1.0)
+    } else if hl.pressed {
+        let ink = tokens.highlight_pressed();
+        (ink.color, ink.alpha)
+    } else {
+        (tokens.highlight.color, tokens.highlight.alpha)
+    };
+    let a = alpha * hl.alpha * fade;
+    (a > 0.004).then_some((rect, colour, a, keyed))
+}
+
+impl Ui {
+    /// Paints a list row's highlight (see [`highlight_fill`]) shifted by `shift`, and notes it
+    /// for the design tests. True if it is the accent.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn paint_highlight(
+        &mut self,
+        list: u32,
+        hl: &agentwm_gfx::design::Highlight,
+        row: [f32; 4],
+        slot: [f32; 4],
+        inner: [f32; 4],
+        dark: f32,
+        fade: f32,
+        shift: [f32; 2],
+        scale: f32,
+        layer: &mut [[f32; 4]],
+        width: usize,
+    ) -> bool {
+        let Some((rect, colour, alpha, keyed)) =
+            highlight_fill(hl, row, slot, inner, dark, self.accent(dark), fade)
+        else {
+            return false;
+        };
+        self.painted_highlights.push(PaintedHighlight {
+            list,
+            rect,
+            inner,
+            slot,
+            colour,
+            alpha,
+        });
+        fill_alpha(
+            [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]],
+            SELECT_OPTION_RADIUS.min(rect[3] / 2.0),
+            colour,
+            alpha,
+            scale,
+            layer,
+            width,
+        );
+        keyed
     }
 }
