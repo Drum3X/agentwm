@@ -463,6 +463,20 @@ fn alt_tab_at_144_hz(
         agentwm.wait_for_window(&app);
     }
     std::thread::sleep(Duration::from_millis(2500));
+    // On a busy machine few frames were drawn in that time, and a stepped clock moves only with
+    // them: wait on the frames until the windows and the island have come to rest.
+    let last_refresh = |file: &str| -> Option<u64> {
+        let text = std::fs::read_to_string(dir.join(file)).ok()?;
+        let (whole, _) = text.rsplit_once('\n')?;
+        whole.lines().last()?.split(' ').next()?.parse().ok()
+    };
+    let rested = wait_for(Duration::from_secs(120), || {
+        let now = last_refresh("glass-HEADLESS-1.txt")?;
+        // island.txt gets a line for each frame the island moves in.
+        let moved = last_refresh("island.txt").unwrap_or(0);
+        (now >= 144 && now >= moved + 30).then_some(())
+    });
+    assert!(rested.is_some(), "the island never came to rest");
     let tap = |code: u32| {
         agentwm.key(code, true);
         agentwm.key(code, false);

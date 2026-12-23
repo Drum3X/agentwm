@@ -93,6 +93,8 @@ struct App {
     log: Option<std::fs::File>,
     seats: Vec<wl_seat::WlSeat>,
     lock: Option<(Constraints, Relatives)>,
+    /// The pointer to lock once the window is on screen.
+    lock_on: Option<(wl_pointer::WlPointer, SeatName)>,
     session: Option<SessionLock>,
     session_color: u32,
     lock_surfaces: Vec<SessionLockSurface>,
@@ -238,6 +240,7 @@ fn main() {
         log: None,
         seats: Vec::new(),
         lock: None,
+        lock_on: None,
         session: None,
         session_color: lock_session.unwrap_or(0),
         lock_surfaces: Vec::new(),
@@ -501,7 +504,7 @@ impl WindowHandler for App {
         ));
         let (w, h) = (w.max(self.min.0), h.max(self.min.1));
         self.size = (w, h);
-        if self.frames.is_some() || self.animate {
+        if self.frames.is_some() || self.animate || self.lock.is_some() {
             let surface = window.wl_surface().clone();
             surface.frame(
                 qh,
@@ -577,6 +580,20 @@ impl CompositorHandler for App {
     ) {
         if self.is_dialog(Some(surface)) {
             self.menu = None;
+        }
+        if surface == self.window.wl_surface()
+            && let Some((pointer, seat)) = self.lock_on.take()
+            && let Some((constraints, relatives)) = &self.lock
+        {
+            constraints.lock_pointer(
+                surface,
+                &pointer,
+                None,
+                zwp_pointer_constraints_v1::Lifetime::Persistent,
+                qh,
+                seat.clone(),
+            );
+            relatives.get_relative_pointer(&pointer, qh, seat);
         }
         if self.animate && surface == self.window.wl_surface() {
             self.tick = self.tick.wrapping_add(1);
@@ -694,16 +711,8 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_seat::WlSeat, App> for Seat
                 let caps = wl_seat::Capability::from_bits_truncate(capabilities.into());
                 if caps.contains(wl_seat::Capability::Pointer) {
                     let pointer = seat.get_pointer(qh, self.clone());
-                    if let Some((constraints, relatives)) = &app.lock {
-                        constraints.lock_pointer(
-                            app.window.wl_surface(),
-                            &pointer,
-                            None,
-                            zwp_pointer_constraints_v1::Lifetime::Persistent,
-                            qh,
-                            self.clone(),
-                        );
-                        relatives.get_relative_pointer(&pointer, qh, self.clone());
+                    if app.lock.is_some() {
+                        app.lock_on = Some((pointer, self.clone()));
                     }
                 }
                 if caps.contains(wl_seat::Capability::Keyboard) {

@@ -394,20 +394,21 @@ fn games_lock_the_pointer_on_the_focused_window_and_read_relative_motion() {
     let agentwm = Agentwm::start("lock", "[animations]\nenabled = false\n");
     let log = agentwm.dir.join("game.log");
     let read = || std::fs::read_to_string(&log).unwrap_or_default();
+    // The pointer rests where the game's window opens: the game locks it once it is on screen,
+    // before the mouse has moved over it.
+    agentwm.send(Request::PointerMotion { x: 320.0, y: 360.0 });
     agentwm.action(&format!(
         "spawn {CLIENT} --app-id game --color 00ff00 --log-input {} --lock-pointer",
         log.display()
     ));
     agentwm.wait_for_window("game");
-    let game = agentwm.window("game");
-    let (cx, cy) = (
-        (game.x + game.width / 2) as f64,
-        (game.y + game.height / 2) as f64,
-    );
-    agentwm.send(Request::PointerMotion { x: cx, y: cy });
-    agentwm.send(Request::PointerMove { dx: 1.0, dy: 0.0 });
     let locked = wait_for(PATIENCE, || read().contains("locked").then_some(()));
     assert!(locked.is_some(), "the lock took hold: {}", read());
+    assert!(
+        read().contains("seat0 enter"),
+        "locked without having entered: {}",
+        read()
+    );
 
     let motions = |l: &str| l.lines().filter(|l| l.starts_with("seat0 motion")).count();
     let before = motions(&read());

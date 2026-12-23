@@ -4,9 +4,10 @@
 //! leaves.
 
 use smithay::{
-    input::pointer::RelativeMotionEvent,
+    backend::input::InputTime,
+    input::pointer::{MotionEvent, RelativeMotionEvent},
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
-    utils::{Logical, Point},
+    utils::{Logical, Point, SERIAL_COUNTER},
     wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint},
 };
 
@@ -40,7 +41,7 @@ impl State {
         &mut self,
         delta: Point<f64, Logical>,
         raw: Point<f64, Logical>,
-        time: smithay::backend::input::InputTime,
+        time: InputTime,
     ) {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let from = pointer.current_location();
@@ -98,12 +99,39 @@ impl State {
         if !focused {
             return;
         }
+        let wanted = with_pointer_constraint(&surface, &pointer, |c| {
+            c.is_some_and(|c| {
+                !c.is_active()
+                    && c.region()
+                        .is_none_or(|r| r.contains((at - origin).to_i32_round()))
+            })
+        });
+        if !wanted {
+            return;
+        }
+        // A window that opened under a resting pointer was never entered. Locked, the pointer
+        // would never enter it later either, and relative motion goes only where it entered.
+        if pointer.current_focus().as_ref() != Some(&surface) {
+            if self.drag.is_some() || self.switcher_shown() {
+                return;
+            }
+            pointer.motion(
+                self,
+                Some((surface.clone(), origin)),
+                &MotionEvent {
+                    location: at,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: InputTime::now(),
+                },
+            );
+            pointer.frame(self);
+            // A grab may keep the pointer elsewhere.
+            if pointer.current_focus().as_ref() != Some(&surface) {
+                return;
+            }
+        }
         with_pointer_constraint(&surface, &pointer, |c| {
-            if let Some(c) = c
-                && !c.is_active()
-                && c.region()
-                    .is_none_or(|r| r.contains((at - origin).to_i32_round()))
-            {
+            if let Some(c) = c {
                 c.activate();
             }
         });
