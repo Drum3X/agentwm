@@ -33,26 +33,43 @@ pub enum Target {
     Clipboard,
 }
 
+/// Before the id of an app that calls itself like one of the other targets.
+const APP: &str = "app:";
+
+impl Target {
+    /// The name in `permissions.toml` and for the user. A program picks its own app id, so one
+    /// named "desktop" must not read back as the desktop.
+    pub fn name(&self) -> String {
+        match self {
+            Target::Desktop => "desktop".into(),
+            Target::Notifications => "notifications".into(),
+            Target::Clipboard => "clipboard".into(),
+            Target::App(id) => match Target::from_name(id) {
+                Target::App(same) if same == *id => same,
+                _ => format!("{APP}{id}"),
+            },
+        }
+    }
+
+    pub fn from_name(name: &str) -> Target {
+        match name {
+            "desktop" => Target::Desktop,
+            "notifications" => Target::Notifications,
+            "clipboard" => Target::Clipboard,
+            id => Target::App(id.strip_prefix(APP).unwrap_or(id).to_string()),
+        }
+    }
+}
+
 impl Serialize for Target {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Target::Desktop => s.serialize_str("desktop"),
-            Target::Notifications => s.serialize_str("notifications"),
-            Target::Clipboard => s.serialize_str("clipboard"),
-            Target::App(id) => s.serialize_str(id),
-        }
+        s.serialize_str(&self.name())
     }
 }
 
 impl<'de> Deserialize<'de> for Target {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(d)?;
-        Ok(match s.as_str() {
-            "desktop" => Target::Desktop,
-            "notifications" => Target::Notifications,
-            "clipboard" => Target::Clipboard,
-            _ => Target::App(s),
-        })
+        Ok(Target::from_name(&String::deserialize(d)?))
     }
 }
 
@@ -73,6 +90,12 @@ impl Rule {
                     && matches!(wanted.target, Target::App(_))
                     && self.access == Access::See
                     && wanted.access == Access::See))
+    }
+
+    /// Whether taking back what `agent` (any without one) may do with `target` (likewise)
+    /// means this rule.
+    fn belongs_to(&self, agent: Option<&str>, target: Option<&Target>) -> bool {
+        agent.is_none_or(|a| self.agent == a) && target.is_none_or(|t| self.target == *t)
     }
 }
 
@@ -180,8 +203,7 @@ impl Permissions {
     /// Takes back the grants of `agent` (every agent's without one), only those for `target`
     /// when given. Returns how many went and whether the file has to be written.
     pub fn revoke(&mut self, agent: Option<&str>, target: Option<&Target>) -> (usize, bool) {
-        let goes =
-            |r: &Rule| agent.is_none_or(|a| r.agent == a) && target.is_none_or(|t| r.target == *t);
+        let goes = |r: &Rule| r.belongs_to(agent, target);
         let (always, session) = (self.always.len(), self.session.len());
         self.always.retain(|r| !goes(r));
         self.session.retain(|(r, _)| !goes(r));
@@ -289,14 +311,16 @@ impl Questions {
         Some((q.rule.clone(), answer))
     }
 
-    /// The state of `ticket` for `agent`. A collected "once" grant lets one request through
-    /// (true in the second field) and is then gone.
-    pub fn collect(&mut self, agent: &str, ticket: u64, now: Instant) -> (Status, bool) {
+    /// The state of `ticket` for a request that needs `wanted`: it answers only for the exact
+    /// rule the user was shown, and stays as it was for any other. A collected "once" grant
+    /// lets one request through (true in the second field) and is then gone; a lasting one is
+    /// up to [`Permissions`] alone.
+    pub fn collect(&mut self, wanted: &Rule, ticket: u64, now: Instant) -> (Status, bool) {
         self.expire(now);
         let Some(i) = self
             .list
             .iter()
-            .position(|q| q.ticket == ticket && q.rule.agent == agent)
+            .position(|q| q.ticket == ticket && q.rule == *wanted)
         else {
             return (Status::Expired, false);
         };
@@ -313,6 +337,13 @@ impl Questions {
     pub fn drop_agent(&mut self, agent: Option<&str>) {
         self.list
             .retain(|q| agent.is_some_and(|a| q.rule.agent != a));
+    }
+
+    /// Drops the uncollected yeses that [`Permissions::revoke`] with the same arguments takes
+    /// back. Open questions and noes stay.
+    pub fn revoke(&mut self, agent: Option<&str>, target: Option<&Target>) {
+        self.list
+            .retain(|q| q.status != Status::Granted || !q.rule.belongs_to(agent, target));
     }
 
     /// Drops the questions, and the answers nobody collected, whose time is over.
@@ -419,32 +450,47 @@ mod tests {
             a
         );
         assert_eq!(q.shown().unwrap().ticket, a);
-        assert_eq!(q.collect("claude", a, t0), (Status::Waiting, false));
         assert_eq!(
-            q.collect("codex", a, t0),
+            q.collect(&rule("claude", Access::Touch, Target::Desktop), a, t0),
+            (Status::Waiting, false)
+        );
+        assert_eq!(
+            q.collect(&rule("codex", Access::Touch, Target::Desktop), a, t0),
             (Status::Expired, false),
             "not codex's ticket"
         );
 
         assert_eq!(q.answer_shown(Answer::Once, t0).unwrap().1, Answer::Once);
         assert_eq!(q.shown().unwrap().ticket, b);
-        assert_eq!(q.collect("claude", a, t0), (Status::Granted, true));
         assert_eq!(
-            q.collect("claude", a, t0),
+            q.collect(&rule("claude", Access::Touch, Target::Desktop), a, t0),
+            (Status::Granted, true)
+        );
+        assert_eq!(
+            q.collect(&rule("claude", Access::Touch, Target::Desktop), a, t0),
             (Status::Expired, false),
             "used up"
         );
 
         q.answer_shown(Answer::Deny, t0);
         assert!(q.shown().is_none());
-        assert_eq!(q.collect("codex", b, t0), (Status::Denied, false));
+        assert_eq!(
+            q.collect(&rule("codex", Access::See, app("kate")), b, t0),
+            (Status::Denied, false)
+        );
 
         let c = q.ask(rule("claude", Access::See, app("x")), "", t0);
-        assert_eq!(q.collect("claude", c, t0 + WAIT), (Status::Expired, false));
+        assert_eq!(
+            q.collect(&rule("claude", Access::See, app("x")), c, t0 + WAIT),
+            (Status::Expired, false)
+        );
         let d = q.ask(rule("claude", Access::See, app("x")), "", t0);
         q.drop_agent(Some("claude"));
         assert!(q.shown().is_none());
-        assert_eq!(q.collect("claude", d, t0), (Status::Expired, false));
+        assert_eq!(
+            q.collect(&rule("claude", Access::See, app("x")), d, t0),
+            (Status::Expired, false)
+        );
     }
 
     #[test]
@@ -458,8 +504,16 @@ mod tests {
         let b = q.ask(rule("codex", Access::See, app("kate")), "", t0 + ms(5000));
         // Neither asking again nor another agent moves the end.
         assert_eq!(q.ask(wanted.clone(), "", t0 + ms(9000)), a);
-        assert_eq!(q.collect("claude", a, t0 + ms(9000)).0, Status::Waiting);
-        assert_eq!(q.collect("codex", a, t0 + ms(9000)).0, Status::Expired);
+        assert_eq!(
+            q.collect(&rule("claude", Access::See, app("kate")), a, t0 + ms(9000))
+                .0,
+            Status::Waiting
+        );
+        assert_eq!(
+            q.collect(&rule("codex", Access::See, app("kate")), a, t0 + ms(9000))
+                .0,
+            Status::Expired
+        );
         assert_eq!(q.shown_ends(), Some(t0 + WAIT));
 
         q.expire(t0 + WAIT - ms(1));
@@ -495,12 +549,22 @@ mod tests {
             // Nothing dropped the question yet: the timer has not run.
             assert_eq!(q.shown().unwrap().ticket, a);
             assert_eq!(q.answer_shown(answer, t0 + WAIT), None);
-            assert_eq!(q.collect("claude", a, t0 + WAIT), (Status::Expired, false));
+            assert_eq!(
+                q.collect(&rule("claude", Access::See, app("kate")), a, t0 + WAIT),
+                (Status::Expired, false)
+            );
             assert_eq!(q.shown().unwrap().ticket, b);
-            assert_eq!(q.collect("codex", b, t0 + WAIT), (Status::Waiting, false));
+            assert_eq!(
+                q.collect(&rule("codex", Access::See, app("kate")), b, t0 + WAIT),
+                (Status::Waiting, false)
+            );
             let in_time = t0 + ms(4999) + WAIT;
             assert!(q.answer_shown(answer, in_time).is_some());
-            assert_eq!(q.collect("codex", b, in_time).0, Status::Granted);
+            assert_eq!(
+                q.collect(&rule("codex", Access::See, app("kate")), b, in_time)
+                    .0,
+                Status::Granted
+            );
         }
     }
 
@@ -576,5 +640,125 @@ mod tests {
         let back = Permissions::parse(&p.to_file()).unwrap();
         assert!(back.allows(&rule("claude", Touch, Target::Clipboard), t));
         assert!(p.to_file().contains("target = \"clipboard\""));
+    }
+
+    #[test]
+    fn a_ticket_answers_only_for_the_rule_the_user_was_shown() {
+        use Access::*;
+        let t = Instant::now();
+        let shown = rule("claude", See, Target::Desktop);
+        let others = [
+            rule("claude", Touch, Target::Desktop),
+            rule("claude", Touch, app("kate")),
+            rule("claude", See, app("kate")),
+            rule("claude", See, Target::Clipboard),
+            rule("codex", See, Target::Desktop),
+        ];
+        for (answer, status) in [
+            (None, (Status::Waiting, false)),
+            (Some(Answer::Once), (Status::Granted, true)),
+            (Some(Answer::Session), (Status::Granted, false)),
+            (Some(Answer::Deny), (Status::Denied, false)),
+        ] {
+            let mut q = Questions::default();
+            let ticket = q.ask(shown.clone(), "", t);
+            if let Some(answer) = answer {
+                q.answer_shown(answer, t).unwrap();
+            }
+            for other in &others {
+                assert_eq!(
+                    q.collect(other, ticket, t),
+                    (Status::Expired, false),
+                    "{answer:?} {other:?}"
+                );
+            }
+            assert_eq!(
+                q.collect(&shown, ticket, t),
+                status,
+                "still good for its rule"
+            );
+            if answer.is_some() {
+                assert_eq!(q.collect(&shown, ticket, t), (Status::Expired, false));
+            }
+        }
+    }
+
+    #[test]
+    fn a_lasting_yes_gives_nothing_beyond_its_grant() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let wanted = rule("claude", Access::Touch, app("kate"));
+        let (mut p, mut q) = (Permissions::default(), Questions::default());
+        let ticket = q.ask(wanted.clone(), "", t);
+        let (granted, answer) = q.answer_shown(Answer::For(ms(50)), t).unwrap();
+        p.answer(granted, answer, t);
+        assert!(p.allows(&wanted, t + ms(49)));
+        assert!(!p.allows(&wanted, t + ms(50)));
+        assert!(!q.collect(&wanted, ticket, t + ms(50)).1);
+    }
+
+    #[test]
+    fn revoking_drops_the_uncollected_yeses_it_covers() {
+        use Access::*;
+        let t = Instant::now();
+        let kate = rule("claude", Touch, app("kate"));
+        let desktop = rule("claude", See, Target::Desktop);
+        let codex = rule("codex", Touch, app("kate"));
+        // Which of the three are left after taking back this agent's rights on this target.
+        for (agent, target, left) in [
+            (Some("claude"), None, [false, false, true]),
+            (Some("claude"), Some(app("kate")), [false, true, true]),
+            (None, Some(app("kate")), [false, true, false]),
+            (None, None, [false, false, false]),
+        ] {
+            for answer in [Answer::Once, Answer::Session] {
+                let mut q = Questions::default();
+                let rules = [&kate, &desktop, &codex];
+                let tickets = rules.map(|r| q.ask(r.clone(), "", t));
+                for _ in rules {
+                    q.answer_shown(answer, t).unwrap();
+                }
+                q.revoke(agent, target.as_ref());
+                for ((rule, ticket), left) in rules.into_iter().zip(tickets).zip(left) {
+                    let status = q.collect(rule, ticket, t).0;
+                    assert_eq!(
+                        status == Status::Granted,
+                        left,
+                        "{agent:?} {target:?} {rule:?}"
+                    );
+                }
+            }
+        }
+
+        let mut q = Questions::default();
+        let no = q.ask(kate.clone(), "", t);
+        q.answer_shown(Answer::Deny, t).unwrap();
+        let open = q.ask(desktop.clone(), "", t);
+        q.revoke(None, None);
+        assert_eq!(q.collect(&kate, no, t).0, Status::Denied);
+        assert_eq!(q.collect(&desktop, open, t).0, Status::Waiting);
+    }
+
+    #[test]
+    fn an_app_named_like_another_target_reads_back_as_an_app() {
+        let t = Instant::now();
+        for id in [
+            "desktop",
+            "notifications",
+            "clipboard",
+            "app:desktop",
+            "app:",
+        ] {
+            let wanted = rule("claude", Access::Touch, app(id));
+            let mut p = Permissions::default();
+            p.answer(wanted.clone(), Answer::Always, t);
+            let back = Permissions::parse(&p.to_file()).unwrap();
+            assert_eq!(
+                back.grants(t).map(|(r, _)| r).collect::<Vec<_>>(),
+                [&wanted]
+            );
+        }
+        assert_eq!(app("kate").name(), "kate");
+        assert_eq!(Target::from_name("desktop"), Target::Desktop);
     }
 }

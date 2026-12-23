@@ -162,15 +162,20 @@ impl State {
     pub fn may(&mut self, rule: Rule, reason: &str, ticket: Option<u64>) -> Result<(), Reply> {
         let now = Instant::now();
         self.asking.reread();
+        // Also when a grant covers the request, so that a "once" is not kept for later.
+        let collected = ticket.map(|t| (t, self.asking.questions.collect(&rule, t, now)));
+        if collected.is_some() {
+            // Collecting drops questions that waited too long; the banner follows.
+            self.show_question();
+        }
         if self.asking.permissions.allows(&rule, now) {
             return Ok(());
         }
-        if let Some(ticket) = ticket {
-            let collected = self.asking.questions.collect(&rule.agent, ticket, now);
-            // Collecting drops questions that waited too long; the banner follows.
-            self.show_question();
+        if let Some((ticket, collected)) = collected {
             match collected {
-                (Status::Granted, _) => return Ok(()),
+                (Status::Granted, true) => return Ok(()),
+                // A lasting grant that has run out or was taken back since.
+                (Status::Granted, false) => {}
                 (Status::Waiting, _) => return Err(Reply::Asked { ticket }),
                 (Status::Denied, _) => {
                     return Err(Reply::Error {
@@ -455,12 +460,7 @@ impl State {
                     Access::Touch => "touch",
                 }
                 .into(),
-                target: match &r.target {
-                    Target::Desktop => "desktop".into(),
-                    Target::App(id) => id.clone(),
-                    Target::Notifications => "notifications".into(),
-                    Target::Clipboard => "clipboard".into(),
-                },
+                target: r.target.name(),
                 lasts: match lasts {
                     Lasts::Always => "always",
                     Lasts::Session => "session",
@@ -476,15 +476,11 @@ impl State {
     }
 
     /// Takes back grants of `agent` (all agents' without one), only those for `target` when
-    /// given; returns how many went.
+    /// given, and the answers not yet used; returns how many grants went.
     pub fn revoke_grants(&mut self, agent: Option<&str>, target: Option<&str>) -> usize {
         self.asking.reread();
-        let target = target.map(|t| match t {
-            "desktop" => Target::Desktop,
-            "notifications" => Target::Notifications,
-            "clipboard" => Target::Clipboard,
-            id => Target::App(id.to_string()),
-        });
+        let target = target.map(Target::from_name);
+        self.asking.questions.revoke(agent, target.as_ref());
         let (count, write) = self.asking.permissions.revoke(agent, target.as_ref());
         if write {
             self.asking.write();
