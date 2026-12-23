@@ -49,7 +49,8 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | B1c ✓ | Denetçinin bulduğu kusurlar | Bitti (2266de2, e217ac5). "!" renk atlamıyor; yalnız kullanıcının kendi bırakması basışı bitiriyor. |
 | B1d ✓ | Basılı camda okunur yazı | Bitti (d4e570a). Koyu temada en düşük kontrast 4,58:1 (önce 1,22). |
 | A2e ✓ | Alt-Tab hız testinin ölçüsü | Bitti (6277ebb). Test, geçen yenilemeyi Alt-Tab'ın kullandığı saatten sayıyor. |
-| B2 | İzin sorusu ve devredilen adım | Liste kütüphaneden; ajan girdisi testi aynen geçiyor. Ajan cevap beklerken de boşa kare yok (MCP her 250 ms soruyor ve her IPC isteği bir kare çizdiriyor: saniyede yaklaşık 4). |
+| B2a | İzin sorusu ve devredilen adımın listesi | Satırlar ve vurgu kütüphanenin `select_list`'inden; cevaplama kodu ve ajan girdisi testi aynen. |
+| B2b | Ajan cevap beklerken boşa kare yok | MCP her 250 ms soruyor ve her IPC isteği bir kare çizdiriyor (saniyede yaklaşık 4); yalnız ekranı değiştiren istek çizdirmeli. |
 | B3 | Ekran paylaşımı ve eski kodun silinmesi | Kırmızı noktalı adacık; geçişte boş kare yok; eski çizim kodu yok. |
 
 ## C. Shell parçaları
