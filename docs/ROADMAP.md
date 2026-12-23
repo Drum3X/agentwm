@@ -49,8 +49,10 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | B1c ✓ | Denetçinin bulduğu kusurlar | Bitti (2266de2, e217ac5). "!" renk atlamıyor; yalnız kullanıcının kendi bırakması basışı bitiriyor. |
 | B1d ✓ | Basılı camda okunur yazı | Bitti (d4e570a). Koyu temada en düşük kontrast 4,58:1 (önce 1,22). |
 | A2e ✓ | Alt-Tab hız testinin ölçüsü | Bitti (6277ebb). Test, geçen yenilemeyi Alt-Tab'ın kullandığı saatten sayıyor. |
-| B2a | İzin sorusu ve devredilen adımın listesi | Satırlar ve vurgu kütüphanenin `select_list`'inden; cevaplama kodu ve ajan girdisi testi aynen. |
-| B2b | Ajan cevap beklerken boşa kare yok | MCP her 250 ms soruyor ve her IPC isteği bir kare çizdiriyor (saniyede yaklaşık 4); yalnız ekranı değiştiren istek çizdirmeli. |
+| A7 | Hızlı kart kontrolü | `scripts/check` kart başına yaklaşık 30–40 sn (biçim, clippy, hızlı testler, değişen konunun yavaş testleri); `--full` hepsini koşar, kurulum yalnız tam kontrolden geçmiş commit'i kurar. |
+| A8 | En yavaş testler | 10 sn üstündeki 20 test toplam sürenin üçte ikisi (718 sn'nin 495'i); aynı denetimlerle belirgin kısalır. |
+| B2a ✓ | İzin sorusu ve devredilen adımın listesi | Bitti (9f0a832). Satırlar kütüphane listesiyle piksel piksel aynı. |
+| B2b | İzin sorusunun tuşları ve boşa kareler | Vurgu sönükken ilk ok ya da Enter yalnız satırı gösterir, görünmeyen bir satırı cevaplamaz (TASARIM §3). MCP'nin 250 ms'de bir sorması kare çizdirmez (şimdi saniyede yaklaşık 4). |
 | B3 | Ekran paylaşımı ve eski kodun silinmesi | Kırmızı noktalı adacık; geçişte boş kare yok; eski çizim kodu yok. |
 
 ## C. Shell parçaları
