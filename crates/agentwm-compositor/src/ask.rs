@@ -271,7 +271,9 @@ impl State {
                         .into(),
             };
         }
-        if a.hand_over.as_ref().is_some_and(|h| h.done.is_none()) {
+        // Another agent's answer waits for it until it is collected or forgotten.
+        let taken = |h: &HandOver| h.done.is_none() || h.agent != agent;
+        if a.hand_over.as_ref().is_some_and(taken) {
             return Reply::Error {
                 message: "the user is busy with another step an agent asked for".into(),
             };
@@ -621,7 +623,11 @@ impl State {
         use agentwm_config::Action;
         use agentwm_ipc::UserOp;
         let error = |message: String| Reply::Error { message };
-        if let Err(message) = self.acting(agent) {
+        let acting = match op {
+            UserOp::HandOver { .. } => self.handing_over(agent),
+            _ => self.acting(agent),
+        };
+        if let Err(message) = acting {
             return error(message);
         }
         if self.locked() {
@@ -723,28 +729,26 @@ impl State {
             access,
             target,
         };
-        // Input would reach a window the user is typing in; the others can take the question to
-        // another screen, from under the user's hand. None is done while one is up.
+        // Input would reach a window the user is typing in; the others can bring another window
+        // under what they type (a password a step asks for). None is done while one is up.
         let input = matches!(op, UserOp::Input { .. } | UserOp::A11y { touch: true, .. });
         let moves = matches!(
             op,
             UserOp::Focus { .. } | UserOp::Action { .. } | UserOp::Launch { .. }
         );
-        if (input && self.banner_shown()) || (moves && self.question_shown()) {
+        if (input || moves) && self.banner_shown() {
             self.asking.reread();
-            if self.asking.permissions.allows(&rule, Instant::now()) {
-                return error(ANSWERING.into());
-            }
+            let allowed = self.asking.permissions.allows(&rule, Instant::now());
             let up = self.asking.questions.shown();
             let own = up.is_some_and(|q| Some(q.ticket) == ticket && q.rule == rule);
             let up = up.map(|q| q.ticket);
             match ticket {
                 // Asking after the question on screen: `may` answers that.
-                _ if own => {}
+                _ if own && !allowed => {}
                 // Its question may be answered already: it learns that, and acts, once what is
                 // on screen has gone.
-                Some(ticket) if up != Some(ticket) => return Reply::Asked { ticket },
-                _ if input => return error(ANSWERING.into()),
+                Some(ticket) if own || up != Some(ticket) => return Reply::Asked { ticket },
+                _ if input || allowed => return error(ANSWERING.into()),
                 _ => {}
             }
         }

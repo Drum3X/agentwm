@@ -424,14 +424,21 @@ impl State {
 
     /// An agent that may act now: refused while the user has stopped agents.
     pub fn acting(&self, name: &str) -> Result<&Agent, String> {
-        if self.agents_stopped {
-            return Err(STOPPED.into());
-        }
+        let agent = self.handing_over(name)?;
         if self
             .taken_over()
             .is_some_and(|i| &*self.agents[i].name == name)
         {
             return Err(TAKEN_OVER.into());
+        }
+        Ok(agent)
+    }
+
+    /// An agent that may hand the user a step and ask how it went: also while they have taken
+    /// over its screen, perhaps to do that very step.
+    pub fn handing_over(&self, name: &str) -> Result<&Agent, String> {
+        if self.agents_stopped {
+            return Err(STOPPED.into());
         }
         self.agent(name)
     }

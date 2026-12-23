@@ -723,3 +723,123 @@ fn a_press_that_reaches_a_window_is_followed_by_its_release() {
     let halves = ["true", "false"].map(|p| count(&format!("seat0 key 30 {p}")));
     assert_eq!(halves[0], halves[1], "{log}");
 }
+
+fn from(agentwm: &Agentwm, agent: &str, op: UserOp, ticket: Option<u64>) -> Reply {
+    agentwm.send(Request::UserDesktop {
+        agent: agent.into(),
+        op,
+        reason: String::new(),
+        ticket,
+    })
+}
+
+/// Agents claude, who may touch the desktop, and codex.
+fn two_agents(name: &str) -> Agentwm {
+    let agentwm = Agentwm::start(
+        name,
+        "[animations]\nenabled = false\n[agents]\nnames = [\"claude\", \"codex\"]\n",
+    );
+    std::fs::write(
+        agentwm.dir.join("cfg/agentwm/permissions.toml"),
+        "[[allow]]\nagent = \"claude\"\naccess = \"touch\"\ntarget = \"desktop\"\n",
+    )
+    .unwrap();
+    agentwm
+}
+
+#[test]
+fn an_allowed_agent_moves_no_focus_while_a_step_is_up() {
+    let agentwm = two_agents("qk-focus");
+    for app in ["one", "two"] {
+        agentwm.spawn_client(app, "ff0000");
+        agentwm.wait_for_window(app);
+    }
+    let window = agentwm.window("one").id;
+    let text = "Type your password".to_string();
+    let Reply::Asked { ticket: step } = from(
+        &agentwm,
+        "codex",
+        UserOp::HandOver { text: text.clone() },
+        None,
+    ) else {
+        panic!("no step")
+    };
+    let moves = [
+        UserOp::Focus { window },
+        UserOp::Action {
+            action: "focus-workspace 3".into(),
+        },
+        UserOp::Launch {
+            command: vec!["true".into()],
+        },
+    ];
+    for op in &moves {
+        let reply = send(&agentwm, op.clone(), None);
+        assert!(
+            matches!(&reply, Reply::Error { message } if message.contains("on screen")),
+            "{op:?}: {reply:?}"
+        );
+        assert!(agentwm.window("two").focused, "{op:?}");
+    }
+    std::thread::sleep(SETTLED);
+    agentwm.chord(&[SUPER, ENTER]);
+    let done = from(&agentwm, "codex", UserOp::HandOver { text }, Some(step));
+    assert_eq!(done, Reply::Ok);
+    for op in moves {
+        assert_eq!(send(&agentwm, op.clone(), None), Reply::Ok, "{op:?}");
+    }
+}
+
+#[test]
+fn a_step_done_on_the_agents_own_screen_reaches_the_agent() {
+    let agentwm = start("qk-takeover", "");
+    let step = start_step(&agentwm);
+    agentwm.action("take-over-agent");
+    let refused = see(&agentwm, None);
+    assert!(
+        matches!(refused, Reply::Error { .. }),
+        "not taken over: {refused:?}"
+    );
+    assert_eq!(hand(&agentwm, Some(step)), Reply::Asked { ticket: step });
+    std::thread::sleep(SETTLED);
+    agentwm.chord(&[SUPER, ENTER]);
+    assert_eq!(hand(&agentwm, Some(step)), Reply::Ok);
+    // Stopped agents hand nothing over.
+    agentwm.action("stop-agents");
+    assert!(matches!(hand(&agentwm, None), Reply::Error { .. }));
+}
+
+#[test]
+fn a_request_with_a_lasting_yes_waits_behind_a_step_too() {
+    let agentwm = two_agents("qk-lasting");
+    agentwm.spawn_client("user", "ff0000");
+    agentwm.wait_for_window("user");
+    let window = agentwm.window("user").id;
+    let input = |ticket| {
+        let events = vec![agentwm_ipc::SeatEvent::Text { text: "a".into() }];
+        send(&agentwm, UserOp::Input { window, events }, ticket)
+    };
+    let Reply::Asked { ticket } = input(None) else {
+        panic!("no question")
+    };
+    let text = "Type your password".to_string();
+    let step = UserOp::HandOver { text };
+    let Reply::Asked { ticket: handed } = from(&agentwm, "codex", step.clone(), None) else {
+        panic!("no step")
+    };
+    std::thread::sleep(SETTLED);
+    tap(&agentwm, KEY_4);
+    assert_eq!(input(Some(ticket)), Reply::Asked { ticket });
+    assert!(matches!(input(None), Reply::Error { .. }));
+    std::thread::sleep(SETTLED);
+    agentwm.chord(&[SUPER, ENTER]);
+    // Answered, but codex has not heard yet: claude's step may not take its place.
+    let busy = hand(&agentwm, None);
+    assert!(
+        matches!(&busy, Reply::Error { message } if message.contains("busy")),
+        "{busy:?}"
+    );
+    assert_eq!(from(&agentwm, "codex", step, Some(handed)), Reply::Ok);
+    assert_eq!(input(Some(ticket)), Reply::Ok);
+    start_step(&agentwm);
+}
