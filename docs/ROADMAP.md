@@ -55,9 +55,9 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | A10 ✓ | Pencere en küçük boyutunun altına iniyor | Bitti (cb96af2). Dwindle iç içe bölmelerde boyut istemeyen pencereyi 0 px sayıyordu; en az 1 px sayılıyor. |
 | B2a ✓ | İzin sorusu ve devredilen adımın listesi | Bitti (9f0a832). Satırlar kütüphane listesiyle piksel piksel aynı. |
 | B2b ✓ | İzin sorusunun tuşları ve boşa kareler | Bitti (131b33f, 9ebb711). Fare çıktıktan sonra ilk ok ya da Enter yalnız satırı gösterir; ajan beklerken 0 kare. |
-| B2c | Okunur yardımcı yazı | `text_secondary` ve ipuçları camda en az 4,5:1, hover ve basılıyken de; ana yazıdan soluk kalır (TASARIM §6). |
+| B2c ✓ | Okunur yardımcı yazı | Bitti (b3cd935). En düşük kontrast 1,86 → 4,5 ve üstü; ana yazıdan soluk kalıyor. |
 | B2d | Sahipsiz soru kendiliğinden gitsin | Sorunun 120 sn süresi yalnız ajan yeniden sorunca işliyor; ajan kapanırsa soru ekranda kalıp tuşları tutuyor. Süre dolunca kendisi gider, süresi dolmuş soru cevaplanamaz. |
-| B3 | Ekran paylaşımı ve eski kodun silinmesi | Kırmızı noktalı adacık; geçişte boş kare yok; eski çizim kodu yok. |
+| B3 | Ekran paylaşımı ve eski kodun silinmesi | Paylaşımda ada başlıkta kalır, sağda her zaman yalnız kırmızı noktalı yan adacık durur (LIQUIDGLASS §11; şimdi boştayken ada genişliyor). Geçişte boş kare yok; eski çizim kodu yok; `src/island.rs` 1.500 satırın altında. |
 
 ## C. Shell parçaları
 
