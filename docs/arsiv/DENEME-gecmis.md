@@ -7,7 +7,7 @@ Her aşamanın sonunda kullanıcının kendi elleriyle yapacağı kontroller. Bu
 Bu aşamada çalışan bir program yok; testler (62) ajan tarafından çalıştırıldı ve geçti. Senden beklenen yalnızca kararlar:
 
 1. [docs/research/README.md](../research/README.md) tablosunu oku. Her satırdaki "plana etkisi" sana mantıklı geliyor mu?
-2. [docs/ROADMAP.md](ROADMAP.md) içinde Aşama 1'in parçalarına bak (1.1-1.5). Sıra ya da kapsam değişecekse söyle.
+2. [docs/ROADMAP.md](ROADMAP-2026-12.md) içinde Aşama 1'in parçalarına bak (1.1-1.5). Sıra ya da kapsam değişecekse söyle.
 
 ## Aşama 1
 
