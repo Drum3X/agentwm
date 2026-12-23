@@ -1254,3 +1254,136 @@ fn a_question_whose_agent_is_gone_leaves_by_itself() {
     assert!(ask("codex", "", Some(second)) > second);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A step whose agent is never heard of again leaves by itself, counted as neither done nor
+/// refused; only that agent asking about that very step keeps it.
+#[test]
+fn a_handed_over_step_whose_agent_is_gone_leaves_by_itself() {
+    use agentwm_ipc::UserOp;
+    const WAIT: Duration = Duration::from_millis(2000);
+    let dir = std::env::temp_dir().join(format!("agentwm-hand-end-trace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let agentwm = Agentwm::start_with_env(
+        "hand-end",
+        "[agents]\nnames = [\"claude\", \"codex\"]\n",
+        &[
+            ("AGENTWM_HEADLESS_HAND_OVER_WAIT_MS", "2000"),
+            ("AGENTWM_HEADLESS_DAMAGE", "1"),
+            ("AGENTWM_HEADLESS_ON_DEMAND", "1"),
+            ("AGENTWM_HEADLESS_TRACE", dir.to_str().unwrap()),
+        ],
+    );
+    std::fs::write(
+        agentwm.dir.join("cfg/agentwm/permissions.toml"),
+        "[[allow]]\nagent = \"claude\"\naccess = \"touch\"\ntarget = \"user\"\n",
+    )
+    .unwrap();
+    agentwm.action(&format!("spawn {CLIENT} --app-id user --color ff0000"));
+    agentwm.wait_for_window("user");
+    let window = agentwm.window("user").id;
+    let send = |agent: &str, op: UserOp, ticket: Option<u64>| {
+        agentwm.send(Request::UserDesktop {
+            agent: agent.into(),
+            op,
+            reason: String::new(),
+            ticket,
+        })
+    };
+    let hand = |agent: &str, ticket: Option<u64>| {
+        let text = "Type your password".into();
+        send(agent, UserOp::HandOver { text }, ticket)
+    };
+    let start = |agent: &str| match hand(agent, None) {
+        Reply::Asked { ticket } => ticket,
+        other => panic!("{agent}'s step was not taken: {other:?}"),
+    };
+    let withdrawn = |agent: &str, ticket: u64| {
+        let reply = hand(agent, Some(ticket));
+        assert!(
+            matches!(&reply, Reply::Error { message } if message.contains("withdrawn")),
+            "{reply:?}"
+        );
+    };
+    let typing = || {
+        let events = vec![SeatEvent::Text { text: "a".into() }];
+        send("claude", UserOp::Input { window, events }, None)
+    };
+    // Whether the list is open, from the trace alone: no request can be what ends the step.
+    let open = || {
+        let text = std::fs::read_to_string(dir.join("island.txt")).unwrap_or_default();
+        let whole = text.rsplit_once('\n').map_or("", |(whole, _)| whole);
+        let height = whole.lines().last().and_then(|l| l.split(' ').nth(5));
+        let h: f64 = height.map_or(0.0, |h| h.parse().unwrap());
+        (h > 100.0, h < 60.0)
+    };
+    let shows = |what: &str| {
+        wait_for(PATIENCE, || open().0.then_some(())).unwrap_or_else(|| panic!("{what}: not shown"))
+    };
+    let leaves = |what: &str| {
+        wait_for(PATIENCE, || open().1.then_some(())).unwrap_or_else(|| panic!("{what}: stayed"))
+    };
+
+    // Never asked about: it goes, and agents reach the user's windows again.
+    let asked = Instant::now();
+    let first = start("claude");
+    assert!(matches!(typing(), Reply::Error { message } if message.contains("on screen")));
+    shows("the first step");
+    leaves("the first step");
+    assert!(asked.elapsed() >= WAIT, "it left early");
+    assert_eq!(typing(), Reply::Ok);
+    withdrawn("claude", first);
+
+    // Asked about, it stays past its time.
+    let second = start("codex");
+    let asked = Instant::now();
+    let mut last = asked;
+    while asked.elapsed() < WAIT * 2 {
+        last = Instant::now();
+        assert_eq!(
+            hand("codex", Some(second)),
+            Reply::Asked { ticket: second },
+            "withdrawn while its agent asks"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Its agent stops asking: another one's asking, about this step or its own, neither keeps
+    // it nor takes it away, and a new step is taken once it has gone.
+    let third = wait_for(PATIENCE, || {
+        assert!(matches!(hand("claude", Some(second)), Reply::Error { .. }));
+        match hand("claude", None) {
+            Reply::Asked { ticket } => Some(ticket),
+            _ => None,
+        }
+    })
+    .expect("another agent's asking kept the step");
+    assert!(last.elapsed() >= WAIT, "another agent ended the step");
+    withdrawn("codex", second);
+
+    // Answered but never collected: the answer is forgotten after the same time.
+    let asked = Instant::now();
+    agentwm.chord(&[125, 28]);
+    wait_for(PATIENCE, || {
+        (asked.elapsed() > WAIT + Duration::from_millis(500)).then_some(())
+    });
+    withdrawn("claude", third);
+
+    // A question over the step stays when the step's time is over, and nothing comes back
+    // after it.
+    leaves("the third step");
+    let asked = Instant::now();
+    let fourth = start("claude");
+    assert!(matches!(
+        send("codex", UserOp::Desktop, None),
+        Reply::Asked { .. }
+    ));
+    shows("the question");
+    wait_for(PATIENCE, || {
+        (asked.elapsed() > WAIT + Duration::from_millis(500)).then_some(())
+    });
+    assert!(open().0, "the question left with the step");
+    withdrawn("claude", fourth);
+    agentwm.key(1, true);
+    agentwm.key(1, false);
+    leaves("the question");
+    let _ = std::fs::remove_dir_all(&dir);
+}

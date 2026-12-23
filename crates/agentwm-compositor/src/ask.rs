@@ -34,6 +34,9 @@ const KEY_4: u32 = 5;
 /// How long the "for a while" answer lasts.
 pub const TIMED: Duration = Duration::from_secs(10 * 60);
 
+/// A handed-over step leaves once its agent has not asked for its answer for this long.
+const HAND_OVER_UNASKED: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 pub struct Asking {
     pub permissions: Permissions,
@@ -48,6 +51,10 @@ pub struct Asking {
     /// A step an agent handed to the user, shown while no question is.
     hand_over: Option<HandOver>,
     next_hand_over: u64,
+    /// Whether the timer that ends an unasked-for step runs.
+    hand_over_timer: bool,
+    /// Shortens `HAND_OVER_UNASKED` for tests.
+    hand_over_wait: Option<Duration>,
 }
 
 struct HandOver {
@@ -56,13 +63,16 @@ struct HandOver {
     content: Content,
     /// Whether the user did it, once they said.
     done: Option<bool>,
+    /// When its agent last asked about it.
+    asked: Instant,
 }
 
 impl Asking {
     pub fn new(file: Option<PathBuf>, backend: crate::BackendKind) -> Asking {
         let mut asking = Asking {
             file,
-            questions: wait_for_tests(backend)
+            hand_over_wait: wait_for_tests(backend, "AGENTWM_HEADLESS_HAND_OVER_WAIT_MS"),
+            questions: wait_for_tests(backend, "AGENTWM_HEADLESS_ASK_WAIT_MS")
                 .map_or_else(Questions::default, Questions::with_wait),
             ..Default::default()
         };
@@ -113,12 +123,13 @@ impl Asking {
 }
 
 /// `AGENTWM_HEADLESS_ASK_WAIT_MS` shortens how long a question waits in the headless backend,
-/// for tests of its end.
-fn wait_for_tests(backend: crate::BackendKind) -> Option<Duration> {
+/// and `AGENTWM_HEADLESS_HAND_OVER_WAIT_MS` how long a handed-over step stays unasked for, for
+/// tests of their end.
+fn wait_for_tests(backend: crate::BackendKind, name: &str) -> Option<Duration> {
     if backend != crate::BackendKind::Headless {
         return None;
     }
-    let ms = std::env::var("AGENTWM_HEADLESS_ASK_WAIT_MS").ok()?;
+    let ms = std::env::var(name).ok()?;
     ms.parse().ok().map(Duration::from_millis)
 }
 
@@ -193,10 +204,11 @@ impl State {
     /// Shows `text` as a step `agent` asks the user to do; with `ticket`, how it went.
     pub fn hand_over(&mut self, agent: &str, text: &str, ticket: Option<u64>) -> Reply {
         let a = &mut self.asking;
-        if let Some(h) = &a.hand_over
+        if let Some(h) = &mut a.hand_over
             && h.agent == agent
             && Some(h.ticket) == ticket
         {
+            h.asked = Instant::now();
             return match h.done {
                 None => Reply::Asked { ticket: h.ticket },
                 Some(done) => {
@@ -209,6 +221,15 @@ impl State {
                         }
                     }
                 }
+            };
+        }
+        if ticket.is_some() {
+            return Reply::Error {
+                message:
+                    "you have no step with this ticket any more: a step is withdrawn, neither \
+                          done nor refused, when nobody asks for its answer for a while; hand it \
+                          over again if it is still needed"
+                        .into(),
             };
         }
         if a.hand_over.as_ref().is_some_and(|h| h.done.is_none()) {
@@ -232,9 +253,40 @@ impl State {
                 text: text.trim().to_string(),
             },
             done: None,
+            asked: Instant::now(),
         });
-        Reply::Asked {
-            ticket: a.next_hand_over,
+        let ticket = a.next_hand_over;
+        self.schedule_hand_over_end();
+        Reply::Asked { ticket }
+    }
+
+    /// Withdraws the handed-over step, answered or not, once its agent has not asked about it
+    /// for a while. One timer: when it fires it waits on for what the last asking left. One
+    /// still running from an earlier step fires before the new step's time and does the same.
+    fn schedule_hand_over_end(&mut self) {
+        if self.asking.hand_over_timer {
+            return;
+        }
+        let wait = self
+            .asking
+            .hand_over_wait
+            .map_or(HAND_OVER_UNASKED, |w| w.min(HAND_OVER_UNASKED));
+        let timer = Timer::from_duration(wait);
+        let added = self.loop_handle.insert_source(timer, move |_, _, state| {
+            if let Some(h) = &state.asking.hand_over {
+                let end = h.asked + wait;
+                if end > Instant::now() {
+                    return TimeoutAction::ToInstant(end);
+                }
+                state.redraw_requested |= state.hand_over_shown();
+                state.asking.hand_over = None;
+            }
+            state.asking.hand_over_timer = false;
+            TimeoutAction::Drop
+        });
+        match added {
+            Ok(_) => self.asking.hand_over_timer = true,
+            Err(e) => tracing::warn!("no timer for the handed-over step's end: {e}"),
         }
     }
 

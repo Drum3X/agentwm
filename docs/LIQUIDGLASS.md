@@ -63,7 +63,7 @@ Her ekranın üst ortasında; not, hata ve soru yalnız odaklı ekranda. Composi
 - **Not:** büyür, 2,5 sn sonra kendisi küçülür.
 - **Hata:** × ya da Esc'e kadar açık kalır. Kapanınca solda tamamen kırmızı cam damla içinde "!" ayrılır; tıklanınca geri eriyip hatayı açar; hata düzelince kaybolur.
 - **İzin sorusu:** alt alta liste; fare, rakam, oklar + Enter; Esc hayır. Vurgu "Bir kez"de başlar; fare listeden çıktıktan sonra ilk ok ya da Enter yalnız vurguyu satırında gösterir, cevap vermez.
-- **Devredilen adım:** aynı liste; tıklama ya da Super+Enter / Super+Backspace. Oklar ve Enter pencereye gider.
+- **Devredilen adım:** aynı liste; tıklama ya da Super+Enter / Super+Backspace. Oklar ve Enter pencereye gider. Ajan 30 sn boyunca cevabı sormazsa adım kendiliğinden kalkar.
 - **Ekran paylaşımı:** paylaşım sürdükçe her ekranda, adanın sağında, içinde yalnız kırmızı nokta olan yan adacık durur; ada ne gösteriyorsa (başlık, not, hata, soru) onu göstermeye devam eder. Kimin paylaştığı adada yazmaz. Tıklama yalnız his.
 - **Öncelik:** soru her zaman adayı ilk alır.
 - **Güvenlik:** tıklama, hover, ok, Enter ve Esc yalnız kullanıcının kendi seat'inden (`may_grant`). Gerçek oturumda IPC girdisi sayılmaz. Ajan soruyu cevaplayamaz, vurguyu oynatamaz, hatayı kapatamaz, paylaşımı durduramaz, camı şişiremez, ışıklandıramaz. Kullanıcının basılı tuttuğu camı yalnız kendi bırakışı bırakır; devralma ve kilit başlayınca cam kendiliğinden bırakır. Testler: `agent_input_cannot_answer_the_island_or_stop_the_share`, `only_the_users_own_pointer_moves_or_lights_the_islands_glass`.

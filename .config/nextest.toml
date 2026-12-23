@@ -59,6 +59,7 @@ not (
   | test(=island::only_the_users_own_pointer_moves_or_lights_the_islands_glass)
   | test(=island::the_island_moves_on_every_refresh_and_rests_without_painting)
   | test(=island::the_island_page_is_a_button_that_grows_lists_and_buds_islets)
+  | test(=permissions::a_handed_over_step_whose_agent_is_gone_leaves_by_itself)
   | test(=secondary::secondary_text_stays_readable_and_paler_on_glass_over_any_page)
   | test(=share::the_share_dot_parts_and_melts_and_the_island_keeps_its_content)
   | test(=theme::the_appearance_not_the_page_picks_light_or_dark)
