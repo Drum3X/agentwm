@@ -56,8 +56,9 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | B2a ✓ | İzin sorusu ve devredilen adımın listesi | Bitti (9f0a832). Satırlar kütüphane listesiyle piksel piksel aynı. |
 | B2b ✓ | İzin sorusunun tuşları ve boşa kareler | Bitti (131b33f, 9ebb711). Fare çıktıktan sonra ilk ok ya da Enter yalnız satırı gösterir; ajan beklerken 0 kare. |
 | B2c ✓ | Okunur yardımcı yazı | Bitti (b3cd935). En düşük kontrast 1,86 → 4,5 ve üstü; ana yazıdan soluk kalıyor. |
-| B2d | Sahipsiz soru kendiliğinden gitsin | Sorunun 120 sn süresi yalnız ajan yeniden sorunca işliyor; ajan kapanırsa soru ekranda kalıp tuşları tutuyor. Süre dolunca kendisi gider, süresi dolmuş soru cevaplanamaz. |
-| B3 | Ekran paylaşımı ve eski kodun silinmesi | Paylaşımda ada başlıkta kalır, sağda her zaman yalnız kırmızı noktalı yan adacık durur (LIQUIDGLASS §11; şimdi boştayken ada genişliyor). Geçişte boş kare yok; eski çizim kodu yok; `src/island.rs` 1.500 satırın altında. |
+| B2d ✓ | Sahipsiz soru kendiliğinden gitsin | Bitti (6f2ba10). Süre dolunca tek zamanlayıcı soruyu kaldırır; geç cevap izin vermez, sıradaki soruya da geçmez. |
+| B3a | Ekran paylaşımı yan adacıkta | Ada başlıkta kalır, sağda her zaman yalnız kırmızı noktalı yan adacık durur (LIQUIDGLASS §11; şimdi boştayken ada genişliyor). Geçişte boş kare yok. |
+| B3b | Adanın eski kodunun silinmesi | Kütüphaneye taşınan işin compositor'da kalan kopyası yok; `src/island.rs` ve `tests/headless/island.rs` 1.500 satırın altında; davranış aynı. |
 
 ## C. Shell parçaları
 
@@ -92,3 +93,4 @@ Bir karta denk gelince yapılır; kendi başına iş açılmaz.
 - Ayar hatası iletisinde uzun yol kelime ortasından bölünüyor.
 - Dialog, popover ve slide sayfaları kare başına hâlâ 3 ms'nin üstünde (p95).
 - Renkli (mavi) düğme basılıyken beyaz yazısının altında soluyor; açık temada tamamen saydam cam da koyu ya da renkli sayfada öyle. Berrak düğmenin sınırı (`theme::lit_max`) bunlara uygulanmadı; önce sahibine sorulur.
+- Devredilen adım, ajanı kapansa da ekranda kalıyor ve o sırada yeni devretmeleri ve ajanların senin pencerelerine girdisini engelliyor. Öneri: ajan 30 sn sessiz kalırsa adım kendiliğinden kalksın; önce sahibine sorulur.
