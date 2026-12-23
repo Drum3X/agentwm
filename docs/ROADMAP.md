@@ -20,7 +20,7 @@ Kurallar [AGENTS.md](../AGENTS.md)'de. Özet:
 
 1. İş **kart** olarak yürür: tek sonucu olan, 15–30 dakikada bitecek, tek commit'lik parça. Daha büyükse bölünür.
 2. Aynı anda **bir işçi** çalışır; yalnız ilgili testleri koşar, commit atar, rapor verir.
-3. **Tam kontrolü** (`scripts/check`) ve **kurulumu** (`scripts/install`) ana oturum başlatır; işçi beklemez. Kontrol her kartta, kurulum bir kez: istenen işlerin hepsi bitince.
+3. Kontrolleri ve kurulumu ana oturum başlatır; işçi beklemez. **Hızlı kontrol** (`scripts/check`) her kartta, push'tan önce; **tam kontrol** (`scripts/check --full`) ve **kurulum** (`scripts/install`) bir kez: istenen işlerin hepsi bitince. Tam kontrolden geçmeyen commit kurulmaz.
 4. Görünen işlere, kodu yazmamış bir **denetçi** ajan `TASARIM.md`'ye göre bakar.
 5. Tasarım kararı gereken kart, sahibi cevap vermeden başlamaz (**?** ile işaretli).
 

@@ -3,6 +3,8 @@
 # input, switches, then commits and pushes its flake.lock.
 # Usage: scripts/install
 #
+# Only a commit that passed `scripts/check --full`, or differs from one that did in docs only.
+#
 # AGENTWM_CONFIG_DIR: the config repository (default /home/drum3x/Config).
 # AGENTWM_INSTALLED_BIN: where the installed binary is looked up after the switch.
 # Full output: target/install.log.
@@ -19,6 +21,8 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 config=${AGENTWM_CONFIG_DIR:-/home/drum3x/Config}
 binary=${AGENTWM_INSTALLED_BIN:-/run/current-system/sw/bin/agentwm}
 log=$repo/target/install.log
+# shellcheck source=scripts/changes.sh
+. "$repo/scripts/changes.sh"
 mkdir -p "$repo/target"
 : > "$log"
 
@@ -57,6 +61,11 @@ installed() {
 cd "$repo"
 changes=$(git status --porcelain --untracked-files=no)
 [ -z "$changes" ] || refuse "refused: tracked files have uncommitted changes"
+passed=$(cat target/check/passed-full 2> /dev/null || true)
+if [ -z "$passed" ] || ! git merge-base --is-ancestor "$passed" HEAD 2> /dev/null ||
+  ! git diff --name-only --no-renames "$passed" HEAD | only_docs; then
+  refuse "refused: HEAD has not passed the full check (run scripts/check --full)"
+fi
 run git fetch origin main
 head=$(git rev-parse HEAD)
 [ "$head" = "$(git rev-parse origin/main)" ] || refuse "refused: HEAD is not origin/main (push first)"

@@ -27,3 +27,31 @@ test(=alt_tab::alt_tab_blurs_what_is_behind_it_and_its_motions_show_frame_by_fra
 | test(=island::the_island_page_is_a_button_that_grows_lists_and_buds_islets)
 '''
 priority = 50
+
+# What `scripts/check` runs for one card: everything but the slow tests, those of about 10 s or
+# more. It adds the ones whose module the card touched (scripts/changes.sh); `--full` runs all.
+[profile.quick]
+default-filter = '''
+not (
+  test(=alt_tab::alt_tab_blurs_what_is_behind_it_and_its_motions_show_frame_by_frame)
+  | test(=alt_tab::alt_tab_draws_a_new_evenly_moved_frame_on_every_refresh_while_it_opens)
+  | test(=alt_tab::alt_tab_fades_in_and_out_without_leaving_a_trail)
+  | test(=alt_tab::alt_tab_is_frosted_glass_whose_rim_draws_no_hooks_over_sharp_lines)
+  | test(=alt_tab::alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass)
+  | test(=alt_tab::alt_tab_panel_material_follows_the_appearance_and_the_page_only_nudges_it)
+  | test(=glass::glass_bends_its_rim_by_the_same_logical_amount_at_scale_one_and_two)
+  | test(=glass::glass_swells_under_the_pointer_flashes_when_pressed_and_is_pulled_after_it)
+  | test(=glass::held_glass_melts_into_its_neighbour_and_comes_apart_again)
+  | test(=glass::moving_glass_over_lines_of_text_keeps_its_tint_instead_of_flickering)
+  | test(=glass::moving_islands_reach_for_each_other_and_let_go_once_they_settle)
+  | test(=island::a_pressed_dark_glass_button_lights_up_but_its_words_stay_readable)
+  | test(=island::a_takeover_and_a_lock_let_go_of_the_islands_glass)
+  | test(=island::only_the_users_own_pointer_moves_or_lights_the_islands_glass)
+  | test(=island::the_island_moves_on_every_refresh_and_rests_without_painting)
+  | test(=island::the_island_page_is_a_button_that_grows_lists_and_buds_islets)
+  | test(=shadow::fill_tests::fills_and_clears_match_the_per_pixel_formula)
+  | test(=theme::text_on_the_page_and_on_clear_glass_follows_the_page)
+  | test(=theme::the_appearance_not_the_page_picks_light_or_dark)
+  | test(=theme::the_glass_takes_the_theme_tint_and_a_faint_hint_of_what_is_behind_it)
+)
+'''

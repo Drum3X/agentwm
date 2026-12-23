@@ -1,21 +1,30 @@
 #!/usr/bin/env bash
-# The full check before a push: formatting, clippy and every test, in the dev shell.
-# Usage: scripts/check [--nix]   (--nix also builds the package)
+# The check, in the dev shell. Usage: scripts/check [--full | --nix]
 #
-# Prints one line per step; each step's full output is in target/check/<step>.log.
+#   (none)  for one card: formatting, clippy, the fast tests and the slow ones whose subject
+#           changed since the last commit that passed. Only formatting when only docs changed.
+#   --full  before an install: every test.
+#   --nix   --full, and builds the package.
+#
+# The slow tests are a group in .config/nextest.toml; scripts/changes.sh says which files need which.
+# Prints one line per step; each step's full output is in target/check/<step>.log. On a clean tree
+# a pass writes the commit to target/check/passed, a full one also to target/check/passed-full.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo"
 logs=target/check
+# shellcheck source=scripts/changes.sh
+. "$repo/scripts/changes.sh"
 
-case "${1:-}" in
-  "" | --nix) ;;
-  *) echo "usage: scripts/check [--nix]" >&2; exit 2 ;;
+mode=${1:-quick}
+case "$mode" in
+  quick | --full | --nix) ;;
+  *) echo "usage: scripts/check [--full | --nix]" >&2; exit 2 ;;
 esac
 
 if [ "${AGENTWM_CHECK_IN_SHELL:-}" != "$repo" ]; then
   mkdir -p "$logs"
-  rm -f "$logs"/*
+  rm -f "${logs:?}"/*.log "${logs:?}/started"
   status=0
   AGENTWM_CHECK_IN_SHELL=$repo nix develop "$repo" -c "$repo/scripts/check" "$@" \
     2> "$logs/shell.log" || status=$?
@@ -57,15 +66,97 @@ step() {
   exit 1
 }
 
+# The commit when nothing is uncommitted or untracked, otherwise nothing.
+clean_head() {
+  local changes
+  changes=$(git status --porcelain)
+  [ -n "$changes" ] || git rev-parse HEAD
+}
+
+# Whether the tree was clean and at the same commit from start to end.
+still_clean() {
+  [ -n "$head" ] && [ "$(clean_head)" = "$head" ]
+}
+
+list_slow() {
+  cargo nextest list --workspace -P quick --ignore-default-filter -E 'not default()' \
+    --message-format oneline
+}
+
+# The slow modules with their numbers of tests: those of `modules` (1) or the others (0).
+slow_by_module() {
+  awk -v want="$1" -v run="^($modules)\$" '
+    NF == 2 && split($2, part, "::") > 1 && (part[1] ~ run) == want { count[part[1]]++ }
+    END { for (m in count) print m " (" count[m] ")" }
+  ' "$logs/slow.log" | sort | paste -sd, | sed 's/,/, /g'
+}
+
+# Points out slow tests that are not in the group.
+report_unlisted() {
+  awk '
+    NR == FNR { slow[$1 " " $2]; next }
+    /^ *PASS +\[/ {
+      time = $0; sub(/^[^[]*\[ */, "", time); sub(/s\].*/, "", time)
+      name = $(NF - 1) " " $NF
+      if (time + 0 >= 10 && !(name in slow)) names[$NF] = time
+    }
+    END {
+      for (name in names) line = line sprintf(" %s (%d s)", name, names[name])
+      if (line != "") print "slow, but not in the group in .config/nextest.toml:" line
+    }
+  ' "$logs/slow.log" "$logs/test.log"
+}
+
+head=$(clean_head)
+if [ "$mode" = quick ]; then
+  modules=all
+  base=$(cat "$logs/passed" 2> /dev/null || true)
+  if [ -z "$base" ] || ! git merge-base --is-ancestor "$base" HEAD 2> /dev/null; then
+    base=origin/main
+  fi
+  if files=$(changed_files "$base"); then
+    if [ -n "$files" ] && only_docs <<< "$files"; then
+      step fmt cargo fmt --all --check
+      if still_clean; then echo "$head" > "$logs/passed"; fi
+      echo "CHECK PASSED (quick, only docs changed; not run: clippy and every test)"
+      exit 0
+    fi
+    modules=$(slow_modules <<< "$files")
+  fi
+  # A regular expression that matches every module.
+  [ "$modules" != all ] || modules='.*'
+fi
+
 step fmt cargo fmt --all --check
 step clippy cargo clippy --workspace --all-targets -- -D warnings
 # As CI does: the compositor also builds without the glass feature.
 step noglass cargo clippy -p agentwm-compositor --no-default-features --all-targets -- -D warnings
-step test cargo nextest run --workspace --no-fail-fast
+step slow list_slow
+if [ "$mode" = quick ]; then
+  step test cargo nextest run --workspace --no-fail-fast -P quick --ignore-default-filter \
+    -E "default() | test(/^($modules)::/)"
+  ran=$(slow_by_module 1)
+  left=$(slow_by_module 0)
+  echo "slow tests run: ${ran:-none}"
+else
+  step test cargo nextest run --workspace --no-fail-fast
+fi
+report_unlisted
 # nextest does not run the examples in the documentation.
 step doctest cargo test --workspace --doc --no-fail-fast
-if [ "${1:-}" = --nix ]; then
+if [ "$mode" = --nix ]; then
   # Without the dev shell's libraries, which are not the ones nix itself was built with.
   step nix env -u LD_LIBRARY_PATH nix build .#default
 fi
-echo "CHECK PASSED"
+
+if still_clean; then
+  echo "$head" > "$logs/passed"
+  [ "$mode" = quick ] || echo "$head" > "$logs/passed-full"
+elif [ "$mode" != quick ]; then
+  echo "the tree is not clean, so this pass does not allow an install"
+fi
+if [ "$mode" = quick ]; then
+  echo "CHECK PASSED (quick; not run: ${left:-nothing})"
+else
+  echo "CHECK PASSED (full)"
+fi

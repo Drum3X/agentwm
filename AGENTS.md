@@ -13,7 +13,7 @@ Where things are written (docs are in Turkish, plain language; code, identifiers
 ## How work runs
 
 - Work moves in **cards** from `docs/ROADMAP.md`: one outcome, one commit, about 15-30 minutes. Split a bigger one before starting it.
-- **Main session (orchestrator):** talks with the owner, settles design questions, briefs one worker at a time, runs the full check (`scripts/check`) and the install (`scripts/install`), looks at the result, updates the docs' state. It does not write code.
+- **Main session (orchestrator):** talks with the owner, settles design questions, briefs one worker at a time, runs the quick check (`scripts/check`) after each card, the full one (`scripts/check --full`) and the install (`scripts/install`) once when the whole request is done, looks at the result, updates the docs' state. It does not write code.
 - **Worker (subagent):** does one card. Reads only what the brief names, runs only the tests its change touches, commits, reports, stops. It does not run the full check, install, or start the next card.
 - **Reviewer (fresh subagent, read-only):** for visible changes. Compares screenshots and the diff with `docs/TASARIM.md` and reports only real violations.
 - Workers run one after another; two at once only when they touch different crates and each has its own worktree.
@@ -31,7 +31,9 @@ Where things are written (docs are in Turkish, plain language; code, identifiers
 
 - Everything runs in the dev shell: `nix develop -c <command>`.
 - While working: `cargo test -p <crate> <filter>`; compositor behaviour: `cargo test -p agentwm-compositor --test headless <filter>`.
-- Full check before a push: `scripts/check` (formatting, clippy, all tests; logs in `target/check/`), with `--nix` when dependencies, the flake or new files are involved.
+- Quick check per card, before its push: `scripts/check` (formatting, clippy, the fast tests and the slow ones the change touches; it names what it left out; logs in `target/check/`).
+- Full check once, before the install: `scripts/check --full` (every test), or `--nix` (full, and builds the package) when dependencies, the flake or new files are involved. `scripts/install` refuses a commit without it.
+- Slow tests (about 10 s or more) are listed in `.config/nextest.toml`; which files need which is in `scripts/changes.sh`. Keep both true when adding a slow test or a source file.
 - Every change needs evidence. Layout logic: unit and property tests. Compositor behaviour: an integration test or a nested run, with a screenshot when it is visual. Agent API: MCP tests and a run of the agent task tests. "It compiles" is not evidence.
 - A flaky test is a bug: fix its cause, do not just rerun it.
 
@@ -47,7 +49,7 @@ Where things are written (docs are in Turkish, plain language; code, identifiers
 
 ## Git and releases
 
-- One branch, `main`. One commit per card. The worker commits; the main session pushes after the full check passes, without asking.
+- One branch, `main`. One commit per card. The worker commits; the main session pushes after the quick check passes, without asking; the full check runs once before the install.
 - Install once, when all the work of the owner's request is finished, not after every card; in between only when the owner wants to try something.
 - GitHub CI runs only for finished stages: when a whole stage is done and approved, tag the commit `stage-N` and push the tag.
 - When the owner says to go on, the previous piece counts as approved.
