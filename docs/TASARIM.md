@@ -74,6 +74,7 @@ HIG'in macOS tablosu. Bileşenler `text_style(ts::BODY, 500)` gibi adla seçer, 
 
 - Metin ile zemini arasında en az **4,5:1**; 18 px ve üstü ya da kalın metinde en az **3:1** (`design::contrast`, `contrast_needed`). Açık ve koyu görünüm ayrı ayrı test edilir.
 - **Basılı cam da okunur kalır:** koyu temada berrak düğmenin basma ışığı, altındaki sayfa ne olursa olsun yazıyla kontrast 4,5:1'in altına düşmeyecek kadar açılır; ışık ve şişme yine hissedilir (sahibinin kararı, 2026-12-23).
+- **Yardımcı yazı da okunur:** kısayol ipucu ve açıklama gibi ikincil yazılar (`Tokens.text_secondary`) ana yazıdan soluk kalır ama altındaki camda 4,5:1'in altına düşmez; hover ve basılı satırda da (sahibinin kararı, 2026-12-23).
 - Denetim en az 20×20, tercihen 28×28 (macOS). İsabet alanı görünen şekilden büyük olabilir; komşu satırların isabet alanları bitişik.
 - Çerçeveli denetimlerin çevresinde ~12, çerçevesizlerin görünen kenarında ~24 boşluk.
 
