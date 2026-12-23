@@ -672,31 +672,34 @@ impl State {
             UserOp::Desktop | UserOp::Screenshot { .. } => (Access::See, Target::Desktop),
             _ => (Access::Touch, Target::Desktop),
         };
-        if matches!(op, UserOp::Input { .. } | UserOp::A11y { touch: true, .. })
-            && self.banner_shown()
-        {
-            return error(ANSWERING.into());
-        }
         let rule = Rule {
             agent: agent.to_string(),
             access,
             target,
         };
-        // These can take the question to another screen, from under the user's hand.
-        if let (
-            Some((shown, _, _)),
-            UserOp::Focus { .. } | UserOp::Action { .. } | UserOp::Launch { .. },
-        ) = (&self.asking.shown, &op)
-        {
-            let shown = *shown;
+        // Input would reach a window the user is typing in; the others can take the question to
+        // another screen, from under the user's hand. None is done while one is up.
+        let input = matches!(op, UserOp::Input { .. } | UserOp::A11y { touch: true, .. });
+        let moves = matches!(
+            op,
+            UserOp::Focus { .. } | UserOp::Action { .. } | UserOp::Launch { .. }
+        );
+        if (input && self.banner_shown()) || (moves && self.question_shown()) {
             self.asking.reread();
             if self.asking.permissions.allows(&rule, Instant::now()) {
                 return error(ANSWERING.into());
             }
-            // Its own question may be answered already: it learns that, and acts, once the
-            // question on screen has gone.
-            if let Some(ticket) = ticket.filter(|t| *t != shown) {
-                return Reply::Asked { ticket };
+            let up = self.asking.questions.shown();
+            let own = up.is_some_and(|q| Some(q.ticket) == ticket && q.rule == rule);
+            let up = up.map(|q| q.ticket);
+            match ticket {
+                // Asking after the question on screen: `may` answers that.
+                _ if own => {}
+                // Its question may be answered already: it learns that, and acts, once what is
+                // on screen has gone.
+                Some(ticket) if up != Some(ticket) => return Reply::Asked { ticket },
+                _ if input => return error(ANSWERING.into()),
+                _ => {}
             }
         }
         if let Err(reply) = self.may(rule, reason, ticket) {

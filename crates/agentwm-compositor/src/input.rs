@@ -201,19 +201,21 @@ impl State {
                 // Switching to another VT and the stop key work over a question too. (Input that
                 // may not grant was turned away above.)
                 let vt = vt_key(handle.modified_sym(), state.backend_kind);
+                let plain = !(mods.ctrl || mods.alt || mods.shift || mods.logo)
+                    && held == HeldMods::default();
+                let stops = !state.locked()
+                    && state.bound_action(mods, held, &handle) == Some(Action::StopAgents);
                 if vt.is_none() && state.question_shown() {
                     state.suppressed_keys.insert(raw);
-                    let hit = state.bound_action(mods, held, &handle);
-                    if hit == Some(Action::StopAgents) && !state.locked() {
-                        return FilterResult::Intercept(hit);
+                    if stops {
+                        return FilterResult::Intercept(Some(Action::StopAgents));
                     }
-                    let plain = !(mods.ctrl || mods.alt || mods.shift || mods.logo)
-                        && held == HeldMods::default();
                     state.question_key(raw.saturating_sub(8), plain);
                     return FilterResult::Intercept(None);
                 }
-                // The user's Esc closes an open error on the island; it goes nowhere else.
-                if grants && raw.saturating_sub(8) == 1 && state.island_escape() {
+                // The user's plain Esc closes an open error on the island; it goes nowhere else.
+                let closes = grants && plain && !stops && raw.saturating_sub(8) == 1;
+                if closes && state.island_escape() {
                     state.suppressed_keys.insert(raw);
                     return FilterResult::Intercept(None);
                 }

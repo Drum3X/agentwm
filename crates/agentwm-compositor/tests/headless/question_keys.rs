@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use agentwm_ipc::{Reply, Request, UserOp};
 
-use crate::support::{Agentwm, CLIENT, PATIENCE, wait_for};
+use crate::support::{Agentwm, CLIENT, McpClient, PATIENCE, wait_for};
 
 const ESC: u32 = 1;
 const KEY_1: u32 = 2;
@@ -417,4 +417,110 @@ fn an_answered_step_nobody_asks_about_is_forgotten() {
         let reply = hand(&agentwm, Some(step));
         assert_eq!(reply == Reply::Ok, collected, "after {wait} ms: {reply:?}");
     }
+}
+
+#[test]
+fn the_stop_key_comes_before_an_open_error_and_only_a_plain_esc_closes_it() {
+    let agentwm = start("qk-error", "");
+    let island = || agentwm.screenshot().rgb(520, 24);
+    let before = island();
+    let cfg = agentwm.dir.join("cfg/agentwm/config.toml");
+    let good = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(&cfg, format!("{good}\n[layout]\nouter_gap = \"wide\"\n")).unwrap();
+    wait_for(PATIENCE, || (island() != before).then_some(())).expect("no error on the island");
+    let escapes = || typed(&agentwm).matches("seat0 key 1 true").count();
+    agentwm.chord(&[SHIFT, ESC]);
+    wait_for(PATIENCE, || (escapes() == 1).then_some(())).expect("Shift+Esc is the window's");
+    assert_ne!(island(), before, "Shift+Esc closed the error");
+    agentwm.chord(&[SUPER, ESC]);
+    let Reply::Agents { agents } = agentwm.send(Request::Agents) else {
+        panic!("no agents")
+    };
+    assert!(agents[0].stopped, "the stop key only closed the error");
+}
+
+/// The agent's side is `agentwm mcp` itself, asking for the answer again and again.
+#[test]
+fn an_agents_input_waits_for_the_answer_and_goes_through_once() {
+    use serde_json::json;
+    let agentwm = start("qk-input", "");
+    let window = agentwm.window("user").id;
+    let presses = || typed(&agentwm).matches("seat0 key 30 true").count();
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    let waiting = std::thread::spawn(move || {
+        let input = json!({ "window": window, "action": "type", "text": "a" });
+        mcp.ok("user_input", input)
+    });
+    // Long enough for several polls; nothing is typed meanwhile.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(presses(), 0, "typed before the answer");
+    wait_for(PATIENCE, || {
+        if waiting.is_finished() {
+            return Some(());
+        }
+        tap(&agentwm, KEY_1);
+        None
+    })
+    .expect("the question was never answered");
+    waiting.join().expect("user_input failed");
+    wait_for(PATIENCE, || (presses() > 0).then_some(())).expect("nothing typed");
+    assert_eq!(presses(), 1);
+}
+
+#[test]
+fn an_allowed_input_waits_behind_the_next_question_and_a_step() {
+    let agentwm = Agentwm::start(
+        "qk-behind",
+        "[animations]\nenabled = false\n[agents]\nnames = [\"claude\", \"codex\"]\n",
+    );
+    let log = agentwm.dir.join("user.log");
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id user --color ff0000 --log-input {}",
+        log.display()
+    ));
+    agentwm.wait_for_window("user");
+    let window = agentwm.window("user").id;
+    let input = |ticket| {
+        let events = vec![agentwm_ipc::SeatEvent::Text { text: "a".into() }];
+        send(&agentwm, UserOp::Input { window, events }, ticket)
+    };
+    let codex = |op, ticket| {
+        agentwm.send(Request::UserDesktop {
+            agent: "codex".into(),
+            op,
+            reason: String::new(),
+            ticket,
+        })
+    };
+    let presses = || typed(&agentwm).matches("seat0 key 30 true").count();
+    let Reply::Asked { ticket } = input(None) else {
+        panic!("no question")
+    };
+    let waits = |what: &str| {
+        assert_eq!(input(Some(ticket)), Reply::Asked { ticket }, "{what}");
+        assert_eq!(presses(), 0, "{what}: typed");
+    };
+    waits("its own question is up");
+    let text = "Type your password".into();
+    let step = UserOp::HandOver { text };
+    let Reply::Asked { ticket: handed } = codex(step.clone(), None) else {
+        panic!("no step")
+    };
+    assert!(matches!(codex(UserOp::Desktop, None), Reply::Asked { .. }));
+    std::thread::sleep(SETTLED);
+    tap(&agentwm, KEY_1);
+    waits("allowed, but the next question is up");
+    std::thread::sleep(SETTLED);
+    tap(&agentwm, ESC);
+    waits("allowed, but a step is up");
+    // Without a ticket it is refused as ever.
+    assert!(matches!(input(None), Reply::Error { .. }));
+    std::thread::sleep(SETTLED);
+    agentwm.chord(&[SUPER, ENTER]);
+    assert_eq!(codex(step, Some(handed)), Reply::Ok);
+    assert_eq!(input(Some(ticket)), Reply::Ok);
+    wait_for(PATIENCE, || (presses() == 1).then_some(())).expect("nothing typed");
+    // "Bir kez" was that one time.
+    assert!(matches!(input(Some(ticket)), Reply::Asked { .. }));
+    assert_eq!(presses(), 1);
 }
