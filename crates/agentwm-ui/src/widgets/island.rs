@@ -384,13 +384,14 @@ impl Ui {
             let st = self.lists.entry(*id).or_default();
             let enabled: Vec<usize> = (0..rows.len()).filter(|&i| !rows[i].2).collect();
             let at = st.hl.row.and_then(|h| enabled.iter().position(|&i| i == h));
-            let shown = st.hl.shown().is_some();
+            // A highlight the pointer left comes back on its row first.
+            if matches!(key, Key::Down | Key::Up | Key::Enter) && st.hl.wake() {
+                return true;
+            }
             match key {
                 Key::Down | Key::Up => {
-                    // A faded highlight comes back on its row first.
                     let next = match (at, key) {
                         (None, _) => 0,
-                        (Some(p), _) if !shown => p,
                         (Some(p), Key::Down) => (p + 1).min(enabled.len().saturating_sub(1)),
                         (Some(p), _) => p.saturating_sub(1),
                     };

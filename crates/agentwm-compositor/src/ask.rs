@@ -264,7 +264,8 @@ impl State {
 
     /// A key press of the user's own keyboard: while a question is shown every key goes here.
     /// Once it has been up a moment 1–4 or Esc answer, Up and Down move the highlight over
-    /// the island's list and Enter picks the highlighted row. True when it was taken.
+    /// the island's list and Enter picks the highlighted row; once the pointer has left the
+    /// list the first of these only shows the highlight. True when it was taken.
     pub fn question_key(&mut self, code: u32) -> bool {
         const KEY_ENTER: u32 = 28;
         const KEY_KP_ENTER: u32 = 96;
@@ -274,6 +275,13 @@ impl State {
             return false;
         };
         if since.elapsed() < SETTLE {
+            return true;
+        }
+        // Enter must never grant a row the user cannot see.
+        if matches!(code, KEY_ENTER | KEY_KP_ENTER | KEY_UP | KEY_DOWN)
+            && self.island.highlight.wake()
+        {
+            self.redraw_requested = true;
             return true;
         }
         let at = self.island.highlight.row.unwrap_or(0);

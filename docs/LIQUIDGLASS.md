@@ -62,7 +62,7 @@ Ekranın üst ortasında, yalnız odaklı ekranda; compositor çizer. Hareketi, 
 - **Düğme hissi:** durgun ada ve ayrılmış yan adacıklar kullanıcının faresiyle şişer, basınca ışıklanır, çekilince gelir. Ada içerik gösterirken gövdenin kendi hissi yoktur. Üstündeki yazı camla kayar ama büyümez: yeniden boyanmadan keskin kalsın diye. Animasyonlar ya da cam kapalıyken his yoktur.
 - **Not:** büyür, 2,5 sn sonra kendisi küçülür.
 - **Hata:** × ya da Esc'e kadar açık kalır. Kapanınca solda tamamen kırmızı cam damla içinde "!" ayrılır; tıklanınca geri eriyip hatayı açar; hata düzelince kaybolur.
-- **İzin sorusu:** alt alta liste; fare, rakam, oklar + Enter; Esc hayır. Vurgu "Bir kez"de başlar.
+- **İzin sorusu:** alt alta liste; fare, rakam, oklar + Enter; Esc hayır. Vurgu "Bir kez"de başlar; fare listeden çıktıktan sonra ilk ok ya da Enter yalnız vurguyu satırında gösterir, cevap vermez.
 - **Devredilen adım:** aynı liste; tıklama ya da Super+Enter / Super+Backspace. Oklar ve Enter pencereye gider.
 - **Ekran paylaşımı:** her zaman sağda, içinde yalnız kırmızı nokta olan yan adacık.
 - **Öncelik:** soru her zaman adayı ilk alır.

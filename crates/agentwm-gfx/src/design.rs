@@ -159,6 +159,17 @@ impl Highlight {
         self.fading = false;
     }
 
+    /// Up, Down or Enter once the pointer has left the list, its fade included: the highlight
+    /// comes back on its row as the keyboard's selection and the key does nothing else (true).
+    /// False for a highlight that is showing, which the key moves or picks.
+    pub fn wake(&mut self) -> bool {
+        let gone = self.fading && self.row.is_some();
+        if gone {
+            self.key(self.row);
+        }
+        gone
+    }
+
     /// True while the pointer is over one of the rows.
     pub fn hovering(&self) -> bool {
         self.over
@@ -281,6 +292,27 @@ mod tests {
         }
         assert_eq!(text::BODY.weight(600).size, 13.0);
         assert_eq!(text::BODY.weight(600).weight, 600);
+    }
+
+    #[test]
+    fn a_key_only_shows_a_highlight_the_pointer_left() {
+        let mut h = Highlight::on(Some(1));
+        assert!(!h.wake(), "the start row is showing");
+        h.pointer(None);
+        assert!(!h.wake(), "the pointer never was on the list");
+        h.pointer(Some(4));
+        assert!(!h.wake(), "a row under the pointer is showing");
+        for faded in [0.0, HIGHLIGHT_FADE / 2.0, 1.0] {
+            h.pointer(Some(4));
+            h.pointer(None);
+            h.step(faded);
+            assert!(h.wake(), "left {faded} s ago");
+            assert_eq!(h.shown(), Some((4, 1.0)));
+            assert_eq!(h.reached, Reached::Keyboard);
+            assert!(!h.step(1.0), "it stays");
+            assert!(!h.wake(), "the next key acts");
+        }
+        assert!(!Highlight::default().wake(), "no row to show");
     }
 
     #[test]

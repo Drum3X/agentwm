@@ -269,15 +269,34 @@ fn the_question_is_a_list_the_user_answers_by_click_key_or_arrows() {
         left.iter().all(|l| (l - left[0]).abs() < 2.0),
         "no row lit once the pointer left: {left:?}"
     );
+    let asked = Reply::Asked { ticket };
+    let lit = || {
+        agentwm.refreshes(18);
+        highlighted_row(&agentwm.screenshot(), bottom)
+    };
     user_tap(&agentwm, 108);
+    assert_eq!(lit(), 3, "the first key shows it where it was");
+    user_tap(&agentwm, 108);
+    assert_eq!(lit(), 4, "the next one moves it");
+
+    // Enter answers no row the user cannot see: the first one after the pointer left, also
+    // while the highlight still fades, only shows the row.
+    let leave = |row| {
+        for y in [list_row(bottom, row) as f64, 700.0] {
+            agentwm.send(Request::PointerMotion { x: 640.0, y });
+        }
+    };
+    leave(4);
+    user_tap(&agentwm, 28);
+    assert_eq!(piece_ask(&agentwm, Some(ticket)), asked, "granted unseen");
+    assert_eq!(lit(), 4, "Enter shows Her zaman");
+    leave(1);
     agentwm.refreshes(18);
-    assert_eq!(
-        highlighted_row(&agentwm.screenshot(), bottom),
-        4,
-        "the key moves on from there"
-    );
-    user_tap(&agentwm, 1);
-    assert!(!granted(ticket));
+    user_tap(&agentwm, 28);
+    assert_eq!(piece_ask(&agentwm, Some(ticket)), asked, "granted unseen");
+    assert_eq!(lit(), 1, "Enter shows Bir kez");
+    user_tap(&agentwm, 28);
+    assert!(granted(ticket), "the second Enter answers");
     gone();
 
     // A click on Hayır, then on Bir kez.
