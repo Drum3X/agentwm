@@ -58,6 +58,8 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | B2c ✓ | Okunur yardımcı yazı | Bitti (b3cd935). En düşük kontrast 1,86 → 4,5 ve üstü; ana yazıdan soluk kalıyor. |
 | B2d ✓ | Sahipsiz soru kendiliğinden gitsin | Bitti (6f2ba10). Süre dolunca tek zamanlayıcı soruyu kaldırır; geç cevap izin vermez, sıradaki soruya da geçmez. |
 | B3a ✓ | Ekran paylaşımı yan adacıkta | Bitti (53e17cb, 4d0ae1f). Ada içeriğini korur, kırmızı nokta her ekranda sağdaki yan adacıkta; paylaşanın adı artık yazmıyor. |
+| B3c | Ada geçişte boş kalmasın | Sahibinin kararı (2026-12-23): yeni içerik daha erken belirir. Şimdi soru kapanırken 41 kare (yaklaşık 0,3 sn) boş cam; hedef 0, iki yazı üst üste okunmaz. Galeride de aynı (`IslandMotion`). |
+| B3d | Sahipsiz devredilen adım kalksın | Sahibinin kararı (2026-12-23): ajan 30 sn hiç sormazsa adım kendiliğinden kalkar; soran ajanın adımı hiç kesilmez. |
 | B3b | Adanın eski kodunun silinmesi | Kütüphaneye taşınan işin compositor'da kalan kopyası yok; `src/island.rs` ve `tests/headless/island.rs` 1.500 satırın altında; davranış aynı. |
 
 ## C. Shell parçaları
@@ -93,5 +95,3 @@ Bir karta denk gelince yapılır; kendi başına iş açılmaz.
 - Ayar hatası iletisinde uzun yol kelime ortasından bölünüyor.
 - Dialog, popover ve slide sayfaları kare başına hâlâ 3 ms'nin üstünde (p95).
 - Renkli (mavi) düğme basılıyken beyaz yazısının altında soluyor; açık temada tamamen saydam cam da koyu ya da renkli sayfada öyle. Berrak düğmenin sınırı (`theme::lit_max`) bunlara uygulanmadı; önce sahibine sorulur.
-- Ada içerik değiştirirken bir süre boş cam kalıyor (144 Hz karede: soru açılırken 9, kapanırken 41; hata 7/30; not 15): eski içerik 0,12 sn'de sönüyor, yenisi boyutun son %20'sinde beliriyor (`IslandMotion`, galeride de aynı). Yeni içerik daha erken belirsin mi, sahibine sorulur.
-- Devredilen adım, ajanı kapansa da ekranda kalıyor ve o sırada yeni devretmeleri ve ajanların senin pencerelerine girdisini engelliyor. Öneri: ajan 30 sn sessiz kalırsa adım kendiliğinden kalksın; önce sahibine sorulur.
