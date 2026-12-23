@@ -4,10 +4,9 @@ use std::time::Duration;
 
 use agentwm_ipc::Request;
 
+use crate::glass_support::{SHELL, bench_glide, keep_shot};
 use crate::measure::wallpaper;
-use crate::support::{
-    Agentwm, Image, NO_ISLAND, PATIENCE, SHELL, bench_glide, keep_shot, wait_for,
-};
+use crate::support::{Agentwm, Image, NO_ISLAND, PATIENCE, wait_for};
 
 #[test]
 fn the_shell_shows_the_time_on_a_glass_island_at_the_top() {
@@ -56,7 +55,6 @@ fn the_shell_shows_the_time_on_a_glass_island_at_the_top() {
 /// A program turns the page behind Sweep's wave: agentwm takes the old page, then the new one,
 /// draws the wave over the whole screen while it crosses, and nothing of it once it has gone.
 #[test]
-#[cfg(feature = "glass")]
 fn a_sweep_turns_the_page_behind_a_wave_over_the_whole_screen() {
     let clock = std::env::temp_dir().join(format!("agentwm-sweep-clock-{}", std::process::id()));
     std::fs::write(&clock, "0").unwrap();
@@ -116,7 +114,6 @@ fn a_sweep_turns_the_page_behind_a_wave_over_the_whole_screen() {
 /// The counter demo: picking another range rolls the figure's digits on their drums (blurred,
 /// half-seen neighbours while they turn) and lands them on the new number, which then stays.
 #[test]
-#[cfg(feature = "glass")]
 fn a_counter_rolls_its_digits_to_the_new_range() {
     const LIGHT: [u8; 3] = [235, 235, 238];
     let wall = wallpaper("counter", |_, _| LIGHT);
@@ -176,7 +173,6 @@ fn a_counter_rolls_its_digits_to_the_new_range() {
 /// Once nothing moves, the shell stops drawing: no frame is drawn or committed at rest, and a
 /// pointer passing over it wakes it again.
 #[test]
-#[cfg(feature = "glass")]
 fn the_shell_draws_nothing_at_rest() {
     let agentwm = Agentwm::start("shell-rest", "[animations]\nenabled = false\n");
     agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });

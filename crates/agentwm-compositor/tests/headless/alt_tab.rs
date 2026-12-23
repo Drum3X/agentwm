@@ -1,12 +1,10 @@
 //! The Alt-Tab switcher.
 
-use std::path::Path;
 use std::time::Duration;
 
-use agentwm_ipc::Request;
-
-use crate::measure::wallpaper;
 use crate::support::{Agentwm, Image, PATIENCE, island_rested, side_by_side, wait_for};
+#[cfg(feature = "glass")]
+use {crate::measure::wallpaper, agentwm_ipc::Request, std::path::Path};
 
 /// Whether a colour is one of the test windows' own, untouched.
 fn pure(c: [u8; 3]) -> bool {
@@ -125,6 +123,7 @@ fn alt_tab_goes_through_windows_in_the_order_they_were_used() {
 /// opens over light, dark and many-coloured windows, its selection moves to the next icon and it
 /// goes again. Saves the frames under target/karsilastirma/l6/alttab7/.
 #[test]
+#[cfg(feature = "glass")]
 fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
     const ALT: u32 = 56;
     const TAB: u32 = 15;
@@ -306,6 +305,7 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
 /// the last icon to the first, its label and its closing are saved under
 /// target/karsilastirma/l6/alttab7/.
 #[test]
+#[cfg(feature = "glass")]
 fn alt_tab_blurs_what_is_behind_it_and_its_motions_show_frame_by_frame() {
     const ALT: u32 = 56;
     const TAB: u32 = 15;

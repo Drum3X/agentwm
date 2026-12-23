@@ -59,6 +59,8 @@ step() {
 
 step fmt cargo fmt --all --check
 step clippy cargo clippy --workspace --all-targets -- -D warnings
+# As CI does: the compositor also builds without the glass feature.
+step noglass cargo clippy -p agentwm-compositor --no-default-features --all-targets -- -D warnings
 step test cargo nextest run --workspace --no-fail-fast
 # nextest does not run the examples in the documentation.
 step doctest cargo test --workspace --doc --no-fail-fast

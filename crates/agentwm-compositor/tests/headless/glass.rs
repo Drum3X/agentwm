@@ -5,11 +5,11 @@ use std::time::{Duration, Instant};
 
 use agentwm_ipc::{Reply, Request};
 
-use crate::measure::wallpaper;
-use crate::support::{
-    Agentwm, GLASS_CLIENT, Image, NO_ISLAND, PATIENCE, SHELL, coordinate_wallpaper,
-    glass_cost_agentwm, glass_counts, keep_shot, wait_for,
+use crate::glass_support::{
+    GLASS_CLIENT, SHELL, coordinate_wallpaper, glass_cost_agentwm, glass_counts, keep_shot,
 };
+use crate::measure::wallpaper;
+use crate::support::{Agentwm, Image, NO_ISLAND, PATIENCE, wait_for};
 
 #[test]
 fn glass_turned_off_takes_islands_away_and_refuses_new_ones() {
@@ -797,7 +797,6 @@ fn a_program_puts_glass_under_its_surface_and_agents_cannot() {
 /// showed before) looks as glass drawn whole: moving the pointer over it and away leaves it as
 /// it was, and it never goes missing on the way.
 #[test]
-#[cfg(feature = "glass")]
 fn glass_drawn_only_where_the_screen_changed_stays_as_drawn_whole() {
     let wall = wallpaper("glass-damage", |x, y| {
         [(x / 3 % 256) as u8, (y / 3 % 256) as u8, 200]
@@ -869,7 +868,6 @@ fn glass_drawn_only_where_the_screen_changed_stays_as_drawn_whole() {
 /// Glass held and pulled into its neighbour melts into it, and comes apart again when it is
 /// pulled back or let go, as on the kit's site.
 #[test]
-#[cfg(feature = "glass")]
 fn held_glass_melts_into_its_neighbour_and_comes_apart_again() {
     const WALL: [u8; 3] = [200, 202, 210];
     let wall = wallpaper("shell-melt", |_, _| WALL);
@@ -934,7 +932,6 @@ fn held_glass_melts_into_its_neighbour_and_comes_apart_again() {
 /// When what lies behind a program's glass turns from light to dark, the glass fades from white
 /// to black over a few frames rather than in one.
 #[test]
-#[cfg(feature = "glass")]
 fn glass_fades_between_light_and_dark_as_what_is_behind_turns() {
     const LIGHT: [u8; 3] = [230, 230, 235];
     const DARK: [u8; 3] = [30, 30, 36];
@@ -981,7 +978,6 @@ fn glass_fades_between_light_and_dark_as_what_is_behind_turns() {
 /// Two glasses of one program on pages of different lightness both take the theme's tone (dark
 /// by default), and the program colours what it draws on both by it: light text on both.
 #[test]
-#[cfg(feature = "glass")]
 fn every_glass_of_a_program_takes_the_themes_tone_whatever_its_page() {
     const DARK: [u8; 3] = [30, 30, 36];
     const LIGHT: [u8; 3] = [230, 230, 235];
@@ -1016,7 +1012,6 @@ fn every_glass_of_a_program_takes_the_themes_tone_whatever_its_page() {
 /// When the page behind a program's glasses turns dark, the glasses do not turn: in the light
 /// appearance both cards stay light glass, only nudged a little toward the dark page.
 #[test]
-#[cfg(feature = "glass")]
 fn a_page_turning_dark_does_not_turn_a_programs_glasses() {
     const LIGHT: [u8; 3] = [230, 230, 235];
     const GREY: [u8; 3] = [118, 118, 118];
@@ -1059,7 +1054,6 @@ fn a_page_turning_dark_does_not_turn_a_programs_glasses() {
 /// Text on glass follows the appearance when the config changes it: dark text on light glass,
 /// then white text on dark glass, over the same light page.
 #[test]
-#[cfg(feature = "glass")]
 fn text_on_glass_follows_the_appearance() {
     const LIGHT: [u8; 3] = [230, 230, 235];
     let wall = wallpaper("text-fade-light", |_, _| LIGHT);
@@ -1105,7 +1099,6 @@ fn text_on_glass_follows_the_appearance() {
 /// a window changing under it, it is copied as often as it is drawn but read at most every
 /// 100 ms.
 #[test]
-#[cfg(feature = "glass")]
 fn resting_glass_is_copied_only_when_what_is_under_it_changes() {
     let dir = std::env::temp_dir().join(format!("agentwm-glass-copies-{}", std::process::id()));
     let agentwm = glass_cost_agentwm("glass-copies", &dir, true, false);

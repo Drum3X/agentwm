@@ -4,13 +4,13 @@ use std::path::Path;
 
 use agentwm_ipc::Request;
 
-use crate::measure::{mean_luma, theme_alttab_tile, theme_page_tiles, wallpaper};
-use crate::support::{Agentwm, Image, PATIENCE, SHELL, side_by_side, wait_for};
+use crate::glass_support::{SHELL, mean_luma, theme_alttab_tile, theme_page_tiles};
+use crate::measure::wallpaper;
+use crate::support::{Agentwm, Image, PATIENCE, side_by_side, wait_for};
 
 /// The glass over one plain colour with a `[theme]` of its own: a shell gallery of buttons, then
 /// Alt-Tab held open over two windows of the same colour. Saved under
 /// target/karsilastirma/l6/tint/ as `NAME-buttons.png` and `NAME-alttab.png`.
-#[cfg(feature = "glass")]
 fn tint_shots(name: &str, wall: [u8; 3], theme: &str) -> (Image, Image) {
     const ALT: u32 = 56;
     const TAB: u32 = 15;
@@ -59,7 +59,6 @@ fn tint_shots(name: &str, wall: [u8; 3], theme: &str) -> (Image, Image) {
 /// The glass's tint comes from `[theme] glass_tint`, and leans, faintly, toward the colour
 /// behind it (`background_tint`, 0 = off), as macOS's wallpaper tinting does.
 #[test]
-#[cfg(feature = "glass")]
 fn the_glass_takes_the_theme_tint_and_a_faint_hint_of_what_is_behind_it() {
     let walls = [
         ("red", [200u8, 40, 40]),
@@ -169,7 +168,6 @@ fn the_glass_takes_the_theme_tint_and_a_faint_hint_of_what_is_behind_it() {
 /// agentwm tells the shell its theme (agentwm-glass-v1 version 2) when the shell makes its
 /// glass, and again with a newer serial each time the config changes the appearance.
 #[test]
-#[cfg(feature = "glass")]
 fn the_shell_is_told_the_theme_on_bind_and_on_every_reload() {
     let config =
         |a: &str| format!("[theme]\nappearance = \"{a}\"\n[animations]\nenabled = false\n");
@@ -222,7 +220,6 @@ fn the_shell_is_told_the_theme_on_bind_and_on_every_reload() {
 /// The appearance alone picks light or dark: for each page, the dark appearance comes out
 /// darker than the light one over a white page and over a black one alike, and each moves
 /// only a little between them where the glass covers the page.
-#[cfg(feature = "glass")]
 fn theme_assert_order(name: &str, dark: &[(u32, u32, Vec<u8>)], light: &[(u32, u32, Vec<u8>)]) {
     for (i, (d, l)) in dark.iter().zip(light).enumerate() {
         let (d, l) = (mean_luma(d), mean_luma(l));
@@ -235,7 +232,6 @@ fn theme_assert_order(name: &str, dark: &[(u32, u32, Vec<u8>)], light: &[(u32, u
 }
 
 /// The darkest and lightest luma in `[x, y, w, h]` of a tile.
-#[cfg(feature = "glass")]
 fn theme_extremes(tile: &(u32, u32, Vec<u8>), [x, y, w, h]: [u32; 4]) -> (f64, f64) {
     let (mut lo, mut hi) = (255.0f64, 0.0f64);
     for j in y..y + h {
@@ -254,7 +250,6 @@ fn theme_extremes(tile: &(u32, u32, Vec<u8>), [x, y, w, h]: [u32; 4]) -> (f64, f
 /// take their ink from the page: dark on a white page in the dark appearance, light on a black
 /// page in the light one. (Frosted glass keeping the appearance is the next test's.)
 #[test]
-#[cfg(feature = "glass")]
 fn text_on_the_page_and_on_clear_glass_follows_the_page() {
     // In the halved tiles of `theme_page_tiles`: the clock "00:SS", and the "0" button's label.
     let clock = [18, 70, 100, 34];
@@ -273,7 +268,6 @@ fn text_on_the_page_and_on_clear_glass_follows_the_page() {
 
 /// A few pages and Alt-Tab over a white and a black page, in both appearances.
 #[test]
-#[cfg(feature = "glass")]
 fn the_appearance_not_the_page_picks_light_or_dark() {
     let bgs = ["white", "black"];
     let pages = ["buttons", "cards", "controls", "island"];
@@ -300,7 +294,6 @@ fn the_appearance_not_the_page_picks_light_or_dark() {
 /// Light cards that open over a white page read that page: their glass is near white, not the
 /// grey of a read taken before the page was under them and never taken again.
 #[test]
-#[cfg(feature = "glass")]
 fn glass_reads_the_page_it_opens_over() {
     let tile = theme_page_tiles("cards", "light", &["white"]).remove(0);
     let at = |x: u32, y: u32| {

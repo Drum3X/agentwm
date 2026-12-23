@@ -5,14 +5,13 @@ use std::time::Duration;
 
 use agentwm_ipc::{Reply, Request};
 
-use crate::measure::{
-    island_cast, island_error, island_note, mean_luma, theme_alttab_tile, theme_crop,
-    theme_page_tiles, theme_write_png, wallpaper,
+use crate::glass_support::{
+    IslandPage, SHELL, bench_glide, centre_of, coordinate_wallpaper, glass_cost_agentwm,
+    glass_counts, island_cast, island_error, island_note, mean_luma, piece_agentwm, piece_ask,
+    shots_click, theme_alttab_tile, theme_crop, theme_page_tiles, theme_write_png, user_tap,
 };
-use crate::support::{
-    Agentwm, Image, IslandPage, PATIENCE, SHELL, bench_glide, centre_of, coordinate_wallpaper,
-    glass_cost_agentwm, glass_counts, piece_agentwm, piece_ask, shots_click, user_tap, wait_for,
-};
+use crate::measure::wallpaper;
+use crate::support::{Agentwm, Image, PATIENCE, wait_for};
 
 /// Not a check: draws glass islands over a wallpaper and saves the frames of a popup leaving
 /// its island and coming back, for showing the glass. Run with `--ignored` and
@@ -242,7 +241,6 @@ fn glass_motion() {
 /// them: `cargo test --test headless frame_cost -- --ignored --nocapture`.
 #[test]
 #[ignore]
-#[cfg(feature = "glass")]
 fn frame_cost() {
     let wall = wallpaper("frame-cost", |x, y| {
         [(x / 3 % 256) as u8, (y / 3 % 256) as u8, 200]
@@ -335,7 +333,6 @@ fn bench_type(agentwm: &Agentwm) {
 /// pointer glides, clicks and types over it. Run in release with `--ignored --nocapture`.
 #[test]
 #[ignore]
-#[cfg(feature = "glass")]
 fn shell_frame_bench() {
     const WALL: [u8; 3] = [200, 202, 210];
     let wall = wallpaper("shell-bench", |x, y| {
@@ -443,7 +440,6 @@ fn shell_frame_bench() {
 /// click, written to `AGENTWM_BENCH_OUT`, and compared with `AGENTWM_BENCH_REF` if given.
 #[test]
 #[ignore]
-#[cfg(feature = "glass")]
 fn shell_gallery_shots() {
     let wall = wallpaper("shell-shots", |x, y| {
         [(x % 256) as u8, (y % 256) as u8, 210]
@@ -540,11 +536,9 @@ fn shell_gallery_shots() {
 }
 
 /// The backgrounds of the theme grids: name, wallpaper colour at (x, y).
-#[cfg(feature = "glass")]
 const THEME_BACKGROUNDS: &[&str] = &["white", "lightgrey", "darkgrey", "black", "colourful"];
 
 /// Rows of equal tiles, side by side, into one picture.
-#[cfg(feature = "glass")]
 fn theme_grid(path: &Path, rows: &[Vec<(u32, u32, Vec<u8>)>]) {
     let (tw, th) = (rows[0][0].0, rows[0][0].1);
     let cols = rows.iter().map(Vec::len).max().unwrap() as u32;
@@ -571,7 +565,6 @@ fn theme_grid(path: &Path, rows: &[Vec<(u32, u32, Vec<u8>)>]) {
 /// each tile moved where the appearance matches the page.
 #[test]
 #[ignore]
-#[cfg(feature = "glass")]
 fn theme_grids() {
     let base = grids_dir("l6/theme");
     let tiles_dir = std::env::var("AGENTWM_THEME_OUT")
@@ -661,7 +654,6 @@ fn piece_crop(shot: &Image, [x, y, w, h]: [u32; 4]) -> (u32, u32, Vec<u8>) {
 /// black, colourful).
 #[test]
 #[ignore]
-#[cfg(feature = "glass")]
 fn island_grids() {
     let base = grids_dir("l6/island");
     std::fs::create_dir_all(&base).unwrap();
@@ -720,7 +712,6 @@ fn island_grids() {
 /// with the shell's glass: `cargo test --test headless glass_cost -- --ignored --nocapture`.
 #[test]
 #[ignore]
-#[cfg(feature = "glass")]
 fn glass_cost() {
     let dir = std::env::temp_dir().join(format!("agentwm-glass-cost-{}", std::process::id()));
     let stats = |agentwm: &Agentwm, what: &str| {
@@ -769,7 +760,6 @@ fn glass_cost() {
 }
 
 /// Puts the Island page in `state` with clicks and the pointer.
-#[cfg(feature = "glass")]
 fn island_page_state(page: &IslandPage, state: &str) {
     let rest = page.body();
     match state {
@@ -809,7 +799,6 @@ fn island_page_state(page: &IslandPage, state: &str) {
 /// grey, black, colourful).
 #[test]
 #[ignore]
-#[cfg(feature = "glass")]
 fn island_lib_grids() {
     let base = grids_dir("l6/island-lib");
     std::fs::create_dir_all(&base).unwrap();
@@ -850,7 +839,6 @@ fn island_lib_grids() {
 /// target/karsilastirma/l6/island-lib/frames/, one row of frames per motion.
 #[test]
 #[ignore]
-#[cfg(feature = "glass")]
 fn island_lib_frames() {
     let base = grids_dir("l6/island-lib").join("frames");
     std::fs::create_dir_all(&base).unwrap();

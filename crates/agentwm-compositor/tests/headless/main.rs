@@ -5,17 +5,24 @@
 
 mod agents;
 mod alt_tab;
+#[cfg(feature = "glass")]
 mod benches;
 mod config;
+#[cfg(feature = "glass")]
 mod glass;
+#[cfg(feature = "glass")]
+mod glass_support;
 mod input;
+#[cfg(feature = "glass")]
 mod island;
 mod layouts;
 mod measure;
 mod permissions;
 mod protocols;
+#[cfg(feature = "glass")]
 mod shell;
 mod support;
+#[cfg(feature = "glass")]
 mod theme;
 mod windows;
 mod workspaces;

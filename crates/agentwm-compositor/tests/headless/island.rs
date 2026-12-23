@@ -5,12 +5,13 @@ use std::time::Duration;
 
 use agentwm_ipc::{Reply, Request};
 
-use crate::measure::{
-    close, island_cast, island_error, island_note, island_red, read_ppm, reddish,
+use crate::glass_support::{
+    IslandPage, centre_of, island_cast, island_error, island_note, piece_agentwm, piece_ask,
+    user_tap,
 };
+use crate::measure::{close, island_red, read_ppm, reddish};
 use crate::support::{
-    Agentwm, CLIENT, Image, IslandPage, McpClient, PATIENCE, centre_of, island_rested,
-    piece_agentwm, piece_ask, side_by_side, user_tap, wait_for,
+    Agentwm, CLIENT, Image, McpClient, PATIENCE, island_rested, side_by_side, wait_for,
 };
 
 fn luma(p: [u8; 3]) -> f64 {
@@ -120,7 +121,6 @@ fn highlighted_row(shot: &Image, bottom: u32) -> usize {
 /// At rest the island is a small pill: empty with no window, with a short title as small, and
 /// a long title cut to its widest.
 #[test]
-#[cfg(feature = "glass")]
 fn the_island_rests_as_a_pill_with_the_focused_windows_title_cut_short() {
     let off = "[animations]\nenabled = false\n";
     let agentwm = piece_agentwm("isl-rest", "dark", "white", off, &[]);
@@ -147,7 +147,6 @@ fn the_island_rests_as_a_pill_with_the_focused_windows_title_cut_short() {
 /// button; closed, it waits as a red "!" beside the island, which opens it again when
 /// clicked; once the config is fixed the "!" goes.
 #[test]
-#[cfg(feature = "glass")]
 fn an_error_stays_until_closed_and_waits_as_a_red_bang_until_fixed() {
     let off = "[animations]\nenabled = false\n";
     let agentwm = piece_agentwm("isl-err", "dark", "white", off, &[]);
@@ -188,7 +187,6 @@ fn an_error_stays_until_closed_and_waits_as_a_red_bang_until_fixed() {
 /// Bu oturumda, Her zaman, the highlight on Bir kez. The user answers with a click on a row,
 /// a number key, Up/Down and Enter, or Esc for no.
 #[test]
-#[cfg(feature = "glass")]
 fn the_question_is_a_list_the_user_answers_by_click_key_or_arrows() {
     let off = "[animations]\nenabled = false\n";
     let agentwm = piece_agentwm("isl-ask", "dark", "white", off, &[]);
@@ -308,7 +306,6 @@ fn the_question_is_a_list_the_user_answers_by_click_key_or_arrows() {
 /// something else needs the island the dot parts into a small island on the right, and melts
 /// back once that ends. Neither is in the picture programs get.
 #[test]
-#[cfg(feature = "glass")]
 fn sharing_widens_the_island_and_parts_beside_what_else_needs_it() {
     let off = "[animations]\nenabled = false\n";
     let agentwm = piece_agentwm("isl-share", "dark", "white", off, &[]);
@@ -373,7 +370,6 @@ fn sharing_widens_the_island_and_parts_beside_what_else_needs_it() {
 /// straight, nor the MCP tools click, key, type_text, element_action and wm_action, answer the
 /// question or move its highlight, close or open the error, or stop the cast.
 #[test]
-#[cfg(feature = "glass")]
 fn agent_input_cannot_answer_the_island_or_stop_the_share() {
     use agentwm_ipc::SeatEvent;
     use serde_json::json;
@@ -607,7 +603,6 @@ fn island_motion(dir: &Path, act: impl FnOnce()) -> Vec<IslandFrame> {
 /// into the "!" and the "!" melting back, a question opening, and the share dot parting and
 /// melting back.
 #[test]
-#[cfg(feature = "glass")]
 fn the_island_moves_on_every_refresh_and_rests_without_painting() {
     const REFRESH: f64 = 1000.0 / 144.0;
     let out =
@@ -817,7 +812,6 @@ fn piece_sheet(dir: &Path, cycles: &[u64], [x, y, w, h]: [u32; 4], path: &Path) 
 }
 
 /// How much two screenshots differ inside `[x, y, w, h]`.
-#[cfg(feature = "glass")]
 fn shot_diff(a: &Image, b: &Image, r: [f64; 4]) -> u64 {
     let mut sum = 0u64;
     for y in r[1] as u32..(r[1] + r[3]) as u32 {
@@ -834,7 +828,6 @@ fn shot_diff(a: &Image, b: &Image, r: [f64; 4]) -> u64 {
 /// answered by pointer and keys, it buds a red "!" islet and a share islet that part and melt
 /// back, and it rests without drawing.
 #[test]
-#[cfg(feature = "glass")]
 fn the_island_page_is_a_button_that_grows_lists_and_buds_islets() {
     const DOWN: u32 = 108;
     const ENTER: u32 = 28;
@@ -976,7 +969,6 @@ fn the_island_page_is_a_button_that_grows_lists_and_buds_islets() {
 /// frame drawn, on a screen that draws by a real screen's rule. A key, and a note's own
 /// timeout, still draw.
 #[test]
-#[cfg(feature = "glass")]
 fn the_resting_island_draws_no_frames() {
     let scene = |part: &&str| {
         let name = format!("isl-idle-{part}");
