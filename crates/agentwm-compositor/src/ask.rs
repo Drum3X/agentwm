@@ -194,11 +194,35 @@ fn describe(rule: &Rule) -> String {
     }
 }
 
-/// Why something the user allowed was not done; nothing of it was.
+/// Why something the user allowed was not done.
 pub enum NotDone {
     /// What the user holds down is in the way: it passes by itself.
     ForNow(String),
     Refused(String),
+    /// Refused only once the window was brought up for it. That uses a "once" up: given back,
+    /// the same request could take the user's focus again and again.
+    Moved(String),
+}
+
+/// What a "once" for `op` is good for: the same operation on the same thing. For input that is
+/// the window, not the single keys; where a picture is saved and how many notifications are read
+/// make no difference.
+fn act(op: &agentwm_ipc::UserOp) -> String {
+    use agentwm_ipc::UserOp;
+    let op = match op.clone() {
+        UserOp::Input { window, .. } => UserOp::Input {
+            window,
+            events: Vec::new(),
+        },
+        UserOp::Screenshot { output, window, .. } => UserOp::Screenshot {
+            path: PathBuf::new(),
+            output,
+            window,
+        },
+        UserOp::Notifications { .. } => UserOp::Notifications { limit: 0 },
+        op => op,
+    };
+    format!("{op:?}")
 }
 
 impl From<String> for NotDone {
@@ -208,19 +232,20 @@ impl From<String> for NotDone {
 }
 
 impl State {
-    /// Whether `agent` may do what `rule` says now. Otherwise the reply to send: the ticket of
+    /// Whether an agent may do `act` now, which needs `rule`. Otherwise the reply to send: the ticket of
     /// the question put to the user (pass it back to learn the answer), or a refusal. The "once"
     /// it used up comes along, to be given back when the request is not done.
     fn may(
         &mut self,
         rule: Rule,
+        act: &str,
         reason: &str,
         ticket: Option<u64>,
     ) -> Result<Option<Question>, Reply> {
         let now = Instant::now();
         self.asking.reread();
         // Also when a grant covers the request, so that a "once" is not kept for later.
-        let collected = ticket.map(|t| (t, self.asking.questions.take(&rule, t, now)));
+        let collected = ticket.map(|t| (t, self.asking.questions.take_for(&rule, act, t, now)));
         if collected.is_some() {
             // Collecting drops questions that waited too long; the banner follows.
             self.show_question();
@@ -251,7 +276,7 @@ impl State {
                 ),
             });
         }
-        let ticket = self.asking.questions.ask(rule, reason, now);
+        let ticket = self.asking.questions.ask_for(rule, act, reason, now);
         self.show_question();
         Err(Reply::Asked { ticket })
     }
@@ -761,6 +786,7 @@ impl State {
             access,
             target,
         };
+        let act = act(&op);
         // Input would reach a window the user is typing in; the others can bring another window
         // under what they type (a password a step asks for). None is done while one is up.
         let input = matches!(op, UserOp::Input { .. } | UserOp::A11y { touch: true, .. });
@@ -777,7 +803,8 @@ impl State {
             let refused = self.asking.questions.refused(&rule, Instant::now());
             let refused = refused.is_some();
             let up = self.asking.questions.shown();
-            let own = up.is_some_and(|q| Some(q.ticket) == ticket && q.rule == rule);
+            let own =
+                up.is_some_and(|q| Some(q.ticket) == ticket && q.rule == rule && q.act == act);
             let up = up.map(|q| q.ticket);
             match ticket {
                 // Asking after the question on screen: `may` answers that.
@@ -791,7 +818,7 @@ impl State {
                 _ => {}
             }
         }
-        let once = match self.may(rule, reason, ticket) {
+        let once = match self.may(rule, &act, reason, ticket) {
             Ok(once) => once,
             Err(reply) => return reply,
         };
@@ -807,18 +834,22 @@ impl State {
             Ok(reply) => return reply,
             Err(not_done) => not_done,
         };
-        if let Some(once) = once {
+        if let Some(once) = once
+            && !matches!(not_done, NotDone::Moved(_))
+        {
             self.asking.questions.give_back(once);
         }
         match (not_done, ticket) {
             // Asked for again, it goes through once the user lets go.
             (NotDone::ForNow(_), Some(ticket)) => Reply::Asked { ticket },
-            (NotDone::ForNow(message) | NotDone::Refused(message), _) => error(message),
+            (NotDone::ForNow(message) | NotDone::Refused(message) | NotDone::Moved(message), _) => {
+                error(message)
+            }
         }
     }
 
-    /// Does `op`, which the user allowed. `NotDone` gives the agent its yes back, so only when
-    /// it got nothing of what it asked for.
+    /// Does `op`, which the user allowed. `NotDone` other than `Moved` gives the agent its
+    /// yes back, so only when it got nothing of what it asked for.
     fn carry_out(
         &mut self,
         agent: &str,

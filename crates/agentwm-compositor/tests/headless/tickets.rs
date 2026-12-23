@@ -118,3 +118,44 @@ fn a_yes_to_looking_is_no_yes_to_typing_and_ends_with_its_grant() {
     .expect("the user's key never arrived");
     assert!(!read().contains(&format!("key {KEY_A} ")), "{}", read());
 }
+
+#[test]
+fn a_single_yes_is_good_only_for_the_action_it_was_asked_for() {
+    let agentwm = Agentwm::start("tickets-act", "[animations]\nenabled = false\n");
+    agentwm.spawn_client("user", "ff0000");
+    agentwm.wait_for_window("user");
+    let window = agentwm.window("user").id;
+    let (focus, close) = (UserOp::Focus { window }, UserOp::Close { window });
+    let made = agentwm.dir.join("made");
+    let launch = UserOp::Launch {
+        command: vec!["touch".into(), made.display().to_string()],
+    };
+
+    // Two at once are two questions, the second one behind the first.
+    let to_focus = asked(send(&agentwm, focus.clone(), None));
+    let to_close = asked(send(&agentwm, close.clone(), None));
+    assert_ne!(to_focus, to_close);
+    answer(&agentwm, KEY_1);
+    let waits = send(&agentwm, close.clone(), Some(to_close));
+    assert_eq!(waits, Reply::Asked { ticket: to_close });
+    answer(&agentwm, KEY_1);
+
+    // Neither yes, unused, starts a program: that is asked, and refused.
+    let to_launch = asked(send(&agentwm, launch.clone(), Some(to_focus)));
+    assert!(![to_focus, to_close].contains(&to_launch));
+    answer(&agentwm, KEY_ESC);
+    let no = send(&agentwm, launch, Some(to_launch));
+    assert!(
+        matches!(&no, Reply::Error { message } if message == "the user said no"),
+        "{no:?}"
+    );
+    assert!(!made.exists());
+
+    // Both are still good for their own, once.
+    assert_eq!(send(&agentwm, focus.clone(), Some(to_focus)), Reply::Ok);
+    let again = send(&agentwm, focus, Some(to_focus));
+    assert!(crate::support::refused_before(&again), "{again:?}");
+    assert_eq!(agentwm.window("user").id, window);
+    assert_eq!(send(&agentwm, close, Some(to_close)), Reply::Ok);
+    wait_for(PATIENCE, || agentwm.windows().is_empty().then_some(())).expect("not closed");
+}

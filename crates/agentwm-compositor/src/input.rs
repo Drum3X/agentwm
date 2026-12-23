@@ -463,6 +463,25 @@ impl State {
         // when the screen was taken over or locked meanwhile.
         let grants = may_grant(self.synthetic_input, self.backend_kind);
         let pressed = state == ButtonState::Pressed;
+        // The window that saw a press gets its release, whatever came up since: a takeover, the
+        // switcher. (Not when the release belongs to a click kept from the windows.)
+        let kept = self.spent_buttons.contains(&(button, self.synthetic_input))
+            || self.island_buttons.contains(&button);
+        if !pressed && !kept && self.user_buttons.remove(&button) {
+            self.input_spent = false;
+            self.glass_button(button, false);
+            pointer.button(
+                self,
+                &ButtonEvent {
+                    button,
+                    state,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                },
+            );
+            pointer.frame(self);
+            return;
+        }
         // The click that woke the monitors on a question goes nowhere, nor does its release.
         // (Kept apart by source: IPC input must not use up the user's own release.)
         let click = (button, self.synthetic_input);
@@ -575,7 +594,9 @@ impl State {
                 }
             }
         }
-        self.note_user_button(button, state);
+        if pressed {
+            self.user_buttons.insert(button);
+        }
         pointer.button(
             self,
             &ButtonEvent {

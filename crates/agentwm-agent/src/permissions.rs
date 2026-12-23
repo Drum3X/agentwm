@@ -226,6 +226,8 @@ pub enum Status {
 pub struct Question {
     pub ticket: u64,
     pub rule: Rule,
+    /// What exactly it was asked for, in the caller's words: a "once" is good for that alone.
+    pub act: String,
     /// What the agent says it wants this for, as the agent put it.
     pub reason: String,
     asked: Instant,
@@ -292,14 +294,14 @@ impl Questions {
             .filter(|left| !left.is_zero())
     }
 
-    /// Asks, unless the same agent already waits for the same thing or has a "once" for it that
-    /// is not used yet; returns the ticket.
-    pub fn ask(&mut self, rule: Rule, reason: &str, now: Instant) -> u64 {
+    /// Asks for `act`, which needs `rule`, unless the same agent already waits for exactly that
+    /// or has a "once" for it that is not used yet; returns the ticket.
+    pub fn ask_for(&mut self, rule: Rule, act: &str, reason: &str, now: Instant) -> u64 {
         self.expire(now);
         if let Some(q) = self
             .list
             .iter()
-            .find(|q| (q.status == Status::Waiting || q.unused()) && q.rule == rule)
+            .find(|q| (q.status == Status::Waiting || q.unused()) && q.rule == rule && q.act == act)
         {
             return q.ticket;
         }
@@ -307,6 +309,7 @@ impl Questions {
         self.list.push(Question {
             ticket: self.next,
             rule,
+            act: act.to_string(),
             reason: reason.chars().take(200).collect(),
             asked: now,
             status: Status::Waiting,
@@ -327,7 +330,8 @@ impl Questions {
 
     /// Answers the question on screen; returns its rule and the answer for [`Permissions`].
     /// An answer that comes when the question's time is over counts for nothing, and never for
-    /// the question behind it.
+    /// the question behind it. A no, or a lasting yes, is about the whole rule: it answers the
+    /// agent's other open questions about it too.
     pub fn answer_shown(&mut self, answer: Answer, now: Instant) -> Option<(Rule, Answer)> {
         if self.shown_ends()? <= now {
             self.expire(now);
@@ -340,7 +344,18 @@ impl Questions {
         };
         q.once = answer == Answer::Once;
         q.asked = now;
-        let rule = q.rule.clone();
+        let (rule, status) = (q.rule.clone(), q.status);
+        for q in &mut self.list {
+            let answered = match answer {
+                Answer::Once => false,
+                Answer::Deny => q.rule == rule,
+                _ => rule.covers(&q.rule),
+            };
+            if answered && q.status == Status::Waiting {
+                q.status = status;
+                q.asked = now;
+            }
+        }
         if answer == Answer::Deny {
             let refusal = self.refusal;
             self.refused.retain(|(_, at)| now < *at + refusal);
@@ -349,16 +364,22 @@ impl Questions {
         Some((rule, answer))
     }
 
-    /// The state of `ticket` for a request that needs `wanted`: it answers only for the exact
-    /// rule the user was shown, and stays as it was for any other. A collected "once" grant
+    /// The state of `ticket` for a request to do `act`, which needs `wanted`: it answers only
+    /// for exactly what the user was asked, and stays as it was for anything else. A collected "once" grant
     /// lets one request through: it is taken out and handed over, to [`Self::give_back`] when
     /// that request was not done after all. A lasting one is up to [`Permissions`] alone.
-    pub fn take(&mut self, wanted: &Rule, ticket: u64, now: Instant) -> (Status, Option<Question>) {
+    pub fn take_for(
+        &mut self,
+        wanted: &Rule,
+        act: &str,
+        ticket: u64,
+        now: Instant,
+    ) -> (Status, Option<Question>) {
         self.expire(now);
         let Some(i) = self
             .list
             .iter()
-            .position(|q| q.ticket == ticket && q.rule == *wanted)
+            .position(|q| q.ticket == ticket && q.rule == *wanted && q.act == act)
         else {
             return (Status::Expired, None);
         };
@@ -398,7 +419,16 @@ impl Questions {
 mod tests {
     use super::*;
 
+    /// For the tests where every request about a rule is the same one.
     impl Questions {
+        fn ask(&mut self, rule: Rule, reason: &str, now: Instant) -> u64 {
+            self.ask_for(rule, "", reason, now)
+        }
+
+        fn take(&mut self, wanted: &Rule, t: u64, now: Instant) -> (Status, Option<Question>) {
+            self.take_for(wanted, "", t, now)
+        }
+
         /// The state of a ticket, and whether it lets one request through.
         fn collect(&mut self, wanted: &Rule, ticket: u64, now: Instant) -> (Status, bool) {
             let (status, once) = self.take(wanted, ticket, now);
@@ -639,6 +669,47 @@ mod tests {
             }
             let later = if revoked { t } else { t + WAIT };
             assert_eq!(q.collect(&kate, ticket, later), (Status::Expired, false));
+        }
+    }
+
+    #[test]
+    fn a_once_is_good_for_what_was_asked_and_other_answers_for_the_whole_rule() {
+        let t = Instant::now();
+        let desktop = rule("claude", Access::Touch, Target::Desktop);
+        let codex = rule("codex", Access::Touch, Target::Desktop);
+        let start = || {
+            let mut q = Questions::default();
+            let focus = q.ask_for(desktop.clone(), "focus 1", "look at it", t);
+            let close = q.ask_for(desktop.clone(), "close 1", "tidy up", t);
+            let other = q.ask_for(codex.clone(), "close 1", "", t);
+            assert_ne!(focus, close);
+            assert_eq!(q.ask_for(desktop.clone(), "focus 1", "", t), focus);
+            (q, focus, close, other)
+        };
+
+        let (mut q, focus, close, _) = start();
+        q.answer_shown(Answer::Once, t).unwrap();
+        let shown = q.shown().unwrap();
+        assert_eq!((shown.ticket, &*shown.reason), (close, "tidy up"));
+        let (status, once) = q.take_for(&desktop, "close 1", focus, t);
+        assert_eq!((status, once.is_none()), (Status::Expired, true));
+        let (status, once) = q.take_for(&desktop, "close 1", close, t);
+        assert_eq!((status, once.is_none()), (Status::Waiting, true));
+        // Not used yet, it is no answer to another request either.
+        assert_ne!(q.ask_for(desktop.clone(), "launch", "", t), focus);
+        assert!(q.take_for(&desktop, "focus 1", focus, t).1.is_some());
+
+        for (answer, status) in [
+            (Answer::Deny, Status::Denied),
+            (Answer::Session, Status::Granted),
+        ] {
+            let (mut q, focus, close, other) = start();
+            q.answer_shown(answer, t).unwrap();
+            assert_eq!(q.shown().unwrap().ticket, other);
+            for (act, ticket) in [("focus 1", focus), ("close 1", close)] {
+                let (got, once) = q.take_for(&desktop, act, ticket, t);
+                assert_eq!((got, once.is_none()), (status, true), "{answer:?} {act}");
+            }
         }
     }
 

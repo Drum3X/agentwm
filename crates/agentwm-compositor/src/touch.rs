@@ -84,12 +84,19 @@ impl State {
     fn held_in_the_way(&self, events: &[SeatEvent]) -> Option<&'static str> {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
-        let presses = |e: &SeatEvent| matches!(e, SeatEvent::Key { pressed: true, .. });
+        let mixes = |e: &SeatEvent| {
+            matches!(
+                e,
+                SeatEvent::Key { pressed: true, .. }
+                    | SeatEvent::Button { pressed: true, .. }
+                    | SeatEvent::Wheel { .. }
+            )
+        };
         let mods = keyboard.modifier_state().serialized;
-        if mods.depressed | mods.latched != 0 && events.iter().any(presses) {
+        if mods.depressed | mods.latched != 0 && events.iter().any(mixes) {
             return Some(
                 "the user is holding a modifier key (Shift, Ctrl, Alt or Super), which would \
-                 change what is typed; nothing was done. Try again in a moment",
+                 change what is typed or clicked; nothing was done. Try again in a moment",
             );
         }
         // A menu's grab only keeps other programs' surfaces from getting anything; any other
@@ -97,7 +104,8 @@ impl State {
         let menu = pointer
             .with_grab(|_, g| g.is::<PopupPointerGrab<State>>())
             .unwrap_or(false);
-        let dragging = !self.user_buttons.is_empty() || (pointer.is_grabbed() && !menu);
+        let dragging =
+            !self.user_buttons.is_empty() || self.drag.is_some() || (pointer.is_grabbed() && !menu);
         let users_keys = keyboard.pressed_keys();
         events.iter().find_map(|event| match event {
             SeatEvent::Motion { .. }
@@ -166,11 +174,7 @@ impl State {
                         .current_focus()
                         .is_some_and(|s| self.part_of_window(&s, id))
                     {
-                        return Err(format!(
-                            "the keyboard is held by something else than window {}, such as an \
-                             open menu; nothing was done. Try again once it is closed",
-                            id.0
-                        ));
+                        return Err(keyboard_held(id));
                     }
                 }
                 SeatEvent::Button { pressed: false, .. }
@@ -212,19 +216,29 @@ impl State {
         if let Some(message) = self.held_in_the_way(&events) {
             return Err(NotDone::ForNow(message.into()));
         }
+        // What lies over a window is known only once it is brought up. Where it is up already
+        // nothing has moved, and a refusal costs the agent nothing.
+        let holds_keys = keyboard
+            .current_focus()
+            .is_some_and(|s| self.part_of_window(&s, id));
+        let types = |e: &SeatEvent| matches!(e, SeatEvent::Key { pressed: true, .. });
+        if keyboard.is_grabbed() && !holds_keys && events.iter().any(types) {
+            return Err(NotDone::Refused(keyboard_held(id)));
+        }
+        let up = holds_keys && self.workspaces.focused() == Some(id);
+        let refused = if up { NotDone::Refused } else { NotDone::Moved };
         self.workspaces.focus_window(id);
         self.relayout();
-        let rect = self
-            .space
-            .element_geometry(&window)
-            .ok_or("the window is not on screen".to_string())?
-            .to_f64();
+        let Some(rect) = self.space.element_geometry(&window) else {
+            return Err(refused("the window is not on screen".into()));
+        };
+        let rect = rect.to_f64();
         let surface = window.toplevel().map(|t| t.wl_surface().clone());
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         if keyboard.current_focus() != surface {
             keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
         }
-        self.check_input(id, rect, &events)?;
+        self.check_input(id, rect, &events).map_err(refused)?;
         self.mark_touched(agent, id)?;
         let time = InputTime::now();
         let source = KeyboardSource::new_auxiliary();
@@ -420,14 +434,6 @@ impl State {
         pointer.button(self, &event);
     }
 
-    /// Notes a button of the user's that goes to the windows.
-    pub fn note_user_button(&mut self, button: u32, state: ButtonState) {
-        match state {
-            ButtonState::Pressed => self.user_buttons.insert(button),
-            ButtonState::Released => self.user_buttons.remove(&button),
-        };
-    }
-
     /// Buttons and the wheel go to what the pointer was last moved onto, which may be out of
     /// date: moves it, where it is, onto what is there now, or onto nothing when that is not
     /// part of window `id`.
@@ -446,6 +452,14 @@ impl State {
             pointer.motion(self, under, &event);
         }
     }
+}
+
+fn keyboard_held(id: WindowId) -> String {
+    format!(
+        "the keyboard is held by something else than window {}, such as an open menu; nothing was \
+         done. Try again once it is closed",
+        id.0
+    )
 }
 
 /// The point `x`, `y` of a window at `rect`, kept inside it.

@@ -338,6 +338,66 @@ fn typing_shortcuts_and_drags_of_an_agent_work_as_before() {
 }
 
 #[test]
+fn an_agents_click_or_drag_does_not_mix_with_the_users_modifier_or_window_drag() {
+    let desk = Desk::start("ak-mods");
+    let user = desk.agentwm.window("user");
+    let (x, y) = ((user.x + 300) as f64, (user.y + 400) as f64);
+    desk.agentwm.send(Request::PointerMotion { x, y });
+    let wheel = SeatEvent::Wheel { dx: 0.0, dy: 1.0 };
+    for held in [SHIFT, CTRL] {
+        desk.agentwm.key(held, true);
+        desk.refused(vec![button(true), button(false)], "modifier key");
+        desk.refused(vec![wheel.clone()], "modifier key");
+        desk.agentwm.key(held, false);
+    }
+    // The user drags the window with Mod, and lets go of Mod first.
+    desk.agentwm.key(SUPER, true);
+    desk.mouse(true);
+    desk.agentwm.key(SUPER, false);
+    let motion = SeatEvent::Motion { x: 5.0, y: 5.0 };
+    for event in [motion.clone(), wheel, button(true)] {
+        desk.refused(vec![event], "holding a mouse button");
+    }
+    desk.mouse(false);
+    assert_eq!(desk.count("seat0 button 272 true"), 0, "{}", desk.log());
+    assert_eq!(desk.input(vec![motion]), Reply::Ok);
+}
+
+/// The takeover and the switcher keep clicks from the windows, but not the end of one that
+/// began in a window.
+#[test]
+fn a_button_let_go_during_a_takeover_or_the_switcher_is_let_go() {
+    const TAB: u32 = 15;
+    const ALT: u32 = 56;
+    let desk = Desk::start("ak-release");
+    desk.agentwm.spawn_client("other", "00ff00");
+    desk.agentwm.wait_for_window("other");
+    let user = desk.agentwm.window("user");
+    let (x, y) = ((user.x + 300) as f64, (user.y + 400) as f64);
+    desk.agentwm.send(Request::PointerMotion { x, y });
+    let moved = || desk.input(vec![SeatEvent::Motion { x: 300.0, y: 400.0 }]);
+
+    desk.mouse(true);
+    desk.wait("seat0 button 272 true", 1);
+    desk.agentwm.key(ALT, true);
+    desk.tap(TAB);
+    // It shows only after a moment.
+    std::thread::sleep(Duration::from_millis(250));
+    desk.mouse(false);
+    desk.agentwm.key(ALT, false);
+    desk.wait("seat0 button 272 false", 1);
+    assert_eq!(moved(), Reply::Ok);
+
+    desk.mouse(true);
+    desk.wait("seat0 button 272 true", 2);
+    desk.agentwm.action("take-over-agent");
+    desk.mouse(false);
+    desk.wait("seat0 button 272 false", 2);
+    desk.agentwm.chord(&[SUPER, SHIFT, KEY_A]);
+    assert_eq!(moved(), Reply::Ok);
+}
+
+#[test]
 fn an_agents_programs_neither_take_the_users_keyboard_nor_end_their_launcher() {
     let desk = Desk::start("ak-launcher");
     let path = |name: &str| desk.agentwm.dir.join(name).display().to_string();

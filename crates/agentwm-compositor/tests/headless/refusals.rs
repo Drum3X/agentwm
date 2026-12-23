@@ -261,3 +261,37 @@ fn input_that_waits_for_the_user_leaves_their_focus_alone() {
     agentwm.key(42, false);
     assert_eq!(send(&agentwm, "claude", &op, Some(ticket)), Reply::Ok);
 }
+
+/// Whether the pointer is over the window is known only once it is up: by then the user's focus
+/// has moved, so the yes is used and it cannot be done over and over.
+#[test]
+fn a_refusal_that_took_the_focus_uses_the_yes_up() {
+    let agentwm = start("rf-moved", &[]);
+    let window = agentwm.window("user").id;
+    agentwm.spawn_client("other", "00ff00");
+    agentwm.wait_for_window("other");
+    let other = agentwm.window("other");
+    let (x, y) = ((other.x + 300) as f64, (other.y + 300) as f64);
+    agentwm.send(Request::PointerMotion { x, y });
+    let events = vec![SeatEvent::Wheel { dx: 0.0, dy: 1.0 }];
+    let wheel = UserOp::Input { window, events };
+    let ticket = asked(send(&agentwm, "claude", &wheel, None));
+    answer(&agentwm, KEY_1);
+    let off = send(&agentwm, "claude", &wheel, Some(ticket));
+    assert!(
+        matches!(&off, Reply::Error { message } if message.contains("window")),
+        "{off:?}"
+    );
+    assert!(agentwm.window("user").focused);
+    // The user goes back to their own.
+    for pressed in [true, false] {
+        agentwm.send(Request::PointerButton {
+            button: 272,
+            pressed,
+        });
+    }
+    assert!(agentwm.window("other").focused);
+    let next = asked(send(&agentwm, "claude", &wheel, Some(ticket)));
+    assert_ne!(next, ticket, "good for taking the focus again");
+    assert!(agentwm.window("other").focused);
+}
