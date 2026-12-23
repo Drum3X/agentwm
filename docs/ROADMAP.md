@@ -47,7 +47,7 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | B1a ✓ | Ortak çekirdek kütüphanede | Adanın hareketi, şekilleri ve camı `agentwm-ui`'de dışarıdan da kullanılabiliyor; galerideki ada aynı. |
 | B1b ✓ | Durgun hâl, not ve hata | Bitti (d93a099). Boşta berrak düğme, hover ve basma yalnız kullanıcının faresiyle. |
 | B1c ✓ | Denetçinin bulduğu kusurlar | Bitti (2266de2, e217ac5). "!" renk atlamıyor; yalnız kullanıcının kendi bırakması basışı bitiriyor. |
-| B1d | Basılı camda okunur yazı | Koyu temada berrak düğmenin ışığı yazı ile en az 4,5:1 kontrast kalacak kadar açılıyor; bütün berrak düğmelerde. |
+| B1d ✓ | Basılı camda okunur yazı | Bitti (d4e570a). Koyu temada en düşük kontrast 4,58:1 (önce 1,22). |
 | A2e | Alt-Tab hız testinin ölçüsü | Test, geçen yenilemeyi compositor ile aynı andan sayıyor (yarım yenileme sınırında 5 koşuda 1 kez yanılıyor). |
 | B2 | İzin sorusu ve devredilen adım | Liste kütüphaneden; ajan girdisi testi aynen geçiyor. Ajan cevap beklerken de boşa kare yok (MCP her 250 ms soruyor ve her IPC isteği bir kare çizdiriyor: saniyede yaklaşık 4). |
 | B3 | Ekran paylaşımı ve eski kodun silinmesi | Kırmızı noktalı adacık; geçişte boş kare yok; eski çizim kodu yok. |
@@ -84,3 +84,4 @@ Bir karta denk gelince yapılır; kendi başına iş açılmaz.
 - Başsız ekranda ölçek 2'de duvar kâğıdı iki kat büyük çiziliyor gibi (HiDPI hatası olabilir).
 - Ayar hatası iletisinde uzun yol kelime ortasından bölünüyor.
 - Dialog, popover ve slide sayfaları kare başına hâlâ 3 ms'nin üstünde (p95).
+- Renkli (mavi) düğme basılıyken beyaz yazısının altında soluyor; açık temada tamamen saydam cam da koyu ya da renkli sayfada öyle. Berrak düğmenin sınırı (`theme::lit_max`) bunlara uygulanmadı; önce sahibine sorulur.
