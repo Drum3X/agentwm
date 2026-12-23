@@ -1,7 +1,5 @@
 //! Secondary text on glass as rendered: key hints, a question's description, an error's body.
 
-use std::time::Duration;
-
 use agentwm_gfx::design::contrast;
 use agentwm_gfx::theme::{Appearance, SECONDARY_DIM, Tokens, pick, shade};
 use agentwm_gfx::tint::Rgb;
@@ -67,6 +65,16 @@ fn shoot(scene: &str, look: &str, bg: &str) -> Image {
     let name = format!("sec-{}-{look}-{bg}", scene.replace(' ', "-"));
     let agentwm = piece_agentwm(&name, look, bg, OFF, &[]);
     let point = |x, y| agentwm.send(Request::PointerMotion { x, y });
+    let before = agentwm.screenshot();
+    // Below the resting island, where only what it opens to has words.
+    let words = |shot: &Image| {
+        let at = (60..150).flat_map(|y| (440..840).map(move |x| (x, y)));
+        at.filter(|&(x, y)| shot.rgb(x, y)[1].abs_diff(before.rgb(x, y)[1]) > 60)
+            .count()
+            > 50
+    };
+    // The menu's second row carries the highlight, its first does not.
+    let hovered = |shot: &Image| shot.rgb(205, 210)[1].abs_diff(shot.rgb(205, 250)[1]) > 10;
     match scene {
         "error" => drop(island_error(&agentwm)),
         "long error" => {
@@ -78,7 +86,12 @@ fn shoot(scene: &str, look: &str, bg: &str) -> Image {
         }
         "menu" => {
             agentwm.action(&format!("spawn {SHELL} --gallery select 100,100"));
-            agentwm.still();
+            let button = |shot: &Image| {
+                let mut at = (120..240).map(|x| (x, 145));
+                at.any(|(x, y)| shot.rgb(x, y)[1].abs_diff(before.rgb(x, y)[1]) > 60)
+            };
+            agentwm.wait_for(button, "the button to click");
+            assert!(!hovered(&agentwm.still()), "no menu yet");
             point(160.0, 145.0);
             shots_click(&agentwm);
             agentwm.refreshes(20);
@@ -98,9 +111,13 @@ fn shoot(scene: &str, look: &str, bg: &str) -> Image {
             }
         }
     }
-    // Past the glass's first reads.
-    std::thread::sleep(Duration::from_millis(900));
-    agentwm.screenshot()
+    // A program draws at its own pace, slowly on a busy machine: first what is asked for is
+    // there, then it has opened and its glass has taken the page's tone.
+    match scene {
+        "menu" => agentwm.wait_for(hovered, "the menu with its row hovered"),
+        _ => agentwm.wait_for(words, "the words on the island"),
+    }
+    agentwm.still()
 }
 
 /// Key hints (also on a hovered and a pressed row), a question's description and an error's
