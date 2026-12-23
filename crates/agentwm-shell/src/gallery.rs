@@ -51,6 +51,15 @@ pub(crate) fn gallery(name: &str) -> Node {
     gallery_with_readout(name, &at_days_09(1), None)
 }
 
+/// What of the time gallery page `name` shows: the minute, the day, or nothing.
+pub(crate) fn time_shown(name: &str) -> Option<String> {
+    match name {
+        "slide" => Some(clock()),
+        "cards" => Some(today().1.to_string()),
+        _ => None,
+    }
+}
+
 /// What a gallery shows that comes from its own state: the date reel's readout, or the
 /// counter demo's range (the tab picked).
 pub(crate) fn readout(name: &str, ui: &agentwm_ui::Ui) -> Option<String> {
@@ -1226,4 +1235,45 @@ pub(crate) fn island_log(
         demo.said.as_deref().unwrap_or("-").replace(' ', "_")
     );
     out
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::{clock, gallery, time_shown};
+
+    #[test]
+    fn only_a_page_with_the_clock_on_it_is_drawn_each_minute() {
+        const PAGES: [&str; 18] = [
+            "buttons",
+            "group",
+            "badge",
+            "cards",
+            "select",
+            "menu",
+            "tabs",
+            "popover",
+            "grow-menu",
+            "controls",
+            "input",
+            "search",
+            "dialog",
+            "accordion",
+            "toast",
+            "action",
+            "slide",
+            "island",
+        ];
+        for page in PAGES {
+            // Both read within one minute.
+            let (now, has_clock, shown) = loop {
+                let now = clock();
+                let has = format!("{:?}", gallery(page)).contains(&format!("{now:?}"));
+                let shown = time_shown(page);
+                if clock() == now {
+                    break (now, has, shown);
+                }
+            };
+            assert_eq!(shown == Some(now), has_clock, "{page}");
+        }
+    }
 }

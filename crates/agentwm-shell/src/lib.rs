@@ -111,6 +111,8 @@ struct Shell {
     lens_ids: Vec<u32>,
     /// Something changed since it was last drawn.
     dirty: bool,
+    /// What asked for the next frame, for the log.
+    why: Vec<&'static str>,
     plain: bool,
     scale: i32,
     configured: bool,
@@ -120,7 +122,8 @@ struct Shell {
     /// `AGENTWM_SHELL_CLOCK=PATH`: the interface's clock (seconds) read from PATH each frame
     /// instead of the frame times, for frame-by-frame comparisons; and its last reading.
     outside_clock: Option<(String, Option<f64>)>,
-    shown: String,
+    /// What of the time was last drawn.
+    shown: Option<String>,
     /// The Island page's state.
     island_demo: gallery::IslandDemo,
     log: Option<std::fs::File>,
@@ -282,17 +285,18 @@ pub fn run(options: Options) {
         lights: std::collections::HashMap::new(),
         lens_ids: Vec::new(),
         dirty: false,
+        why: Vec::new(),
         scale: 1,
         configured: false,
         waiting: false,
         last: None,
         last_draw: None,
-        shown: String::new(),
+        shown: None,
         island_demo: gallery::IslandDemo::default(),
         outside_clock: std::env::var("AGENTWM_SHELL_CLOCK").ok().map(|p| (p, None)),
         log: options.log.map(|p| std::fs::File::create(p).expect("log")),
     };
-    // Wakes at each new minute for the clock, and whenever agentwm says something.
+    // Wakes at each new minute if it shows the time, and whenever agentwm says something.
     loop {
         if queue.dispatch_pending(&mut shell).is_err() {
             return;
@@ -305,7 +309,7 @@ pub fn run(options: Options) {
                 let step = Duration::from_secs_f64(1.0 / shell.repeat_rate as f64);
                 shell.pending_keys.push((*key, true));
                 *next_at = (*next_at + step).max(now + step / 2);
-                shell.dirty = true;
+                shell.wake("key repeat");
             }
         }
         // Whatever came in is drawn once, not once for each event: agentwm tells each lens's
@@ -324,7 +328,11 @@ pub fn run(options: Options) {
             events: libc::POLLIN,
             revents: 0,
         };
-        let mut wait = until_next_minute().as_millis().min(60_000) as i32 + 5;
+        // Without the time on it nothing but an event wakes it.
+        let mut wait = match shell.time_shown() {
+            Some(_) => until_next_minute().as_millis().min(60_000) as i32 + 5,
+            None => i32::MAX,
+        };
         if let Some((_, _, next_at)) = shell.held_key {
             let rem = next_at
                 .saturating_duration_since(Instant::now())
@@ -340,7 +348,8 @@ pub fn run(options: Options) {
         } else {
             drop(guard);
         }
-        if clock() != shell.shown {
+        if shell.configured && shell.time_shown() != shell.shown {
+            shell.wake("minute");
             shell.draw(&qh, None);
         }
     }
@@ -421,6 +430,15 @@ fn island(time: &str) -> Node {
 }
 
 impl Shell {
+    /// What of the time is on the screen: the minute, the day, or nothing, and then a new minute
+    /// draws nothing.
+    fn time_shown(&self) -> Option<String> {
+        match &self.gallery {
+            Some((name, _)) => gallery::time_shown(name),
+            None => self.clock.then(clock),
+        }
+    }
+
     /// Gallery page `name` (or the sweep demo); what it draws straight on the page takes its
     /// ink from the page.
     fn gallery_page(&self, name: &str) -> Node {
@@ -518,6 +536,14 @@ impl Shell {
         true
     }
 
+    /// Asks for a frame, because of `why`.
+    fn wake(&mut self, why: &'static str) {
+        self.dirty = true;
+        if !self.why.contains(&why) {
+            self.why.push(why);
+        }
+    }
+
     fn write(&mut self, line: std::fmt::Arguments) {
         if let Some(file) = &mut self.log {
             let _ = writeln!(file, "{line}");
@@ -532,6 +558,7 @@ impl Shell {
             return;
         }
         self.dirty = false;
+        let why = std::mem::take(&mut self.why).join("+");
         let now_inst = Instant::now();
         let dt = match (self.last, time) {
             (Some(a), Some(b)) => (b.wrapping_sub(a) as f32 / 1000.0).clamp(0.0, 1.0 / 30.0),
@@ -556,7 +583,7 @@ impl Shell {
         };
         self.last = time.or(self.last);
         self.last_draw = Some(now_inst);
-        self.shown = clock();
+        self.shown = self.time_shown();
         let mut swept = false;
         if self.fast_sweep(qh, dt, now_inst, &mut swept) {
             return;
@@ -567,7 +594,7 @@ impl Shell {
                 // The clock is off unless asked for: agentwm's own Dynamic Island is at the
                 // top centre now.
                 let node = if self.clock {
-                    island(&self.shown)
+                    island(&clock())
                 } else {
                     Node::Space { size: [0.0, 0.0] }
                 };
@@ -829,13 +856,13 @@ impl Shell {
             self.last_draw = None;
         }
         self.layer.commit();
-        let shown = self.shown.clone();
+        let shown = clock();
         let plain = self.plain;
         let t_end = now_inst.elapsed();
         let paint = t_end.as_secs_f64() * 1000.0;
         let ms = |a: Duration, b: Duration| (b.saturating_sub(a)).as_secs_f64() * 1000.0;
         self.write(format_args!(
-            "drawn {shown} dark={dark} plain={plain} paint={paint:.2}ms ui={ui_paint:.2}ms \
+            "drawn {shown} why={why} dark={dark} plain={plain} paint={paint:.2}ms ui={ui_paint:.2}ms \
              phases pre={:.3} layout={:.3} step={:.3} mid={:.3} layout2={:.3} lenses={:.3} \
              paint={:.3} send={:.3} upload={:.3} fpaint={:.3} front={:.3} commit={:.3} moving={moving}",
             ms(Duration::ZERO, t_pre),
@@ -872,6 +899,7 @@ impl LayerShellHandler for Shell {
             self.size = (w, h);
         }
         self.configured = true;
+        self.wake("configure");
         self.draw(qh, None);
     }
 }
@@ -886,6 +914,7 @@ impl CompositorHandler for Shell {
     ) {
         if scale != self.scale {
             self.scale = scale;
+            self.wake("scale");
             self.draw(qh, None);
         }
     }
@@ -904,6 +933,7 @@ impl CompositorHandler for Shell {
         _: &wl_surface::WlSurface,
         time: u32,
     ) {
+        self.wake("frame");
         self.draw(qh, Some(time));
     }
     fn surface_enter(
@@ -972,9 +1002,10 @@ impl Dispatch2<AgentwmGlassV1, Shell> for Quiet {
         _: &Connection,
         qh: &QueueHandle<Shell>,
     ) {
-        match event {
+        let why = match event {
             agentwm_glass_v1::Event::State { state } => {
                 shell.plain = state != WEnum::Value(agentwm_glass_v1::State::Glass);
+                "glass state"
             }
             agentwm_glass_v1::Event::Theme {
                 serial,
@@ -993,6 +1024,7 @@ impl Dispatch2<AgentwmGlassV1, Shell> for Quiet {
                     tint_amount as f32,
                     background_hint as f32,
                 ));
+                "theme"
             }
             agentwm_glass_v1::Event::LensLight { index, light } => {
                 if let Some(&id) = shell.lens_ids.get(index as usize) {
@@ -1004,11 +1036,12 @@ impl Dispatch2<AgentwmGlassV1, Shell> for Quiet {
                     let (known, of) = (known.count(), shell.lens_ids.len());
                     shell.write(format_args!("light {known} of {of}"));
                 }
+                "light"
             }
             _ => return,
-        }
+        };
         let _ = qh;
-        shell.dirty = true;
+        shell.wake(why);
     }
 }
 
@@ -1081,7 +1114,7 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for Quiet {
             wl_keyboard::Event::Leave { .. } => {
                 shell.held_key = None;
                 shell.pending_blur = true;
-                shell.dirty = true;
+                shell.wake("keyboard leave");
             }
             wl_keyboard::Event::Key { key, state, .. } => {
                 let pressed = state == WEnum::Value(wl_keyboard::KeyState::Pressed);
@@ -1134,13 +1167,13 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for Quiet {
                     }
                     if let Some(k) = mapped {
                         shell.pending_keys.push((k, false));
-                        shell.dirty = true;
+                        shell.wake("key");
                     }
                     return;
                 }
                 if let Some(k) = mapped {
                     shell.pending_keys.push((k, true));
-                    shell.dirty = true;
+                    shell.wake("key");
                     if shell.repeat_rate > 0
                         && matches!(
                             k,
@@ -1262,7 +1295,7 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for Quiet {
             _ => return,
         }
         let _ = qh;
-        shell.dirty = true;
+        shell.wake("pointer");
     }
 }
 

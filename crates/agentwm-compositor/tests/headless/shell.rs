@@ -195,7 +195,12 @@ fn the_shell_draws_nothing_at_rest() {
     })
     .expect("the shell never came to rest");
     std::thread::sleep(Duration::from_millis(1000));
-    assert_eq!(drawn(), rested, "frames drawn at rest");
+    assert_eq!(
+        drawn(),
+        rested,
+        "frames drawn at rest: {}",
+        std::fs::read_to_string(&log).unwrap_or_default()
+    );
     bench_glide(&agentwm, (5.0, 700.0), (140.0, 125.0), 10, 10);
     wait_for(PATIENCE, || (drawn() > rested).then_some(()))
         .expect("the pointer did not wake the shell");

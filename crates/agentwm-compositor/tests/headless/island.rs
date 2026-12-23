@@ -1184,7 +1184,7 @@ fn the_island_page_is_a_button_that_grows_lists_and_buds_islets() {
     page.rest();
     let rested = page.drawn();
     std::thread::sleep(Duration::from_millis(1000));
-    assert_eq!(page.drawn(), rested, "drawn at rest");
+    assert_eq!(page.drawn(), rested, "drawn at rest: {:#?}", page.lines());
     // Rest: a pill 32 px high, the kit's button under the pointer.
     let rest = page.body();
     assert_eq!(rest[3], 32.0);
@@ -1308,7 +1308,12 @@ fn the_island_page_is_a_button_that_grows_lists_and_buds_islets() {
     page.rest();
     let rested = page.drawn();
     std::thread::sleep(Duration::from_millis(1000));
-    assert_eq!(page.drawn(), rested, "drawn at rest at the end");
+    assert_eq!(
+        page.drawn(),
+        rested,
+        "drawn at rest at the end: {:#?}",
+        page.lines()
+    );
 }
 
 /// A question and a notice open together, and each piece of the island alone, rest without a
