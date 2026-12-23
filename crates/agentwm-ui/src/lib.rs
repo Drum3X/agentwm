@@ -23,7 +23,9 @@ mod widgets;
 pub use builders::*;
 pub(crate) use paint::{blit_transformed, blit_transformed_clipped, fill_alpha};
 use state::*;
-pub use widgets::island::IsletItem;
+pub use widgets::island::{
+    IslandFades, IslandFrame, IslandMotion, IsletFrame, IsletItem, IsletWant,
+};
 use widgets::{action_button, counter as counter_widget, date_reel, slide_to_confirm};
 
 use action_button::{ActionButtonState, ActionResetState};
@@ -1049,12 +1051,22 @@ impl Ui {
     /// A [`Node::Island`]'s size now, and how far each islet has parted (0 melted in, 1 apart).
     #[allow(clippy::type_complexity)]
     pub fn island_now(&self, id: u32) -> Option<([f32; 2], Vec<(u32, f32)>)> {
-        self.islands.get(&id).map(|s| s.now())
+        let motion = &self.islands.get(&id)?.motion;
+        let islets = motion.frame([0.0; 2]).islets;
+        Some((
+            motion.size(),
+            islets.iter().map(|i| (i.id, i.part)).collect(),
+        ))
     }
 
     /// How a glass button (or island, or islet) is moving now: hover swell, press, press light.
     pub fn button_feel(&self, id: u32) -> Option<[f32; 3]> {
-        self.buttons.get(&id).map(|b| b.feel())
+        let island = || {
+            self.islands
+                .iter()
+                .find_map(|(own, s)| s.motion.button((*own != id).then_some(id)))
+        };
+        self.buttons.get(&id).or_else(island).map(|b| b.feel())
     }
 
     /// A flat icon button's state: hovered, pressed.

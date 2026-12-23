@@ -4,57 +4,17 @@
 //! islets part on the bud spring, as agentwm's L6c island did (crates/agentwm-compositor/src/
 //! island.rs at 281d83e), whose shapes and numbers are taken from there.
 
-use agentwm_gfx::liquid::{
-    Blob, BlobMaterial, Button, Lens, Motion, Pointer, Spring, popup::morph, tokens::springs,
-};
-use agentwm_gfx::theme::{Material as Vibrancy, Tokens};
+use agentwm_gfx::liquid::{Button, Lens, Pointer};
+use agentwm_gfx::theme::Tokens;
 use agentwm_text::{Run, Style};
 
 use crate::paint::{blit_transformed_clipped, fill_alpha, shape_truncated};
 use crate::state::*;
 use crate::*;
 
-/// The largest corner once it grows: concentric with list rows LIST_INSET in.
-pub(crate) const MAX_RADIUS: f32 = agentwm_gfx::design::LIST_RADIUS;
-/// The gap an islet parts to.
-pub(crate) const GAP: f32 = 10.0;
-/// How soft the bridge to an islet is while it is close: it stretches into a neck and snaps.
-const MELT: f32 = 16.0;
-/// How wide a tinted islet's neck is where it thins.
-const NECK: f32 = 10.0;
-/// Room kept around an islet on the lens's canvas.
-const ISLET_ROOM: f32 = 12.0;
-/// The frosted panel's blur once it has grown (agentwm-compositor's `switcher::PANEL_BLUR`).
-const PANEL_BLUR: f32 = 5.0;
+mod motion;
 
-/// It grows along its long side with a little bounce and down critically damped (the kit's
-/// `MORPH`), and shrinks without one.
-const GROW_W: Motion = Motion {
-    omega: morph::CROSS_SPEED,
-    zeta: morph::CROSS_DAMPING + 0.2,
-};
-const GROW_H: Motion = Motion {
-    omega: morph::CROSS_SPEED,
-    zeta: morph::OPEN_DAMPING,
-};
-const SHRINK: Motion = Motion {
-    omega: morph::CLOSE_SPEED,
-    zeta: 1.0,
-};
-/// An islet melting back: the morph's swing.
-const SPLIT: Motion = Motion {
-    omega: morph::SWING_SPEED,
-    zeta: morph::SWING_DAMPING,
-};
-
-/// Parting on the kit's bud spring (the neck stretches before it snaps); melting back on the
-/// swing.
-fn part(on: bool) -> Motion {
-    if on { springs::BUD_OUT } else { SPLIT }
-}
-
-/// How long content that is replaced takes to fade out, seconds.
-const FADE_OUT: f32 = morph::CLOSE_FADE;
+pub use motion::{IslandFades, IslandFrame, IslandMotion, IsletFrame, IsletWant};
 
 pub(crate) fn smoothstep(a: f32, b: f32, v: f32) -> f32 {
     let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
@@ -65,176 +25,84 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-/// Content shows as the island reaches its size: its opacity when the island is `w` by `h` on
-/// its way to `target`.
-pub(crate) fn content_alpha([w, h]: [f32; 2], [tw, th]: [f32; 2]) -> f32 {
-    let off = ((w - tw).abs() / tw.max(1.0)).max((h - th).abs() / th.max(1.0));
-    1.0 - smoothstep(0.0, 0.2, off)
-}
-
-/// An islet as laid out this frame.
+/// An islet as laid out this frame: its shape and its mark.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IsletItem {
-    pub id: u32,
-    pub side: Side,
-    pub centre: [f32; 2],
-    pub r: f32,
-    /// How soft its bridge to the body is (0 once apart).
-    pub soft: f32,
-    /// How far it has parted (0 melted in, 1 apart).
-    pub part: f32,
-    /// Apart and still wanted: a button of its own.
-    pub apart: bool,
-    pub tint: Option<Rgb>,
+    pub shape: IsletFrame,
     pub mark: IsletMark,
     pub mark_run: Option<Run>,
 }
 
-impl IsletItem {
-    pub fn rect(&self) -> [f32; 4] {
-        let [cx, cy] = self.centre;
-        [cx - self.r, cy - self.r, 2.0 * self.r, 2.0 * self.r]
+impl std::ops::Deref for IsletItem {
+    type Target = IsletFrame;
+
+    fn deref(&self) -> &IsletFrame {
+        &self.shape
     }
 }
 
-/// Where an islet of diameter `side` is when it has parted by `s` from a body `[x, y, w, h]`:
-/// its centre, radius and the softness of its bridge.
-pub(crate) fn islet_shape(body: [f32; 4], side: f32, at: Side, s: f32) -> ([f32; 2], f32, f32) {
-    let [x, y, w, _] = body;
-    let soft = MELT * (1.0 - smoothstep(0.55, 1.0, s));
-    let r = side / 2.0 * lerp(0.5, 1.0, s.clamp(0.0, 1.0));
-    let cy = y + side / 2.0;
-    let cx = match at {
-        Side::Left => lerp(x + side / 2.0, x - GAP - side / 2.0, s),
-        Side::Right => lerp(x + w - side / 2.0, x + w + GAP + side / 2.0, s),
-    };
-    ([cx, cy], r, soft)
-}
-
-struct IsletAnim {
-    islet: Islet,
-    part: Spring,
-    present: bool,
-}
-
-/// One island's motion across frames.
+/// One [`Node::Island`] across frames: its motion, and the nodes and marks that its contents'
+/// keys and its islets' ids stand for.
 pub(crate) struct IslandState {
-    w: Spring,
-    h: Spring,
-    rest: [f32; 2],
-    target: [f32; 2],
-    shown: Option<Node>,
-    shown_alpha: f32,
-    leaving: Option<(Node, f32)>,
-    label_alpha: f32,
-    islets: Vec<IsletAnim>,
+    pub(crate) motion: IslandMotion,
+    /// The content shown and the one fading out, by key.
+    contents: Vec<(u64, Node)>,
+    next_key: u64,
+    marks: Vec<(u32, IsletMark)>,
 }
 
 impl IslandState {
-    fn new(rest: [f32; 2], target: [f32; 2], content: Option<&Node>, islets: &[Islet]) -> Self {
-        IslandState {
-            w: Spring::at(target[0]),
-            h: Spring::at(target[1]),
-            rest,
-            target,
-            shown: content.cloned(),
-            shown_alpha: if content.is_some() { 1.0 } else { 0.0 },
-            leaving: None,
-            label_alpha: if content.is_some() { 0.0 } else { 1.0 },
-            islets: islets
-                .iter()
-                .map(|i| IsletAnim {
-                    islet: i.clone(),
-                    part: Spring::at(1.0),
-                    present: true,
-                })
-                .collect(),
+    /// What the node wants now; `state` is `None` for an island first laid out.
+    fn want(
+        state: Option<IslandState>,
+        rest: [f32; 2],
+        content: Option<(&Node, [f32; 2])>,
+        islets: &[Islet],
+    ) -> IslandState {
+        let wants: Vec<IsletWant> = islets
+            .iter()
+            .map(|i| IsletWant {
+                id: i.id,
+                side: i.side,
+                tint: i.tint,
+            })
+            .collect();
+        let first = state.is_none();
+        let mut state = state.unwrap_or_else(|| IslandState {
+            motion: IslandMotion::new(rest, None, &[]),
+            contents: Vec::new(),
+            next_key: 0,
+            marks: Vec::new(),
+        });
+        let shown = state.motion.fades().content.map(|c| c.0);
+        let content = content.map(|(node, size)| {
+            let same = shown.filter(|&k| state.node(k) == Some(node));
+            let key = same.unwrap_or_else(|| {
+                state.next_key += 1;
+                state.contents.push((state.next_key, node.clone()));
+                state.next_key
+            });
+            (key, size)
+        });
+        if first {
+            state.motion = IslandMotion::new(rest, content, &wants);
+        } else {
+            state.motion.want(rest, content, &wants);
         }
-    }
-
-    /// What the node wants now.
-    fn want(&mut self, rest: [f32; 2], target: [f32; 2], content: Option<&Node>, islets: &[Islet]) {
-        self.rest = rest;
-        self.target = target;
-        if self.shown.as_ref() != content {
-            if let Some(old) = self.shown.take()
-                && self.shown_alpha > 0.004
-            {
-                self.leaving = Some((old, self.shown_alpha));
-            }
-            self.shown = content.cloned();
-            self.shown_alpha = 0.0;
-        }
-        for a in &mut self.islets {
-            a.present = false;
-        }
+        let fades = state.motion.fades();
+        let used = [fades.content, fades.leaving].map(|f| f.map(|f| f.0));
+        state.contents.retain(|(k, _)| used.contains(&Some(*k)));
         for i in islets {
-            match self.islets.iter_mut().find(|a| a.islet.id == i.id) {
-                Some(a) => {
-                    a.islet = i.clone();
-                    a.present = true;
-                }
-                None => self.islets.push(IsletAnim {
-                    islet: i.clone(),
-                    part: Spring::default(),
-                    present: true,
-                }),
+            match state.marks.iter_mut().find(|m| m.0 == i.id) {
+                Some(m) => m.1 = i.mark.clone(),
+                None => state.marks.push((i.id, i.mark.clone())),
             }
         }
+        state
     }
 
-    pub(crate) fn size(&self) -> [f32; 2] {
-        [self.w.x, self.h.x]
-    }
-
-    /// At rest as a pill with its label: a button.
-    pub(crate) fn resting(&self) -> bool {
-        self.shown.is_none()
-    }
-
-    pub(crate) fn now(&self) -> ([f32; 2], Vec<(u32, f32)>) {
-        (
-            self.size(),
-            self.islets.iter().map(|a| (a.islet.id, a.part.x)).collect(),
-        )
-    }
-
-    /// Moves it `dt` seconds on; false once nothing moves.
-    pub(crate) fn step(&mut self, dt: f32) -> bool {
-        let grow = |x: f32, t: f32, m: Motion| if t > x { m } else { SHRINK };
-        let mw = grow(self.w.x, self.target[0], GROW_W);
-        let mh = grow(self.h.x, self.target[1], GROW_H);
-        let mut moving = self.w.step(self.target[0], mw, dt);
-        moving |= self.h.step(self.target[1], mh, dt);
-        let size = self.size();
-        let label = if self.shown.is_none() {
-            content_alpha(size, self.rest)
-        } else {
-            (self.label_alpha - dt / FADE_OUT).max(0.0)
-        };
-        moving |= label != self.label_alpha;
-        self.label_alpha = label;
-        let shown = if self.shown.is_some() {
-            content_alpha(size, self.target)
-        } else {
-            0.0
-        };
-        moving |= shown != self.shown_alpha;
-        self.shown_alpha = shown;
-        if let Some((_, a)) = &mut self.leaving {
-            *a -= dt / FADE_OUT;
-            moving = true;
-            if *a <= 0.0 {
-                self.leaving = None;
-            }
-        }
-        for a in &mut self.islets {
-            let on = a.present;
-            moving |= a.part.step(if on { 1.0 } else { 0.0 }, part(on), dt);
-        }
-        self.islets
-            .retain(|a| a.present || a.part.x > 0.0 || a.part.v.abs() > 0.0);
-        moving
+    fn node(&self, key: u64) -> Option<&Node> {
+        self.contents.iter().find(|c| c.0 == key).map(|c| &c.1)
     }
 }
 
@@ -287,32 +155,32 @@ impl Ui {
             }
             None => rest,
         };
-        let state = self
-            .islands
-            .entry(id)
-            .or_insert_with(|| IslandState::new(rest, target, content, islets));
-        state.want(rest, target, content, islets);
-        let [w, h] = state.size();
-        let resting = state.resting();
-        let label_alpha = state.label_alpha;
-        let mut groups: Vec<(Node, f32)> = Vec::new();
-        if let Some((n, a)) = &state.leaving {
-            groups.push((n.clone(), *a));
-        }
-        if let Some(n) = &state.shown {
-            groups.push((n.clone(), state.shown_alpha));
-        }
-        let parts: Vec<(Islet, f32, bool)> = state
-            .islets
-            .iter()
-            .map(|a| (a.islet.clone(), a.part.x, a.present))
-            .collect();
+        let sized = content.map(|c| (c, target));
+        let state = IslandState::want(self.islands.remove(&id), rest, sized, islets);
         let cx = at[0] + area[0] / 2.0;
-        let body = [cx - w / 2.0, at[1], w, h];
-        let radius = (h / 2.0).min(MAX_RADIUS);
-        let grown = ((h - rest_h) / (target[1].max(rest[1] + 1.0) - rest_h))
-            .clamp(0.0, 1.0)
-            .max(((h - rest_h) / 24.0).clamp(0.0, 1.0));
+        let IslandFrame {
+            body,
+            radius,
+            grown,
+            resting,
+            islets: shapes,
+        } = state.motion.frame([cx, at[1]]);
+        let h = body[3];
+        let fades = state.motion.fades();
+        let label_alpha = fades.label;
+        let groups: Vec<(Node, f32)> = [fades.leaving, fades.content]
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, a)| Some((state.node(key)?.clone(), a)))
+            .collect();
+        let parts: Vec<(IsletFrame, IsletMark)> = shapes
+            .into_iter()
+            .filter_map(|shape| {
+                let mark = state.marks.iter().find(|m| m.0 == shape.id)?.1.clone();
+                Some((shape, mark))
+            })
+            .collect();
+        self.islands.insert(id, state);
         let start = out.len();
         out.push(Item::Probe {
             id: 0,
@@ -343,24 +211,16 @@ impl Ui {
         }
         let islets = parts
             .into_iter()
-            .map(|(islet, s, present)| {
-                let (centre, r, soft) = islet_shape(body, rest_h, islet.side, s);
-                let mark_run = match &islet.mark {
+            .map(|(shape, mark)| {
+                let mark_run = match &mark {
                     IsletMark::Word(word) => {
                         Some(self.fonts.shape(word, &Style::new(font + 2.0, 700)))
                     }
                     IsletMark::Dot(_) => None,
                 };
                 IsletItem {
-                    id: islet.id,
-                    side: islet.side,
-                    centre,
-                    r,
-                    soft,
-                    part: s,
-                    apart: present && s >= 0.999,
-                    tint: islet.tint,
-                    mark: islet.mark,
+                    shape,
+                    mark,
                     mark_run,
                 }
             })
@@ -443,45 +303,35 @@ impl Ui {
         let began = bg_pointer.down && !self.was_down && self.grabbed_button.is_none();
         for item in items {
             match item {
-                Item::Island {
-                    id,
-                    body,
-                    radius,
-                    resting,
-                    islets,
-                    ..
-                } => {
+                Item::Island { id, .. } => {
+                    let Some(frame) = island_frame(item) else {
+                        continue;
+                    };
                     // (Body first, then each islet apart: a button each.)
-                    let mut parts = vec![(*id, *body, *radius, *resting)];
-                    for i in islets {
-                        parts.push((i.id, i.rect(), i.r, i.apart));
-                    }
-                    for (bid, rect, r, live) in parts {
-                        let over = live && pointer.at.is_some_and(|at| Button::over(rect, r, at));
-                        if live
-                            && began
-                            && bg_pointer.at.is_some_and(|at| Button::over(rect, r, at))
-                        {
+                    let body = frame.resting.then_some((*id, frame.body, frame.radius));
+                    let islets = frame.islets.iter().filter(|i| i.apart);
+                    for (bid, rect, r) in body
+                        .into_iter()
+                        .chain(islets.map(|i| (i.id, i.rect(), i.r)))
+                    {
+                        let over = |p: Pointer| p.at.is_some_and(|at| Button::over(rect, r, at));
+                        if began && over(bg_pointer) {
                             self.grabbed_button = Some(bid);
                         }
-                        if live && released == Some(bid) && over {
+                        if released == Some(bid) && over(pointer) {
                             self.clicked_buttons.push(bid);
                         }
-                        let ptr = if !live {
-                            Pointer::default()
-                        } else if self.grabbed_button == Some(bid) {
-                            pointer
-                        } else {
-                            bg_pointer
-                        };
-                        moving |= self
-                            .buttons
-                            .entry(bid)
-                            .or_insert_with(crate::lenses::resting)
-                            .step(rect, r, ptr, dt);
                     }
+                    let grabbed = self.grabbed_button;
                     if let Some(st) = self.islands.get_mut(id) {
-                        moving |= st.step(dt);
+                        let whose = |part: Option<u32>| {
+                            if grabbed == Some(part.unwrap_or(*id)) {
+                                pointer
+                            } else {
+                                bg_pointer
+                            }
+                        };
+                        moving |= st.motion.step(&frame, whose, dt);
                     }
                 }
                 Item::SelectList { id, rows, .. } => {
@@ -573,98 +423,22 @@ impl Ui {
 
     /// The lenses of an island: its body (with the islets still melted into it) and each islet
     /// apart.
-    pub(crate) fn island_lenses(&mut self, item: &Item, surface: Rgb) -> Vec<(u32, Lens)> {
+    pub(crate) fn island_lenses(&self, item: &Item, surface: Rgb) -> Vec<(u32, Lens)> {
         let Item::Island {
-            id,
-            body,
-            radius,
-            material,
-            grown,
-            dark,
-            islets,
-            ..
+            id, material, dark, ..
         } = item
         else {
             return Vec::new();
         };
-        let corner = (*radius < body[3] / 2.0 - 0.01).then_some(*radius);
-        let base = self
-            .buttons
-            .entry(*id)
-            .or_insert_with(crate::lenses::resting)
-            .lens(*body, corner, surface);
-        let mut lens = frosted(
-            crate::lenses::apply_material(base, *material),
-            *grown,
-            *dark,
-        );
-        let centre = [lens.left + lens.cx, lens.top + lens.cy];
-        let (l0, t0) = (lens.left, lens.top);
-        let (mut x0, mut y0, mut x1, mut y1) = (l0, t0, l0 + lens.width, t0 + lens.height);
-        let mut out = Vec::new();
-        let mut blob_used = false;
-        for i in islets.iter() {
-            if i.apart {
-                let rect = i.rect();
-                let base = self
-                    .buttons
-                    .entry(i.id)
-                    .or_insert_with(crate::lenses::resting)
-                    .lens(rect, None, surface);
-                let l = match i.tint {
-                    Some(fill) => {
-                        crate::lenses::apply_material(base, Material::Tinted { fill, border: None })
-                    }
-                    None => frosted(
-                        crate::lenses::apply_material(base, *material),
-                        *grown,
-                        *dark,
-                    ),
-                };
-                out.push((i.id, l));
-                continue;
-            }
-            let ([cx, cy], r) = (i.centre, i.r);
-            x0 = x0.min(cx - r - ISLET_ROOM);
-            y0 = y0.min(cy - r - ISLET_ROOM);
-            x1 = x1.max(cx + r + ISLET_ROOM);
-            y1 = y1.max(cy + r + ISLET_ROOM);
-            let k = i.soft.max(0.01);
-            match i.tint {
-                Some(colour) if !blob_used => {
-                    blob_used = true;
-                    let edge = match i.side {
-                        Side::Left => body[0],
-                        Side::Right => body[0] + body[2],
-                    };
-                    let towards = match i.side {
-                        Side::Left => cx + r,
-                        Side::Right => cx - r,
-                    };
-                    lens.blob = Some(Blob {
-                        x: cx - centre[0],
-                        y: cy - centre[1],
-                        hx: r,
-                        hy: r,
-                        r,
-                        k,
-                        neck: Some([(edge + towards) / 2.0 - centre[0], NECK]),
-                        fade: None,
-                        material: Some(tinted_glass(colour)),
-                    });
-                }
-                _ => lens.droplets.push([cx - centre[0], cy - centre[1], r, k]),
-            }
-        }
-        lens.left = x0;
-        lens.top = y0;
-        lens.width = x1 - x0;
-        lens.height = y1 - y0;
-        lens.cx += l0 - x0;
-        lens.cy += t0 - y0;
-        let mut all = vec![(*id, lens)];
-        all.extend(out);
-        all
+        let (Some(frame), Some(state)) = (island_frame(item), self.islands.get(id)) else {
+            return Vec::new();
+        };
+        state
+            .motion
+            .lenses(&frame, *material, *dark, surface)
+            .into_iter()
+            .map(|(part, lens)| (part.unwrap_or(*id), lens))
+            .collect()
     }
 
     /// Paints an island's label, content and islet marks; returns how many items after it were
@@ -692,8 +466,9 @@ impl Ui {
             return 0;
         };
         let (off, stretch) = if *resting {
-            self.buttons
+            self.islands
                 .get(id)
+                .and_then(|s| s.motion.button(None))
                 .map_or(([0.0; 2], [1.0; 2]), |b| b.transform(*body))
         } else {
             ([0.0; 2], [1.0; 2])
@@ -754,14 +529,15 @@ impl Ui {
             at = end;
         }
         for islet in islets {
-            let alpha = smoothstep(0.35, 1.0, islet.part);
+            let alpha = islet.mark_alpha();
             if alpha <= 0.004 {
                 continue;
             }
             let rect = islet.rect();
             let (o, s) = if islet.apart {
-                self.buttons
-                    .get(&islet.id)
+                self.islands
+                    .get(id)
+                    .and_then(|s| s.motion.button(Some(islet.id)))
                     .map_or(([0.0; 2], [1.0; 2]), |b| b.transform(rect))
             } else {
                 ([0.0; 2], [1.0; 2])
@@ -928,34 +704,26 @@ pub(crate) fn paint_option_row(
     }
 }
 
-/// The theme's frosted panel material over the glass as far as it has grown.
-fn frosted(mut lens: Lens, grown: f32, dark: f32) -> Lens {
-    if grown <= 0.0 {
-        return lens;
-    }
-    let m = Vibrancy::eased(dark);
-    lens.tune.saturation = lerp(lens.tune.saturation, m.saturation, grown);
-    if let Some(r) = lens.refraction.as_mut() {
-        r.frost = lerp(r.frost, r.frost.max(m.fill_alpha), grown);
-        r.blur = lerp(r.blur, r.blur.max(PANEL_BLUR), grown);
-    }
-    lens
-}
-
-/// A tinted islet's glass while it is melted into the body: frosted glass wholly in `colour`
-/// (the L6c island's `red_glass`).
-fn tinted_glass(colour: Rgb) -> BlobMaterial {
-    BlobMaterial {
-        frost: 0.85,
-        blur: PANEL_BLUR,
-        bend_curve: 4.0,
-        bend_depth: 1.0,
-        border_alpha: 0.3,
-        border_width: 0.5,
-        color: Some(colour),
-        saturation: Some(1.4),
-        border_shade: 1.0,
-    }
+/// The shapes an [`Item::Island`] was laid out with.
+fn island_frame(item: &Item) -> Option<IslandFrame> {
+    let Item::Island {
+        body,
+        radius,
+        grown,
+        resting,
+        islets,
+        ..
+    } = item
+    else {
+        return None;
+    };
+    Some(IslandFrame {
+        body: *body,
+        radius: *radius,
+        grown: *grown,
+        resting: *resting,
+        islets: islets.iter().map(|i| i.shape).collect(),
+    })
 }
 
 #[cfg(test)]

@@ -130,7 +130,11 @@ fn at_rest_it_is_the_kits_button_with_its_title_cut_short() {
     // Its lens is the Button's own lens for that body.
     let items = ui.layout(&n, [0.0, 0.0], 1.0);
     let lenses = ui.lenses_with_ids(&items, [0.5; 3]);
-    let want = ui.buttons[&ID].lens(body(&items), None, [0.5; 3]);
+    let want = ui.islands[&ID]
+        .motion
+        .button(None)
+        .unwrap()
+        .lens(body(&items), None, [0.5; 3]);
     let got = &lenses.iter().find(|(id, _)| *id == ID).unwrap().1;
     assert_eq!(got.hx, want.hx);
     assert_eq!(got.light, want.light);
@@ -324,7 +328,7 @@ fn islets_bud_off_as_droplets_and_melt_back_in() {
         panic!()
     };
     let left = islets.iter().find(|i| i.id == 510).unwrap();
-    assert!(left.centre[0] + left.r <= b[0] - GAP + 0.01);
+    assert!(left.centre[0] + left.r <= b[0] - IslandMotion::GAP + 0.01);
     let c = left.centre;
     run(&mut ui, &both, at(c, false), 20);
     assert!(ui.button_feel(510).unwrap()[0] > 0.5);
@@ -352,7 +356,7 @@ fn islets_bud_off_as_droplets_and_melt_back_in() {
     assert_eq!(islets.len(), 2);
     assert!(islets.iter().all(|i| i.apart));
     let right = islets.iter().find(|i| i.id == 511).unwrap();
-    assert!(right.centre[0] - right.r >= b[0] + b[2] + GAP - 0.01);
+    assert!(right.centre[0] - right.r >= b[0] + b[2] + IslandMotion::GAP - 0.01);
 }
 
 #[test]
@@ -599,4 +603,69 @@ fn the_islands_own_feel_is_off_while_its_content_is_open() {
         run(&mut ui, &open, at(spot, false), 2);
     }
     ui.take_chosen();
+}
+
+#[test]
+fn the_motion_alone_gives_the_nodes_shapes_glass_and_opacities() {
+    let mut ui = ui();
+    let rest = node(None, vec![]);
+    let size = |b: [f32; 4]| [b[2], b[3]];
+    let small = size(body(&ui.layout(&rest, [0.0, 0.0], 1.0)));
+    let mut alone = IslandMotion::new(small, None, &[]);
+    let hang = [AREA[0] / 2.0, 0.0];
+    let over = at([AREA[0] / 2.0, 16.0], false);
+    let mut seen = (false, false, false);
+    for (key, content, islets, pointer, frames) in [
+        (0, None, vec![], over, 40),
+        (0, None, vec![bang(), dot()], over, 120),
+        (1, Some(message()), vec![bang(), dot()], over, 200),
+        (2, Some(list()), vec![dot()], Pointer::default(), 200),
+        (0, None, vec![bang()], Pointer::default(), 300),
+    ] {
+        let big = content.as_ref().map(|c| (key, ui.measure(c)));
+        let wants: Vec<IsletWant> = islets
+            .iter()
+            .map(|i| IsletWant {
+                id: i.id,
+                side: i.side,
+                tint: i.tint,
+            })
+            .collect();
+        let n = node(content, islets);
+        for f in 0..frames {
+            alone.want(small, big, &wants);
+            let items = ui.layout(&n, [0.0, 0.0], 1.0);
+            let Item::Island {
+                label, contents, ..
+            } = &items[0]
+            else {
+                panic!()
+            };
+            let frame = alone.frame(hang);
+            assert_eq!(Some(&frame), island_frame(&items[0]).as_ref(), "{key} {f}");
+            let fades = alone.fades();
+            assert_eq!(label.1, fades.label, "{key} {f}");
+            let shown: Vec<f32> = [fades.leaving, fades.content]
+                .into_iter()
+                .flatten()
+                .map(|c| c.1)
+                .filter(|a| *a > 0.004)
+                .collect();
+            let node_shown: Vec<f32> = contents.iter().map(|c| c.1).collect();
+            assert_eq!(node_shown, shown, "{key} {f}");
+            let lenses: Vec<(u32, Lens)> = alone
+                .lenses(&frame, Material::CLEAR, 1.0, [0.5; 3])
+                .into_iter()
+                .map(|(part, l)| (part.unwrap_or(ID), l))
+                .collect();
+            assert_eq!(ui.lenses_with_ids(&items, [0.5; 3]), lenses, "{key} {f}");
+            seen.0 |= lenses[0].1.blob.is_some();
+            seen.1 |= lenses.len() == 3;
+            seen.2 |= fades.leaving.is_some();
+            let moved = ui.step(&items, pointer, DT);
+            assert_eq!(alone.step(&frame, |_| pointer, DT), moved, "{key} {f}");
+        }
+    }
+    assert!(!alone.moving());
+    assert_eq!(seen, (true, true, true));
 }
