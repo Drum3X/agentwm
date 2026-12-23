@@ -212,6 +212,68 @@ impl Agentwm {
     }
 }
 
+impl Agentwm {
+    /// What the user hears of changes on the desktop, from now on.
+    pub(crate) fn events(&self) -> std::sync::mpsc::Receiver<agentwm_ipc::Event> {
+        let (tx, heard) = std::sync::mpsc::channel();
+        let (listening, ready) = std::sync::mpsc::channel();
+        let socket = self.socket.clone();
+        std::thread::spawn(move || {
+            let lines = agentwm_ipc::subscribe(&socket).expect("subscribe");
+            listening.send(()).unwrap();
+            for line in lines {
+                let Ok(line) = line else { break };
+                if tx.send(line.event).is_err() {
+                    break;
+                }
+            }
+        });
+        ready.recv().expect("subscribed");
+        heard
+    }
+
+    /// The refreshes counted since `FrameStats { start: true }`; counting stops.
+    pub(crate) fn frames_counted(&self) -> usize {
+        let Reply::FrameStats { screens } = self.send(Request::FrameStats { start: false }) else {
+            panic!("no frame stats");
+        };
+        screens.iter().map(|s| s.frames).max().unwrap_or(0)
+    }
+
+    /// Waits until the screen has refreshed `n` times, and gives how often it did: the
+    /// compositor's own time, which slows down with the machine.
+    pub(crate) fn refreshes(&self, n: usize) -> usize {
+        let mut seen = 0;
+        wait_for(PATIENCE, || {
+            self.send(Request::FrameStats { start: true });
+            // Never shorter than a refresh, which could then miss them all.
+            let ms = (8 * (n - seen) as u64).clamp(17, 200);
+            std::thread::sleep(Duration::from_millis(ms));
+            seen += self.frames_counted();
+            (seen >= n).then_some(seen)
+        })
+        .expect("the screen stopped refreshing")
+    }
+
+    /// Waits until the screen shows the same picture over 40 refreshes and 600 ms (glass
+    /// looks at what is behind it every 100 ms), and gives that picture.
+    pub(crate) fn still(&self) -> Image {
+        let mut last = self.screenshot();
+        let (mut refreshes, mut since) = (0, Instant::now());
+        wait_for(PATIENCE, || {
+            refreshes += self.refreshes(10);
+            let now = self.screenshot();
+            if now.data != last.data {
+                (refreshes, since) = (0, Instant::now());
+            }
+            last = now;
+            (refreshes >= 40 && since.elapsed() >= Duration::from_millis(600)).then_some(())
+        })
+        .expect("the screen never came to rest");
+        last
+    }
+}
+
 impl Drop for Agentwm {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -670,7 +732,7 @@ pub(crate) fn shots_click(agentwm: &Agentwm) {
             button: 272,
             pressed,
         });
-        std::thread::sleep(Duration::from_millis(100));
+        agentwm.refreshes(6);
     }
 }
 
@@ -727,6 +789,23 @@ pub(crate) fn piece_ask(agentwm: &Agentwm, ticket: Option<u64>) -> Reply {
 pub(crate) fn user_tap(agentwm: &Agentwm, code: u32) {
     agentwm.key(code, true);
     agentwm.key(code, false);
+}
+
+/// Waits until the island has rested for 30 refreshes, by the trace in `dir`, and a stepped
+/// clock has run for at least a second.
+pub(crate) fn island_rested(dir: &Path) {
+    let last_refresh = |file: &str| -> Option<u64> {
+        let text = std::fs::read_to_string(dir.join(file)).ok()?;
+        let (whole, _) = text.rsplit_once('\n')?;
+        whole.lines().last()?.split(' ').next()?.parse().ok()
+    };
+    wait_for(Duration::from_secs(120), || {
+        let now = last_refresh("glass-HEADLESS-1.txt")?;
+        // island.txt gets a line for each frame the island moves in.
+        let moved = last_refresh("island.txt").unwrap_or(0);
+        (now >= 144 && now >= moved + 30).then_some(())
+    })
+    .expect("the island never came to rest");
 }
 
 /// The glass copies and probe reads the headless screen counted so far (`glass-*.txt` in the
@@ -906,8 +985,16 @@ impl IslandPage {
 
     pub(crate) fn click(&self, at: (f64, f64)) {
         self.point(at);
-        std::thread::sleep(Duration::from_millis(150));
-        shots_click(&self.agentwm);
+        self.agentwm.refreshes(9);
+        for pressed in [true, false] {
+            let before = self.drawn();
+            self.agentwm.send(Request::PointerButton {
+                button: 272,
+                pressed,
+            });
+            // The frame after the one that may have been under way has seen it.
+            self.until("a press drawn", |p| p.drawn() >= before + 2);
+        }
     }
 
     pub(crate) fn click_glass(&self, id: u32) {

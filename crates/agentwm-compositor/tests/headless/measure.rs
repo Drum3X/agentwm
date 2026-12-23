@@ -1,7 +1,6 @@
 //! Helpers that measure screenshots and frames.
 
 use std::path::Path;
-use std::time::Duration;
 
 use agentwm_ipc::{Reply, Request};
 
@@ -170,9 +169,14 @@ pub(crate) fn theme_page_tiles(
         }
         let want = theme_background(bg, 5, 715);
         agentwm.wait_for(|s| close(s.rgb(5, 715), want), "the wallpaper");
-        // Long past the probe's easing and the shell's text fade.
-        std::thread::sleep(Duration::from_millis(2500));
-        tiles.push(theme_crop(&agentwm.screenshot(), crop));
+        let shot = if page == "slide" {
+            // Its clock runs, so it is never still: long past the probe's easing and the fade.
+            agentwm.refreshes(150);
+            agentwm.screenshot()
+        } else {
+            agentwm.still()
+        };
+        tiles.push(theme_crop(&shot, crop));
     }
     tiles
 }
@@ -193,12 +197,11 @@ pub(crate) fn theme_alttab_tile(appearance: &str, bg: &str) -> (u32, u32, Vec<u8
         agentwm.spawn_client(app, colour);
         agentwm.wait_for_window(app);
     }
-    std::thread::sleep(Duration::from_millis(1000));
+    agentwm.still();
     agentwm.key(ALT, true);
     agentwm.key(TAB, true);
     agentwm.key(TAB, false);
-    std::thread::sleep(Duration::from_millis(2500));
-    let tile = theme_crop(&agentwm.screenshot(), [240, 200, 800, 320]);
+    let tile = theme_crop(&agentwm.still(), [240, 200, 800, 320]);
     agentwm.key(ALT, false);
     tile
 }

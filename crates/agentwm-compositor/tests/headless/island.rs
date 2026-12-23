@@ -9,8 +9,8 @@ use crate::measure::{
     close, island_cast, island_error, island_note, island_red, read_ppm, reddish,
 };
 use crate::support::{
-    Agentwm, CLIENT, Image, IslandPage, McpClient, PATIENCE, centre_of, piece_agentwm, piece_ask,
-    side_by_side, user_tap, wait_for,
+    Agentwm, CLIENT, Image, IslandPage, McpClient, PATIENCE, centre_of, island_rested,
+    piece_agentwm, piece_ask, side_by_side, user_tap, wait_for,
 };
 
 fn luma(p: [u8; 3]) -> f64 {
@@ -124,10 +124,7 @@ fn highlighted_row(shot: &Image, bottom: u32) -> usize {
 fn the_island_rests_as_a_pill_with_the_focused_windows_title_cut_short() {
     let off = "[animations]\nenabled = false\n";
     let agentwm = piece_agentwm("isl-rest", "dark", "white", off, &[]);
-    let width = || {
-        std::thread::sleep(Duration::from_millis(400));
-        island_width(&agentwm.screenshot(), [255; 3])
-    };
+    let width = || island_width(&agentwm.still(), [255; 3]);
     let empty = width();
     assert!((86..=108).contains(&empty), "empty pill {empty} wide");
     agentwm.action(&format!(
@@ -237,11 +234,11 @@ fn the_question_is_a_list_the_user_answers_by_click_key_or_arrows() {
     // Down, then Up twice: the highlight on Hayır; Enter says no.
     let (ticket, bottom) = ask();
     user_tap(&agentwm, 108);
-    std::thread::sleep(Duration::from_millis(300));
+    agentwm.refreshes(18);
     assert_eq!(highlighted_row(&agentwm.screenshot(), bottom), 2);
     user_tap(&agentwm, 103);
     user_tap(&agentwm, 103);
-    std::thread::sleep(Duration::from_millis(300));
+    agentwm.refreshes(18);
     assert_eq!(highlighted_row(&agentwm.screenshot(), bottom), 0);
     user_tap(&agentwm, 28);
     assert!(!granted(ticket), "Enter on Hayır");
@@ -259,7 +256,7 @@ fn the_question_is_a_list_the_user_answers_by_click_key_or_arrows() {
         x: 640.0,
         y: list_row(bottom, 3) as f64,
     });
-    std::thread::sleep(Duration::from_millis(300));
+    agentwm.refreshes(18);
     let hovered = lumas(&agentwm.screenshot());
     assert_eq!(highlighted_row(&agentwm.screenshot(), bottom), 3);
     assert!(
@@ -267,14 +264,14 @@ fn the_question_is_a_list_the_user_answers_by_click_key_or_arrows() {
         "the selection gave way: {start:?} {hovered:?}"
     );
     agentwm.send(Request::PointerMotion { x: 640.0, y: 700.0 });
-    std::thread::sleep(Duration::from_millis(300));
+    agentwm.refreshes(18);
     let left = lumas(&agentwm.screenshot());
     assert!(
         left.iter().all(|l| (l - left[0]).abs() < 2.0),
         "no row lit once the pointer left: {left:?}"
     );
     user_tap(&agentwm, 108);
-    std::thread::sleep(Duration::from_millis(300));
+    agentwm.refreshes(18);
     assert_eq!(
         highlighted_row(&agentwm.screenshot(), bottom),
         4,
@@ -633,7 +630,7 @@ fn the_island_moves_on_every_refresh_and_rests_without_painting() {
                 ("AGENTWM_HEADLESS_DUMP", "1"),
             ],
         );
-        std::thread::sleep(Duration::from_millis(1000));
+        island_rested(&dir);
         let check = |name: &str, frames: &[IslandFrame], region: [u32; 4]| {
             let moving: Vec<_> = frames.iter().filter(|f| f.dt > 0.0).collect();
             eprintln!(
@@ -719,7 +716,7 @@ fn the_island_moves_on_every_refresh_and_rests_without_painting() {
                             button: 0x110,
                             pressed,
                         });
-                        std::thread::sleep(Duration::from_millis(100));
+                        agentwm.refreshes(14);
                     }
                 });
                 assert!(merge.last().unwrap().left < 0.002, "the \"!\" melted in");
@@ -763,7 +760,7 @@ fn the_island_moves_on_every_refresh_and_rests_without_painting() {
                     wide,
                     &out.join("share-widen.png"),
                 );
-                std::thread::sleep(Duration::from_millis(1500));
+                island_rested(&dir);
                 let part = island_motion(&dir, || island_note(&agentwm));
                 assert!(
                     part.iter().any(|f| f.right > 0.999),
@@ -928,7 +925,7 @@ fn the_island_page_is_a_button_that_grows_lists_and_buds_islets() {
         for &k in keys {
             page.agentwm.key(k, true);
             page.agentwm.key(k, false);
-            std::thread::sleep(Duration::from_millis(60));
+            page.agentwm.refreshes(4);
         }
         page.until(want, |p| p.said() == want);
     }

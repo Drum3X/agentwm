@@ -299,7 +299,7 @@ fn panels_show_the_users_workspaces_and_windows_and_act_on_them() {
             .to_vec(),
     });
     assert!(matches!(reply, Reply::Launched { .. }), "{reply:?}");
-    std::thread::sleep(Duration::from_millis(700));
+    agentwm.wait_for_window("agentapp");
 
     let read = |log: &std::path::Path| std::fs::read_to_string(log).unwrap_or_default();
     let last_workspaces = |log: &std::path::Path| {
@@ -497,16 +497,40 @@ fn programs_learn_when_their_frames_reach_the_screen_and_its_refresh_rate() {
     assert!(got.contains("presented refresh=16000000"), "{got}");
 }
 
-/// Frame callbacks the `--frames` client logged within `period`.
+/// Frame callbacks the `--frames` client has logged.
+fn frames_logged(log: &std::path::Path) -> usize {
+    std::fs::read_to_string(log)
+        .map(|l| l.lines().count())
+        .unwrap_or(0)
+}
+
+/// Those it logs within `period`.
 fn frames_during(log: &std::path::Path, period: Duration) -> usize {
-    let count = || {
-        std::fs::read_to_string(log)
-            .map(|l| l.lines().count())
-            .unwrap_or(0)
-    };
-    let before = count();
+    let before = frames_logged(log);
     std::thread::sleep(period);
-    count() - before
+    frames_logged(log) - before
+}
+
+/// Waits until callbacks come again, then compares a second of them with the screen's
+/// refreshes in it: one each (a busy client may miss some), never more.
+fn expect_a_frame_each_refresh(agentwm: &Agentwm, log: &std::path::Path, when: &str) {
+    let before = frames_logged(log);
+    wait_for(PATIENCE, || (frames_logged(log) > before + 1).then_some(()))
+        .unwrap_or_else(|| panic!("no frame callbacks {when}"));
+    let began = std::time::Instant::now();
+    agentwm.send(Request::FrameStats { start: true });
+    let frames = frames_during(log, Duration::from_secs(1));
+    let refreshes = agentwm.frames_counted();
+    // The headless screen refreshes every 16 ms: about 60 a second.
+    let most = began.elapsed().as_millis() as usize / 16 + 8;
+    assert!(
+        refreshes <= most,
+        "{refreshes} refreshes {when}, at most {most}"
+    );
+    assert!(
+        frames * 2 >= refreshes && frames <= refreshes + 8,
+        "{frames} frames in {refreshes} refreshes {when}"
+    );
 }
 
 #[test]
@@ -525,8 +549,7 @@ fn shown_programs_get_a_frame_callback_each_refresh_and_hidden_ones_about_one_a_
 
     // The headless screen refreshes every 16 ms: about 60 a second, and never more than one
     // per refresh although the program answers each with a commit.
-    let shown = frames_during(&log, Duration::from_secs(1));
-    assert!((30..=70).contains(&shown), "{shown} frames while shown");
+    expect_a_frame_each_refresh(&agentwm, &log, "while shown");
 
     agentwm.action("focus-workspace 2");
     std::thread::sleep(Duration::from_millis(300));
@@ -537,9 +560,7 @@ fn shown_programs_get_a_frame_callback_each_refresh_and_hidden_ones_about_one_a_
     );
 
     agentwm.action("focus-workspace 1");
-    std::thread::sleep(Duration::from_millis(300));
-    let back = frames_during(&log, Duration::from_secs(1));
-    assert!((30..=70).contains(&back), "{back} frames once shown again");
+    expect_a_frame_each_refresh(&agentwm, &log, "once shown again");
 }
 
 #[test]
@@ -606,7 +627,5 @@ fn screens_turn_off_until_the_user_moves() {
     assert!((1..=5).contains(&off), "{off} frames in 3 s while off");
 
     agentwm.send(Request::PointerMove { dx: 5.0, dy: 5.0 });
-    std::thread::sleep(Duration::from_millis(300));
-    let back = frames_during(&log, Duration::from_secs(1));
-    assert!((30..=70).contains(&back), "{back} frames once on again");
+    expect_a_frame_each_refresh(&agentwm, &log, "once on again");
 }

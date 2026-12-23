@@ -397,17 +397,21 @@ fn closing_windows_and_animation_styles() {
         "green fades out from its picture"
     );
 
-    // A two second linear vertical slide, looked at part way: workspace 1 has moved up but
+    // A slow linear vertical slide, looked at once it is under way: workspace 1 has moved up but
     // not sideways.
     std::fs::write(
         agentwm.dir.join("cfg/agentwm/config.toml"),
-        "[animations.workspace_switch]\nstyle = \"slide-vertical\"\nduration_ms = 2000\ncurve = \"linear\"\n",
+        "[animations.workspace_switch]\nstyle = \"slide-vertical\"\nduration_ms = 20000\ncurve = \"linear\"\n",
     )
     .unwrap();
     agentwm.action("reload-config");
     agentwm.action("focus-workspace 2");
-    std::thread::sleep(Duration::from_millis(800));
-    let shot = agentwm.screenshot();
+    let mut shot = agentwm.screenshot();
+    wait_for(PATIENCE, || {
+        shot = agentwm.screenshot();
+        close(shot.rgb(320, 650), CLEAR).then_some(())
+    })
+    .expect("red never moved up");
     assert!(
         close(shot.rgb(320, 100), RED),
         "red still covers the top, so it did not go sideways"

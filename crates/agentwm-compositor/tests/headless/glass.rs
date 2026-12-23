@@ -101,11 +101,7 @@ fn glass_on_a_screen_turned_on_its_side_shows_what_is_behind_it_upright() {
         output: None,
         groups,
     });
-    for _ in 0..3 {
-        agentwm.screenshot();
-        std::thread::sleep(Duration::from_millis(400));
-    }
-    let shot = agentwm.screenshot();
+    let shot = agentwm.still();
     if let Ok(dir) = std::env::var("AGENTWM_SHOT_DIR") {
         std::fs::copy(
             agentwm.dir.join("shot.png"),
@@ -133,8 +129,7 @@ fn glass_on_a_screen_turned_on_its_side_shows_what_is_behind_it_upright() {
         output: None,
         groups,
     });
-    std::thread::sleep(Duration::from_millis(1200));
-    let shot = agentwm.screenshot();
+    let shot = agentwm.still();
     for (x, y) in [(330, 450), (390, 450), (180, 610), (180, 670)] {
         let (was, now) = (before.rgb(x, y), shot.rgb(x, y));
         let off = was
@@ -202,8 +197,7 @@ fn glass_bends_its_rim_by_the_same_logical_amount_at_scale_one_and_two() {
                 output: None,
                 groups,
             });
-            std::thread::sleep(Duration::from_millis(700));
-            let shot = agentwm.screenshot();
+            let shot = agentwm.still();
             let at = darkest(
                 &shot,
                 (left * scale as f32) as u32,
@@ -256,8 +250,7 @@ fn the_rim_light_of_glass_starts_on_its_outline_with_no_darker_band_outside_it()
         output: None,
         groups,
     });
-    std::thread::sleep(Duration::from_millis(800));
-    let shot = agentwm.screenshot();
+    let shot = agentwm.still();
     // Inwards from the top edge, down the middle: the brightest pixel is the first or second
     // inside the outline, and none between it and the outline is darker than the glass further in.
     let light = |y: u32| shot.rgb(640, y).iter().map(|c| *c as u32).sum::<u32>();
@@ -297,8 +290,7 @@ fn the_rim_light_of_glass_leans_toward_the_pointer() {
     });
     // How bright the glass is along its lower left and its upper right.
     let sides = |agentwm: &Agentwm| {
-        std::thread::sleep(Duration::from_millis(800));
-        let shot = agentwm.screenshot();
+        let shot = agentwm.still();
         if let Ok(dir) = std::env::var("AGENTWM_SHOT_DIR") {
             let n = std::fs::read_dir(&dir).map_or(0, |d| d.count());
             std::fs::copy(
@@ -361,11 +353,7 @@ fn each_shape_of_an_island_takes_the_theme_tone_only_nudged_by_what_is_behind() 
         output: None,
         groups,
     });
-    for _ in 0..3 {
-        agentwm.screenshot();
-        std::thread::sleep(Duration::from_millis(400));
-    }
-    let shot = agentwm.screenshot();
+    let shot = agentwm.still();
     let (left, right) = (shot.rgb(460, 360), shot.rgb(820, 360));
     // Dark appearance: both stay dark glass; the one over light is only a little lighter.
     assert!(left[0] < 60, "the shape over dark is {left:?}");
@@ -408,11 +396,7 @@ fn moving_glass_over_lines_of_text_keeps_its_tint_instead_of_flickering() {
             groups,
         });
         // The tint eases toward what is behind; let it settle.
-        for _ in 0..3 {
-            agentwm.screenshot();
-            std::thread::sleep(Duration::from_millis(400));
-        }
-        let shot = agentwm.screenshot();
+        let shot = agentwm.still();
         let mut sum = 0u64;
         for py in y + 28..y + 112 {
             for px in 338..538 {
@@ -547,7 +531,7 @@ fn moving_islands_reach_for_each_other_and_let_go_once_they_settle() {
     };
     // The second pill starts hidden in the first and moves out to 14 pixels past it.
     glass(300.0);
-    std::thread::sleep(Duration::from_millis(300));
+    agentwm.still();
     glass(514.0);
     let between = (507, 430);
     agentwm.wait_for(
@@ -582,10 +566,7 @@ fn glass_swells_under_the_pointer_flashes_when_pressed_and_is_pulled_after_it() 
         output: None,
         groups,
     });
-    let settled = || {
-        std::thread::sleep(Duration::from_millis(1500));
-        agentwm.screenshot()
-    };
+    let settled = || agentwm.still();
     let light = |shot: &Image, x0: u32, x1: u32| -> u32 {
         (x0..x1)
             .flat_map(|x| (330..390).map(move |y| (x, y)))
@@ -611,7 +592,10 @@ fn glass_swells_under_the_pointer_flashes_when_pressed_and_is_pulled_after_it() 
         button: 272,
         pressed: true,
     });
-    std::thread::sleep(Duration::from_millis(120));
+    agentwm.wait_for(
+        |s| light(s, 560, 720) > light(&hovered, 560, 720) * 21 / 20,
+        "the press lighting the glass",
+    );
     let pressed = agentwm.screenshot();
     assert!(
         light(&pressed, 560, 720) > light(&hovered, 560, 720) * 21 / 20,
@@ -694,7 +678,7 @@ fn the_pointer_works_liquid_glass_controls() {
             button: 272,
             pressed: true,
         });
-        std::thread::sleep(Duration::from_millis(150));
+        agentwm.refreshes(9);
         agentwm.send(Request::PointerButton {
             button: 272,
             pressed: false,
@@ -834,8 +818,7 @@ fn glass_drawn_only_where_the_screen_changed_stays_as_drawn_whole() {
     });
     let blue = |c: [u8; 3]| c[2] > 200 && c[0] < 120 && c[1] < 160;
     agentwm.wait_for(|s| blue(s.rgb(508, 294)), "the switch on");
-    std::thread::sleep(Duration::from_millis(1500));
-    let rest = agentwm.screenshot();
+    let rest = agentwm.still();
     keep_shot(&agentwm, "damage-rest");
     let differs = |a: &Image, b: &Image| {
         let off: Vec<(u32, u32)> = a
@@ -877,8 +860,7 @@ fn glass_drawn_only_where_the_screen_changed_stays_as_drawn_whole() {
         assert!(blue(shot.rgb(508, 294)), "the switch is there at step {i}");
     }
     agentwm.send(Request::PointerMotion { x: 5.0, y: 5.0 });
-    std::thread::sleep(Duration::from_millis(2500));
-    let after = agentwm.screenshot();
+    let after = agentwm.still();
     keep_shot(&agentwm, "damage-after");
     let (n, at) = differs(&rest, &after);
     assert!(n < 50, "{n} pixels are not as they were, in x, y {at:?}");
@@ -908,8 +890,7 @@ fn held_glass_melts_into_its_neighbour_and_comes_apart_again() {
     // Between the Archive/Report group (ends at 356.4) and Snooze (begins at 364.4).
     let gap = |s: &Image| s.rgb(360, 121);
     agentwm.wait_for(|s| s.rgb(385, 121) != WALL, "the group");
-    std::thread::sleep(Duration::from_millis(1500));
-    let rest = agentwm.screenshot();
+    let rest = agentwm.still();
     keep_shot(&agentwm, "melt-rest");
     assert_eq!(gap(&rest), WALL, "apart at rest");
     let drag = |from: f64, to: f64| {
@@ -918,10 +899,10 @@ fn held_glass_melts_into_its_neighbour_and_comes_apart_again() {
             agentwm.send(Request::PointerMotion { x, y: 121.0 });
             std::thread::sleep(Duration::from_millis(16));
         }
-        std::thread::sleep(Duration::from_millis(600));
+        agentwm.still();
     };
     agentwm.send(Request::PointerMotion { x: 385.0, y: 121.0 });
-    std::thread::sleep(Duration::from_millis(300));
+    agentwm.still();
     agentwm.send(Request::PointerButton {
         button: 272,
         pressed: true,
@@ -945,8 +926,7 @@ fn held_glass_melts_into_its_neighbour_and_comes_apart_again() {
         button: 272,
         pressed: false,
     });
-    std::thread::sleep(Duration::from_millis(1500));
-    let gone = agentwm.screenshot();
+    let gone = agentwm.still();
     keep_shot(&agentwm, "melt-let-go");
     assert_eq!(gap(&gone), WALL, "apart once let go");
 }
@@ -976,11 +956,11 @@ fn glass_fades_between_light_and_dark_as_what_is_behind_turns() {
         |s| s.rgb(at.0, at.1)[0] > 200,
         "white glass on the light page",
     );
-    std::thread::sleep(Duration::from_millis(800));
+    agentwm.still();
     std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), config(&dark)).unwrap();
     let mut seen = Vec::new();
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(4) {
+    while start.elapsed() < PATIENCE {
         let c = agentwm.screenshot().rgb(at.0, at.1)[0];
         seen.push(c);
         if c < 50 && seen.len() > 3 {
@@ -1059,7 +1039,7 @@ fn a_page_turning_dark_does_not_turn_a_programs_glasses() {
         |s| s.rgb(left.0, left.1)[0] > 220 && s.rgb(right.0, right.1)[0] > 220,
         "white cards on the light page",
     );
-    std::thread::sleep(Duration::from_millis(800));
+    agentwm.still();
     std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), config(&dark)).unwrap();
     agentwm.wait_for(|s| s.rgb(5, 715) == GREY, "the dark wallpaper");
     let start = Instant::now();
@@ -1103,11 +1083,11 @@ fn text_on_glass_follows_the_appearance() {
         (*cells.iter().min().unwrap(), *cells.iter().max().unwrap())
     };
     agentwm.wait_for(|s| text(s).0 < 60, "dark text on white glass");
-    std::thread::sleep(Duration::from_millis(800));
+    agentwm.still();
     std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), config("dark")).unwrap();
     let mut seen = Vec::new();
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(6) {
+    while start.elapsed() < PATIENCE {
         let (lo, hi) = text(&agentwm.screenshot());
         seen.push((lo, hi));
         if hi > 215 && (60..130).contains(&lo) && seen.len() > 5 {
@@ -1129,10 +1109,22 @@ fn text_on_glass_follows_the_appearance() {
 fn resting_glass_is_copied_only_when_what_is_under_it_changes() {
     let dir = std::env::temp_dir().join(format!("agentwm-glass-copies-{}", std::process::id()));
     let agentwm = glass_cost_agentwm("glass-copies", &dir, true, false);
-    std::thread::sleep(Duration::from_millis(2500));
+    // The counts once refresh `cycle` was drawn.
+    let later = |cycle: u64| {
+        wait_for(PATIENCE, || {
+            glass_counts(&dir).filter(|(now, ..)| *now >= cycle)
+        })
+        .expect("the screen stopped refreshing")
+    };
+    // At rest: neither copied nor read for a while.
+    wait_for(PATIENCE, || {
+        let (c, copies, reads) = glass_counts(&dir)?;
+        let later = later(c + 72);
+        ((later.1, later.2) == (copies, reads)).then_some(())
+    })
+    .expect("the glass never came to rest");
     let (c0, copies0, reads0) = glass_counts(&dir).expect("no trace");
-    std::thread::sleep(Duration::from_millis(1000));
-    let (c1, copies1, reads1) = glass_counts(&dir).expect("no trace");
+    let (c1, copies1, reads1) = later(c0 + 144);
     eprintln!(
         "far away: {} frames, {} copies, {} reads",
         c1 - c0,
@@ -1148,9 +1140,12 @@ fn resting_glass_is_copied_only_when_what_is_under_it_changes() {
     assert_eq!(reads1, reads0, "resting glass was read again");
     // Now the moving window alone, under the glass.
     agentwm.action("set-layout monocle");
-    std::thread::sleep(Duration::from_millis(1500));
+    let (c, ..) = glass_counts(&dir).unwrap();
+    later(c + 216);
     let (c0, copies0, reads0) = glass_counts(&dir).unwrap();
-    std::thread::sleep(Duration::from_millis(1000));
+    let began = Instant::now();
+    later(c0 + 144);
+    let seconds = began.elapsed().as_secs_f64();
     let (c1, copies1, reads1) = glass_counts(&dir).unwrap();
     eprintln!(
         "under it: {} frames, {} copies, {} reads",
@@ -1162,8 +1157,8 @@ fn resting_glass_is_copied_only_when_what_is_under_it_changes() {
     assert!(copies1 - copies0 >= 20, "not copied as it changed");
     assert!(reads1 > reads0, "never read what changed under it");
     assert!(
-        reads1 - reads0 <= 12,
-        "{} reads in a second",
+        (reads1 - reads0) as f64 <= 2.0 + 10.0 * seconds,
+        "{} reads in {seconds:.2} s",
         reads1 - reads0
     );
     let _ = std::fs::remove_dir_all(&dir);

@@ -1,7 +1,6 @@
 //! Theme, appearance and tint.
 
 use std::path::Path;
-use std::time::Duration;
 
 use agentwm_ipc::Request;
 
@@ -31,9 +30,7 @@ fn tint_shots(name: &str, wall: [u8; 3], theme: &str) -> (Image, Image) {
     agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
     agentwm.action(&format!("spawn {SHELL} --gallery buttons 100,100"));
     agentwm.wait_for(|s| s.rgb(160, 130) != wall, "the buttons");
-    // Long past the probe's easing.
-    std::thread::sleep(Duration::from_millis(2500));
-    let buttons = agentwm.screenshot();
+    let buttons = agentwm.still();
     std::fs::copy(
         agentwm.dir.join("shot.png"),
         out.join(format!("{name}-buttons.png")),
@@ -44,12 +41,12 @@ fn tint_shots(name: &str, wall: [u8; 3], theme: &str) -> (Image, Image) {
         agentwm.spawn_client(app, &hex);
         agentwm.wait_for_window(app);
     }
-    std::thread::sleep(Duration::from_millis(1000));
+    agentwm.still();
     agentwm.key(ALT, true);
     agentwm.key(TAB, true);
     agentwm.key(TAB, false);
-    std::thread::sleep(Duration::from_millis(2500));
-    let alttab = agentwm.screenshot();
+    agentwm.wait_for(|s| s.rgb(640, 360) != wall, "the switcher");
+    let alttab = agentwm.still();
     std::fs::copy(
         agentwm.dir.join("shot.png"),
         out.join(format!("{name}-alttab.png")),
@@ -161,8 +158,7 @@ fn the_glass_takes_the_theme_tint_and_a_faint_hint_of_what_is_behind_it() {
     agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
     agentwm.action(&format!("spawn {SHELL} --gallery buttons 100,100"));
     agentwm.wait_for(|s| s.rgb(160, 130) != grey, "the buttons");
-    std::thread::sleep(Duration::from_millis(1500));
-    let before = agentwm.screenshot();
+    let before = agentwm.still();
     std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), config("pink")).unwrap();
     agentwm.wait_for(
         |s| compare(s, &before, buttons_area).1[0] > 0.3,

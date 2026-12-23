@@ -189,15 +189,12 @@ fn agent_processes_cannot_reach_the_users_desktop_through_the_socket() {
     let out = |name: &str| agentwm.dir.join(name);
     let read = |name: &str| {
         let path = out(name);
-        for _ in 0..100 {
-            if let Ok(text) = std::fs::read_to_string(&path)
-                && text.contains("END")
-            {
-                return text;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        panic!("{} never finished", path.display());
+        wait_for(PATIENCE, || {
+            std::fs::read_to_string(&path)
+                .ok()
+                .filter(|text| text.contains("END"))
+        })
+        .unwrap_or_else(|| panic!("{} never finished", path.display()))
     };
     // What a shell of the agent would try: switch the user's workspace, close their window,
     // type into it, look at their screen, act for another agent.
@@ -502,19 +499,30 @@ fn mcp_tools_on_the_users_desktop_wait_for_the_answer() {
     agentwm.wait_for_window("user");
     let user = agentwm.window("user");
     let mcp = McpClient::start(&agentwm, "claude");
+    let (seen, first_answered) = std::sync::mpsc::channel();
     let waiting = std::thread::spawn(move || {
         let mut mcp = mcp;
         let started = Instant::now();
         let desktop = mcp.ok("user_desktop", json!({ "reason": "to see your windows" }));
+        seen.send(()).unwrap();
         let refused = mcp.fails("user_action", json!({ "action": "focus-workspace 4" }));
         (started.elapsed(), desktop, refused, mcp)
     });
     std::thread::sleep(Duration::from_millis(1500));
-    agentwm.key(3, true);
-    agentwm.key(3, false);
-    std::thread::sleep(Duration::from_millis(1500));
-    agentwm.key(1, true);
-    agentwm.key(1, false);
+    // A key answers only once its question has been up for a moment.
+    let press_until = |code: u32, answered: &dyn Fn() -> bool| {
+        wait_for(PATIENCE, || {
+            if answered() {
+                return Some(());
+            }
+            agentwm.key(code, true);
+            agentwm.key(code, false);
+            None
+        })
+        .expect("the question was never answered");
+    };
+    press_until(3, &|| first_answered.try_recv().is_ok());
+    press_until(1, &|| waiting.is_finished());
     let (took, desktop, refused, mut mcp) = waiting.join().unwrap();
     assert!(
         took >= Duration::from_millis(1400),
@@ -706,13 +714,13 @@ fn agents_read_and_press_the_users_windows_through_accessibility_with_permission
     // agentwm put an accessibility bus of its own in the session, since it had none.
     let bus = wait_for(PATIENCE, || {
         let out = Command::new("busctl")
-            .args(["--address", &session.address, "status", "org.a11y.Bus"])
+            .args(["--address", &session.address, "call", "org.a11y.Bus"])
+            .args(["/org/a11y/bus", "org.a11y.Bus", "GetAddress"])
             .output()
             .ok()?;
         out.status.success().then_some(())
     });
     assert!(bus.is_some(), "no accessibility bus in the session");
-    std::thread::sleep(Duration::from_millis(500));
 
     let home = agentwm.dir.join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -752,7 +760,6 @@ fn agents_read_and_press_the_users_windows_through_accessibility_with_permission
         "[[allow]]\nagent = \"claude\"\naccess = \"see\"\ntarget = \"org.gtk.Demo4.App\"\n",
     )
     .unwrap();
-    std::thread::sleep(Duration::from_millis(1200));
     let mut mcp = McpClient::start(&agentwm, "claude");
     let tree = wait_for(PATIENCE, || {
         let answer = mcp.call_raw("user_ui_tree", json!({ "window": window.id }));
@@ -786,7 +793,6 @@ fn agents_read_and_press_the_users_windows_through_accessibility_with_permission
         "[[allow]]\nagent = \"claude\"\naccess = \"touch\"\ntarget = \"org.gtk.Demo4.App\"\n",
     )
     .unwrap();
-    std::thread::sleep(Duration::from_millis(1200));
     let done = mcp.ok(
         "element_action",
         json!({ "element": field, "action": "focus" }),
@@ -941,52 +947,57 @@ fn agents_send_notifications_and_read_the_users_with_permission() {
         &[("DBUS_SESSION_BUS_ADDRESS", bus.address.as_str())],
         "1280x720",
     );
-    let (tx, heard) = std::sync::mpsc::channel();
-    let socket = agentwm.socket.clone();
-    std::thread::spawn(move || {
-        for line in agentwm_ipc::subscribe(&socket).expect("subscribe") {
-            let Ok(line) = line else { break };
-            if tx.send(line.event).is_err() {
-                break;
-            }
-        }
-    });
+    let heard = agentwm.events();
     let mut mcp = McpClient::start(&agentwm, "claude");
     mcp.ok("events", json!({}));
-    std::thread::sleep(Duration::from_millis(500));
+
+    let notify = |app: &str, summary: &str, body: &str| {
+        let sent = Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.Notifications",
+                "--object-path",
+                "/org/freedesktop/Notifications",
+                "--method",
+                "org.freedesktop.Notifications.Notify",
+                "--",
+                app,
+                "0",
+                "",
+                summary,
+                body,
+                "[]",
+                "{}",
+                "-1",
+            ])
+            .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+            .output()
+            .unwrap();
+        assert!(
+            sent.status.success(),
+            "{}",
+            String::from_utf8_lossy(&sent.stderr)
+        );
+    };
+    // agentwm watches the bus from some moment after its start.
+    let probe = |e: &agentwm_ipc::Event| matches!(e, agentwm_ipc::Event::Notification { notification } if notification.app == "probe");
+    wait_for(PATIENCE, || {
+        notify("probe", "probe", "");
+        heard
+            .recv_timeout(Duration::from_millis(500))
+            .ok()
+            .filter(probe)
+    })
+    .expect("agentwm never watched the bus");
 
     // A program's notification reaches the user's events and is kept, not the agent's events.
-    let sent = Command::new("gdbus")
-        .args([
-            "call",
-            "--session",
-            "--dest",
-            "org.freedesktop.Notifications",
-            "--object-path",
-            "/org/freedesktop/Notifications",
-            "--method",
-            "org.freedesktop.Notifications.Notify",
-            "--",
-            "mail",
-            "0",
-            "",
-            "Yeni posta",
-            "Ayşe: toplantı 3'te",
-            "[]",
-            "{}",
-            "-1",
-        ])
-        .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
-        .output()
-        .unwrap();
-    assert!(
-        sent.status.success(),
-        "{}",
-        String::from_utf8_lossy(&sent.stderr)
-    );
-    let event = heard
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the user heard no notification");
+    notify("mail", "Yeni posta", "Ayşe: toplantı 3'te");
+    let event = wait_for(PATIENCE, || {
+        heard.recv_timeout(PATIENCE).ok().filter(|e| !probe(e))
+    })
+    .expect("the user heard no notification");
     assert!(
         matches!(&event, agentwm_ipc::Event::Notification { notification } if notification.summary == "Yeni posta"),
         "{event:?}"
@@ -1005,8 +1016,9 @@ fn agents_send_notifications_and_read_the_users_with_permission() {
         json!({ "reason": "to see if the mail came" }),
     ))
     .unwrap();
-    assert_eq!(read[0]["app"], "mail", "{read}");
-    assert_eq!(read[0]["body"], "Ayşe: toplantı 3'te", "{read}");
+    let last = read.as_array().unwrap().last().unwrap();
+    assert_eq!(last["app"], "mail", "{read}");
+    assert_eq!(last["body"], "Ayşe: toplantı 3'te", "{read}");
 
     // The agent's own notification goes to the user's notification server under its name.
     mcp.ok(

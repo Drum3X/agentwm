@@ -68,14 +68,32 @@ fn a_sweep_turns_the_page_behind_a_wave_over_the_whole_screen() {
             ("AGENTWM_SWEEP_CLOCK", clock.to_str().unwrap()),
         ],
     );
-    agentwm.action(&format!("spawn {SHELL} --gallery sweep 352,100"));
+    let log = agentwm.dir.join("shell.log");
+    agentwm.action(&format!(
+        "spawn {SHELL} --gallery sweep 352,100 --log {}",
+        log.display()
+    ));
     let corner = |s: &Image| s.rgb(20, 10);
     agentwm.wait_for(|s| s.rgb(764, 272) != corner(s), "the demo");
-    std::thread::sleep(Duration::from_millis(800));
-    let page = corner(&agentwm.screenshot());
-    std::fs::write(&clock, "0.3").unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    std::fs::write(&clock, "1.05").unwrap();
+    let page = corner(&agentwm.still());
+    let set_clock = |t: &str| {
+        let next = clock.with_extension("next");
+        std::fs::write(&next, t).unwrap();
+        std::fs::rename(&next, &clock).unwrap();
+    };
+    set_clock("0.3");
+    // The turn has begun, and the old page is taken, before the clock goes past its work.
+    wait_for(PATIENCE, || {
+        let drawn = std::fs::read_to_string(&log).ok()?;
+        (drawn
+            .lines()
+            .filter(|l| l.starts_with("drawn sweep"))
+            .count()
+            >= 3)
+            .then_some(())
+    })
+    .expect("the turn never began");
+    set_clock("1.05");
     // The wave's front is mid-screen, coloured; the top corner, which it has passed, carries it.
     agentwm.wait_for(
         |s| {
@@ -89,7 +107,7 @@ fn a_sweep_turns_the_page_behind_a_wave_over_the_whole_screen() {
         "the wave over the screen",
     );
     keep_shot(&agentwm, "sweep-mid");
-    std::fs::write(&clock, "20").unwrap();
+    set_clock("20");
     agentwm.wait_for(|s| corner(s) == page, "the screen without the wave");
     keep_shot(&agentwm, "sweep-done");
     let _ = std::fs::remove_file(&clock);
@@ -121,8 +139,7 @@ fn a_counter_rolls_its_digits_to_the_new_range() {
     let ink = |c: [u8; 3]| c[0] < 60;
     let haze = |c: [u8; 3]| (120..215).contains(&c[0]);
     agentwm.wait_for(|s| figure(s, ink) > 400, "52.1 km");
-    std::thread::sleep(Duration::from_millis(300));
-    let before = agentwm.screenshot();
+    let before = agentwm.still();
     let rest_haze = figure(&before, haze);
     // "Year", the last tab.
     agentwm.send(Request::PointerMotion { x: 350.0, y: 256.0 });

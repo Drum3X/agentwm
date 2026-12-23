@@ -826,12 +826,15 @@ fn a_dialog_opened_from_an_agents_menu_gets_the_agents_keys() {
     agentwm.wait_for_window("menu");
     // Placed and focused before the first click: under load the window may still move.
     wait_line("agent-claude focus");
-    std::thread::sleep(Duration::from_millis(300));
     let Reply::Outputs { outputs } = agentwm.send(Request::Outputs) else {
         panic!("no outputs");
     };
     let screen = outputs.iter().find(|o| o.agent.is_some()).unwrap();
-    let window = agentwm.window("menu");
+    let window = wait_for(PATIENCE, || {
+        let w = agentwm.window("menu");
+        ((w.x, w.width) == (screen.x + 8, screen.width - 16)).then_some(w)
+    })
+    .expect("the window never filled the agent's screen");
     let (x, y) = ((window.x - screen.x) as f64, (window.y - screen.y) as f64);
 
     // The menu grabs the agent's seat; picking its entry closes it and opens a dialog, as
@@ -1152,6 +1155,7 @@ fn screen_changes_give_the_agent_only_what_changed() {
 
     // The menu drawing counts as its window drawing.
     std::thread::sleep(Duration::from_millis(700));
+    let clicked = Instant::now();
     mcp.ok("click", json!({ "window": id, "x": 300, "y": 200 }));
     wait_for(PATIENCE, || {
         read()
@@ -1159,14 +1163,13 @@ fn screen_changes_give_the_agent_only_what_changed() {
             .then_some(())
     })
     .expect("the click never arrived");
-    std::thread::sleep(Duration::from_millis(200));
-    let windows: serde_json::Value =
-        serde_json::from_str(&mcp.ok("list_windows", json!({}))).unwrap();
-    let idle = windows[0]["idle_ms"].as_u64().unwrap();
-    assert!(
-        idle < 600,
-        "the window counts as idle for {idle} ms with a new menu"
-    );
+    wait_for(PATIENCE, || {
+        let windows: serde_json::Value =
+            serde_json::from_str(&mcp.ok("list_windows", json!({}))).unwrap();
+        let idle = windows[0]["idle_ms"].as_u64().unwrap();
+        (u128::from(idle) < clicked.elapsed().as_millis()).then_some(())
+    })
+    .expect("the window counts as idle since before its new menu");
     mcp.ok("wait_for_idle", json!({ "quiet_ms": 200 }));
     let changed = mcp.call_raw("screen_changes", json!({}));
     let content = changed["content"].as_array().unwrap();
@@ -1256,18 +1259,9 @@ fn an_agents_session_can_be_watched_afterwards() {
 fn events_tell_what_changed_and_agents_hear_only_their_own_screen() {
     use serde_json::json;
     let agentwm = Agentwm::start("events", "[animations]\nenabled = false\n");
-    let (tx, heard) = std::sync::mpsc::channel();
-    let socket = agentwm.socket.clone();
-    std::thread::spawn(move || {
-        for line in agentwm_ipc::subscribe(&socket).expect("subscribe") {
-            let Ok(line) = line else { break };
-            if tx.send(line.event).is_err() {
-                break;
-            }
-        }
-    });
+    let heard = agentwm.events();
     let next = |want: &dyn Fn(&agentwm_ipc::Event) -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + PATIENCE;
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
             match heard.recv_timeout(left) {
                 Ok(e) if want(&e) => return e,
@@ -1277,7 +1271,6 @@ fn events_tell_what_changed_and_agents_hear_only_their_own_screen() {
         }
         panic!("the event never came");
     };
-    std::thread::sleep(Duration::from_millis(300));
 
     // The user hears windows open and close and workspaces change.
     agentwm.spawn_client("user", "ff0000");
@@ -1301,9 +1294,43 @@ fn events_tell_what_changed_and_agents_hear_only_their_own_screen() {
     let out = agentwm.dir.join("agent-events.txt");
     mcp.ok(
         "launch",
-        json!({ "command": ["sh", "-c", format!("AGENTWM_SOCKET={} timeout 3 {AGENTWM} msg events > {}", agentwm.socket.display(), out.display())] }),
+        json!({ "command": ["sh", "-c", format!("AGENTWM_SOCKET={} timeout 120 {AGENTWM} msg events > {}", agentwm.socket.display(), out.display())] }),
     );
-    std::thread::sleep(Duration::from_millis(500));
+    // It listens once it says what changes on the agent's screen. (With no window there is no
+    // second workspace to go to.)
+    let probe = mcp.ok(
+        "launch",
+        json!({ "command": [CLIENT, "--app-id", "probe", "--color", "ffffff"] }),
+    );
+    let probe: i32 = probe.rsplit(' ').next().unwrap().parse().unwrap();
+    let found: serde_json::Value = serde_json::from_str(&mcp.ok(
+        "wait_for_window",
+        json!({ "app_id": "probe", "pid": probe }),
+    ))
+    .unwrap();
+    let mut workspace = 1;
+    wait_for(PATIENCE, || {
+        workspace = 3 - workspace;
+        mcp.ok(
+            "wm_action",
+            json!({ "action": format!("focus-workspace {workspace}") }),
+        );
+        // Longer than events take to go out, or a change back within that time is none.
+        std::thread::sleep(Duration::from_millis(150));
+        std::fs::read_to_string(&out).ok().filter(|t| !t.is_empty())
+    })
+    .expect("the agent's own program never listened");
+    mcp.ok("wm_action", json!({ "action": "focus-workspace 1" }));
+    mcp.ok("close", json!({ "window": found["id"] }));
+    wait_for(PATIENCE, || {
+        agentwm
+            .windows()
+            .iter()
+            .all(|w| w.app_id.as_deref() != Some("probe"))
+            .then_some(())
+    })
+    .expect("the probe never closed");
+    mcp.ok("events", json!({ "wait_ms": 300 }));
     mcp.ok(
         "launch",
         json!({ "command": [CLIENT, "--app-id", "target", "--color", "00ff00"] }),
@@ -1311,7 +1338,7 @@ fn events_tell_what_changed_and_agents_hear_only_their_own_screen() {
     agentwm.spawn_client("user2", "0000ff");
     let said = mcp.ok(
         "events",
-        json!({ "wait_ms": 5000, "kinds": ["window-opened"] }),
+        json!({ "wait_ms": 60000, "kinds": ["window-opened"] }),
     );
     let events: serde_json::Value = serde_json::from_str(&said).unwrap();
     assert_eq!(events[0]["event"], "window-opened", "{said}");
@@ -1320,12 +1347,11 @@ fn events_tell_what_changed_and_agents_hear_only_their_own_screen() {
         events[0]["window"]["x"], 8,
         "in the agent's own coordinates: {said}"
     );
-    std::thread::sleep(Duration::from_millis(500));
-    let later = mcp.ok("events", json!({ "wait_ms": 500 }));
-    assert!(!later.contains("user2"), "{later}");
     next(
         &|e| matches!(e, agentwm_ipc::Event::WindowOpened { window } if window.app_id.as_deref() == Some("user2")),
     );
+    let later = mcp.ok("events", json!({ "wait_ms": 500 }));
+    assert!(!later.contains("user2"), "{later}");
     let agent_heard = wait_for(PATIENCE, || {
         let text = std::fs::read_to_string(&out).ok()?;
         text.contains("target").then_some(text)
@@ -1390,10 +1416,9 @@ fn the_agent_answers_a_file_window_with_a_path() {
         "element_action",
         json!({ "element": element(open.lines().next().unwrap()).0 }),
     );
-    std::thread::sleep(Duration::from_secs(2));
     let opened = mcp.ok(
         "events",
-        json!({ "wait_ms": 10000, "kinds": ["window-opened"] }),
+        json!({ "wait_ms": 60000, "kinds": ["window-opened"] }),
     );
     assert!(opened.contains("window-opened"), "no file window: {opened}");
     mcp.ok("wait_for_idle", json!({ "quiet_ms": 300 }));

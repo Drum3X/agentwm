@@ -6,7 +6,7 @@ use std::time::Duration;
 use agentwm_ipc::Request;
 
 use crate::measure::wallpaper;
-use crate::support::{Agentwm, Image, PATIENCE, side_by_side, wait_for};
+use crate::support::{Agentwm, Image, PATIENCE, island_rested, side_by_side, wait_for};
 
 /// Whether a colour is one of the test windows' own, untouched.
 fn pure(c: [u8; 3]) -> bool {
@@ -115,7 +115,7 @@ fn alt_tab_goes_through_windows_in_the_order_they_were_used() {
     // q closes the selected window and the switcher stays open on the rest.
     agentwm.key(ALT, true);
     tap(TAB);
-    std::thread::sleep(Duration::from_millis(250));
+    agentwm.wait_for(|s| icons_in_row(s) == 3, "the switcher open");
     tap(Q);
     agentwm.key(ALT, false);
     wait_for(PATIENCE, || (agentwm.windows().len() == 2).then_some(())).expect("q closed nothing");
@@ -197,28 +197,28 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
             agentwm.spawn_client(app, colour);
             agentwm.wait_for_window(app);
         }
-        std::thread::sleep(Duration::from_millis(800));
+        agentwm.still();
         agentwm.wait_for_pixels(&[((1270, 360), rgb)]);
         agentwm.key(ALT, true);
         tap(TAB);
-        std::thread::sleep(Duration::from_millis(900));
+        agentwm.still();
         let two = save("open-2");
         panel(&two, 2, rgb, tone);
         assert_eq!(two.rgb(1270, 360), rgb, "{tone}: a panel, not a strip");
         tap(ESC);
         agentwm.key(ALT, false);
-        std::thread::sleep(Duration::from_millis(400));
+        agentwm.still();
 
         for app in ["blue", "cyan", "pink"] {
             agentwm.spawn_client(app, colour);
             agentwm.wait_for_window(app);
         }
-        std::thread::sleep(Duration::from_millis(800));
+        agentwm.still();
         agentwm.wait_for_pixels(&[((1270, 360), rgb)]);
 
         agentwm.key(ALT, true);
         tap(TAB);
-        std::thread::sleep(Duration::from_millis(900));
+        agentwm.still();
         let open = save("open-5");
         assert_eq!(open.rgb(1270, 360), rgb, "{tone}: a panel, not a strip");
         panel(&open, 5, rgb, tone);
@@ -234,7 +234,7 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
         tap(TAB);
         std::thread::sleep(Duration::from_millis(60));
         save("moving");
-        std::thread::sleep(Duration::from_millis(1000));
+        agentwm.still();
         let moved = save("moved");
         // The selection's glass bends the icon under it out to its rim, so beside the icon its
         // room looks different from the plain panel (a little, clear glass over frosted): it
@@ -282,7 +282,7 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
 
         // w shows only this workspace's windows and says so on a line of glass under the strip.
         tap(17);
-        std::thread::sleep(Duration::from_millis(900));
+        agentwm.still();
         let label = save("label");
         let y = strip.band.bottom() as u32 + 35;
         assert!(
@@ -341,8 +341,7 @@ fn alt_tab_blurs_what_is_behind_it_and_its_motions_show_frame_by_frame() {
         agentwm.spawn_client(app, colour);
         agentwm.wait_for_window(app);
     }
-    wait(4000);
-    let before = agentwm.screenshot();
+    let before = agentwm.still();
     let strip = agentwm_layout::switcher::Switcher::new(
         (0..5)
             .map(|i| agentwm_layout::switcher::Candidate {
@@ -365,7 +364,7 @@ fn alt_tab_blurs_what_is_behind_it_and_its_motions_show_frame_by_frame() {
     save("opening-1");
     wait(250);
     save("opening-2");
-    wait(3500);
+    agentwm.still();
     let open = save("open-5");
     // Where two windows meet behind the panel's top room, the panel shows a soft blur of
     // both rather than a sharp edge or a flat colour.
@@ -463,20 +462,8 @@ fn alt_tab_at_144_hz(
         agentwm.wait_for_window(&app);
     }
     std::thread::sleep(Duration::from_millis(2500));
-    // On a busy machine few frames were drawn in that time, and a stepped clock moves only with
-    // them: wait on the frames until the windows and the island have come to rest.
-    let last_refresh = |file: &str| -> Option<u64> {
-        let text = std::fs::read_to_string(dir.join(file)).ok()?;
-        let (whole, _) = text.rsplit_once('\n')?;
-        whole.lines().last()?.split(' ').next()?.parse().ok()
-    };
-    let rested = wait_for(Duration::from_secs(120), || {
-        let now = last_refresh("glass-HEADLESS-1.txt")?;
-        // island.txt gets a line for each frame the island moves in.
-        let moved = last_refresh("island.txt").unwrap_or(0);
-        (now >= 144 && now >= moved + 30).then_some(())
-    });
-    assert!(rested.is_some(), "the island never came to rest");
+    // On a busy machine few frames were drawn in that time.
+    island_rested(&dir);
     let tap = |code: u32| {
         agentwm.key(code, true);
         agentwm.key(code, false);
@@ -890,13 +877,13 @@ fn alt_tab_is_frosted_glass_whose_rim_draws_no_hooks_over_sharp_lines() {
             agentwm.key(ALT, true);
             tap(TAB);
             // Long past the probe's easing of the panel's tone.
-            std::thread::sleep(Duration::from_millis(1500));
+            agentwm.still();
             let shot = agentwm.screenshot();
             let png = out.join(format!("{name}-{n}.png"));
             std::fs::copy(agentwm.dir.join("shot.png"), &png).unwrap();
             tap(ESC);
             agentwm.key(ALT, false);
-            std::thread::sleep(Duration::from_millis(300));
+            agentwm.still();
 
             let band = strip_of(n).band;
             let (bx, by) = (band.x as u32, band.y as u32);
@@ -1083,13 +1070,13 @@ fn alt_tab_panel_material_follows_the_appearance_and_the_page_only_nudges_it() {
             agentwm.spawn_client(&app, other);
             agentwm.wait_for_window(&app);
         }
-        std::thread::sleep(Duration::from_millis(500));
+        agentwm.still();
         agentwm.key(ALT, true);
         tap(TAB);
-        std::thread::sleep(Duration::from_millis(800));
+        agentwm.still();
         tap(ESC);
         agentwm.key(ALT, false);
-        std::thread::sleep(Duration::from_millis(500));
+        agentwm.still();
         agentwm.action("focus-workspace 2");
         agentwm.wait_for(
             |s| {
@@ -1099,22 +1086,26 @@ fn alt_tab_panel_material_follows_the_appearance_and_the_page_only_nudges_it() {
             },
             "the empty workspace",
         );
-        std::thread::sleep(Duration::from_millis(500));
+        agentwm.still();
         agentwm.key(ALT, true);
         tap(TAB);
         let opened = std::time::Instant::now();
+        let mut refreshes = 0;
         let mut means = Vec::new();
         let mut tile = image::RgbaImage::new(0, 0);
         let mut max = 0.0f64;
         for ms in [300u64, 500, 1000, 2000] {
             let mut k = 0u32;
-            while opened.elapsed() < Duration::from_millis(ms) {
+            // A machine too busy to draw even half the refreshes gets longer.
+            while opened.elapsed() < Duration::from_millis(ms)
+                || (refreshes as u64) < ms * 72 / 1000
+            {
                 k += 1;
                 agentwm.send(Request::PointerMotion {
                     x: 5.0 + (k % 40) as f64,
                     y: 700.0,
                 });
-                std::thread::sleep(Duration::from_millis(4));
+                refreshes += agentwm.refreshes(1);
             }
             let shot = agentwm.screenshot();
             let mut glass = Vec::new();
@@ -1227,7 +1218,8 @@ fn alt_tab_works_with_a_turkish_keyboard_that_switches_layouts_on_alt_shift() {
     agentwm.key(SHIFT, true);
     tap(TAB);
     agentwm.key(SHIFT, false);
-    std::thread::sleep(Duration::from_millis(300));
+    agentwm.wait_for(|s| icons_in_row(s) > 0, "the switcher open");
+    agentwm.refreshes(18);
     assert!(dimmed(&agentwm), "the switcher closed while Alt was held");
     assert_eq!(focused(&agentwm), "blue");
     agentwm.key(ALT, false);
@@ -1237,10 +1229,11 @@ fn alt_tab_works_with_a_turkish_keyboard_that_switches_layouts_on_alt_shift() {
     agentwm.spawn_client("green", "00aa00");
     wait_for(PATIENCE, || (agentwm.windows().len() == 4).then_some(()))
         .expect("the second green window never came");
-    std::thread::sleep(Duration::from_millis(200));
+    agentwm.still();
     agentwm.key(ALT, true);
     tap(GRAVE);
-    std::thread::sleep(Duration::from_millis(300));
+    agentwm.wait_for(|s| icons_in_row(s) > 0, "the switcher open");
+    agentwm.still();
     assert_eq!(
         icons_in_row(&agentwm.screenshot()),
         2,
