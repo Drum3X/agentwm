@@ -64,11 +64,13 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | S2 ✓ | Soruyu yalnız bilerek basılan tuş cevaplar | Bitti (8a41795). Denetim bulgusu: Mod+4 "Her zaman" diyor; Mod+Esc ajanları durdurmuyor, yalnız "Hayır" diyor; kararmış ekranı uyandıran tuş görünmeyen soruyu cevaplıyor. |
 | S3 ✓ | Soru altından çıkan adım ve yer değiştiren soru | Bitti (27ef8cf, 3d87c06). Denetim bulgusu: sorunun altından gelen adıma yanlış tıklama "Yaptım" sayılabiliyor; izinli ajan, soru açıkken odağı değiştirip soruyu başka ekrana taşıyabiliyor. |
 | S4 ✓ | İzin yalnız o pencereye | Bitti (8762a31). Pencere resmi tek başına çiziliyor; girdi üstteki pencereye gidemiyor. |
-| S6 | Yazı yazarken yanlışlıkla cevap yok | Yeniden denetim: yazmayı sürdürmek 0,6 sn'yi yeniden başlatır; AltGr'li rakam, duran fare ve ekran değişimi cevap sayılmaz. |
+| S6 ✓ | Yazı yazarken yanlışlıkla cevap yok | Bitti (66d64d9). Yeniden denetim: yazmayı sürdürmek 0,6 sn'yi yeniden başlatır; AltGr'li rakam, duran fare ve ekran değişimi cevap sayılmaz. |
 | S7 ✓ | Ajanın tuşları kullanıcınınkine karışmaz | Bitti (421b21d). Yeniden denetim: ajanın basılı bıraktığı Ctrl soruyu ve durdurma tuşunu kilitliyor. |
-| S8 | Adım açıkken odak oynamaz | İzinli ajan, devredilen adım açıkken başka pencereyi öne getiremez; devralma sırasında adımın cevabı kaybolmaz. |
-| S9 | Hayır denen istek 5 dk sorulmaz | Sahibinin kararı (2026-12-23): aynı ajanın aynı isteği 5 dakika ekrana gelmeden reddedilir. |
-| B3b | Adanın eski kodunun silinmesi | Kütüphaneye taşınan işin compositor'da kalan kopyası yok; `src/island.rs` ve `tests/headless/island.rs` 1.500 satırın altında; davranış aynı. |
+| S8 ✓ | Adım açıkken odak oynamaz | Bitti (f7076b2). İzinli ajan, devredilen adım açıkken başka pencereyi öne getiremez; devralma sırasında adımın cevabı kaybolmaz. |
+| S9 ✓ | Hayır denen istek 5 dk sorulmaz | Bitti (fa98af2). Sahibinin kararı (2026-12-23): aynı ajanın aynı isteği 5 dakika ekrana gelmeden reddedilir. |
+| S10 ✓ | Evet boşa harcanmaz | Bitti (06841ad). Gerçekleşmeyen istek "Bir kez"i harcamaz, izin yine tek kullanımlık; soru ya da adım açıkken ajan pencere kapatamaz. |
+| S11 | Son denetimin küçük bulguları | "Bir kez" yalnız sorulan işe; ajanın kendi programı kullanıcının klavyesini alamaz; tıklama kullanıcının tuttuğu tuşla karışmaz; reddedilen girdi odağı oynatmaz. |
+| B3b ✓ | Adanın eski kodunun silinmesi | Bitti (6108b6b, df94a1e). Kütüphaneye taşınan işin compositor'da kalan kopyası yok; `src/island.rs` ve `tests/headless/island.rs` 1.500 satırın altında; davranış aynı. |
 
 ## C. Shell parçaları
 
