@@ -51,7 +51,8 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | A2e ✓ | Alt-Tab hız testinin ölçüsü | Bitti (6277ebb). Test, geçen yenilemeyi Alt-Tab'ın kullandığı saatten sayıyor. |
 | A7 ✓ | Hızlı kart kontrolü | Bitti (a4a2c3f). Yalnız belge 3 sn, arayüz dosyası 40 sn, `island.rs` 81 sn, ortak cam ve tam kontrol yaklaşık 132 sn. |
 | A8 ✓ | En yavaş testler | Bitti (e88f61c). Yavaş 20 test 495 → 303 sn, tam kontrol yaklaşık 130 → 100 sn, `island.rs` 81 → 56 sn. Kalanı çoğunlukla gerçek bekleme; daha kısası testlerde hızlı akan bir saat ister. |
-| A9 | İki titrek test | `the_shell_draws_nothing_at_rest` ve `the_island_page_is_a_button…` yük altında durgunken bir kare fazla sayıyor (5 koşuda 1'er kez); nedeni bulunur. |
+| A9 ✓ | İki titrek test | Bitti (ff59d21). Galeri saat göstermeyen sayfada da her yeni dakikada bir kare çiziyordu; artık yalnız gösterdiği saat değişince çiziyor. |
+| A10 | Pencere en küçük boyutunun altına iniyor | Rastgele yerleşim testi buldu: dwindle'de 400 px isteyen pencere 398 px alıyor. Yerleşim düzelir, bulunan durum testte kalır. |
 | B2a ✓ | İzin sorusu ve devredilen adımın listesi | Bitti (9f0a832). Satırlar kütüphane listesiyle piksel piksel aynı. |
 | B2b | İzin sorusunun tuşları ve boşa kareler | Vurgu sönükken ilk ok ya da Enter yalnız satırı gösterir, görünmeyen bir satırı cevaplamaz (TASARIM §3). MCP'nin 250 ms'de bir sorması kare çizdirmez (şimdi saniyede yaklaşık 4). |
 | B2c | Okunur yardımcı yazı | `text_secondary` ve ipuçları camda en az 4,5:1, hover ve basılıyken de; ana yazıdan soluk kalır (TASARIM §6). |
