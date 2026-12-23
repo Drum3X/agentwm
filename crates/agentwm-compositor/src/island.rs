@@ -16,7 +16,7 @@ use std::{collections::HashMap, time::Duration};
 use agentwm_gfx::design::{self, Highlight, Reached};
 use agentwm_gfx::{
     liquid::{Lens, Pointer, popup::morph},
-    theme::Tokens,
+    theme::{SECONDARY_DIM, Tokens},
 };
 use agentwm_ui::{
     Align, Colour, IslandFrame, IslandMotion, IsletFrame, IsletWant, Material, Node, SelectOption,
@@ -136,6 +136,9 @@ type Hits = Vec<(Hit, [f32; 4])>;
 struct Built {
     key: Key,
     picture: Picture,
+    /// A list's words again, each hint in the ink of a hovered or pressed row: shown on the row
+    /// under the pointer, so the highlight moves without painting. Painted at the first hover.
+    lit: Option<Picture>,
     size: [f32; 2],
     hits: Vec<(Hit, [f32; 4])>,
     /// The list row selected with the keyboard: its words are in the selection's ink.
@@ -149,6 +152,7 @@ struct Built {
 struct Sheets {
     title: [&'static str; 2],
     main: [&'static str; 2],
+    lit: &'static str,
     bang: &'static str,
     share: &'static str,
     highlight: &'static str,
@@ -170,6 +174,7 @@ impl Sheets {
                 Sheets {
                     title: [leak("title-a"), leak("title-b")],
                     main: [leak("a"), leak("b")],
+                    lit: leak("lit"),
                     bang: leak("bang"),
                     share: leak("share"),
                     highlight: leak("highlight"),
@@ -584,7 +589,7 @@ fn error_node(own: &mut OwnUi, t: &str, max_w: f32, hits: &mut Hits) -> Node {
         body_lines.push("…".into());
     }
     rows.extend(body_lines.into_iter().map(|l| Node::Dim {
-        alpha: 0.7,
+        alpha: SECONDARY_DIM,
         child: Box::new(text(
             if l.is_empty() { " " } else { &l },
             body_style.clone(),
@@ -646,7 +651,7 @@ fn list_node(own: &mut OwnUi, title: &str, body: &str, rows: &[(&str, &str)], ma
     head.push(Node::Space { size: [0.0, 2.0] });
     for l in wrap(own, body, &body_style, inner).into_iter().take(6) {
         head.push(Node::Dim {
-            alpha: 0.7,
+            alpha: SECONDARY_DIM,
             child: Box::new(Node::Line {
                 text: if l.is_empty() { " ".into() } else { l },
                 style: body_style.clone(),
@@ -706,8 +711,40 @@ fn build(
 ) -> Built {
     if key.0.is_list() {
         let words = keyed.map_or_else(Highlight::default, |r| Highlight::on(Some(r)));
-        own.set_list_highlight(LIST_ID, words);
+        own.set_list_highlight(LIST_ID, words, false);
     }
+    paint_words(own, sheet, key, screen_w, scale, keyed, close)
+}
+
+/// The words of `built`'s list with their hints in the ink of a hovered or pressed row, or none
+/// if that is the ink they have.
+fn build_lit(
+    own: &mut OwnUi,
+    sheet: &'static str,
+    built: &Built,
+    screen_w: f32,
+    scale: i32,
+) -> Option<Picture> {
+    let tokens = Tokens::for_dark(f32::from(built.key.1));
+    if tokens.text_secondary_lit == tokens.text_secondary {
+        return None;
+    }
+    own.set_list_highlight(LIST_ID, Highlight::default(), true);
+    let key = built.key.clone();
+    let lit = paint_words(own, sheet, key, screen_w, scale, None, built.close);
+    own.set_list_highlight(LIST_ID, Highlight::default(), false);
+    Some(lit.picture)
+}
+
+fn paint_words(
+    own: &mut OwnUi,
+    sheet: &'static str,
+    key: Key,
+    screen_w: f32,
+    scale: i32,
+    keyed: Option<usize>,
+    close: (bool, bool),
+) -> Built {
     let (mut node, hits, mut size) = node(own, &key.0, key.2 as f32);
     if (screen_w - size[0]) as i32 % 2 != 0 {
         node = Node::Row {
@@ -723,6 +760,7 @@ fn build(
     Built {
         key,
         picture: painted.buffer,
+        lit: None,
         size,
         hits,
         keyed,
@@ -875,6 +913,10 @@ impl State {
                 }
             }
             let i = same.unwrap_or(screen.contents.len() - 1);
+            let built = &mut screen.contents[i].1;
+            if list && keyed.is_none() && highlight.shown().is_some() && built.lit.is_none() {
+                built.lit = build_lit(own, sheets.lit, built, screen_w, scale);
+            }
             content = Some((screen.contents[i].0, screen.contents[i].1.size));
         }
         if wants.bang
@@ -1004,7 +1046,24 @@ impl State {
         let built = shown(fades.content.map(|c| c.0));
         let leaving = shown(fades.leaving.map(|c| c.0));
         if let Some(b) = built {
-            pictures.push((b.picture.clone(), place(b), alpha, Some(clip)));
+            let lit_row = highlight.shown().filter(|_| list && keyed.is_none());
+            let row = lit_row.and_then(|(row, _)| {
+                let found = b.hits.iter().find(|(hit, _)| *hit == Hit::Row(row));
+                found.map(|(_, [_, y, _, h])| (TOP + y, TOP + y + h))
+            });
+            let [x, y, w, h] = clip;
+            let cut = |from: f32, to: f32| {
+                let (from, to) = (from.max(y), to.min(y + h));
+                Some([x, from, w, (to - from).max(0.0)])
+            };
+            let at = place(b);
+            if let (Some((top, bottom)), Some(lit)) = (row, &b.lit) {
+                pictures.push((lit.clone(), at, alpha, cut(top, bottom)));
+                pictures.push((b.picture.clone(), at, alpha, cut(y, top)));
+                pictures.push((b.picture.clone(), at, alpha, cut(bottom, y + h)));
+            } else {
+                pictures.push((b.picture.clone(), at, alpha, Some(clip)));
+            }
         }
         if let (Some(b), Some((_, a))) = (leaving, fades.leaving) {
             pictures.push((b.picture.clone(), place(b), a.clamp(0.0, 1.0), Some(clip)));
@@ -1382,7 +1441,10 @@ mod design_tests {
                     }
                 }
                 let items = lay(&mut ui);
+                // The row under the pointer shows the lit words.
+                let lit = how != "keyed" && build_lit(&mut own, "lit", &built, 1000.0, 1).is_some();
                 let (words, w) = own.pixels("words");
+                let lit = if lit { own.pixels("lit").0 } else { words };
                 let mut want = vec![[0.0; 4]; words.len()];
                 ui.paint(&items, 1.0, &mut want, w);
 
@@ -1391,7 +1453,8 @@ mod design_tests {
                 let (mut most, mut inked) = (0.0f32, 0);
                 for y in first[1] as usize..built.size[1] as usize {
                     for x in 0..w {
-                        let mut p = words[y * w + x];
+                        let on_row = (rect[1]..rect[1] + rect[3]).contains(&(y as f32));
+                        let mut p = if on_row { lit } else { words }[y * w + x];
                         let (fx, fy) = (x.wrapping_sub(corner[0]), y.wrapping_sub(corner[1]));
                         if fx < fill_w && fy < fill.len() / fill_w {
                             let under = 1.0 - p[3];

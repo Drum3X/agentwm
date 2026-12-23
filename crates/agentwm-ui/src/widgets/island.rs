@@ -113,6 +113,8 @@ pub(crate) struct ListState {
     pub(crate) selected: Option<usize>,
     /// Its host sets the highlight and draws the fill ([`Ui::set_list_highlight`]).
     pub(crate) hosted: bool,
+    /// Its host wants every hint in the ink of a lit row.
+    pub(crate) lit: bool,
     pressed: Option<usize>,
     last_at: Option<[f32; 2]>,
 }
@@ -612,10 +614,10 @@ impl Ui {
         else {
             return;
         };
-        let (hl, hosted) = self
+        let (hl, hosted, all_lit) = self
             .lists
             .get(id)
-            .map(|s| (s.hl, s.hosted))
+            .map(|s| (s.hl, s.hosted, s.lit))
             .unwrap_or_default();
         let all = rows.iter().fold(None::<[f32; 4]>, |acc, r| {
             let r = r.3;
@@ -631,7 +633,7 @@ impl Ui {
             })
         });
         let inner = self.list_clip.or(all).unwrap_or_default();
-        let mut keyed_row = None;
+        let mut shown_row = None;
         if !self.list_muted
             && let Some((row, _)) = hl.shown()
             && let Some((_, _, false, rect)) = rows.get(row)
@@ -644,18 +646,21 @@ impl Ui {
                     *id, &hl, rect, rect, inner, *dark, 1.0, shift, scale, layer, width,
                 )
             };
-            if keyed {
-                keyed_row = Some(row);
-            }
+            shown_row = Some((row, if keyed { RowInk::Selected } else { RowInk::Lit }));
         }
         for (idx, (run, hint, disabled, rect)) in rows.iter().enumerate() {
             let r = [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]];
+            let ink = match shown_row {
+                Some((row, ink)) if row == idx => ink,
+                _ if all_lit => RowInk::Lit,
+                _ => RowInk::Plain,
+            };
             paint_option_row(
                 &mut self.fonts,
                 r,
                 run,
                 hint.as_ref(),
-                keyed_row == Some(idx),
+                ink,
                 if *disabled { 0.4 } else { 1.0 },
                 *dark,
                 *text_colour,
@@ -663,6 +668,36 @@ impl Ui {
                 layer,
                 width,
             );
+        }
+    }
+}
+
+/// What a list row lies on, which picks its ink: the glass, the hover or press fill, or the
+/// keyboard selection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowInk {
+    Plain,
+    Lit,
+    Selected,
+}
+
+impl RowInk {
+    /// The ink of a key hint beside a word in `text`, on glass `dark` of the way from light (0)
+    /// to dark (1). The page moves it as it moves the word; on a lit row, where there is no
+    /// contrast to spare, it stays, but never stronger than the word.
+    pub(crate) fn hint(self, dark: f32, text: Rgb) -> Rgb {
+        let tokens = Tokens::for_dark(dark);
+        match self {
+            RowInk::Plain => crate::Colour::SECONDARY.pick(dark),
+            RowInk::Lit => std::array::from_fn(|i| {
+                let ink = tokens.text_secondary_lit[i];
+                if dark > 0.5 {
+                    ink.min(text[i])
+                } else {
+                    ink.max(text[i])
+                }
+            }),
+            RowInk::Selected => tokens.selection_text,
         }
     }
 }
@@ -675,7 +710,7 @@ pub(crate) fn paint_option_row(
     rect: [f32; 4],
     run: &Run,
     hint: Option<&Run>,
-    selected: bool,
+    ink: RowInk,
     alpha: f32,
     dark: f32,
     text_colour: Rgb,
@@ -683,11 +718,11 @@ pub(crate) fn paint_option_row(
     layer: &mut [[f32; 4]],
     width: usize,
 ) {
-    let tokens = Tokens::for_dark(dark);
-    let (text_colour, hint_colour) = if selected {
-        (tokens.selection_text, tokens.selection_text)
+    let hint_colour = ink.hint(dark, text_colour);
+    let text_colour = if ink == RowInk::Selected {
+        Tokens::for_dark(dark).selection_text
     } else {
-        (text_colour, tokens.text_secondary)
+        text_colour
     };
     let baseline = rect[1] + (rect[3] - run.height()) / 2.0 + run.ascent;
     fonts.paint(

@@ -45,8 +45,9 @@ pub struct OwnUi {
     /// Flat icon buttons' hover and press, set by the caller: part of what a sheet shows.
     icon_states: std::collections::BTreeMap<u32, (bool, bool)>,
     /// The rows selected with the keyboard in select lists whose highlight the caller keeps:
-    /// their words' ink is part of what a sheet shows (the fill is the caller's picture).
-    list_rows: std::collections::BTreeMap<u32, Option<usize>>,
+    /// their words' ink is part of what a sheet shows (the fill is the caller's picture). And
+    /// whether every hint is in the ink of a lit row.
+    list_rows: std::collections::BTreeMap<u32, (Option<usize>, bool)>,
     /// How long each paint took, newest last, for the frame-time bench.
     pub paints: Vec<Duration>,
 }
@@ -86,11 +87,11 @@ impl OwnUi {
     }
 
     /// Sets select list `id`'s highlight, which the compositor moves itself; only its words are
-    /// painted for it.
-    pub fn set_list_highlight(&mut self, id: u32, highlight: Highlight) {
+    /// painted for it, their hints as on a hovered or pressed row if `lit`.
+    pub fn set_list_highlight(&mut self, id: u32, highlight: Highlight, lit: bool) {
         let keyed = (highlight.reached == Reached::Keyboard).then_some(highlight.row);
-        self.list_rows.insert(id, keyed.flatten());
-        self.ui().set_list_highlight(id, highlight);
+        self.list_rows.insert(id, (keyed.flatten(), lit));
+        self.ui().set_list_highlight(id, highlight, lit);
     }
 
     /// The places of the rows of the select lists in `node`, from its corner.

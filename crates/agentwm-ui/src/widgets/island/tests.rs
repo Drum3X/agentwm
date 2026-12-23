@@ -425,7 +425,7 @@ fn a_hosted_list_paints_its_words_and_leaves_the_highlight_to_its_host() {
     let n = list();
     let (w, h) = (316, 136);
     let mut painted = |hl: design::Highlight| {
-        ui.set_list_highlight(530, hl);
+        ui.set_list_highlight(530, hl, false);
         let items = ui.layout(&n, [0.0, 0.0], 0.0);
         let mut layer = vec![[0.0f32; 4]; w * h];
         ui.paint(&items, 1.0, &mut layer, w);

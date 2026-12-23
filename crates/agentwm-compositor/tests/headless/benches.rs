@@ -8,11 +8,11 @@ use agentwm_ipc::{Reply, Request};
 use crate::glass_support::{
     IslandPage, SHELL, THEME_BACKGROUNDS, bench_glide, centre_of, coordinate_wallpaper,
     glass_cost_agentwm, glass_counts, island_cast, island_error, island_note, mean_luma,
-    piece_agentwm, piece_ask, shots_click, theme_alttab_tile, theme_crop, theme_page_tiles,
-    theme_write_png, user_tap,
+    piece_agentwm, piece_ask, piece_crop, shots_click, theme_alttab_tile, theme_crop, theme_grid,
+    theme_page_tiles, theme_write_png, user_tap,
 };
 use crate::measure::wallpaper;
-use crate::support::{Agentwm, CLIENT, Image, PATIENCE, side_by_side, wait_for};
+use crate::support::{Agentwm, CLIENT, PATIENCE, side_by_side, wait_for};
 
 /// Not a check: draws glass islands over a wallpaper and saves the frames of a popup leaving
 /// its island and coming back, for showing the glass. Run with `--ignored` and
@@ -536,26 +536,6 @@ fn shell_gallery_shots() {
     assert!(worst.is_empty(), "differences above 1/255: {worst:#?}");
 }
 
-/// Rows of equal tiles, side by side, into one picture.
-fn theme_grid(path: &Path, rows: &[Vec<(u32, u32, Vec<u8>)>]) {
-    let (tw, th) = (rows[0][0].0, rows[0][0].1);
-    let cols = rows.iter().map(Vec::len).max().unwrap() as u32;
-    let gap = 4;
-    let (w, h) = (cols * (tw + gap), rows.len() as u32 * (th + gap));
-    let mut out = vec![128u8; (w * h * 3) as usize];
-    for (r, row) in rows.iter().enumerate() {
-        for (c, (_, _, data)) in row.iter().enumerate() {
-            for y in 0..th {
-                let dst = (((r as u32 * (th + gap) + y) * w + c as u32 * (tw + gap)) * 3) as usize;
-                let src = (y * tw * 3) as usize;
-                out[dst..dst + (tw * 3) as usize]
-                    .copy_from_slice(&data[src..src + (tw * 3) as usize]);
-            }
-        }
-    }
-    theme_write_png(path, w, h, &out);
-}
-
 /// Every gallery page, the clock island and Alt-Tab, in both appearances over five backgrounds:
 /// one grid each under target/karsilastirma/l6/theme/ (rows: dark, light; columns: white, light
 /// grey, dark grey, black, colourful) and each tile under its tiles/ folder (or
@@ -635,16 +615,6 @@ fn theme_grids() {
     for line in report {
         println!("{line}");
     }
-}
-
-fn piece_crop(shot: &Image, [x, y, w, h]: [u32; 4]) -> (u32, u32, Vec<u8>) {
-    let mut out = Vec::with_capacity((w * h * 3) as usize);
-    for j in y..y + h {
-        for i in x..x + w {
-            out.extend(shot.rgb(i, j));
-        }
-    }
-    (w, h, out)
 }
 
 /// Each state of the island in both appearances over five pages: one grid each under

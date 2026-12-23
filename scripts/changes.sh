@@ -27,7 +27,7 @@ slow_modules() {
     case "$path" in
       "" | *.md | LICENSE | docs/ic-ice.toml) ;;
       scripts/* | .github/* | tests/agent-tasks/*) ;;
-      crates/agentwm-compositor/src/island.rs) found+="island|" ;;
+      crates/agentwm-compositor/src/island.rs) found+="island|secondary|" ;;
       crates/agentwm-compositor/src/switcher.rs) found+="alt_tab|" ;;
       crates/agentwm-compositor/tests/headless/*support.rs) echo all; return ;;
       crates/agentwm-compositor/tests/headless/main.rs) echo all; return ;;
@@ -37,8 +37,8 @@ slow_modules() {
         ;;
       crates/agentwm-layout/src/switcher.rs) found+="alt_tab|" ;;
       crates/agentwm-layout/* | crates/agentwm-mcp/*) ;;
-      crates/agentwm-shell/src/*) found+="glass|island|theme|" ;;
-      crates/agentwm-ui/src/widgets/island*) found+="island|" ;;
+      crates/agentwm-shell/src/*) found+="glass|island|secondary|theme|" ;;
+      crates/agentwm-ui/src/widgets/island*) found+="island|secondary|" ;;
       # Shown only in the gallery, by pages no slow test opens.
       crates/agentwm-ui/src/widgets/action_button.rs) ;;
       crates/agentwm-ui/src/widgets/counter.rs) ;;

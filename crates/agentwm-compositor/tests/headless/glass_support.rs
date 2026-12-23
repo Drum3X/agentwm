@@ -77,6 +77,37 @@ pub(crate) fn theme_write_png(path: &Path, w: u32, h: u32, rgb: &[u8]) {
         .unwrap();
 }
 
+/// Rows of equal tiles, side by side, into one picture.
+pub(crate) fn theme_grid(path: &Path, rows: &[Vec<(u32, u32, Vec<u8>)>]) {
+    let (tw, th) = (rows[0][0].0, rows[0][0].1);
+    let cols = rows.iter().map(Vec::len).max().unwrap() as u32;
+    let gap = 4;
+    let (w, h) = (cols * (tw + gap), rows.len() as u32 * (th + gap));
+    let mut out = vec![128u8; (w * h * 3) as usize];
+    for (r, row) in rows.iter().enumerate() {
+        for (c, (_, _, data)) in row.iter().enumerate() {
+            for y in 0..th {
+                let dst = (((r as u32 * (th + gap) + y) * w + c as u32 * (tw + gap)) * 3) as usize;
+                let src = (y * tw * 3) as usize;
+                out[dst..dst + (tw * 3) as usize]
+                    .copy_from_slice(&data[src..src + (tw * 3) as usize]);
+            }
+        }
+    }
+    theme_write_png(path, w, h, &out);
+}
+
+/// The part `[x, y, w, h]` of `shot` as a tile.
+pub(crate) fn piece_crop(shot: &Image, [x, y, w, h]: [u32; 4]) -> (u32, u32, Vec<u8>) {
+    let mut out = Vec::with_capacity((w * h * 3) as usize);
+    for j in y..y + h {
+        for i in x..x + w {
+            out.extend(shot.rgb(i, j));
+        }
+    }
+    (w, h, out)
+}
+
 pub(crate) fn mean_luma(tile: &(u32, u32, Vec<u8>)) -> f64 {
     let px = tile.2.chunks(3);
     let n = px.len() as f64;

@@ -1,0 +1,226 @@
+//! Secondary text on glass as rendered: key hints, a question's description, an error's body.
+
+use std::time::Duration;
+
+use agentwm_gfx::design::contrast;
+use agentwm_gfx::theme::{Appearance, SECONDARY_DIM, Tokens, pick, shade};
+use agentwm_gfx::tint::Rgb;
+use agentwm_ipc::Request;
+
+use crate::glass_support::{
+    SHELL, THEME_BACKGROUNDS, island_error, piece_agentwm, piece_ask, piece_crop, shots_click,
+    theme_grid,
+};
+use crate::support::{Image, PATIENCE, side_by_side, wait_for};
+
+const OFF: &str = "[animations]\nenabled = false\n";
+
+/// What a kind of secondary text is drawn with.
+#[derive(Clone, Copy)]
+enum Ink {
+    Hint,
+    LitHint,
+    Dimmed,
+}
+
+/// A kind of secondary text: its name, its ink and boxes of its glass with no words in them.
+type Kind = (&'static str, Ink, Vec<[u32; 4]>);
+
+fn kinds(scene: &str) -> Vec<Kind> {
+    let hint = |row: u32| {
+        let y = 128 + 40 * row;
+        [[780, y, 16, 15], [821, y, 8, 15]]
+    };
+    let menu = |row: u32| [200, 206 + 40 * row, 90, 15];
+    let plain = || [0, 1, 3, 4].into_iter().flat_map(hint).collect();
+    match scene {
+        "question" => vec![
+            ("hint", Ink::Hint, plain()),
+            ("hint, hovered", Ink::LitHint, hint(2).to_vec()),
+            (
+                "description",
+                Ink::Dimmed,
+                vec![[710, 68, 110, 36], [448, 50, 6, 52]],
+            ),
+        ],
+        "pressed" => vec![("hint, pressed", Ink::LitHint, hint(2).to_vec())],
+        "error" => vec![("error", Ink::Dimmed, vec![[340, 50, 26, 76]])],
+        "long error" => vec![("long error", Ink::Dimmed, vec![[340, 50, 26, 150]])],
+        _ => vec![
+            ("menu", Ink::Hint, vec![menu(0), menu(2)]),
+            ("menu, hovered", Ink::LitHint, vec![menu(1)]),
+        ],
+    }
+}
+
+/// The pixel in `boxes` that `text` reads worst against.
+fn worst(shot: &Image, boxes: &[[u32; 4]], text: Rgb) -> Rgb {
+    boxes
+        .iter()
+        .flat_map(|&[x, y, w, h]| (y..y + h).flat_map(move |j| (x..x + w).map(move |i| (i, j))))
+        .map(|(i, j)| shot.rgb(i, j).map(|c| c as f32 / 255.0))
+        .min_by(|a, b| contrast(text, *a).total_cmp(&contrast(text, *b)))
+        .unwrap()
+}
+
+fn shoot(scene: &str, look: &str, bg: &str) -> Image {
+    let name = format!("sec-{}-{look}-{bg}", scene.replace(' ', "-"));
+    let agentwm = piece_agentwm(&name, look, bg, OFF, &[]);
+    let point = |x, y| agentwm.send(Request::PointerMotion { x, y });
+    match scene {
+        "error" => drop(island_error(&agentwm)),
+        "long error" => {
+            let cfg = agentwm.dir.join("cfg/agentwm/config.toml");
+            let good = std::fs::read_to_string(&cfg).unwrap();
+            let long = "wide ".repeat(200);
+            let bad = format!("{good}\n[layout]\nouter_gap = \"{long}\"\n");
+            std::fs::write(&cfg, bad).unwrap();
+        }
+        "menu" => {
+            agentwm.action(&format!("spawn {SHELL} --gallery select 100,100"));
+            agentwm.still();
+            point(160.0, 145.0);
+            shots_click(&agentwm);
+            agentwm.refreshes(20);
+            point(220.0, 253.0);
+        }
+        _ => {
+            drop(piece_ask(&agentwm, None));
+            // The list has places once it is drawn.
+            agentwm.screenshot();
+            point(640.0, 215.0);
+            // (A question ignores a press this early, so it stays up.)
+            if scene == "pressed" {
+                agentwm.send(Request::PointerButton {
+                    button: 0x110,
+                    pressed: true,
+                });
+            }
+        }
+    }
+    // Past the glass's first reads.
+    std::thread::sleep(Duration::from_millis(900));
+    agentwm.screenshot()
+}
+
+/// Key hints (also on a hovered and a pressed row), a question's description and an error's
+/// body keep 4.5:1 against the lightest or darkest glass beside them, in both appearances over
+/// every page, and are paler than the main text. With `AGENTWM_SHOT_DIR` the pressed question
+/// and the menu go there as a sheet each (rows: dark, light; columns: the pages).
+#[test]
+fn secondary_text_stays_readable_and_paler_on_glass_over_any_page() {
+    let looks = [("dark", Tokens::DARK), ("light", Tokens::LIGHT)];
+    let scenes: Vec<_> = ["question", "pressed", "error", "long error", "menu"]
+        .into_iter()
+        .flat_map(|s| looks.iter().map(move |l| (s, *l)))
+        .flat_map(|(s, l)| THEME_BACKGROUNDS.iter().map(move |bg| (s, l, *bg)))
+        .collect();
+    let shots = side_by_side(5, &scenes, |(s, (look, _), bg)| shoot(s, look, bg));
+    if let Ok(dir) = std::env::var("AGENTWM_SHOT_DIR") {
+        let sheets = [
+            ("pressed", "question", [432, 0, 416, 330]),
+            ("menu", "menu", [90, 95, 276, 276]),
+        ];
+        for (scene, file, crop) in sheets {
+            let of = scenes.iter().zip(&shots).filter(|(s, _)| s.0 == scene);
+            let tiles: Vec<_> = of.map(|(_, shot)| piece_crop(shot, crop)).collect();
+            let rows: Vec<_> = tiles.chunks(5).map(<[_]>::to_vec).collect();
+            theme_grid(
+                &std::path::Path::new(&dir).join(format!("{file}.png")),
+                &rows,
+            );
+        }
+    }
+    let mut low = Vec::new();
+    for ((scene, (look, t), bg), shot) in scenes.iter().zip(&shots) {
+        for (kind, ink, boxes) in kinds(scene) {
+            let under = worst(shot, &boxes, t.text);
+            // In a program the page moves the inks a little toward its own side: the most
+            // that takes from them. The compositor's own inks stay.
+            let dark = match (*scene, t.appearance) {
+                ("menu", Appearance::Dark) => 1.0 - shade(t.appearance, Some(1.0)),
+                ("menu", Appearance::Light) => 1.0 - shade(t.appearance, Some(0.0)),
+                (_, look) => look.dark(),
+            };
+            let text = pick(Tokens::LIGHT.text, Tokens::DARK.text, dark);
+            let ink = match ink {
+                Ink::Hint => pick(
+                    Tokens::LIGHT.text_secondary,
+                    Tokens::DARK.text_secondary,
+                    dark,
+                ),
+                // Never stronger than the word beside it.
+                Ink::LitHint if contrast(text, under) < contrast(t.text_secondary_lit, under) => {
+                    text
+                }
+                Ink::LitHint => t.text_secondary_lit,
+                Ink::Dimmed => {
+                    std::array::from_fn(|i| under[i] + (t.text[i] - under[i]) * SECONDARY_DIM)
+                }
+            };
+            let (main, own) = (contrast(text, under), contrast(ink, under));
+            let tertiary = contrast(t.text_tertiary, under);
+            let line = format!(
+                "{look} {kind} on {bg}: {own:.2}, main {main:.2}, tertiary {tertiary:.2}, glass {:?}",
+                under.map(|c| (c * 255.0).round() as u8)
+            );
+            eprintln!("{line}");
+            if own < 4.5 || own > main || (own == main && kind != "menu, hovered") {
+                low.push(line);
+            }
+        }
+    }
+    assert!(low.is_empty(), "{low:#?}");
+}
+
+/// The first hover paints the list's words once more, in the lit rows' ink; from then on the
+/// highlight and that ink move from row to row, press and leave without painting.
+#[test]
+fn the_highlight_and_its_hints_ink_move_without_painting() {
+    let dir = std::env::temp_dir().join(format!("agentwm-sec-paint-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let trace = [
+        ("AGENTWM_HEADLESS_DAMAGE", "1"),
+        ("AGENTWM_HEADLESS_TRACE", dir.to_str().unwrap()),
+    ];
+    let agentwm = piece_agentwm("sec-paint", "dark", "black", "", &trace);
+    drop(piece_ask(&agentwm, None));
+    agentwm.still();
+    let point = |y: f64| {
+        agentwm.send(Request::PointerMotion { x: 640.0, y });
+        agentwm.still()
+    };
+    // The paints so far, traced while the highlight the pointer left fades.
+    let traced = || std::fs::read_to_string(dir.join("island.txt")).unwrap_or_default();
+    let leave = || -> u64 {
+        let before = traced().len();
+        point(700.0);
+        let text = wait_for(PATIENCE, || {
+            Some(traced()).filter(|t| t.len() > before && t.ends_with('\n'))
+        })
+        .expect("the highlight never faded");
+        let last = text.lines().last().unwrap();
+        last.split(' ').next_back().unwrap().parse().unwrap()
+    };
+    // The lightest pixel of row `row`'s number: its ink.
+    let ink = |shot: &Image, row: u32| {
+        let at = (128 + 40 * row..143 + 40 * row).flat_map(|y| (808..822).map(move |x| (x, y)));
+        at.map(|(x, y)| shot.rgb(x, y)[0]).max().unwrap()
+    };
+    let first = point(215.0);
+    let (lit, plain) = (ink(&first, 2), ink(&first, 3));
+    assert!(lit > plain + 10, "row 2 lit {lit}, row 3 {plain}");
+    let painted = leave();
+    let moved = point(255.0);
+    let (left, lit) = (ink(&moved, 2), ink(&moved, 3));
+    assert!(lit > left + 10, "the ink went along: {left} {lit}");
+    point(175.0);
+    let back = point(215.0);
+    let same = first.data.iter().zip(&back.data);
+    assert!(
+        same.into_iter().all(|(a, b)| a.abs_diff(*b) <= 1),
+        "the same row looks as it did"
+    );
+    assert_eq!(leave(), painted, "moving the highlight painted");
+    let _ = std::fs::remove_dir_all(&dir);
+}

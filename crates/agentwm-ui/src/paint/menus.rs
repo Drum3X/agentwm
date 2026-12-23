@@ -1,6 +1,7 @@
 //! Paints the Select, the DropdownMenu, the grow Menu and the highlight of list rows.
 
 use super::*;
+use crate::widgets::island::RowInk;
 
 impl Ui {
     pub(super) fn paint_select(
@@ -127,7 +128,9 @@ impl Ui {
             let alpha = if *disabled { op * 0.4 } else { op };
             let oy = dy + ride_y;
             let hl = self.selects.get(id).map(|s| s.hl).unwrap_or_default();
+            let mut ink = RowInk::Plain;
             if hl.shown().is_some_and(|(r, _)| r == idx) && !*disabled {
+                ink = RowInk::Lit;
                 let ride = |r: [f32; 4], y: f32| [r[0], r[1] + y, r[2], r[3]];
                 let inner = ride(agentwm_gfx::design::inset(*panel, SELECT_PANEL_PAD), ride_y);
                 self.paint_highlight(
@@ -162,7 +165,7 @@ impl Ui {
                     rect[0] - shift[0] + rect[2] - SELECT_OPTION_PAD_X - h.width,
                     hb,
                     scale,
-                    Tokens::for_dark(*dark).text_secondary,
+                    ink.hint(*dark, *text_colour),
                     alpha,
                     layer,
                     width,

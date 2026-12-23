@@ -183,6 +183,10 @@ pub struct Shadow {
     pub layers: [(f32, f32, f32); 2],
 }
 
+/// How strongly text that carries meaning but is dimmed (`Node::Dim` over `Tokens::text`: a
+/// question's description, an error's body) is drawn: still 4.5:1 on the glass over any page.
+pub const SECONDARY_DIM: f32 = 0.8;
+
 /// Every look of one appearance.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tokens {
@@ -204,8 +208,10 @@ pub struct Tokens {
     pub control_track: Ink,
     /// Text on glass: neutral-900 / white.
     pub text: Rgb,
-    /// neutral-600 / neutral-400.
+    /// Key hints and other secondary text: 4.5:1 on the glass over any page, paler than `text`.
     pub text_secondary: Rgb,
+    /// The same on a hovered or pressed row, whose fill takes some of that contrast.
+    pub text_secondary_lit: Rgb,
     /// neutral-500 / neutral-400.
     pub text_tertiary: Rgb,
     /// Destructive actions (the kit's red-600 / red-400).
@@ -252,7 +258,8 @@ impl Tokens {
             alpha: 0.08,
         },
         text: [1.0; 3],
-        text_secondary: [163.0 / 255.0; 3],
+        text_secondary: [224.0 / 255.0; 3],
+        text_secondary_lit: [253.0 / 255.0; 3],
         text_tertiary: [163.0 / 255.0; 3],
         destructive: [248.0 / 255.0, 113.0 / 255.0, 113.0 / 255.0],
         system_red: [1.0, 69.0 / 255.0, 58.0 / 255.0],
@@ -294,7 +301,8 @@ impl Tokens {
             alpha: 0.05,
         },
         text: [23.0 / 255.0; 3],
-        text_secondary: [82.0 / 255.0; 3],
+        text_secondary: [61.0 / 255.0; 3],
+        text_secondary_lit: [61.0 / 255.0; 3],
         text_tertiary: [115.0 / 255.0; 3],
         destructive: [220.0 / 255.0, 38.0 / 255.0, 38.0 / 255.0],
         system_red: [1.0, 59.0 / 255.0, 48.0 / 255.0],
@@ -417,6 +425,46 @@ mod tests {
                 super::Appearance::Light => t.selection[0] < 0.2,
             };
             assert!(near, "near white on dark, near black on light");
+        }
+    }
+
+    /// Against the glass as measured where each text reads worst (headless `secondary::`): over
+    /// white in the dark appearance, over black and blue in the light one.
+    #[test]
+    fn secondary_text_reads_on_the_worst_glass_and_stays_paler_than_the_main_text() {
+        use crate::design::contrast;
+        let on = |p: [u8; 3]| p.map(|c| c as f32 / 255.0);
+        // The glass under a plain, a hovered and a pressed row, and under dimmed text.
+        let cases = [
+            (
+                Tokens::DARK,
+                [[95, 96, 100], [104, 106, 110], [114, 116, 120]],
+                [89, 91, 95],
+            ),
+            (
+                Tokens::LIGHT,
+                [[190, 192, 197], [175, 177, 182], [167, 169, 173]],
+                [189, 191, 195],
+            ),
+        ];
+        for (t, rows, dimmed_on) in cases {
+            let ([plain, hovered, pressed], dimmed_on) = (rows.map(on), on(dimmed_on));
+            let dimmed =
+                std::array::from_fn(|i| dimmed_on[i] + (t.text[i] - dimmed_on[i]) * SECONDARY_DIM);
+            for (what, ink, under) in [
+                ("plain", t.text_secondary, plain),
+                ("hovered", t.text_secondary_lit, hovered),
+                ("pressed", t.text_secondary_lit, pressed),
+                ("dimmed", dimmed, dimmed_on),
+            ] {
+                let (own, main) = (contrast(ink, under), contrast(t.text, under));
+                assert!(own >= 4.5, "{:?} {what}: {own:.2}", t.appearance);
+                assert!(own < main, "{:?} {what}: {own:.2} {main:.2}", t.appearance);
+            }
+            assert!(contrast(t.text, t.text_secondary) > 1.3, "visibly paler");
+            for ink in [t.text_secondary, t.text_secondary_lit] {
+                assert!(ink[0] == ink[1] && ink[1] == ink[2], "no hue: {ink:?}");
+            }
         }
     }
 

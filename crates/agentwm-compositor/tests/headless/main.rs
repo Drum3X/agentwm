@@ -20,6 +20,8 @@ mod measure;
 mod permissions;
 mod protocols;
 #[cfg(feature = "glass")]
+mod secondary;
+#[cfg(feature = "glass")]
 mod shell;
 mod support;
 #[cfg(feature = "glass")]
