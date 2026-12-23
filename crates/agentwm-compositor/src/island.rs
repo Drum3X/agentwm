@@ -895,7 +895,8 @@ impl State {
 
     /// What the island wants on `output` now.
     fn island_wants(&mut self, output: &Output, focused: bool) -> Wants {
-        if self.notice.as_ref().is_some_and(|n| n.expired()) {
+        let now = self.notice_clock();
+        if self.notice.as_ref().is_some_and(|n| n.expired(now)) {
             self.notice = None;
         }
         if self.island_error().is_none() {
@@ -945,13 +946,14 @@ impl State {
         let highlight = self.island.highlight;
         let selection = Tokens::for_dark(tone);
         // The row the user's own pointer is over, while the keys have not moved the highlight
-        // since; and the close button under it. Pressed while the button is held.
+        // since; and the close button under it, pressed while the button is held.
         let pressed = self.island.pressed;
         let hover = match self.island.pointer {
             Some(Hit::Row(r)) if !self.island.keyed => Some(r),
             _ => None,
         };
-        let close = (self.island.pointer == Some(Hit::Close), pressed);
+        let over_close = self.island.pointer == Some(Hit::Close);
+        let close = (over_close, over_close && pressed);
         let own = &mut self.own_ui;
         let screen = self.island.screens.entry(name).or_insert_with(Screen::new);
         let key: Key = (wants.main, ink, max_w as u32);

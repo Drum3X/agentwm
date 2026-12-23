@@ -997,6 +997,12 @@ impl Dispatch2<AgentwmGlassV1, Shell> for Quiet {
             agentwm_glass_v1::Event::LensLight { index, light } => {
                 if let Some(&id) = shell.lens_ids.get(index as usize) {
                     shell.lights.insert(id, light as f32);
+                    let known = shell
+                        .lens_ids
+                        .iter()
+                        .filter(|id| shell.lights.contains_key(id));
+                    let (known, of) = (known.count(), shell.lens_ids.len());
+                    shell.write(format_args!("light {known} of {of}"));
                 }
             }
             _ => return,

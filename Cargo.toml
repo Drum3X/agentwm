@@ -32,3 +32,7 @@ todo = "warn"
 # nested runs start in seconds and still render smoothly.
 [profile.dev.package."*"]
 opt-level = 3
+
+# The interface is painted on the CPU: without this the shell and the paint tests crawl.
+[profile.dev.package.agentwm-ui]
+opt-level = 2

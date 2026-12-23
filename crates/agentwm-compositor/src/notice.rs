@@ -2,7 +2,7 @@
 //! (drawn as the kit's Toast by `pieces`); and the small tag naming an agent on a window it
 //! works in, drawn here.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use smithay::{
@@ -26,28 +26,30 @@ pub enum NoticeKind {
 pub struct Notice {
     pub kind: NoticeKind,
     pub text: String,
-    shown_at: Instant,
+    /// On the clock of [`State::notice_clock`](crate::state::State::notice_clock).
+    shown_at: Duration,
     /// Drawn on first use for a given width and output scale.
     picture: Option<(u32, i32, MemoryRenderBuffer, (i32, i32))>,
 }
 
 impl Notice {
-    pub fn new(kind: NoticeKind, text: impl Into<String>) -> Self {
+    pub fn new(kind: NoticeKind, text: impl Into<String>, now: Duration) -> Self {
         Self {
             kind,
             text: text.into(),
-            shown_at: Instant::now(),
+            shown_at: now,
             picture: None,
         }
     }
 
     /// How long until an info notice goes away; None for notices that stay.
-    pub fn expires_in(&self) -> Option<Duration> {
-        (self.kind == NoticeKind::Info).then(|| INFO_FOR.saturating_sub(self.shown_at.elapsed()))
+    pub fn expires_in(&self, now: Duration) -> Option<Duration> {
+        (self.kind == NoticeKind::Info)
+            .then(|| INFO_FOR.saturating_sub(now.saturating_sub(self.shown_at)))
     }
 
-    pub fn expired(&self) -> bool {
-        self.kind == NoticeKind::Info && self.shown_at.elapsed() > INFO_FOR
+    pub fn expired(&self, now: Duration) -> bool {
+        self.kind == NoticeKind::Info && now.saturating_sub(self.shown_at) > INFO_FOR
     }
 
     /// The banner for an output `max_width` physical pixels wide, and its size.

@@ -516,9 +516,16 @@ impl State {
         }
     }
 
+    /// What notices are timed by: the real time, or the stepped clock when there is one, so a
+    /// notice stays for as many refreshes however slowly they are drawn.
+    pub fn notice_clock(&self) -> std::time::Duration {
+        self.stepped_clock
+            .unwrap_or_else(|| self.start_time.elapsed())
+    }
+
     pub fn show_notice(&mut self, kind: crate::notice::NoticeKind, text: impl Into<String>) {
         self.redraw_requested = true;
-        self.notice = Some(crate::notice::Notice::new(kind, text));
+        self.notice = Some(crate::notice::Notice::new(kind, text, self.notice_clock()));
     }
 
     /// Reads the config file again and applies it. A broken file leaves the current settings
@@ -904,10 +911,8 @@ impl State {
     /// Wakes the loop to draw again when the notice or an agent's window frame goes away.
     pub fn schedule_expiry(&mut self) {
         use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-        let notice = self
-            .notice
-            .as_ref()
-            .and_then(crate::notice::Notice::expires_in);
+        let now = self.notice_clock();
+        let notice = self.notice.as_ref().and_then(|n| n.expires_in(now));
         let touched = self
             .touched
             .values()

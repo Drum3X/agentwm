@@ -28,15 +28,12 @@ if [ "${AGENTWM_CHECK_IN_SHELL:-}" != "$repo" ]; then
 fi
 touch "$logs/started"
 
-# The names of the failed tests, and the test binaries that failed (one that crashes names no test).
+# The names of the failed tests: nextest lists each as `STATUS [time] (n/m) binary test`, where
+# a crash gives its signal as the status; the doc tests have the lines of `cargo test`.
 failed_tests() {
   awk '
-    /^test .* \.\.\. FAILED$/ { sub(/^test /, "  "); sub(/ \.\.\. FAILED$/, ""); print; next }
-    /^failures:$/ { list = 1; next }
-    list && /^    [^ ]/ { sub(/^    /, "  "); print; next }
-    /^error: .*targets? failed:$/ { targets = 1; list = 0; next }
-    targets && /^    `/ { sub(/^    /, "  in "); print; next }
-    /^test result:/ { list = 0 }
+    /^ *(FAIL|LEAK-FAIL|TIMEOUT|ABORT|SIG[A-Z0-9]+) +\[.*\] / { sub(/^.*\] +(\([^)]*\) +)?/, "  "); print; next }
+    /^test .* \.\.\. FAILED$/ { sub(/^test /, "  "); sub(/ \.\.\. FAILED$/, ""); print }
   ' "$1" | awk '!seen[$0]++'
 }
 
@@ -48,7 +45,7 @@ step() {
     return
   fi
   printf '%-7s FAILED  %4ds  %s\n' "$name" $((SECONDS - start)) "$log"
-  if [ "$name" = test ]; then
+  if [ "$name" = test ] || [ "$name" = doctest ]; then
     names=$(failed_tests "$log")
   fi
   if [ -n "$names" ]; then
@@ -62,7 +59,9 @@ step() {
 
 step fmt cargo fmt --all --check
 step clippy cargo clippy --workspace --all-targets -- -D warnings
-step test cargo test --workspace --no-fail-fast
+step test cargo nextest run --workspace --no-fail-fast
+# nextest does not run the examples in the documentation.
+step doctest cargo test --workspace --doc --no-fail-fast
 if [ "${1:-}" = --nix ]; then
   # Without the dev shell's libraries, which are not the ones nix itself was built with.
   step nix env -u LD_LIBRARY_PATH nix build .#default

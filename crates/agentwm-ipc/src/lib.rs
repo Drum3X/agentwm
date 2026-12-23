@@ -622,8 +622,13 @@ pub fn subscribe(socket: &Path) -> Result<impl Iterator<Item = Result<EventLine,
 }
 
 pub fn send(socket: &Path, request: &Request) -> Result<Reply, Error> {
+    send_within(socket, request, Duration::from_secs(10))
+}
+
+/// [`send`] with another limit on how long the reply may take.
+pub fn send_within(socket: &Path, request: &Request, limit: Duration) -> Result<Reply, Error> {
     let mut stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_read_timeout(Some(limit))?;
     stream.write_all(&encode(request))?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;

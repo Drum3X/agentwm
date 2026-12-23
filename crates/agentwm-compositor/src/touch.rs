@@ -40,7 +40,11 @@ impl State {
     /// Frames a user's window as worked in by this agent, for a while.
     pub fn mark_touched(&mut self, agent: &str, id: WindowId) -> Result<(), String> {
         let name: Arc<str> = self.agent(agent)?.name.clone();
-        let tag = Notice::new(NoticeKind::Agent, name.to_string());
+        let tag = Notice::new(
+            NoticeKind::Agent,
+            name.to_string(),
+            std::time::Duration::ZERO,
+        );
         self.touched.insert(
             id,
             Touched {

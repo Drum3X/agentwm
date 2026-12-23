@@ -1,0 +1,29 @@
+# Each test runs in a process of its own; those of tests/headless.rs start a compositor and
+# mostly wait for it.
+
+# Measures real-time frame pacing, so nothing else runs meanwhile. First, when nothing has to
+# be waited out for it.
+[[profile.default.overrides]]
+filter = 'test(=alt_tab_draws_a_new_evenly_moved_frame_on_every_refresh_while_it_opens)'
+threads-required = "num-test-threads"
+priority = 100
+
+# The longest ones: several compositors at once each, started early so the run does not end
+# waiting for one of them.
+[[profile.default.overrides]]
+filter = '''
+test(=the_glass_takes_the_theme_tint_and_a_faint_hint_of_what_is_behind_it)
+| test(=the_appearance_not_the_page_picks_light_or_dark)
+| test(=alt_tab_panel_material_follows_the_appearance_and_the_page_only_nudges_it)
+| test(=the_island_moves_on_every_refresh_and_rests_without_painting)
+| test(=alt_tab_fades_in_and_out_without_leaving_a_trail)
+'''
+threads-required = 3
+priority = 50
+
+[[profile.default.overrides]]
+filter = '''
+test(=alt_tab_blurs_what_is_behind_it_and_its_motions_show_frame_by_frame)
+| test(=the_island_page_is_a_button_that_grows_lists_and_buds_islets)
+'''
+priority = 50
