@@ -24,7 +24,7 @@ Kurallar [AGENTS.md](../AGENTS.md)'de. Özet:
 4. Görünen işlere, kodu yazmamış bir **denetçi** ajan `TASARIM.md`'ye göre bakar.
 5. Tasarım kararı gereken kart, sahibi cevap vermeden başlamaz (**?** ile işaretli).
 
-## A. Sağlamlaştırma (şimdi)
+## A. Sağlamlaştırma (bitti)
 
 Amaç: her kartın kontrolü hızlı ve güvenilir olsun.
 
@@ -35,15 +35,15 @@ Amaç: her kartın kontrolü hızlı ve güvenilir olsun.
 | A3 ✓ | `headless.rs` konulara bölündü | Bitti (2026-12-23). 17 dosya, en büyüğü 1.422 satır, test sayısı aynı. |
 | A4 ✓ | `agentwm-ui` dosyaları konulara bölündü | Bitti (2026-12-23). Her dosya 1.500 satırın altında; testler aynı, galeri görüntüleri eskisiyle ölçüm oynaması dışında aynı. |
 | A5 ✓ | Boşa çizilen kareler | Boşa çizim yokmuş: saniyede 144, her yenilemede çizen deneme ekranından geliyordu; gerçek ekranın kuralıyla sayı 0. Artık test bunu koruyor (`the_resting_island_draws_no_frames`). |
-| A6 | Özelliksiz derleme | `--no-default-features` testleri derleniyor ve `scripts/check`'e giriyor. |
+| A6 ✓ | Camsız derleme | Bitti (2026-12-23). Testler `--no-default-features` ile derleniyor ve `scripts/check` bunu her seferinde deniyor. |
 
-## B. Ada kütüphaneye taşınır
+## B. Ada kütüphaneye taşınır (şimdi)
 
 Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'nin `island` ve `select_list` bileşenleri gelir. Davranış [LIQUIDGLASS.md](LIQUIDGLASS.md) §11'de; güvenlik kuralı değişmez.
 
 | Kart | İş | Bitti sayılır |
 |---|---|---|
-| B0 **?** | Kalan görünüm soruları | Durgun adanın camı (berrak ya da buzlu) ve yan adacık boyları sahibiyle kararlaştırıldı. |
+| B0 **?** | Boştaki adanın camı | Berrak ya da buzlu, sahibiyle kararlaştırıldı. Yan adacıklar iki adada da aynı (32 px daire, 10 px boşluk), öyle kalır. |
 | B1 | Durgun hâl, not ve hata | Üçü kütüphane bileşeniyle; ayrılan "!" ve yeniden açma çalışıyor. |
 | B2 | İzin sorusu ve devredilen adım | Liste kütüphaneden; ajan girdisi testi aynen geçiyor. Ajan cevap beklerken de boşa kare yok (MCP her 250 ms soruyor ve her IPC isteği bir kare çizdiriyor: saniyede yaklaşık 4). |
 | B3 | Ekran paylaşımı ve eski kodun silinmesi | Kırmızı noktalı adacık; geçişte boş kare yok; eski çizim kodu yok. |
