@@ -48,6 +48,7 @@ Where things are written (docs are in Turkish, plain language; code, identifiers
 ## Git and releases
 
 - One branch, `main`. One commit per card. The worker commits; the main session pushes after the full check passes, without asking.
+- Install once, when all the work of the owner's request is finished, not after every card; in between only when the owner wants to try something.
 - GitHub CI runs only for finished stages: when a whole stage is done and approved, tag the commit `stage-N` and push the tag.
 - When the owner says to go on, the previous piece counts as approved.
 
