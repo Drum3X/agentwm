@@ -529,6 +529,31 @@ fn runs(frames: &[TracedFrame]) -> Vec<Vec<TracedFrame>> {
     out
 }
 
+/// How far (ms) a frame drawn `gap` ms after the last one moves the switcher: the whole
+/// refreshes that passed, but never more than the compositor's longest step (`MAX_DT` in
+/// switcher.rs).
+fn expected_step(gap: f64, refresh: f64) -> f64 {
+    const LONGEST: f64 = 1000.0 / 30.0;
+    (refresh * (gap / refresh).round().max(1.0)).min(LONGEST)
+}
+
+#[test]
+fn a_frame_is_expected_to_move_by_the_refreshes_that_passed_up_to_the_longest_step() {
+    let refresh = 1000.0 / 144.0;
+    let holds = |gap: f64, dt: f64| (dt - expected_step(gap, refresh)).abs() < 0.05;
+    // A frame that took 31 ms: five refreshes passed, more than one step may cover.
+    assert!(holds(34.60, 33.33));
+    assert!(!holds(34.60, 6.94));
+    assert!(!holds(34.60, 34.72));
+    // Below the limit, exactly the refreshes that passed.
+    for n in 1..=4 {
+        let passed = refresh * f64::from(n);
+        assert!(holds(passed + 1.0, passed));
+        assert!(!holds(passed, passed + refresh));
+        assert!(!holds(passed, passed - refresh));
+    }
+}
+
 #[test]
 fn alt_tab_draws_a_new_evenly_moved_frame_on_every_refresh_while_it_opens() {
     const REFRESH: f64 = 1000.0 / 144.0;
@@ -585,8 +610,7 @@ fn alt_tab_draws_a_new_evenly_moved_frame_on_every_refresh_while_it_opens() {
             );
             for w in opening[from..].windows(2) {
                 assert!(
-                    (w[1].dt - REFRESH * ((w[1].at - w[0].at) / REFRESH).round().max(1.0)).abs()
-                        < 0.05,
+                    (w[1].dt - expected_step(w[1].at - w[0].at, REFRESH)).abs() < 0.05,
                     "{tone} #{}: moved by {:.2} ms, not the refreshes that passed",
                     i + 1,
                     w[1].dt
