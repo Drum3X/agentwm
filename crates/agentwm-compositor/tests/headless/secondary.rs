@@ -200,7 +200,8 @@ fn the_highlight_and_its_hints_ink_move_without_painting() {
         })
         .expect("the highlight never faded");
         let last = text.lines().last().unwrap();
-        last.split(' ').next_back().unwrap().parse().unwrap()
+        // (Column 9 of the trace: `backend/headless.rs`.)
+        last.split(' ').nth(9).unwrap().parse().unwrap()
     };
     // The lightest pixel of row `row`'s number: its ink.
     let ink = |shot: &Image, row: u32| {
