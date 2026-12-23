@@ -766,6 +766,7 @@ fn an_allowed_agent_moves_no_focus_while_a_step_is_up() {
     };
     let moves = [
         UserOp::Focus { window },
+        UserOp::Close { window },
         UserOp::Action {
             action: "focus-workspace 3".into(),
         },

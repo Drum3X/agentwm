@@ -10,7 +10,7 @@ use std::{
 };
 
 use agentwm_agent::permissions::{
-    Access, Answer, Lasts, Permissions, Questions, Rule, Status, Target,
+    Access, Answer, Lasts, Permissions, Question, Questions, Rule, Status, Target,
 };
 use agentwm_gfx::design::Highlight;
 use agentwm_ipc::{GrantInfo, Reply};
@@ -194,26 +194,45 @@ fn describe(rule: &Rule) -> String {
     }
 }
 
+/// Why something the user allowed was not done; nothing of it was.
+pub enum NotDone {
+    /// What the user holds down is in the way: it passes by itself.
+    ForNow(String),
+    Refused(String),
+}
+
+impl From<String> for NotDone {
+    fn from(message: String) -> Self {
+        NotDone::Refused(message)
+    }
+}
+
 impl State {
     /// Whether `agent` may do what `rule` says now. Otherwise the reply to send: the ticket of
-    /// the question put to the user (pass it back to learn the answer), or a refusal.
-    pub fn may(&mut self, rule: Rule, reason: &str, ticket: Option<u64>) -> Result<(), Reply> {
+    /// the question put to the user (pass it back to learn the answer), or a refusal. The "once"
+    /// it used up comes along, to be given back when the request is not done.
+    fn may(
+        &mut self,
+        rule: Rule,
+        reason: &str,
+        ticket: Option<u64>,
+    ) -> Result<Option<Question>, Reply> {
         let now = Instant::now();
         self.asking.reread();
         // Also when a grant covers the request, so that a "once" is not kept for later.
-        let collected = ticket.map(|t| (t, self.asking.questions.collect(&rule, t, now)));
+        let collected = ticket.map(|t| (t, self.asking.questions.take(&rule, t, now)));
         if collected.is_some() {
             // Collecting drops questions that waited too long; the banner follows.
             self.show_question();
         }
         if self.asking.permissions.allows(&rule, now) {
-            return Ok(());
+            return Ok(None);
         }
         if let Some((ticket, collected)) = collected {
             match collected {
-                (Status::Granted, true) => return Ok(()),
+                (Status::Granted, Some(once)) => return Ok(Some(once)),
                 // A lasting grant that has run out or was taken back since.
-                (Status::Granted, false) => {}
+                (Status::Granted, None) => {}
                 (Status::Waiting, _) => return Err(Reply::Asked { ticket }),
                 (Status::Denied, _) => {
                     return Err(Reply::Error {
@@ -747,7 +766,10 @@ impl State {
         let input = matches!(op, UserOp::Input { .. } | UserOp::A11y { touch: true, .. });
         let moves = matches!(
             op,
-            UserOp::Focus { .. } | UserOp::Action { .. } | UserOp::Launch { .. }
+            UserOp::Focus { .. }
+                | UserOp::Close { .. }
+                | UserOp::Action { .. }
+                | UserOp::Launch { .. }
         );
         if (input || moves) && self.banner_shown() {
             self.asking.reread();
@@ -769,14 +791,46 @@ impl State {
                 _ => {}
             }
         }
-        if let Err(reply) = self.may(rule, reason, ticket) {
-            return reply;
-        }
+        let once = match self.may(rule, reason, ticket) {
+            Ok(once) => once,
+            Err(reply) => return reply,
+        };
         self.redraw_requested |= crate::ipc::op_draws(&op);
         if self.needs_relayout {
             self.relayout();
         }
-        let reply = match op {
+        let done = self.carry_out(agent, op, action, &user_screens);
+        if self.needs_relayout {
+            self.relayout();
+        }
+        let not_done = match done {
+            Ok(reply) => return reply,
+            Err(not_done) => not_done,
+        };
+        if let Some(once) = once {
+            self.asking.questions.give_back(once);
+        }
+        match (not_done, ticket) {
+            // Asked for again, it goes through once the user lets go.
+            (NotDone::ForNow(_), Some(ticket)) => Reply::Asked { ticket },
+            (NotDone::ForNow(message) | NotDone::Refused(message), _) => error(message),
+        }
+    }
+
+    /// Does `op`, which the user allowed. `NotDone` gives the agent its yes back, so only when
+    /// it got nothing of what it asked for.
+    fn carry_out(
+        &mut self,
+        agent: &str,
+        op: agentwm_ipc::UserOp,
+        action: Option<agentwm_config::Action>,
+        user_screens: &[String],
+    ) -> Result<Reply, NotDone> {
+        use agentwm_ipc::UserOp;
+        let info = |state: &State, id: u64| state.window_info().into_iter().find(|w| w.id == id);
+        // A picture that failed may be written in part already: that counts as done.
+        let error = |message: String| Reply::Error { message };
+        Ok(match op {
             UserOp::Clipboard { text: Some(text) } => {
                 let seat = self.seat.clone();
                 self.write_clipboard(&seat, text);
@@ -786,10 +840,8 @@ impl State {
             }
             UserOp::Clipboard { text: None } => {
                 let seat = self.seat.clone();
-                match self.read_clipboard(&seat) {
-                    Ok(text) => Reply::Clipboard { text },
-                    Err(message) => Reply::Error { message },
-                }
+                let text = self.read_clipboard(&seat)?;
+                Reply::Clipboard { text }
             }
             UserOp::Notifications { limit } => Reply::Notifications {
                 notifications: self.latest_notifications(limit.clamp(1, 50)),
@@ -820,9 +872,9 @@ impl State {
                 window: Some(id),
             } => {
                 let Some(w) = info(self, id).filter(|w| w.visible) else {
-                    return error(format!(
+                    return Err(NotDone::Refused(format!(
                         "window {id} is not shown now; it can be brought up with user_window"
-                    ));
+                    )));
                 };
                 let Reply::Outputs { outputs } = self.handle_ipc(agentwm_ipc::Request::Outputs)
                 else {
@@ -847,13 +899,10 @@ impl State {
             }
             UserOp::HandOver { .. } => unreachable!("answered above"),
             UserOp::A11y { window, touch } => {
+                let w = info(self, window).ok_or("the window is gone".to_string())?;
                 if touch {
-                    if let Err(message) = self.mark_touched(agent, agentwm_layout::WindowId(window))
-                    {
-                        return error(message);
-                    }
+                    self.mark_touched(agent, agentwm_layout::WindowId(window))?;
                 }
-                let w = info(self, window).expect("checked above");
                 let others = self
                     .window_info()
                     .into_iter()
@@ -867,10 +916,8 @@ impl State {
                 }
             }
             UserOp::Input { window, events } => {
-                match self.user_input(agent, agentwm_layout::WindowId(window), events) {
-                    Ok(()) => Reply::Ok,
-                    Err(message) => error(message),
-                }
+                self.user_input(agent, agentwm_layout::WindowId(window), events)?;
+                Reply::Ok
             }
             UserOp::Action { .. } => {
                 self.run_action(action.expect("parsed above"));
@@ -896,10 +943,6 @@ impl State {
                 self.spawn(&command);
                 Reply::Ok
             }
-        };
-        if self.needs_relayout {
-            self.relayout();
-        }
-        reply
+        })
     }
 }

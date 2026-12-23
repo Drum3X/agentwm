@@ -23,6 +23,7 @@ use smithay::{
 };
 
 use crate::{
+    ask::NotDone,
     notice::{Notice, NoticeKind},
     state::State,
 };
@@ -78,6 +79,50 @@ impl State {
             .is_some_and(|(s, _)| self.part_of_window(&s, id))
     }
 
+    /// What the user holds down that `events` would mix with. Looked at before anything is
+    /// moved for them, since it is asked again and again until the user lets go.
+    fn held_in_the_way(&self, events: &[SeatEvent]) -> Option<&'static str> {
+        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let presses = |e: &SeatEvent| matches!(e, SeatEvent::Key { pressed: true, .. });
+        let mods = keyboard.modifier_state().serialized;
+        if mods.depressed | mods.latched != 0 && events.iter().any(presses) {
+            return Some(
+                "the user is holding a modifier key (Shift, Ctrl, Alt or Super), which would \
+                 change what is typed; nothing was done. Try again in a moment",
+            );
+        }
+        // A menu's grab only keeps other programs' surfaces from getting anything; any other
+        // comes from a button held down.
+        let menu = pointer
+            .with_grab(|_, g| g.is::<PopupPointerGrab<State>>())
+            .unwrap_or(false);
+        let dragging = !self.user_buttons.is_empty() || (pointer.is_grabbed() && !menu);
+        let users_keys = keyboard.pressed_keys();
+        events.iter().find_map(|event| match event {
+            SeatEvent::Motion { .. }
+            | SeatEvent::Wheel { .. }
+            | SeatEvent::Button { pressed: true, .. }
+                if dragging =>
+            {
+                Some(
+                    "the user is holding a mouse button; nothing was done. Try again in a \
+                     moment",
+                )
+            }
+            SeatEvent::Key {
+                code,
+                pressed: true,
+            } if users_keys.contains(&Keycode::new(code + 8)) && !self.kept_from_windows(*code) => {
+                Some(
+                    "the user is holding down a key this input needs; nothing was done. Try \
+                     again in a moment",
+                )
+            }
+            _ => None,
+        })
+    }
+
     /// Refuses `events` when any of them would reach something else than window `id`, shown at
     /// `rect` and focused. Checked for all of them before the first is sent, so that no drag
     /// stops halfway; programs cannot change anything in between.
@@ -89,26 +134,12 @@ impl State {
     ) -> Result<(), String> {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
-        // A menu's grab only keeps other programs' surfaces from getting anything; any other
-        // comes from a button held down.
-        let menu = pointer
-            .with_grab(|_, g| g.is::<PopupPointerGrab<State>>())
-            .unwrap_or(false);
-        let dragging = !self.user_buttons.is_empty() || (pointer.is_grabbed() && !menu);
-        let users_keys = keyboard.pressed_keys();
         let mut at = pointer.current_location();
         for event in events {
             match event {
                 SeatEvent::Motion { .. }
                 | SeatEvent::Wheel { .. }
                 | SeatEvent::Button { pressed: true, .. } => {
-                    if dragging {
-                        return Err(
-                            "the user is holding a mouse button; nothing was done. Try again in a \
-                             moment"
-                                .into(),
-                        );
-                    }
                     let moved = matches!(event, SeatEvent::Motion { .. });
                     if let SeatEvent::Motion { x, y } = event {
                         at = inside(rect, *x, *y);
@@ -141,16 +172,6 @@ impl State {
                             id.0
                         ));
                     }
-                    if let SeatEvent::Key { code, .. } = event
-                        && users_keys.contains(&Keycode::new(code + 8))
-                        && !self.kept_from_windows(*code)
-                    {
-                        return Err(
-                            "the user is holding down a key this input needs; nothing was done. \
-                             Try again in a moment"
-                                .into(),
-                        );
-                    }
                 }
                 SeatEvent::Button { pressed: false, .. }
                 | SeatEvent::Key { pressed: false, .. }
@@ -175,9 +196,10 @@ impl State {
         agent: &str,
         id: WindowId,
         events: Vec<SeatEvent>,
-    ) -> Result<(), String> {
+    ) -> Result<(), NotDone> {
         if self.taken_over().is_some() {
-            return Err("the user has taken over an agent's screen; try again later".into());
+            let message = "the user has taken over an agent's screen; try again later";
+            return Err(NotDone::Refused(message.into()));
         }
         let window = self
             .windows
@@ -187,20 +209,15 @@ impl State {
         let events = self.as_keys(events)?;
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
         let before = keyboard.modifier_state().serialized;
-        let presses = |e: &SeatEvent| matches!(e, SeatEvent::Key { pressed: true, .. });
-        if before.depressed | before.latched != 0 && events.iter().any(presses) {
-            return Err(
-                "the user is holding a modifier key (Shift, Ctrl, Alt or Super), which would \
-                 change what is typed; nothing was done. Try again in a moment"
-                    .into(),
-            );
+        if let Some(message) = self.held_in_the_way(&events) {
+            return Err(NotDone::ForNow(message.into()));
         }
         self.workspaces.focus_window(id);
         self.relayout();
         let rect = self
             .space
             .element_geometry(&window)
-            .ok_or("the window is not on screen")?
+            .ok_or("the window is not on screen".to_string())?
             .to_f64();
         let surface = window.toplevel().map(|t| t.wl_surface().clone());
         let pointer = self.seat.get_pointer().expect("seat has a pointer");

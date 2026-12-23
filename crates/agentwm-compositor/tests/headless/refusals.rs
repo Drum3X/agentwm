@@ -8,6 +8,7 @@ use agentwm_ipc::{Reply, Request, SeatEvent, UserOp};
 use crate::support::{Agentwm, CLIENT, PATIENCE, refused_before, wait_for};
 
 const KEY_ESC: u32 = 1;
+const KEY_1: u32 = 2;
 const SUPER: u32 = 125;
 const KEY_A: u32 = 30;
 const SETTLED: Duration = Duration::from_millis(700);
@@ -130,4 +131,133 @@ fn a_no_wears_off_and_only_the_users_own_no_counts() {
     .expect("never asked again");
     let held = no.elapsed();
     assert!(held > Duration::from_millis(1500), "{held:?}");
+}
+
+#[test]
+fn a_single_yes_waits_until_the_user_lets_go_and_is_used_once() {
+    let agentwm = start("rf-held", &[]);
+    let window = agentwm.window("user").id;
+    let log = || std::fs::read_to_string(agentwm.dir.join("user.log")).unwrap_or_default();
+    let presses = |code: u32| log().matches(&format!("seat0 key {code} true")).count();
+    agentwm.send(Request::PointerMotion { x: 300.0, y: 600.0 });
+    let mouse = |pressed| {
+        agentwm.send(Request::PointerButton {
+            button: 272,
+            pressed,
+        });
+    };
+    let shift = |pressed| agentwm.key(42, pressed);
+    let press_a = |pressed| agentwm.key(KEY_A, pressed);
+    let click = UserOp::Input {
+        window,
+        events: vec![SeatEvent::Wheel { dx: 0.0, dy: 1.0 }],
+    };
+    let holds: [(&dyn Fn(bool), UserOp); 3] = [
+        (&shift, text(window, "b")),
+        (&press_a, text(window, "ab")),
+        (&mouse, click),
+    ];
+    for (i, (hold, op)) in holds.iter().enumerate() {
+        let ticket = asked(send(&agentwm, "claude", op, None));
+        answer(&agentwm, KEY_1);
+        hold(true);
+        for _ in 0..3 {
+            let reply = send(&agentwm, "claude", op, Some(ticket));
+            assert_eq!(reply, Reply::Asked { ticket }, "{i}");
+        }
+        hold(false);
+        assert_eq!(send(&agentwm, "claude", op, Some(ticket)), Reply::Ok, "{i}");
+        // Used: the same ticket, and none, only ask again.
+        let next = asked(send(&agentwm, "claude", op, Some(ticket)));
+        assert_ne!(next, ticket, "{i}: used twice");
+        answer(&agentwm, KEY_1);
+        assert_eq!(send(&agentwm, "claude", op, Some(next)), Reply::Ok);
+    }
+    wait_for(PATIENCE, || (presses(48) == 4).then_some(())).expect("not typed twice each");
+    // Once by the user, twice by the agent.
+    assert_eq!(presses(KEY_A), 3, "{}", log());
+}
+
+#[test]
+fn a_single_yes_outlives_a_request_that_was_refused() {
+    let agentwm = start("rf-undone", &[]);
+    let window = agentwm.window("user").id;
+    let good = text(window, "b");
+    // No such character on the layout; then a place something else lies over: the pointer is
+    // far from the window.
+    let ticket = asked(send(&agentwm, "claude", &text(window, "字"), None));
+    answer(&agentwm, KEY_1);
+    let off = send(&agentwm, "claude", &text(window, "字"), Some(ticket));
+    assert!(
+        matches!(&off, Reply::Error { message } if message.contains("keyboard layout")),
+        "{off:?}"
+    );
+    agentwm.send(Request::PointerMotion {
+        x: 1200.0,
+        y: 600.0,
+    });
+    let wheel = UserOp::Input {
+        window,
+        events: vec![SeatEvent::Wheel { dx: 0.0, dy: 1.0 }],
+    };
+    let off = send(&agentwm, "claude", &wheel, Some(ticket));
+    assert!(
+        matches!(&off, Reply::Error { message } if message.contains("not over window")),
+        "{off:?}"
+    );
+    // For exactly that right only, and no other agent's.
+    let other = asked(send(&agentwm, "claude", &UserOp::Desktop, Some(ticket)));
+    assert_ne!(other, ticket);
+    answer(&agentwm, KEY_ESC);
+    let other = asked(send(&agentwm, "codex", &good, Some(ticket)));
+    assert_ne!(other, ticket);
+    answer(&agentwm, KEY_ESC);
+    // An agent that starts over (its tool call ended with the error) is not asked about again.
+    assert_eq!(asked(send(&agentwm, "claude", &good, None)), ticket);
+    assert_eq!(send(&agentwm, "claude", &good, Some(ticket)), Reply::Ok);
+    assert_ne!(asked(send(&agentwm, "claude", &good, None)), ticket);
+    answer(&agentwm, KEY_ESC);
+
+    // A picture of a window that is not shown is none.
+    let picture = |window| UserOp::Screenshot {
+        path: agentwm.dir.join("window.png"),
+        output: None,
+        window,
+    };
+    agentwm.action("focus-workspace 3");
+    let ticket = asked(send(&agentwm, "claude", &picture(Some(window)), None));
+    answer(&agentwm, KEY_1);
+    let off = send(&agentwm, "claude", &picture(Some(window)), Some(ticket));
+    assert!(
+        matches!(&off, Reply::Error { message } if message.contains("not shown now")),
+        "{off:?}"
+    );
+    agentwm.action("focus-workspace 1");
+    let taken = send(&agentwm, "claude", &picture(Some(window)), Some(ticket));
+    assert!(matches!(taken, Reply::Desktop { .. }), "{taken:?}");
+    let next = asked(send(
+        &agentwm,
+        "claude",
+        &picture(Some(window)),
+        Some(ticket),
+    ));
+    assert_ne!(next, ticket, "used twice");
+}
+
+/// Asked again and again while the user drags something, it must not take their window's focus.
+#[test]
+fn input_that_waits_for_the_user_leaves_their_focus_alone() {
+    let agentwm = start("rf-focus", &[]);
+    let window = agentwm.window("user").id;
+    agentwm.spawn_client("other", "00ff00");
+    agentwm.wait_for_window("other");
+    let op = text(window, "b");
+    let ticket = asked(send(&agentwm, "claude", &op, None));
+    answer(&agentwm, KEY_1);
+    agentwm.key(42, true);
+    let reply = send(&agentwm, "claude", &op, Some(ticket));
+    assert_eq!(reply, Reply::Asked { ticket });
+    assert!(agentwm.window("other").focused);
+    agentwm.key(42, false);
+    assert_eq!(send(&agentwm, "claude", &op, Some(ticket)), Reply::Ok);
 }

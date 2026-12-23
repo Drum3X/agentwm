@@ -234,6 +234,13 @@ pub struct Question {
     once: bool,
 }
 
+impl Question {
+    /// Whether it holds a "once" nothing was done with yet.
+    fn unused(&self) -> bool {
+        self.once && self.status == Status::Granted
+    }
+}
+
 /// Questions waiting for the user, oldest first, and the answers not yet collected.
 #[derive(Debug)]
 pub struct Questions {
@@ -285,13 +292,14 @@ impl Questions {
             .filter(|left| !left.is_zero())
     }
 
-    /// Asks, unless the same agent already waits for the same thing; returns the ticket.
+    /// Asks, unless the same agent already waits for the same thing or has a "once" for it that
+    /// is not used yet; returns the ticket.
     pub fn ask(&mut self, rule: Rule, reason: &str, now: Instant) -> u64 {
         self.expire(now);
         if let Some(q) = self
             .list
             .iter()
-            .find(|q| q.status == Status::Waiting && q.rule == rule)
+            .find(|q| (q.status == Status::Waiting || q.unused()) && q.rule == rule)
         {
             return q.ticket;
         }
@@ -343,24 +351,28 @@ impl Questions {
 
     /// The state of `ticket` for a request that needs `wanted`: it answers only for the exact
     /// rule the user was shown, and stays as it was for any other. A collected "once" grant
-    /// lets one request through (true in the second field) and is then gone; a lasting one is
-    /// up to [`Permissions`] alone.
-    pub fn collect(&mut self, wanted: &Rule, ticket: u64, now: Instant) -> (Status, bool) {
+    /// lets one request through: it is taken out and handed over, to [`Self::give_back`] when
+    /// that request was not done after all. A lasting one is up to [`Permissions`] alone.
+    pub fn take(&mut self, wanted: &Rule, ticket: u64, now: Instant) -> (Status, Option<Question>) {
         self.expire(now);
         let Some(i) = self
             .list
             .iter()
             .position(|q| q.ticket == ticket && q.rule == *wanted)
         else {
-            return (Status::Expired, false);
+            return (Status::Expired, None);
         };
-        let q = &self.list[i];
-        let status = q.status;
-        let once = q.once;
-        if status != Status::Waiting {
-            self.list.remove(i);
+        let status = self.list[i].status;
+        if status == Status::Waiting {
+            return (status, None);
         }
-        (status, once && status == Status::Granted)
+        (status, Some(self.list.remove(i)).filter(Question::unused))
+    }
+
+    /// The request a "once" was taken for was not done: it is good again for the rest of its
+    /// time, still for one request.
+    pub fn give_back(&mut self, once: Question) {
+        self.list.push(once);
     }
 
     /// Drops every question of `agent` (it was stopped), or of all agents.
@@ -385,6 +397,14 @@ impl Questions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Questions {
+        /// The state of a ticket, and whether it lets one request through.
+        fn collect(&mut self, wanted: &Rule, ticket: u64, now: Instant) -> (Status, bool) {
+            let (status, once) = self.take(wanted, ticket, now);
+            (status, once.is_some())
+        }
+    }
 
     fn rule(agent: &str, access: Access, target: Target) -> Rule {
         Rule {
@@ -581,6 +601,44 @@ mod tests {
             q.ask(kate.clone(), "", t);
             q.answer_shown(Answer::Deny, t).unwrap();
             assert_eq!(q.refused(&kate, t), Some(held));
+        }
+    }
+
+    #[test]
+    fn a_once_given_back_is_good_for_its_rule_and_time_and_one_request() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let kate = rule("claude", Access::Touch, app("kate"));
+        let foot = rule("claude", Access::Touch, app("foot"));
+        let mut q = Questions::default();
+        let ticket = q.ask(kate.clone(), "", t);
+        q.answer_shown(Answer::Once, t).unwrap();
+        for _ in 0..2 {
+            let once = q.take(&kate, ticket, t + s(1)).1.expect("the yes");
+            // While it is out it is nobody else's.
+            assert_eq!(q.collect(&kate, ticket, t + s(1)), (Status::Expired, false));
+            q.give_back(once);
+        }
+        assert_eq!(q.collect(&foot, ticket, t + s(1)), (Status::Expired, false));
+        // Asked for again it is found, not asked anew; another rule is.
+        assert_eq!(q.ask(kate.clone(), "", t + s(1)), ticket);
+        assert!(q.shown().is_none());
+        assert_ne!(q.ask(foot.clone(), "", t + s(1)), ticket);
+        assert_eq!(q.collect(&kate, ticket, t + s(1)), (Status::Granted, true));
+        assert_ne!(q.ask(kate.clone(), "", t + s(1)), ticket, "used twice");
+
+        // Its time runs on, and taking rights back takes it too.
+        for revoked in [false, true] {
+            let mut q = Questions::default();
+            let ticket = q.ask(kate.clone(), "", t);
+            q.answer_shown(Answer::Once, t).unwrap();
+            let once = q.take(&kate, ticket, t + WAIT - s(1)).1.unwrap();
+            q.give_back(once);
+            if revoked {
+                q.revoke(Some("claude"), None);
+            }
+            let later = if revoked { t } else { t + WAIT };
+            assert_eq!(q.collect(&kate, ticket, later), (Status::Expired, false));
         }
     }
 
