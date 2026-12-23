@@ -14,3 +14,11 @@ Oturumu yeniden açtıktan sonra:
 
 1. Üstteki adanın üstüne gel, basılı tut, bırak: hafifçe şişip parlamalı, başlık hep okunmalı.
 2. Koyu temada beyaz bir sayfanın üstünde basılı tut: parlama burada çok hafif. Yeterince hissediliyor mu?
+
+## İzin sorusu ve ada (B3, S1–S12)
+
+Oturumu yeniden açtıktan sonra:
+
+1. Bir ajandan masaüstü izni iste. Hiçbir şey yazmıyorken 1–4, oklar ve Enter eskisi gibi mi? Sonra bir yere yazı yazarken iste: vurgu görünmemeli, Enter cevap vermemeli, ok tuşundan sonra vermeli. Rahatsız ediyor mu?
+2. Soru açılırken ve kapanırken adaya bak: ada boş kalmadan, yazı kesik ya da üst üste görünmeden geçiyor mu? (Açılışın ilk 0,1 saniyesi şüpheli.)
+3. Soru ekrandayken Ctrl+Alt+F3'e geç, sonra kendi oturumuna geri dön (çoğunlukla Ctrl+Alt+F1 ya da F2): soru duruyor ve cevaplanabiliyor mu?

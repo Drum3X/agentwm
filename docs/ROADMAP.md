@@ -8,7 +8,7 @@ Bu dosya yalnız **nerede olduğumuzu ve sıradaki işleri** tutar. Mimari ve ka
 2. Ajanların birinci sınıf kullanıcı olduğu bir masaüstü: insanın yapabildiğini ajan yapısal bir API ile yapabilir, ajanın yaptığını insan görebilir ve durdurabilir.
 3. Kendi shell'iyle tam bir masaüstü ortamı, tek tasarım diliyle.
 
-## Durum (2026-12-23)
+## Durum (2026-12-24)
 
 - **Bitti ve onaylandı:** Aşama 0–6 (pencere yöneticisi, ajan API'si, izinler, gerçek oturum, ajan araçları).
 - **Aşama 7 (kendi shell'imiz) sürüyor.** Cam motoru, metin, shell protokolü, bileşen kütüphanesi (Button'dan Sweep'e ve Island'a), tek tema sistemi, camlı Alt-Tab, compositor adası ve tasarım rehberi (L7c) bitti; L7c sahibinin denemesini bekliyor.
@@ -19,7 +19,7 @@ Bu dosya yalnız **nerede olduğumuzu ve sıradaki işleri** tutar. Mimari ve ka
 Kurallar [AGENTS.md](../AGENTS.md)'de. Özet:
 
 1. İş **kart** olarak yürür: tek sonucu olan, 15–30 dakikada bitecek, tek commit'lik parça. Daha büyükse bölünür.
-2. Aynı anda **bir işçi** çalışır; yalnız ilgili testleri koşar, commit atar, rapor verir.
+2. Kural olarak **bir işçi** çalışır; dosyaları çakışmayan kartlarda ikisi yan yana (ikincisi kendi worktree'sinde). İşçi yalnız ilgili testleri koşar, commit atar, rapor verir.
 3. Kontrolleri ve kurulumu ana oturum başlatır; işçi beklemez. **Hızlı kontrol** (`scripts/check`) her kartta, push'tan önce; **tam kontrol** (`scripts/check --full`) ve **kurulum** (`scripts/install`) bir kez: istenen işlerin hepsi bitince. Tam kontrolden geçmeyen commit kurulmaz.
 4. Görünen işlere, kodu yazmamış bir **denetçi** ajan `TASARIM.md`'ye göre bakar.
 5. Tasarım kararı gereken kart, sahibi cevap vermeden başlamaz (**?** ile işaretli).
@@ -69,8 +69,8 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | S8 ✓ | Adım açıkken odak oynamaz | Bitti (f7076b2). İzinli ajan, devredilen adım açıkken başka pencereyi öne getiremez; devralma sırasında adımın cevabı kaybolmaz. |
 | S9 ✓ | Hayır denen istek 5 dk sorulmaz | Bitti (fa98af2). Sahibinin kararı (2026-12-23): aynı ajanın aynı isteği 5 dakika ekrana gelmeden reddedilir. |
 | S10 ✓ | Evet boşa harcanmaz | Bitti (06841ad). Gerçekleşmeyen istek "Bir kez"i harcamaz, izin yine tek kullanımlık; soru ya da adım açıkken ajan pencere kapatamaz. |
-| S11 | Son denetimin küçük bulguları | "Bir kez" yalnız sorulan işe; ajanın kendi programı kullanıcının klavyesini alamaz; tıklama kullanıcının tuttuğu tuşla karışmaz; reddedilen girdi odağı oynatmaz. |
-| S12 | Yazarken çıkan soru önce ok ya da fare ister | Sahibinin kararı (2026-12-24): yazı yazılırken çıkan ya da üstüne yazı yazılan soruda Enter ve rakamlar, ancak bir ok tuşundan ya da fare satıra geldikten sonra cevaplar. Esc her zaman "Hayır". |
+| S11 ✓ | Son denetimin küçük bulguları | Bitti (2f83f80, b6c935b). "Bir kez" yalnız sorulan işe; ajanın kendi programı kullanıcının klavyesini alamaz; tıklama kullanıcının tuttuğu tuşla karışmaz; reddedilen girdi odağı oynatmaz. |
+| S12 ✓ | Yazarken çıkan soru önce ok ya da fare ister | Bitti (bfaf36e). Sahibinin kararı (2026-12-24): yazı yazılırken çıkan ya da üstüne yazı yazılan soruda Enter ve rakamlar, ancak bir ok tuşundan ya da fare satıra geldikten sonra cevaplar. Esc her zaman "Hayır". |
 | B3b ✓ | Adanın eski kodunun silinmesi | Bitti (6108b6b, df94a1e). Kütüphaneye taşınan işin compositor'da kalan kopyası yok; `src/island.rs` ve `tests/headless/island.rs` 1.500 satırın altında; davranış aynı. |
 
 ## C. Shell parçaları
@@ -106,3 +106,9 @@ Bir karta denk gelince yapılır; kendi başına iş açılmaz.
 - Ayar hatası iletisinde uzun yol kelime ortasından bölünüyor.
 - Dialog, popover ve slide sayfaları kare başına hâlâ 3 ms'nin üstünde (p95).
 - Renkli (mavi) düğme basılıyken beyaz yazısının altında soluyor; açık temada tamamen saydam cam da koyu ya da renkli sayfada öyle. Berrak düğmenin sınırı (`theme::lit_max`) bunlara uygulanmadı; önce sahibine sorulur.
+- İzin sorusu yalnız hakkı ve ajanın gerekçesini gösteriyor; tam olarak ne yapılacağını (hangi pencere, hangi komut) göstermiyor **?**. Sıradaki tasarım sorusu.
+- Paylaşım noktası adada 8 px, kütüphanede 10 px; "!" de iki yerde farklı **?**.
+- `UserOp::A11y` ajana oturumun erişilebilirlik yolunu veriyor ve tek pencereyle sınırı yalnız MCP sunucusu koyuyor (Aşama 9 ile birlikte).
+- Adı olmayan programların (app id'siz) hepsi izinlerde "?" altında toplanıyor.
+- Hayır denen bir ajan başka bir izni hemen sorabilir ve adım devretmenin tekrar sınırı yok; rahatsız ederse ele alınır.
+- `tests/headless/island.rs` 1.500 satır sınırına yakın; sıradaki ekleme bölerek yapılır.

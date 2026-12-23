@@ -13,10 +13,10 @@ Where things are written (docs are in Turkish, plain language; code, identifiers
 ## How work runs
 
 - Work moves in **cards** from `docs/ROADMAP.md`: one outcome, one commit, about 15-30 minutes. Split a bigger one before starting it.
-- **Main session (orchestrator):** talks with the owner, settles design questions, briefs one worker at a time, runs the quick check (`scripts/check`) after each card, the full one (`scripts/check --full`) and the install (`scripts/install`) once when the whole request is done, looks at the result, updates the docs' state. It does not write code.
+- **Main session (orchestrator):** talks with the owner, settles design questions, briefs the workers, runs the quick check (`scripts/check`) after each card, the full one (`scripts/check --full`) and the install (`scripts/install`) once when the whole request is done, looks at the result, updates the docs' state. It does not write code.
 - **Worker (subagent):** does one card. Reads only what the brief names, runs only the tests its change touches, commits, reports, stops. It does not run the full check, install, or start the next card.
 - **Reviewer (fresh subagent, read-only):** for visible changes. Compares screenshots and the diff with `docs/TASARIM.md` and reports only real violations.
-- Workers run one after another; two at once only when they touch different crates and each has its own worktree.
+- Workers run one after another; several at once when their files do not overlap, each extra one in its own worktree. At most two run heavy tests at the same time: load breaks timing tests. Read-only reviewers may run at any time.
 - A brief names: the outcome, the files to start from, what is out of scope, the tests to run, the evidence to bring back. Under about 40 lines; it points to the docs instead of repeating them.
 
 ### Worker rules
