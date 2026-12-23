@@ -336,3 +336,47 @@ fn typing_shortcuts_and_drags_of_an_agent_work_as_before() {
     desk.refused(vec![key(CTRL, true), text("中")], "not in the keyboard");
     desk.next_key_is_plain();
 }
+
+#[test]
+fn an_agents_programs_neither_take_the_users_keyboard_nor_end_their_launcher() {
+    let desk = Desk::start("ak-launcher");
+    let path = |name: &str| desk.agentwm.dir.join(name).display().to_string();
+    let read = |name: &str| std::fs::read_to_string(path(name)).unwrap_or_default();
+    let has = |name: &str, line: &str| {
+        wait_for(PATIENCE, || read(name).contains(line).then_some(()))
+            .unwrap_or_else(|| panic!("never {line:?} in {name}:\n{}", read(name)));
+    };
+    let launch = |args: &[&str]| {
+        let command = [&[CLIENT], args].concat();
+        let reply = desk.agentwm.send(Request::Launch {
+            agent: "claude".into(),
+            command: command.iter().map(|a| a.to_string()).collect(),
+        });
+        assert!(!matches!(reply, Reply::Error { .. }), "{reply:?}");
+    };
+    let log = path("agents.log");
+    launch(&["--launcher", "0000ff", "--log-input", &log]);
+    has("agents.log", "launcher shown");
+    desk.next_key_is_plain();
+    assert_eq!(desk.count("seat0 unfocus"), 0, "{}", desk.log());
+
+    // The user's own launcher does get it, and keeps it when an agent's window comes forward.
+    desk.agentwm.action(&format!(
+        "spawn {CLIENT} --app-id menu --launcher 0000ff --log-input {}",
+        path("menu.log")
+    ));
+    has("menu.log", "seat0 focus launcher");
+    launch(&["--app-id", "eager", "--activate"]);
+    wait_for(PATIENCE, || {
+        let windows = desk.agentwm.windows();
+        let done = |w: &agentwm_ipc::WindowInfo| w.title.as_deref() == Some("activated");
+        windows.iter().any(done).then_some(())
+    })
+    .expect("never activated");
+    desk.tap(KEY_B);
+    has("menu.log", &format!("seat0 key {KEY_B} true"));
+    let menu = read("menu.log");
+    let (_, since) = menu.rsplit_once("seat0 focus launcher").unwrap();
+    assert!(!since.contains("focus"), "{menu}");
+    assert_eq!(desk.count(&format!("seat0 key {KEY_B} true")), 0);
+}

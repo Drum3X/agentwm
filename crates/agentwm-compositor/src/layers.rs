@@ -81,6 +81,14 @@ impl WlrLayerShellHandler for State {
     }
 }
 
+/// Whether a layer surface is of one of the user's programs. An agent's never touch the user's
+/// `layer_focus`.
+fn is_users(surface: &WlSurface) -> bool {
+    surface
+        .client()
+        .is_some_and(|c| crate::agents::for_user(&c))
+}
+
 impl State {
     /// Handles a commit to a layer surface; returns false when `surface` is not one.
     pub fn layer_commit(&mut self, surface: &WlSurface) -> bool {
@@ -124,6 +132,7 @@ impl State {
             let wants = layer.cached_state().keyboard_interactivity;
             if wants == KeyboardInteractivity::Exclusive
                 && matches!(layer.layer(), Layer::Top | Layer::Overlay)
+                && is_users(surface)
             {
                 self.layer_focus = Some(surface.clone());
                 self.needs_relayout = true;
@@ -205,7 +214,7 @@ impl State {
                     l.cached_state().keyboard_interactivity != KeyboardInteractivity::None
                 })
         });
-        if accepts {
+        if accepts && is_users(&root) {
             self.layer_focus = Some(root);
             self.needs_relayout = true;
         }

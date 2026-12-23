@@ -528,7 +528,10 @@ impl smithay::wayland::xdg_activation::XdgActivationHandler for State {
         let Some((id, _)) = self.window_for_surface(&surface) else {
             return;
         };
-        self.layer_focus = None;
+        // An agent's window comes up on its own screen; the user's launcher keeps the keyboard.
+        if self.window_agent(id).is_none() {
+            self.layer_focus = None;
+        }
         self.workspaces.focus_window(id);
         self.needs_relayout = true;
     }

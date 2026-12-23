@@ -3,7 +3,7 @@
 //!   [--fixed WxH] [--fixed-late WxH] [--refuse WxH] [--min WxH] [--ignore-close]
 //!   [--maximized] [--fullscreen] [--log-input PATH] [--menu RRGGBB] [--lock-pointer] [--lock-session RRGGBB]
 //!   [--panel PATH] [--panel-activate NAME] [--panel-raise APP] [--panel-close APP]
-//!   [--gamma PATH] [--screencopy PATH] [--presentation PATH] [--frames PATH]
+//!   [--launcher RRGGBB] [--activate] [--gamma PATH] [--screencopy PATH] [--presentation PATH] [--frames PATH]
 //! `--fixed WxH` asks for exactly that size (equal minimum and maximum), like a fixed-size dialog.
 //! `--fixed-late WxH` does so only once it got its first configure, as GTK 4 does.
 //! `--refuse WxH` always draws that size, whatever it is asked for, and says nothing about it.
@@ -24,6 +24,10 @@
 //! "locked", "unlocked" and "relative DX DY" lines.
 //! `--lock-session RRGGBB` (with `--log-input`) locks the session as hyprlock does, fills each
 //! screen's lock surface with that colour, logs "session locked", and unlocks on Enter.
+//! `--launcher RRGGBB` (with `--log-input`) also opens a 200x100 layer surface of that colour that
+//! wants the keyboard for itself, as fuzzel does; it logs "launcher shown", and focus lines of it
+//! end with " launcher".
+//! `--activate` asks to be activated once it is drawn, then titles its window "activated".
 //! `--panel PATH` watches workspaces and windows as a panel does and logs "workspaces 1* 2"
 //! (the shown one starred) and "task APP active=BOOL" lines; with `--panel-activate NAME` it
 //! shows that workspace, with `--panel-raise APP` or `--panel-close APP` it brings forward or
@@ -49,6 +53,7 @@ use std::{
 };
 
 use smithay_client_toolkit::{
+    activation::{ActivationHandler, ActivationState, RequestData},
     compositor::{CompositorHandler, CompositorState},
     delegate_registry,
     output::{OutputHandler, OutputState},
@@ -63,6 +68,10 @@ use smithay_client_toolkit::{
     registry_handlers,
     shell::{
         WaylandSurface,
+        wlr_layer::{
+            KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+            LayerSurfaceConfigure,
+        },
         xdg::{
             XdgPositioner, XdgShell, XdgSurface,
             popup::{Popup, PopupConfigure, PopupHandler},
@@ -99,6 +108,11 @@ struct App {
     session: Option<SessionLock>,
     session_color: u32,
     lock_surfaces: Vec<SessionLockSurface>,
+    launcher: Option<LayerSurface>,
+    launcher_color: u32,
+    /// Until it was asked for.
+    activate: Option<ActivationState>,
+    activating: Option<ActivationState>,
     panel: Option<std::fs::File>,
     panel_workspaces: Vec<ExtWorkspaceHandleV1>,
     panel_activate: Option<String>,
@@ -132,6 +146,8 @@ fn main() {
     let mut lock_pointer = false;
     let mut animate = false;
     let mut lock_session = None;
+    let mut launcher = None;
+    let mut activate = false;
     let mut panel = None;
     let mut gamma = None;
     let mut screencopy = None;
@@ -159,6 +175,10 @@ fn main() {
             animate = true;
             continue;
         }
+        if arg == "--activate" {
+            activate = true;
+            continue;
+        }
         if arg == "--lock-pointer" {
             lock_pointer = true;
             continue;
@@ -172,6 +192,7 @@ fn main() {
             "--menu" => menu_color = Some(parse_color(&value)),
             "--log-input" => log_input = Some(value),
             "--lock-session" => lock_session = Some(parse_color(&value)),
+            "--launcher" => launcher = Some(parse_color(&value)),
             "--panel" => panel = Some(value),
             "--gamma" => gamma = Some(value),
             "--screencopy" => screencopy = Some(value),
@@ -245,6 +266,10 @@ fn main() {
         session: None,
         session_color: lock_session.unwrap_or(0),
         lock_surfaces: Vec::new(),
+        launcher: None,
+        launcher_color: launcher.unwrap_or(0),
+        activate: activate.then(|| ActivationState::bind(&globals, &qh).expect("xdg-activation")),
+        activating: None,
         panel: None,
         panel_workspaces: Vec::new(),
         panel_activate,
@@ -336,6 +361,15 @@ fn main() {
             .bind(&qh, 1..=2, PanelData::default())
             .expect("wp_presentation");
         app.presentation = Some((presentation, qh.clone()));
+    }
+    if launcher.is_some() {
+        let layers = LayerShell::bind(&globals, &qh).expect("layer shell");
+        let surface = app.compositor.create_surface(&qh);
+        let layer = layers.create_layer_surface(&qh, surface, Layer::Overlay, Some("menu"), None);
+        layer.set_size(200, 100);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        layer.commit();
+        app.launcher = Some(layer);
     }
     if lock_session.is_some() {
         let manager = SessionLockState::new(&globals, &qh);
@@ -480,6 +514,16 @@ impl WindowHandler for App {
         configure: WindowConfigure,
         _: u32,
     ) {
+        if let Some(activation) = self.activate.take() {
+            let request = RequestData {
+                app_id: None,
+                seat_and_serial: None,
+                surface: None,
+                udata: (),
+            };
+            activation.request_token(qh, request);
+            self.activating = Some(activation);
+        }
         if self.is_dialog(Some(window.wl_surface())) {
             let w = configure.new_size.0.map_or(300, |v| v.get());
             let h = configure.new_size.1.map_or(150, |v| v.get());
@@ -551,6 +595,38 @@ impl PopupHandler for App {
             self.menu = None;
         } else {
             self.popup = None;
+        }
+    }
+}
+
+impl LayerShellHandler for App {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+        self.launcher = None;
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        layer: &LayerSurface,
+        _: LayerSurfaceConfigure,
+        _: u32,
+    ) {
+        let surface = layer.wl_surface().clone();
+        self.fill(&surface, 200, 100, self.launcher_color);
+        surface.commit();
+        self.log(format_args!("launcher shown"));
+    }
+}
+
+impl ActivationHandler for App {
+    type RequestUdata = ();
+
+    fn new_token(&mut self, token: String, _: &RequestData<()>) {
+        if let Some(activation) = self.activating.take() {
+            activation.activate::<App>(self.window.wl_surface(), token);
+            self.window.set_title("activated");
+            self.window.commit();
         }
     }
 }
@@ -789,6 +865,12 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, App> 
             wl_keyboard::Event::Enter { surface, .. } => {
                 let suffix = if app.is_dialog(Some(&surface)) {
                     " dialog"
+                } else if app
+                    .launcher
+                    .as_ref()
+                    .is_some_and(|l| *l.wl_surface() == surface)
+                {
+                    " launcher"
                 } else {
                     ""
                 };
