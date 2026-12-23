@@ -106,7 +106,7 @@ Bir karta denk gelince yapılır; kendi başına iş açılmaz.
 - Ayar hatası iletisinde uzun yol kelime ortasından bölünüyor.
 - Dialog, popover ve slide sayfaları kare başına hâlâ 3 ms'nin üstünde (p95).
 - Renkli (mavi) düğme basılıyken beyaz yazısının altında soluyor; açık temada tamamen saydam cam da koyu ya da renkli sayfada öyle. Berrak düğmenin sınırı (`theme::lit_max`) bunlara uygulanmadı; önce sahibine sorulur.
-- İzin sorusu yalnız hakkı ve ajanın gerekçesini gösteriyor; tam olarak ne yapılacağını (hangi pencere, hangi komut) göstermiyor **?**. Sıradaki tasarım sorusu.
+- İzin sorusunda tam işlemi gösteren "Şimdi: …" satırı: sahibi şimdilik vazgeçti (2026-12-24), kısa açıklama yeterli. Hazır hâli yerel `s13` dalında (b67b239). Oradan görünüşü değiştirmeden alınabilecekler: ajanın gerekçesindeki satır sonları ve görünmez karakterler temizlenir, kesilen yazı "…" ile belli olur.
 - Paylaşım noktası adada 8 px, kütüphanede 10 px; "!" de iki yerde farklı **?**.
 - `UserOp::A11y` ajana oturumun erişilebilirlik yolunu veriyor ve tek pencereyle sınırı yalnız MCP sunucusu koyuyor (Aşama 9 ile birlikte).
 - Adı olmayan programların (app id'siz) hepsi izinlerde "?" altında toplanıyor.
