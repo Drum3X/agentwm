@@ -210,6 +210,8 @@ fn an_agent_cannot_let_go_of_the_users_super() {
     assert_eq!(desk.count(&format!("seat0 key {SUPER} false")), 0);
     desk.agentwm.key(SUPER, false);
     desk.wait(&format!("seat0 key {SUPER} false"), 1);
+    // A key that answers nothing starts the question's time anew.
+    std::thread::sleep(SETTLED);
     desk.tap(ESC);
     // Pressing it as well does not get around that.
     desk.agentwm.key(SUPER, true);
