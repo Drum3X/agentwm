@@ -10,6 +10,7 @@ use crate::support::{Agentwm, CLIENT, PATIENCE, refused_before, wait_for};
 const KEY_ESC: u32 = 1;
 const KEY_1: u32 = 2;
 const SUPER: u32 = 125;
+const DOWN: u32 = 108;
 const KEY_A: u32 = 30;
 const SETTLED: Duration = Duration::from_millis(700);
 
@@ -152,6 +153,12 @@ fn a_single_yes_waits_until_the_user_lets_go_and_is_used_once() {
         window,
         events: vec![SeatEvent::Wheel { dx: 0.0, dy: 1.0 }],
     };
+    // The key held before counts as typing: an arrow comes first.
+    let yes = || {
+        answer(&agentwm, DOWN);
+        agentwm.key(KEY_1, true);
+        agentwm.key(KEY_1, false);
+    };
     let holds: [(&dyn Fn(bool), UserOp); 3] = [
         (&shift, text(window, "b")),
         (&press_a, text(window, "ab")),
@@ -159,7 +166,7 @@ fn a_single_yes_waits_until_the_user_lets_go_and_is_used_once() {
     ];
     for (i, (hold, op)) in holds.iter().enumerate() {
         let ticket = asked(send(&agentwm, "claude", op, None));
-        answer(&agentwm, KEY_1);
+        yes();
         hold(true);
         for _ in 0..3 {
             let reply = send(&agentwm, "claude", op, Some(ticket));
@@ -170,7 +177,7 @@ fn a_single_yes_waits_until_the_user_lets_go_and_is_used_once() {
         // Used: the same ticket, and none, only ask again.
         let next = asked(send(&agentwm, "claude", op, Some(ticket)));
         assert_ne!(next, ticket, "{i}: used twice");
-        answer(&agentwm, KEY_1);
+        yes();
         assert_eq!(send(&agentwm, "claude", op, Some(next)), Reply::Ok);
     }
     wait_for(PATIENCE, || (presses(48) == 4).then_some(())).expect("not typed twice each");

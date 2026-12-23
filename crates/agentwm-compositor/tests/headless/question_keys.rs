@@ -92,6 +92,7 @@ fn a_key_with_a_modifier_held_answers_no_question() {
     // keys above were typing: it takes no answer for a moment after them.)
     std::thread::sleep(SETTLED);
     tap(&agentwm, CAPS);
+    tap(&agentwm, DOWN);
     tap(&agentwm, ENTER);
     assert!(matches!(see(&agentwm, Some(ticket)), Reply::Desktop { .. }));
     let ticket = ask(&agentwm);
@@ -152,6 +153,7 @@ fn input_that_wakes_the_monitors_answers_nothing() {
     tap(&agentwm, KEY_1);
     asked(ticket, "a key right after waking");
     std::thread::sleep(SETTLED);
+    tap(&agentwm, DOWN);
     tap(&agentwm, KEY_1);
     assert!(matches!(see(&agentwm, Some(ticket)), Reply::Desktop { .. }));
 
@@ -477,6 +479,7 @@ fn an_agents_input_waits_for_the_answer_and_goes_through_once() {
         if waiting.is_finished() {
             return Some(());
         }
+        tap(&agentwm, DOWN);
         tap(&agentwm, KEY_1);
         // Keys without a pause are typing.
         std::thread::sleep(SETTLED);
@@ -577,7 +580,8 @@ fn typing_on_without_looking_up_answers_nothing() {
         std::thread::sleep(SETTLED);
     }
     // Someone who answers is as quick as ever: a bare modifier is not typing, nor are arrows.
-    for code in [SHIFT, DOWN, DOWN, UP, UP, ENTER] {
+    // (The first arrow only brings the highlight back.)
+    for code in [SHIFT, DOWN, DOWN, UP, ENTER] {
         tap(&agentwm, code);
     }
     assert!(matches!(see(&agentwm, Some(ticket)), Reply::Desktop { .. }));
@@ -614,6 +618,7 @@ fn a_key_with_right_alt_held_answers_no_question() {
             );
         }
         std::thread::sleep(SETTLED);
+        tap(&agentwm, DOWN);
         tap(&agentwm, KEY_1);
         assert!(matches!(see(&agentwm, Some(ticket)), Reply::Desktop { .. }));
     }
@@ -682,6 +687,9 @@ fn a_question_takes_no_answer_without_a_screen_and_settles_on_the_one_that_is_ba
         agentwm.chord(answer);
         asked("answered as the screen came back");
         std::thread::sleep(SETTLED);
+        if up == "question" {
+            tap(&agentwm, DOWN);
+        }
         agentwm.chord(answer);
         assert_ne!(state(), Reply::Asked { ticket }, "{up}: never answered");
     }
@@ -703,6 +711,7 @@ fn a_press_that_reaches_a_window_is_followed_by_its_release() {
     button(true);
     agentwm.key(KEY_A, true);
     std::thread::sleep(SETTLED);
+    tap(&agentwm, DOWN);
     tap(&agentwm, KEY_1);
     assert!(matches!(see(&agentwm, Some(ticket)), Reply::Desktop { .. }));
     agentwm.send(Request::PointerMotion { x: 300.0, y: 601.0 });
@@ -843,4 +852,120 @@ fn a_request_with_a_lasting_yes_waits_behind_a_step_too() {
     assert_eq!(from(&agentwm, "codex", step, Some(handed)), Reply::Ok);
     assert_eq!(input(Some(ticket)), Reply::Ok);
     start_step(&agentwm);
+}
+
+/// Enter and digits after a pause may still be more of what was typed.
+#[test]
+fn a_question_typed_over_needs_an_arrow_or_the_pointer_first() {
+    let agentwm = start("qk-over", "");
+    let asked = |ticket, what: &str| {
+        let reply = see(&agentwm, Some(ticket));
+        assert_eq!(reply, Reply::Asked { ticket }, "{what}");
+    };
+    let answered = |ticket| {
+        let reply = see(&agentwm, Some(ticket));
+        assert!(matches!(reply, Reply::Desktop { .. }), "{reply:?}");
+    };
+    let answers_nothing = |ticket, what: &str| {
+        for code in [ENTER, 96, KEY_4] {
+            std::thread::sleep(SETTLED);
+            tap(&agentwm, code);
+            asked(ticket, &format!("{what}, then {code}"));
+        }
+        std::thread::sleep(SETTLED);
+    };
+
+    let ticket = ask(&agentwm);
+    std::thread::sleep(SETTLED);
+    tap(&agentwm, KEY_A);
+    answers_nothing(ticket, "typed while it was up");
+    tap(&agentwm, DOWN);
+    // Typing on takes it back.
+    tap(&agentwm, KEY_A);
+    answers_nothing(ticket, "typed after an arrow");
+    tap(&agentwm, DOWN);
+    tap(&agentwm, ENTER);
+    answered(ticket);
+
+    // Just before it came up, Shift included; a shortcut is no typing.
+    for typed in [&[KEY_A][..], &[SHIFT, KEY_B]] {
+        std::thread::sleep(Duration::from_millis(1100));
+        agentwm.chord(typed);
+        let ticket = ask(&agentwm);
+        answers_nothing(ticket, "typed before it came up");
+        tap(&agentwm, UP);
+        tap(&agentwm, KEY_1);
+        answered(ticket);
+    }
+    std::thread::sleep(Duration::from_millis(1100));
+    for held in [CTRL, ALT, SUPER] {
+        agentwm.chord(&[held, KEY_B]);
+    }
+    let ticket = ask(&agentwm);
+    std::thread::sleep(SETTLED);
+    tap(&agentwm, ENTER);
+    answered(ticket);
+
+    // Esc says no all the same.
+    let ticket = ask(&agentwm);
+    tap(&agentwm, KEY_A);
+    std::thread::sleep(SETTLED);
+    tap(&agentwm, ESC);
+    assert!(matches!(see(&agentwm, Some(ticket)), Reply::Error { .. }));
+}
+
+#[test]
+fn the_pointer_on_a_row_picks_it_also_after_typing() {
+    let agentwm = start("qk-over-pointer", "");
+    let ticket = ask(&agentwm);
+    agentwm.refreshes(2);
+    std::thread::sleep(SETTLED);
+    let asked = |ticket| see(&agentwm, Some(ticket)) == Reply::Asked { ticket };
+    let row = click_until(&agentwm, || !asked(ticket));
+    agentwm.send(Request::PointerMotion { x: 300.0, y: 600.0 });
+
+    let ticket = ask(&agentwm);
+    agentwm.refreshes(2);
+    tap(&agentwm, KEY_A);
+    std::thread::sleep(SETTLED);
+    agentwm.send(Request::PointerMotion { x: 640.0, y: 600.0 });
+    tap(&agentwm, ENTER);
+    assert!(asked(ticket), "the pointer was on no row");
+    std::thread::sleep(SETTLED);
+    agentwm.send(Request::PointerMotion { x: 640.0, y: row });
+    tap(&agentwm, ENTER);
+    assert!(!asked(ticket), "Enter on the row the pointer picked");
+}
+
+/// Neither on its own screen nor, allowed to, in the user's window.
+#[test]
+fn an_agents_keys_are_not_the_users_typing() {
+    use agentwm_ipc::SeatEvent;
+    let agentwm = two_agents("qk-over-agent");
+    let file = agentwm.dir.join("cfg/agentwm/permissions.toml");
+    let rule = "[[allow]]\nagent = \"claude\"\naccess = \"touch\"\ntarget = \"app:user\"\n";
+    std::fs::write(file, rule).unwrap();
+    agentwm.spawn_client("user", "ff0000");
+    agentwm.wait_for_window("user");
+    let window = agentwm.window("user").id;
+    let text = || SeatEvent::Text { text: "a".into() };
+    let own = || {
+        agentwm.send(Request::AgentInput {
+            agent: "claude".into(),
+            event: text(),
+        })
+    };
+    let events = vec![text()];
+    let typed = send(&agentwm, UserOp::Input { window, events }, None);
+    assert_eq!(typed, Reply::Ok);
+    assert_eq!(own(), Reply::Ok);
+    let Reply::Asked { ticket } = from(&agentwm, "codex", UserOp::Desktop, None) else {
+        panic!("no question")
+    };
+    std::thread::sleep(SETTLED);
+    // Turned away while the question is up.
+    assert!(matches!(own(), Reply::Error { .. }));
+    tap(&agentwm, KEY_1);
+    let seen = from(&agentwm, "codex", UserOp::Desktop, Some(ticket));
+    assert!(matches!(seen, Reply::Desktop { .. }), "{seen:?}");
 }

@@ -274,6 +274,7 @@ fn agents_reach_the_users_desktop_only_after_the_user_says_yes() {
     const KEY_2: u32 = 3;
     const KEY_3: u32 = 4;
     const KEY_4: u32 = 5;
+    const DOWN: u32 = 108;
     let agentwm = Agentwm::start("ask", "[animations]\nenabled = false\n");
     agentwm.spawn_client("user", "ff0000");
     agentwm.wait_for_window("user");
@@ -333,6 +334,8 @@ fn agents_reach_the_users_desktop_only_after_the_user_says_yes() {
 
     // "Once": this request goes through, the next one asks again.
     std::thread::sleep(Duration::from_millis(700));
+    // That was typing: an arrow comes first.
+    tap(DOWN);
     tap(KEY_1);
     assert_eq!(ask(to_ws2(), Some(ticket)), Reply::Ok);
     assert!(!agentwm.window("user").visible, "workspace 2 is shown");

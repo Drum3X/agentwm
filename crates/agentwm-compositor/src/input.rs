@@ -213,6 +213,15 @@ impl State {
                 let modifier = handle.modified_sym().is_modifier_key();
                 let stops = !state.locked()
                     && state.bound_action(mods, held, &handle) == Some(Action::StopAgents);
+                // Alt Gr and Shift only pick another character.
+                let shortcut = mods.ctrl
+                    || mods.logo
+                    || held.ctrl
+                    || held.logo
+                    || (mods.alt || held.alt) && !level;
+                if grants && !modifier && !shortcut && !state.question_shown() {
+                    state.note_typing();
+                }
                 if vt.is_none() && state.question_shown() {
                     state.suppressed_keys.insert(raw);
                     if stops {
@@ -434,6 +443,7 @@ impl State {
         // have seats of their own) and, in a real session, never input sent over IPC.
         if may_grant(self.synthetic_input, self.backend_kind) && !self.locked() {
             self.island_pointer(pos);
+            self.question_pointer();
         }
         let drag = self.drag;
         let under = match drag {

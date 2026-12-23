@@ -25,6 +25,9 @@ use crate::{island::Content, state::State};
 /// answered nothing: the user was typing.
 const SETTLE: Duration = Duration::from_millis(600);
 
+/// A question that comes up this soon after the user typed is typed over from the start.
+const TYPED_BEFORE: Duration = Duration::from_secs(1);
+
 // evdev codes.
 const KEY_ESC: u32 = 1;
 const KEY_1: u32 = 2;
@@ -51,6 +54,11 @@ pub struct Asking {
     stamp: Option<SystemTime>,
     /// The question on screen, when it appeared, and its banner.
     shown: Option<(u64, Instant, Content)>,
+    /// The user typed while the question on screen was up or just before: until an arrow or
+    /// their pointer picks a row, Enter and the digits may be more of that and answer nothing.
+    typed_over: bool,
+    /// When the user last typed.
+    typed: Option<Instant>,
     /// The screens come back (from being off, or from another VT): the first frame on one
     /// starts the settle time anew once more, since lighting them can take longer than it.
     settle_on_frame: bool,
@@ -448,6 +456,14 @@ impl State {
             };
             (q.ticket, Instant::now(), content)
         });
+        self.asking.typed_over = false;
+        let typed = self
+            .asking
+            .typed
+            .is_some_and(|t| t.elapsed() < TYPED_BEFORE);
+        if typed && self.question_shown() {
+            self.type_over();
+        }
         self.asking.screen = None;
         self.settle_if_moved();
     }
@@ -484,6 +500,29 @@ impl State {
         }
         if let Some(h) = &mut self.asking.hand_over {
             h.since = Instant::now();
+        }
+    }
+
+    /// The user pressed a key that is typing, not an answer.
+    pub fn note_typing(&mut self) {
+        self.asking.typed = Some(Instant::now());
+    }
+
+    /// The question on screen is typed over: no row is highlighted, as once the pointer has left
+    /// the list, until an arrow or the pointer brings the highlight back.
+    fn type_over(&mut self) {
+        self.asking.typed_over = true;
+        let highlight = &mut self.island.highlight;
+        highlight.pointer(highlight.row.or(Some(crate::island::QUESTION_START)));
+        highlight.pointer(None);
+        highlight.step(f32::INFINITY);
+        self.redraw_requested = true;
+    }
+
+    /// The user's own pointer moved: on a row of the list, it picks that one.
+    pub fn question_pointer(&mut self) {
+        if self.island.highlight.hovering() {
+            self.asking.typed_over = false;
         }
     }
 
@@ -528,7 +567,8 @@ impl State {
 
     /// A key press of the user's own keyboard: while a question is shown every key goes here.
     /// One with a modifier held (not `plain`) answers nothing. Keys that answer nothing, and any
-    /// before it has settled, are typing: the wait starts anew (a bare `modifier` is neither).
+    /// before it has settled, are typing: the wait starts anew (a bare `modifier` is neither), and
+    /// Enter and the digits answer nothing until an arrow or the pointer picks a row.
     /// Once it has been up a moment 1–4 or Esc answer, Up and Down move the highlight over
     /// the island's list and Enter picks the highlighted row; once the pointer has left the
     /// list the first of these only shows the highlight. True when it was taken.
@@ -544,9 +584,16 @@ impl State {
         if modifier {
             return true;
         }
-        if !plain || !self.asking.settled() {
+        let arrow = matches!(code, KEY_UP | KEY_DOWN);
+        let over = self.asking.typed_over && !arrow && code != KEY_ESC;
+        if !plain || !self.asking.settled() || over {
+            self.note_typing();
+            self.type_over();
             self.settle_again();
             return true;
+        }
+        if arrow {
+            self.asking.typed_over = false;
         }
         // Enter must never grant a row the user cannot see.
         if matches!(code, KEY_ENTER | KEY_KP_ENTER | KEY_UP | KEY_DOWN)
@@ -575,6 +622,8 @@ impl State {
                 return true;
             }
             _ => {
+                self.note_typing();
+                self.type_over();
                 self.settle_again();
                 return true;
             }
