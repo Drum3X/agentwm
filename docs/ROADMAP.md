@@ -30,7 +30,7 @@ Amaç: her kartın kontrolü hızlı ve güvenilir olsun.
 
 | Kart | İş | Bitti sayılır |
 |---|---|---|
-| A1 | `scripts/check` ve `scripts/install` | Tek komut bütün kontrolleri koşuyor; sonuç tek satır, süreler ve hata çıktısı dosyada. Kurulum betiği Config'i güncelliyor, kuruyor, yalnız `flake.lock`'u commit'liyor. |
+| A1 ✓ | `scripts/check` ve `scripts/install` | Bitti (2026-12-23). Tam kontrol yaklaşık 4–5 dakika. |
 | A2 | Titrek testler | Bilinen titrek testlerin (Alt-Tab hızı ve sırası, köşeler, paylaşım etiketi, adanın kare testi) nedeni giderildi; tam kontrol art arda 5 kez temiz. |
 | A3 | `headless.rs` (10.320 satır) konulara bölünür | Davranış ve test sayısı aynı, hiçbir dosya 1.500 satırı geçmiyor. |
 | A4 | `agentwm-ui`'nin `paint.rs`, `step.rs`, `tests.rs` dosyaları bölünür | Çıkan pikseller aynı, testler aynı. |
