@@ -7,7 +7,10 @@ pub(crate) use agentwm_gfx::liquid::tokens::cubic_bezier;
 use agentwm_gfx::liquid::{ActionButton, Button, DropletMode, Pointer};
 use agentwm_text::{Fonts, Run, Style};
 
-use crate::{Colour, Icon, Icons, Material, Node, Rgb, Size, blit_transformed, point_in};
+use crate::{
+    Colour, Icon, Icons, Item, Material, Node, Rgb, Size, Ui, blit_transformed, point_in,
+    text_style,
+};
 
 const MERGED_SHIFT: f32 = 3.0;
 const TWEEN_SECS: f32 = 0.3;
@@ -1193,5 +1196,59 @@ pub(crate) fn blend_buffer(
                 p[c] = s[c] + p[c] * inv;
             }
         }
+    }
+}
+
+impl Ui {
+    pub(crate) fn paint_action_reset(
+        &mut self,
+        item: &Item,
+        shift: [f32; 2],
+        scale: f32,
+        layer: &mut [[f32; 4]],
+        width: usize,
+    ) {
+        let Item::ActionReset {
+            id,
+            rect,
+            label,
+            dark,
+            ..
+        } = item
+        else {
+            return;
+        };
+        let hovered = self.action_resets.get(id).is_some_and(|s| s.hovered);
+        let t = dark.clamp(0.0, 1.0);
+        let col = if hovered {
+            Colour::TEXT
+        } else {
+            Colour::SECONDARY
+        }
+        .pick(t);
+        let sx = rect[0] - shift[0];
+        let sy = rect[1] - shift[1];
+        self.icons.paint(
+            Icon::RotateCcw,
+            sx,
+            sy + (rect[3] - 14.0) / 2.0,
+            14.0,
+            col,
+            false,
+            scale,
+            layer,
+            width,
+        );
+        let run = self.fonts.shape(label, &text_style(ts::BODY, 400));
+        self.fonts.paint(
+            &run,
+            sx + 14.0 + 6.0,
+            sy + (rect[3] - run.height()) / 2.0 + run.ascent,
+            scale,
+            col,
+            1.0,
+            layer,
+            width,
+        );
     }
 }

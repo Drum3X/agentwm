@@ -15,7 +15,7 @@ use agentwm_text::{Fonts, Style};
 pub type SlideWork = ActionWork;
 
 use crate::{
-    ActionWork, Colour, Icon, Icons, Rgb,
+    ActionWork, Colour, Icon, Icons, Item, Rgb, Ui,
     action_button::{
         blend_buffer, cubic_bezier, gaussian_blur, paint_focus_ring, paint_spinner, seg_dist,
     },
@@ -1389,4 +1389,25 @@ pub(crate) fn flat_bed(
             }
         },
     );
+}
+
+impl Ui {
+    /// Plain-mode fallback for [`Item::SlideToConfirm`]: draws the flat white thumb disc, soft
+    /// drop shadow, success colour disc, and thumb icon directly onto the main `layer`.
+    pub fn paint_slide_plain(
+        &mut self,
+        items: &[Item],
+        scale: f32,
+        layer: &mut [[f32; 4]],
+        width: usize,
+    ) {
+        for item in items {
+            if let Item::SlideToConfirm { id, rect, dark, .. } = item
+                && let Some(st) = self.slides.get(id)
+            {
+                st.paint_plain_thumb(*rect, *dark, scale, layer, width);
+                st.paint_front(&mut self.icons, *rect, *dark, scale, layer, width);
+            }
+        }
+    }
 }
