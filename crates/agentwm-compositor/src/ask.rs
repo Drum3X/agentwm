@@ -31,6 +31,8 @@ const KEY_2: u32 = 3;
 const KEY_3: u32 = 4;
 const KEY_4: u32 = 5;
 
+const ANSWERING: &str = "the user is answering a question on screen; try again in a moment";
+
 /// How long the "for a while" answer lasts.
 pub const TIMED: Duration = Duration::from_secs(10 * 60);
 
@@ -51,6 +53,8 @@ pub struct Asking {
     /// The screens come back (from being off, or from another VT): the first frame on one
     /// starts the settle time anew once more, since lighting them can take longer than it.
     settle_on_frame: bool,
+    /// The screen the question or step was on when last looked at.
+    screen: Option<String>,
     /// A step an agent handed to the user, shown while no question is.
     hand_over: Option<HandOver>,
     next_hand_over: u64,
@@ -68,6 +72,17 @@ struct HandOver {
     done: Option<bool>,
     /// When its agent last asked about it.
     asked: Instant,
+    /// When it came up, or last came back into sight.
+    since: Instant,
+    /// Whether it came back (from under a question, on another screen or with the screens).
+    back: bool,
+}
+
+impl HandOver {
+    fn settle_again(&mut self) {
+        self.since = Instant::now();
+        self.back = true;
+    }
 }
 
 impl Asking {
@@ -262,6 +277,8 @@ impl State {
             },
             done: None,
             asked: Instant::now(),
+            since: Instant::now(),
+            back: false,
         });
         let ticket = a.next_hand_over;
         self.schedule_hand_over_end();
@@ -299,7 +316,8 @@ impl State {
     }
 
     /// A key press with Super held: Enter or Backspace answer a handed-over step while no
-    /// question is up. Other keys go on to the window, since the step may be typing there.
+    /// question is up. Other keys go on to the window, since the step may be typing there. One
+    /// that just came back into sight takes no answer yet.
     pub fn hand_over_key(&mut self, code: u32) -> bool {
         const KEY_BACKSPACE: u32 = 14;
         const KEY_ENTER: u32 = 28;
@@ -311,7 +329,10 @@ impl State {
             KEY_BACKSPACE => false,
             _ => return false,
         };
-        if let Some(h) = &mut self.asking.hand_over {
+        self.settle_if_moved();
+        if let Some(h) = &mut self.asking.hand_over
+            && !(h.back && h.since.elapsed() < SETTLE)
+        {
             h.done = Some(done);
         }
         true
@@ -335,6 +356,11 @@ impl State {
         } else {
             0
         }));
+        if next.is_none()
+            && let Some(h) = &mut self.asking.hand_over
+        {
+            h.settle_again();
+        }
         self.asking.shown = next.map(|q| {
             let content = Content::Question {
                 agent: q.rule.agent.clone(),
@@ -369,19 +395,45 @@ impl State {
         }
     }
 
-    /// What is up was out of sight until now, so its settle time starts anew; with
-    /// `on_frame` once more at the first frame a real screen shows.
-    pub fn settle_again(&mut self, on_frame: bool) {
-        self.asking.settle_on_frame = on_frame;
+    /// What is up was out of sight here until now, so its settle time starts anew.
+    fn settle_again(&mut self) {
         if let Some((_, since, _)) = &mut self.asking.shown {
             *since = Instant::now();
         }
+        if let Some(h) = &mut self.asking.hand_over {
+            h.settle_again();
+        }
+    }
+
+    /// The screens come back: what is up settles from now, and once more from the first frame
+    /// a real screen shows.
+    pub fn settle_when_lit(&mut self) {
+        self.asking.settle_on_frame = true;
+        self.settle_again();
+    }
+
+    /// The same when the question or step is on another screen than before, whatever moved it.
+    pub fn settle_if_moved(&mut self) {
+        let screen = self.banner_shown().then(|| {
+            // With one screen it stays there, also while an agent's has the focus.
+            match &self.user_outputs()[..] {
+                [only] => only.name(),
+                _ => self.workspaces.focused_screen().to_string(),
+            }
+        });
+        if self.asking.screen == screen {
+            return;
+        }
+        if self.asking.screen.is_some() && screen.is_some() {
+            self.settle_again();
+        }
+        self.asking.screen = screen;
     }
 
     /// A frame is on a real screen.
     pub fn settle_on_frame(&mut self) {
-        if self.asking.settle_on_frame {
-            self.settle_again(false);
+        if std::mem::take(&mut self.asking.settle_on_frame) {
+            self.settle_again();
         }
     }
 
@@ -395,6 +447,7 @@ impl State {
         const KEY_KP_ENTER: u32 = 96;
         const KEY_UP: u32 = 103;
         const KEY_DOWN: u32 = 108;
+        self.settle_if_moved();
         let Some((_, since, _)) = &self.asking.shown else {
             return false;
         };
@@ -455,12 +508,14 @@ impl State {
     /// The user's own click on row `row` of the island's list: it answers the question, or
     /// the handed-over step (done, or will not do it), as the row's key would.
     pub fn answer_row(&mut self, row: usize) {
+        self.settle_if_moved();
         if let Some((_, since, _)) = &self.asking.shown {
             if since.elapsed() >= SETTLE {
                 self.answer_question(row);
             }
         } else if let Some(h) = &mut self.asking.hand_over
             && h.done.is_none()
+            && h.since.elapsed() >= SETTLE
         {
             h.done = Some(row == 0);
         }
@@ -630,15 +685,30 @@ impl State {
         if matches!(op, UserOp::Input { .. } | UserOp::A11y { touch: true, .. })
             && self.banner_shown()
         {
-            return error(
-                "the user is answering a question on screen; try again in a moment".into(),
-            );
+            return error(ANSWERING.into());
         }
         let rule = Rule {
             agent: agent.to_string(),
             access,
             target,
         };
+        // These can take the question to another screen, from under the user's hand.
+        if let (
+            Some((shown, _, _)),
+            UserOp::Focus { .. } | UserOp::Action { .. } | UserOp::Launch { .. },
+        ) = (&self.asking.shown, &op)
+        {
+            let shown = *shown;
+            self.asking.reread();
+            if self.asking.permissions.allows(&rule, Instant::now()) {
+                return error(ANSWERING.into());
+            }
+            // Its own question may be answered already: it learns that, and acts, once the
+            // question on screen has gone.
+            if let Some(ticket) = ticket.filter(|t| *t != shown) {
+                return Reply::Asked { ticket };
+            }
+        }
         if let Err(reply) = self.may(rule, reason, ticket) {
             return reply;
         }

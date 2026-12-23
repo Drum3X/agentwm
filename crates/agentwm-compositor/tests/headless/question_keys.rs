@@ -205,3 +205,183 @@ fn input_that_wakes_the_monitors_answers_nothing() {
     })
     .expect("the waking key was lost");
 }
+
+fn click(agentwm: &Agentwm, y: f64) {
+    agentwm.send(Request::PointerMotion { x: 640.0, y });
+    for pressed in [true, false] {
+        agentwm.send(Request::PointerButton {
+            button: 272,
+            pressed,
+        });
+    }
+}
+
+fn hand(agentwm: &Agentwm, ticket: Option<u64>) -> Reply {
+    let text = "Type your password".into();
+    send(agentwm, UserOp::HandOver { text }, ticket)
+}
+
+fn start_step(agentwm: &Agentwm) -> u64 {
+    match hand(agentwm, None) {
+        Reply::Asked { ticket } => ticket,
+        other => panic!("no step: {other:?}"),
+    }
+}
+
+/// Clicks down the screen's middle until `done`; where that was.
+fn click_until(agentwm: &Agentwm, done: impl Fn() -> bool) -> f64 {
+    (60..400)
+        .step_by(10)
+        .map(f64::from)
+        .find(|y| {
+            click(agentwm, *y);
+            done()
+        })
+        .expect("no row was ever under the pointer")
+}
+
+#[test]
+fn a_step_that_came_up_or_back_takes_no_answer_yet() {
+    let agentwm = start("qk-step", "");
+    let step = start_step(&agentwm);
+    let waiting = |what: &str| {
+        assert_eq!(
+            hand(&agentwm, Some(step)),
+            Reply::Asked { ticket: step },
+            "{what} answered the step"
+        );
+    };
+    for y in (60..400).step_by(10) {
+        click(&agentwm, f64::from(y));
+    }
+    waiting("a click on a step that just came up");
+    for answer in [28, 14] {
+        let ticket = ask(&agentwm);
+        std::thread::sleep(SETTLED);
+        tap(&agentwm, ESC);
+        agentwm.chord(&[SUPER, answer]);
+        waiting("a key as the question went");
+        assert!(matches!(see(&agentwm, Some(ticket)), Reply::Error { .. }));
+    }
+    // Clicks all over the island right after the question went.
+    let ticket = ask(&agentwm);
+    std::thread::sleep(SETTLED);
+    tap(&agentwm, ESC);
+    for y in (60..400).step_by(10) {
+        click(&agentwm, f64::from(y));
+    }
+    waiting("a click as the question went");
+    assert!(matches!(see(&agentwm, Some(ticket)), Reply::Error { .. }));
+    // Settled, the same clicks do answer.
+    std::thread::sleep(SETTLED);
+    click_until(&agentwm, || {
+        hand(&agentwm, Some(step)) != Reply::Asked { ticket: step }
+    });
+}
+
+/// One refresh a second: the question's rows are still drawn when the step has settled.
+#[test]
+fn a_click_counts_only_for_the_list_that_is_drawn() {
+    let agentwm = Agentwm::start_with_env(
+        "qk-drawn",
+        "[animations]\nenabled = false\n",
+        &[("AGENTWM_HEADLESS_HZ", "1")],
+    );
+    let step = start_step(&agentwm);
+    let refresh = || {
+        agentwm.send(Request::FrameStats { start: true });
+        wait_for(PATIENCE, || {
+            let Reply::FrameStats { screens } = agentwm.send(Request::FrameStats { start: false })
+            else {
+                panic!("no frame stats")
+            };
+            agentwm.send(Request::FrameStats { start: true });
+            screens.iter().any(|s| s.frames > 0).then_some(())
+        })
+        .expect("no refresh")
+    };
+    let waiting = || hand(&agentwm, Some(step)) == Reply::Asked { ticket: step };
+    // Where the question's list has a row, found by answering one.
+    let ticket = ask(&agentwm);
+    refresh();
+    refresh();
+    let row = click_until(&agentwm, || {
+        see(&agentwm, Some(ticket)) != Reply::Asked { ticket }
+    });
+    ask(&agentwm);
+    refresh();
+    refresh();
+    let began = std::time::Instant::now();
+    tap(&agentwm, ESC);
+    std::thread::sleep(Duration::from_millis(650));
+    click(&agentwm, row);
+    assert!(
+        began.elapsed() < Duration::from_millis(950),
+        "too slow to tell"
+    );
+    assert!(waiting(), "a click on the question's row answered the step");
+    refresh();
+    refresh();
+    click_until(&agentwm, || !waiting());
+}
+
+#[test]
+fn an_agent_cannot_move_a_question_and_a_moved_one_settles_again() {
+    let agentwm = Agentwm::start_full(
+        "qk-move",
+        "[animations]\nenabled = false\n[agents]\nnames = [\"claude\", \"codex\"]\n",
+        &[],
+        "1280x720,1280x720",
+    );
+    std::fs::write(
+        agentwm.dir.join("cfg/agentwm/permissions.toml"),
+        "[[allow]]\nagent = \"claude\"\naccess = \"touch\"\ntarget = \"desktop\"\n",
+    )
+    .unwrap();
+    agentwm.spawn_client("user", "ff0000");
+    agentwm.wait_for_window("user");
+    let window = agentwm.window("user").id;
+    let codex = |ticket| {
+        agentwm.send(Request::UserDesktop {
+            agent: "codex".into(),
+            op: UserOp::Desktop,
+            reason: String::new(),
+            ticket,
+        })
+    };
+    let Reply::Asked { ticket } = codex(None) else {
+        panic!("no question")
+    };
+    let moves = [
+        UserOp::Action {
+            action: "focus-output-right".into(),
+        },
+        UserOp::Focus { window },
+        UserOp::Launch {
+            command: vec!["true".into()],
+        },
+    ];
+    for op in &moves {
+        let reply = send(&agentwm, op.clone(), None);
+        assert!(
+            matches!(&reply, Reply::Error { message } if message.contains("question on screen")),
+            "{op:?}: {reply:?}"
+        );
+    }
+    // The user takes it to the other screen: no answer yet, then one.
+    std::thread::sleep(SETTLED);
+    agentwm.action("focus-output-right");
+    tap(&agentwm, KEY_1);
+    assert_eq!(
+        codex(Some(ticket)),
+        Reply::Asked { ticket },
+        "answered unseen"
+    );
+    std::thread::sleep(SETTLED);
+    tap(&agentwm, KEY_1);
+    assert!(matches!(codex(Some(ticket)), Reply::Desktop { .. }));
+    for op in moves {
+        let reply = send(&agentwm, op.clone(), None);
+        assert!(!matches!(reply, Reply::Error { .. }), "{op:?}: {reply:?}");
+    }
+}

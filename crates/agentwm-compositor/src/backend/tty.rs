@@ -900,7 +900,7 @@ impl State {
 
     fn activate_session(&mut self) {
         tracing::info!("session active again");
-        self.settle_again(true);
+        self.settle_when_lit();
         let Some(tty) = tty_of(&mut self.backend) else {
             return;
         };

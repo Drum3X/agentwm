@@ -273,6 +273,14 @@ impl Island {
         s.hits.iter().find(|(_, r)| inside(r)).map(|(h, _)| *h)
     }
 
+    /// The content whose rows [`Self::hit`] finds on `output`.
+    fn list_drawn(&self, output: &str) -> Option<&Content> {
+        let s = self.screens.get(output)?;
+        let (key, _) = s.motion.as_ref()?.fades().content?;
+        let built = s.contents.iter().find(|c| c.0 == key)?;
+        Some(&built.1.key.0)
+    }
+
     /// The last frame of `output`'s island, for frame traces: the time it moved by, its width,
     /// height, content opacity, how far the "!" and the share dot are apart, and the opacity
     /// of what shows on the body and of the dot.
@@ -1217,6 +1225,8 @@ impl State {
         let Some((name, local, Some(hit))) = self.island_at(at) else {
             return false;
         };
+        // Rows answer only for the list drawn: what is up may have changed since that frame.
+        let current = self.island.list_drawn(&name) == self.asking.content();
         // Only glass that is a button now is pressed: the body at rest and the side islands.
         let screen = self.island.screens.get(&name);
         let resting = screen.is_some_and(|s| s.frame.as_ref().is_some_and(|f| f.resting));
@@ -1233,8 +1243,8 @@ impl State {
         match hit {
             Hit::Close => self.island.closed = self.island_error().map(str::to_string),
             Hit::Bang => self.island.closed = None,
-            Hit::Row(i) => self.answer_row(i),
-            Hit::Body | Hit::Share => {}
+            Hit::Row(i) if current => self.answer_row(i),
+            Hit::Row(_) | Hit::Body | Hit::Share => {}
         }
         true
     }

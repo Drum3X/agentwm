@@ -26,7 +26,7 @@ impl State {
         self.tty_wake_screens();
         self.needs_relayout = true;
         self.redraw_requested = true;
-        self.settle_again(true);
+        self.settle_when_lit();
         self.banner_shown()
     }
 }
