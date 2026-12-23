@@ -54,8 +54,9 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | A9 ✓ | İki titrek test | Bitti (ff59d21). Galeri saat göstermeyen sayfada da her yeni dakikada bir kare çiziyordu; artık yalnız gösterdiği saat değişince çiziyor. |
 | A10 ✓ | Pencere en küçük boyutunun altına iniyor | Bitti (cb96af2). Dwindle iç içe bölmelerde boyut istemeyen pencereyi 0 px sayıyordu; en az 1 px sayılıyor. |
 | B2a ✓ | İzin sorusu ve devredilen adımın listesi | Bitti (9f0a832). Satırlar kütüphane listesiyle piksel piksel aynı. |
-| B2b | İzin sorusunun tuşları ve boşa kareler | Vurgu sönükken ilk ok ya da Enter yalnız satırı gösterir, görünmeyen bir satırı cevaplamaz (TASARIM §3). MCP'nin 250 ms'de bir sorması kare çizdirmez (şimdi saniyede yaklaşık 4). |
+| B2b ✓ | İzin sorusunun tuşları ve boşa kareler | Bitti (131b33f, 9ebb711). Fare çıktıktan sonra ilk ok ya da Enter yalnız satırı gösterir; ajan beklerken 0 kare. |
 | B2c | Okunur yardımcı yazı | `text_secondary` ve ipuçları camda en az 4,5:1, hover ve basılıyken de; ana yazıdan soluk kalır (TASARIM §6). |
+| B2d | Sahipsiz soru kendiliğinden gitsin | Sorunun 120 sn süresi yalnız ajan yeniden sorunca işliyor; ajan kapanırsa soru ekranda kalıp tuşları tutuyor. Süre dolunca kendisi gider, süresi dolmuş soru cevaplanamaz. |
 | B3 | Ekran paylaşımı ve eski kodun silinmesi | Kırmızı noktalı adacık; geçişte boş kare yok; eski çizim kodu yok. |
 
 ## C. Shell parçaları
