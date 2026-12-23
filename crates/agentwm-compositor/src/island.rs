@@ -157,6 +157,19 @@ impl Island {
         self.screens.values().any(|s| s.moving)
     }
 
+    /// The island on `output` is not drawn for now: it moves on once it is again, and until then
+    /// asks for no frames.
+    pub fn pause(&mut self, output: &str) {
+        if let Some(s) = self.screens.get_mut(output) {
+            s.moving = false;
+        }
+    }
+
+    /// `output` is gone, and its island with it.
+    pub fn forget(&mut self, output: &str) {
+        self.screens.remove(output);
+    }
+
     /// The user's own pointer as `part` of the island on `output` feels it.
     fn felt(&self, output: &str) -> impl Fn(Option<u32>) -> Pointer + use<> {
         let at = self.at.as_ref().filter(|a| a.0 == output).map(|a| a.1);

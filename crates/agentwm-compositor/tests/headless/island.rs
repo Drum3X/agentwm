@@ -1412,3 +1412,54 @@ fn an_agent_waiting_for_an_answer_draws_no_frames() {
         let _ = std::fs::remove_dir_all(&dir);
     });
 }
+
+/// A screen that is locked or unplugged while its island moves stops drawing: a motion nobody
+/// sees keeps no other screen awake, and an unplugged screen's island comes back at rest.
+#[test]
+fn a_motion_cut_short_by_a_lock_or_an_unplug_draws_no_frames() {
+    side_by_side(2, &["lock", "unplug"], |how| {
+        let unplug =
+            std::env::temp_dir().join(format!("agentwm-isl-unplug-{how}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&unplug);
+        // At ten refreshes a second a motion takes some seconds.
+        let agentwm = piece_agentwm(
+            &format!("isl-cut-{how}"),
+            "dark",
+            "white",
+            "",
+            &[
+                ("AGENTWM_HEADLESS_HZ", "10"),
+                ("AGENTWM_HEADLESS_ON_DEMAND", "1"),
+                ("AGENTWM_HEADLESS_UNPLUG", unplug.to_str().unwrap()),
+            ],
+        );
+        let drawn_in = |seconds: f32| {
+            agentwm.send(Request::FrameStats { start: true });
+            std::thread::sleep(Duration::from_secs_f32(seconds));
+            agentwm.frames_counted()
+        };
+        wait_for(PATIENCE, || (drawn_in(0.5) == 0).then_some(())).expect("never at rest");
+        let log = agentwm.dir.join("locker.log");
+        assert!(matches!(piece_ask(&agentwm, None), Reply::Asked { .. }));
+        assert!(drawn_in(0.3) > 0, "the question moves nothing");
+        if *how == "lock" {
+            agentwm.action(&format!(
+                "spawn {CLIENT} --app-id locker --log-input {} --lock-session 0000ff",
+                log.display()
+            ));
+            wait_for(PATIENCE, || {
+                let text = std::fs::read_to_string(&log).unwrap_or_default();
+                text.contains("session locked").then_some(())
+            })
+            .expect("never locked");
+        } else {
+            std::fs::write(&unplug, "").unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::remove_file(&unplug).unwrap();
+        }
+        // (The screen's own change takes a few frames.)
+        std::thread::sleep(Duration::from_millis(500));
+        let frames = drawn_in(1.0);
+        assert!(frames <= 1, "{how}: {frames} frames drawn");
+    });
+}

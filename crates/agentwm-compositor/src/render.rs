@@ -706,6 +706,7 @@ impl State {
         let agent = self.config.theme.agent.premultiplied();
         let wallpaper = self.wallpaper(output);
         if self.locked() {
+            self.island.pause(&output.name());
             return Overlay {
                 island: None,
                 frames: Vec::new(),
