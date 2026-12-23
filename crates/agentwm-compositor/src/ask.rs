@@ -238,7 +238,7 @@ impl State {
 
     /// Puts the oldest waiting question on screen, or takes the answered one away. A new
     /// question's highlight starts on "Bir kez", a handed-over step's on its first row, as a
-    /// keyboard selection (the accent).
+    /// keyboard selection.
     pub fn show_question(&mut self) {
         let next = self.asking.questions.shown().cloned();
         let same =

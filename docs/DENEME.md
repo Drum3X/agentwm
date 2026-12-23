@@ -1000,3 +1000,8 @@ Beğenmediğin her şeyi (renk, boyut, hız, his) yazman yeterli.
     1. Duvar kağıdı değişince (slayt, dakikada bir) ada listesinin, shell'in seçili satırlarının rengi resme uyuyor mu, hoş mu?
     2. Bir ajandan izin iste: "Bir kez" baştan renkli mi; fareyle satırların ve × düğmesinin parlaması doğru mu?
     3. Alt-Tab'da hızlıca ileri geri git: seçici hiç taşmadan, yumuşak kayıyor mu?
+- L7c (seçim rengi nötr, duvar kağıdı accent'i kaldırıldı, `docs/TASARIM.md` §10): klavyeyle seçilen satır (listenin başlangıç satırı dahil) artık renksiz: koyu görünümde beyaza yakın dolgu ve koyu yazı, açıkta siyaha yakın dolgu ve açık yazı. Fare hover'ı eskisi gibi soluk nötr. Duvar kağıdından renk çıkaran kod ve GNOME accent ayarına yazma gitti; odak çerçevesi ve yapışma önizlemesi senin `theme.accent`'inde.
+  - Ajan testleri gösterdi: seçim iki görünümde de tonsuz (R=G=B), hover'dan ve basılı hâlden açıkça güçlü, yazı kontrastı ≥ 4,5:1; kit listelerinde ve compositor adasında okla gelen satır bu renkte. Izgaralar `target/karsilastirma/l7/tasarim3/`.
+  - Elle denemen gereken (oturumu yeniden açtıktan sonra):
+    1. Bir ajandan izin iste: "Bir kez" baştan beyaza yakın (açık görünümde siyaha yakın) mı, oklarla gezince hoş duruyor mu?
+    2. Galerideki seçim kutusu, menü ve arama paletinde oklarla gez: seçim nötr ve fare hover'ından belirgin mi?

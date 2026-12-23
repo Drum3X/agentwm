@@ -1131,7 +1131,7 @@ impl Ui {
                         if cv.opacity > 0.004 {
                             let red = Colour::DESTRUCTIVE.pick(*dark);
                             let grow_hl = self.grow_menus.get(id).map(|s| s.hl).unwrap_or_default();
-                            let accent = self.accent(*dark);
+                            let on_selection = Tokens::for_dark(*dark).selection_text;
                             let paint_rows =
                                 |fonts: &mut Fonts,
                                  icons: &mut Icons,
@@ -1150,7 +1150,7 @@ impl Ui {
                                             } => {
                                                 let rx = origin[0] + (rect[0] - panel[0]);
                                                 let ry = origin[1] + (rect[1] - panel[1]);
-                                                let col =
+                                                let mut col =
                                                     if *destructive { red } else { *text_colour };
                                                 let alpha = if *disabled { op * 0.4 } else { op };
                                                 if grow_hl.shown().is_some_and(|(r, _)| r == idx)
@@ -1161,9 +1161,8 @@ impl Ui {
                                                         [origin[0], origin[1], panel[2], panel[3]],
                                                         SELECT_PANEL_PAD,
                                                     );
-                                                    if let Some((r, c, a, _)) = highlight_fill(
-                                                        &grow_hl, row, row, inner, *dark, accent,
-                                                        op,
+                                                    if let Some((r, c, a, keyed)) = highlight_fill(
+                                                        &grow_hl, row, row, inner, *dark, op,
                                                     ) {
                                                         fill_alpha(
                                                             r,
@@ -1174,6 +1173,9 @@ impl Ui {
                                                             dst,
                                                             w,
                                                         );
+                                                        if keyed {
+                                                            col = on_selection;
+                                                        }
                                                     }
                                                 }
                                                 let mut tx = rx + SELECT_OPTION_PAD_X;
@@ -1716,7 +1718,7 @@ impl Ui {
                                             *id, &shl, row, row, inner, *dark, list_alpha,
                                             [0.0; 2], scale, layer, width,
                                         );
-                                    let ink = agentwm_gfx::design::on_accent(self.accent(*dark));
+                                    let ink = Tokens::for_dark(*dark).selection_text;
                                     let text_colour = &if keyed { ink } else { *text_colour };
                                     if ry + (SEARCH_ROW_H + 16.0) / 2.0 <= sy + cur_h - 4.0 {
                                         self.icons.paint_alpha(
@@ -3515,23 +3517,24 @@ pub(crate) fn corner_len(a: f32, b: f32) -> f32 {
 }
 
 /// A list row's highlight fill as docs/TASARIM.md has it: `row` as drawn now, kept inside its
-/// `slot` and the container's inset rect `inner`; the accent when the keyboard put it there, a
-/// stronger neutral when pressed, else the neutral highlight. `fade` is the row's own opacity.
-/// Gives the rect, colour and opacity, and whether it is the accent (its words turn white).
+/// `slot` and the container's inset rect `inner`; the neutral selection when the keyboard put
+/// it there, a stronger neutral when pressed, else the neutral highlight. `fade` is the row's
+/// own opacity.
+/// Gives the rect, colour and opacity, and whether it is the selection (its words take
+/// `Tokens::selection_text`).
 pub(crate) fn highlight_fill(
     hl: &agentwm_gfx::design::Highlight,
     row: [f32; 4],
     slot: [f32; 4],
     inner: [f32; 4],
     dark: f32,
-    accent: Rgb,
     fade: f32,
 ) -> Option<([f32; 4], Rgb, f32, bool)> {
     let rect = agentwm_gfx::design::clip_highlight(row, slot, inner)?;
     let tokens = Tokens::for_dark(dark);
     let keyed = hl.reached == agentwm_gfx::design::Reached::Keyboard;
     let (colour, alpha) = if keyed {
-        (accent, 1.0)
+        (tokens.selection, 1.0)
     } else if hl.pressed {
         let ink = tokens.highlight_pressed();
         (ink.color, ink.alpha)
@@ -3544,7 +3547,7 @@ pub(crate) fn highlight_fill(
 
 impl Ui {
     /// Paints a list row's highlight (see [`highlight_fill`]) shifted by `shift`, and notes it
-    /// for the design tests. True if it is the accent.
+    /// for the design tests. True if it is the selection.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn paint_highlight(
         &mut self,
@@ -3560,8 +3563,7 @@ impl Ui {
         layer: &mut [[f32; 4]],
         width: usize,
     ) -> bool {
-        let Some((rect, colour, alpha, keyed)) =
-            highlight_fill(hl, row, slot, inner, dark, self.accent(dark), fade)
+        let Some((rect, colour, alpha, keyed)) = highlight_fill(hl, row, slot, inner, dark, fade)
         else {
             return false;
         };

@@ -121,9 +121,9 @@ struct Held {
 static NEXT_SLOT: AtomicUsize = AtomicUsize::new(1 << 16);
 static THEME_SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
-/// Tells `glass` the theme with `accent` (the wallpaper's or the user's): the theme event
-/// from version 2, the old tone (the appearance's, never the page's) before it.
-pub(crate) fn send_theme(glass: &AgentwmGlassV1, theme: &agentwm_config::Theme, accent: [f32; 3]) {
+/// Tells `glass` the theme: the theme event from version 2, the old tone (the appearance's,
+/// never the page's) before it.
+pub(crate) fn send_theme(glass: &AgentwmGlassV1, theme: &agentwm_config::Theme) {
     let dark = theme.appearance == agentwm_config::Appearance::Dark;
     if glass.version() < 2 {
         glass.tone(if dark {
@@ -141,7 +141,7 @@ pub(crate) fn send_theme(glass: &AgentwmGlassV1, theme: &agentwm_config::Theme, 
         } else {
             agentwm_glass_v1::Appearance::Light
         },
-        agentwm_gfx::theme::pack(accent),
+        rgb(theme.accent),
         rgb(theme.glass.color),
         theme.glass.amount as f64,
         theme.glass.background as f64,
@@ -265,11 +265,10 @@ impl State {
     /// Tells every glass object whether glass is drawn, after the settings changed.
     /// Tells every glass object the theme, after the config changed it.
     pub fn tell_theme(&mut self) {
-        let accent = self.accent();
         self.glass.objects.retain(|g| g.upgrade().is_ok());
         for glass in &self.glass.objects {
             if let Ok(glass) = glass.upgrade() {
-                send_theme(&glass, &self.config.theme, accent);
+                send_theme(&glass, &self.config.theme);
             }
         }
     }
@@ -358,7 +357,7 @@ impl Dispatch2<AgentwmGlassManagerV1, State> for ManagerData {
                     },
                 );
                 glass.state(state_of(state.config.glass.enabled));
-                send_theme(&glass, &state.config.theme, state.accent());
+                send_theme(&glass, &state.config.theme);
                 with_states(&surface, |states| {
                     if let Some(held) = states
                         .data_map

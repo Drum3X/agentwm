@@ -205,6 +205,11 @@ pub struct Tokens {
     pub separator: Ink,
     /// Selection and hover highlight in lists and menus.
     pub highlight: Ink,
+    /// A list row selected with the keyboard (and a list's initially selected row): an opaque
+    /// neutral, clearly stronger than `highlight`; never a hue.
+    pub selection: Rgb,
+    /// Text and key hints on `selection`.
+    pub selection_text: Rgb,
     /// The selected segment of Tabs.
     pub selected_segment: Rgb,
     /// Popup shadow.
@@ -246,6 +251,8 @@ impl Tokens {
             color: [1.0; 3],
             alpha: 0.12,
         },
+        selection: [235.0 / 255.0; 3],
+        selection_text: [23.0 / 255.0; 3],
         selected_segment: [64.0 / 255.0; 3],
         shadow: Shadow {
             layers: [(22.0, 55.0, 0.34), (0.0, 1.0, 0.0)],
@@ -286,6 +293,8 @@ impl Tokens {
             color: [0.0; 3],
             alpha: 0.08,
         },
+        selection: [38.0 / 255.0; 3],
+        selection_text: [245.0 / 255.0; 3],
         selected_segment: [1.0; 3],
         shadow: Shadow {
             layers: [(20.0, 48.0, 0.105), (3.0, 10.0, 0.045)],
@@ -366,6 +375,36 @@ pub fn unpack(v: u32) -> Rgb {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_keyboard_selection_is_neutral_stronger_than_hover_and_readable() {
+        use crate::design::contrast;
+        for t in [super::Tokens::DARK, super::Tokens::LIGHT] {
+            let [r, g, b] = t.selection;
+            assert!(
+                (r - g).abs() < 0.01 && (g - b).abs() < 0.01,
+                "no hue: {r} {g} {b}"
+            );
+            // Each laid over the page: the selection stands out from it far more than hover.
+            let over = |c: [f32; 3], a: f32| -> [f32; 3] {
+                std::array::from_fn(|i| c[i] * a + t.page[i] * (1.0 - a))
+            };
+            let hover = contrast(over(t.highlight.color, t.highlight.alpha), t.page);
+            let pressed = t.highlight_pressed();
+            let pressed = contrast(over(pressed.color, pressed.alpha), t.page);
+            let selected = contrast(t.selection, t.page);
+            assert!(
+                selected > 3.0 * pressed && pressed > hover,
+                "{selected} {pressed} {hover}"
+            );
+            assert!(contrast(t.selection_text, t.selection) >= 4.5);
+            let near = match t.appearance {
+                super::Appearance::Dark => t.selection[0] > 0.85,
+                super::Appearance::Light => t.selection[0] < 0.2,
+            };
+            assert!(near, "near white on dark, near black on light");
+        }
+    }
+
     use super::*;
 
     fn luma(c: Rgb) -> f32 {

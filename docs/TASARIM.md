@@ -31,7 +31,7 @@ Sayıların hepsi tek bir yerde: `crates/agentwm-gfx/src/design.rs` (`agentwm_ui
 - Renk satıra nasıl gelindiğine göre:
   - işaretçi: nötr `Tokens.highlight` (koyu görünümde beyaz %12, açıkta siyah %8), menüler dahil her yerde;
   - basılı satır: aynı renk bir basamak güçlü (alfa × 1,5, `Tokens::highlight_pressed`);
-  - klavye (listenin başlangıç satırı dahil): temanın accent rengi (§10), düz dolgu, üstündeki yazı siyah ya da beyaz, hangisi okunursa (`design::on_accent`). Shell accent'i compositor'ın temasından alır (`Ui::set_accent`); verilmemişse kitin mavisi (`system_blue`).
+  - klavye (listenin başlangıç satırı dahil): nötr seçim (`Tokens.selection`, §10), opak düz dolgu, hover'dan ve basılı hâlden açıkça güçlü; üstündeki yazı `Tokens.selection_text`. Hiçbir zaman renkli değil.
 - Seçenek listesinde seçili olan kalın yazıyla gösterilir; vurgu seçim değildir.
 - Her satırın hover, basılı ve (gerekirse) devre dışı hâli var. Devre dışı satır %40 opak ve vurgu almaz.
 
@@ -96,19 +96,19 @@ HIG'in macOS tablosu. Bileşenler `text_style(ts::BODY, 500)` gibi adla seçer, 
 
 Sahibinin cevaplarıyla:
 
-- **Başlangıç satırı klavye seçimidir.** Bir liste açıldığında baştan seçili gelen satır (izin sorusunda "Bir kez", select/ada listelerinin ilk satırı, arama paletinin ilk sonucu) en baştan accent renginde görünür (`Highlight::on`). Fareyle gelinen vurgu yine nötr.
-- **Accent üstündeki yazı otomatik.** Siyah ya da beyaz, hangisi accent'le daha yüksek kontrast veriyorsa (`design::on_accent`); ikisinden biri her renkte en az 4,5:1 verir. Sarı gibi açık accent'te yazı siyah olur.
+- **Başlangıç satırı klavye seçimidir.** Bir liste açıldığında baştan seçili gelen satır (izin sorusunda "Bir kez", select/ada listelerinin ilk satırı, arama paletinin ilk sonucu) en baştan nötr seçim renginde görünür (§10) (`Highlight::on`). Fareyle gelinen vurgu yine nötr.
+- **Seçili satırın yazısı otomatik değil, sabit.** Seçim dolgusu nötr olduğundan yazı her görünümde tek renk (`Tokens.selection_text`); kontrast ≥ 4,5:1.
 - **compositor'ın adasında da hover var.** İzin sorusu ve ajan adımı listesinin satırları ve hata mesajındaki × fareyle üzerine gelince parlar, basınca bir ton güçlenir; öteki listeler gibi. Yalnız kullanıcının kendi faresi izlenir: ajanların imleçleri (kendi seat'leri) ve gerçek oturumda IPC ile gönderilen girdi hiçbir hover ya da basılı hâl üretmez (`may_grant` ile aynı kural). Tıklamayla izin verme kuralı değişmedi. Hover yalnız üzerindeki satır değişince çizim ister; dururken hiçbir şey yeniden çizilmez (`docs/LIQUIDGLASS.md` §10).
 - **Alt-Tab seçicisi kayar**, ama aşmadan: kritik sönümlü yay (`SELECT_SLIDE`), hedef simgeyi hiç geçmez ve ilk/son simgenin dışına, panelin kenarına taşmaz.
 - **Arama paletinin köşesi**: kapalıyken kapsül (yarıçap = yükseklik / 2); sonuçlar açılıp büyüyünce öteki listeler gibi eşmerkezli, `ROW_RADIUS + LIST_INSET` = 24 (`Field::corner`).
 - **Büyük rakam boyutları** §4'teki display stilleri: 72, 60, 44, 34 (`text::DISPLAYS`), yalnız rakamlar için.
-- **Accent duvar kağıdından gelir** (§10).
+- **Seçim rengi nötr** (§10). Duvar kağıdından accent fikri bırakıldı.
 
-## 10. Accent: duvar kağıdının baskın rengi
+## 10. Seçim rengi: nötr
 
-- Android'in Material You'su gibi: duvar kağıdının en yaygın **canlı** rengi accent olur (`agentwm_gfx::accent`).
-- Hesap: resmin küçük bir kopyasında (96 piksel) her piksel renk tonuna göre 36 kutuya (10°) ayrılır, doygunluğu kadar ağırlık alır. Griye yakın (doygunluk < 0,2), siyaha yakın ve beyaza yakın pikseller sayılmaz. En ağır kutu (komşularıyla birlikte) kazanır; accent o kutudaki piksellerin ortalaması.
-- Resimde canlı renk yoksa (gri, siyah-beyaz) accent sistem mavisi (#007aff).
-- Hesap çizimde yapılmaz: duvar kağıdı değişince bir kez, duvar kağıdını hazırlayan iş parçacığında. Slayt gösterisinde her yeni resimde yeniden.
-- Bu renk compositor'ın kendi arayüzüne (ada, izin sorusu) ve cam temasıyla shell'e gider (`Ui::set_accent`); GNOME'un `accent-color` ayarı da en yakın GNOME accent'ine çekilir (yalnız agentwm oturumken, `color-scheme` ile aynı yerde).
-- Kullanıcı `theme.accent` yazdıysa o kazanır. Duvar kağıdı yoksa temanın (preset'in) accent'i kullanılır. Odaklı pencerenin çerçevesi ve yapışma önizlemesi temanın accent'inde kaldı.
+- Arayüzde seçim hiçbir zaman renkli değildir; accent rengi seçimde kullanılmaz.
+- Klavyeyle seçilen satır (listenin başlangıç satırı dahil) opak, nötr bir dolgudur (`Tokens.selection`), üstündeki yazı ve kısayol ipucu `Tokens.selection_text`:
+  - koyu görünüm: beyaza yakın dolgu (#ebebeb), koyu yazı (#171717);
+  - açık görünüm: siyaha yakın dolgu (#262626), açık yazı (#f5f5f5).
+- Yazı ile dolgu arasındaki kontrast iki görünümde de 4,5:1'in çok üstünde; dolgu sayfadan, hover'dan ve basılı hâlden açıkça daha güçlü ayrılır (testle korunur).
+- Duvar kağıdından accent çıkarma kaldırıldı. Kullanıcının `theme.accent`'i yalnız L7'den önceki yerlerinde kalır: odaklı pencerenin çerçevesi, yapışma önizlemesi, camın accent tonu.

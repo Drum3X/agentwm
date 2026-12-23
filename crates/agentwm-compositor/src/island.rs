@@ -166,7 +166,7 @@ struct Built {
     picture: Picture,
     size: [f32; 2],
     hits: Vec<(Hit, [f32; 4])>,
-    /// The list row on the accent and its words' colour (black or white, whichever reads).
+    /// The list row selected with the keyboard and its words' colour.
     white: Option<(usize, [f32; 3])>,
     /// The close button's hover and press.
     close: (bool, bool),
@@ -263,7 +263,7 @@ pub struct Island {
     /// The error the user closed: it waits as the red "!" until it changes or is fixed.
     pub closed: Option<String>,
     /// The list row picked, and whether it is a keyboard selection (the start row or one the
-    /// arrow keys moved to): then it is the accent.
+    /// arrow keys moved to): then it is the neutral selection.
     pub highlight: usize,
     pub keyed: bool,
     /// The row or close button under the user's own pointer (never an agent's, never input
@@ -487,7 +487,7 @@ fn centred(child: Node, size: [f32; 2], own: &mut OwnUi) -> Node {
 
 /// The node for `content` at most `max_w` wide (the screen's room), with its controls' places
 /// from its corner, and its size.
-/// `white`: the list row on the accent (reached with the keyboard) and its words' colour.
+/// `white`: the list row selected with the keyboard (the neutral selection) and its words' colour.
 fn node(
     own: &mut OwnUi,
     content: &Content,
@@ -943,7 +943,7 @@ impl State {
         let name = output.name();
         let sheets = Sheets::of(&name);
         let highlight = self.island.highlight;
-        let accent = self.accent();
+        let selection = Tokens::for_dark(tone);
         // The row the user's own pointer is over, while the keys have not moved the highlight
         // since; and the close button under it. Pressed while the button is held.
         let pressed = self.island.pressed;
@@ -955,15 +955,15 @@ impl State {
         let own = &mut self.own_ui;
         let screen = self.island.screens.entry(name).or_insert_with(Screen::new);
         let key: Key = (wants.main, ink, max_w as u32);
-        let white = (self.island.keyed && key.0.is_list())
-            .then_some((highlight, design::on_accent(accent)));
+        let white =
+            (self.island.keyed && key.0.is_list()).then_some((highlight, selection.selection_text));
         let close = if matches!(key.0, Content::Error { .. }) {
             close
         } else {
             (false, false)
         };
         let changed = screen.shown.as_ref().is_none_or(|b| b.key != key);
-        // The keys moving the accent, or the pointer coming onto or off the close button,
+        // The keys moving the selection, or the pointer coming onto or off the close button,
         // repaint the words in place, without the fade of a new content.
         let rewhite = !changed
             && screen
@@ -1131,13 +1131,13 @@ impl State {
         if let Some(index) = shown_row
             && let Some(row) = rows.get(index)
         {
-            // The one highlighted row: the accent where the list starts and where the keys
-            // move it, neutral under the user's pointer (stronger while pressed), gone once
+            // The one highlighted row: the neutral selection where the list starts and where the
+            // keys move it, the hover under the user's pointer (stronger while pressed), gone once
             // the pointer left. It moves to its row at once and never leaves the body,
             // LIST_PAD in. It is painted once per colour and size (with the content, not
             // while it grows) and drawn after the words, so it lies under them.
             let (colour, opacity) = if white.is_some() {
-                (accent, 1.0)
+                (selection.selection, 1.0)
             } else {
                 let tokens = Tokens::for_dark(tone);
                 let t = if pressed {

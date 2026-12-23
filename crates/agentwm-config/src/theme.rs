@@ -8,9 +8,6 @@ pub struct Theme {
     pub preset: String,
     /// The ring of the focused window, the snapping preview.
     pub accent: Color,
-    /// Whether the user set `accent` themselves; if not, a wallpaper's dominant colour is
-    /// the accent agentwm's own UI and the shell use.
-    pub accent_own: bool,
     /// Where a gradient from the accent ends (`decoration.border.gradient`).
     pub accent2: Color,
     /// Behind the windows, where no wallpaper covers it.
@@ -169,7 +166,6 @@ pub(crate) fn merge(base: RawTheme, user: RawTheme) -> Result<Theme, Error> {
         Color::parse(own.as_deref().unwrap_or(preset))
             .map_err(|e| Error(format!("theme.{what}: {e}")))
     };
-    let accent_own = user.accent.is_some();
     let accent = color("accent", user.accent, accent)?;
     let tint = user
         .glass_tint
@@ -256,7 +252,6 @@ pub(crate) fn merge(base: RawTheme, user: RawTheme) -> Result<Theme, Error> {
         .unwrap_or(*scheme),
     };
     Ok(Theme {
-        accent_own,
         accent,
         glass,
         appearance,

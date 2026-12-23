@@ -16,39 +16,23 @@ impl State {
         let cursor = &self.config.cursor;
         let mut set: Vec<(&str, String)> = Vec::new();
         set.push(("color-scheme", color_scheme(theme.appearance).into()));
-        set.push(("accent-color", self.gnome_accent_now().into()));
+        set.push(("accent-color", gnome_accent(theme.accent).into()));
         set.extend(theme.gtk_theme.clone().map(|t| ("gtk-theme", t)));
         set.extend(theme.icon_theme.clone().map(|t| ("icon-theme", t)));
         set.extend(cursor.theme.clone().map(|t| ("cursor-theme", t)));
         set.extend(cursor.size.map(|s| ("cursor-size", s.to_string())));
-        gsettings(set);
-    }
-
-    /// Only the accent, after the wallpaper's changed.
-    pub fn apply_accent_setting(&self) {
-        if self.session {
-            gsettings(vec![("accent-color", self.gnome_accent_now().into())]);
-        }
-    }
-
-    fn gnome_accent_now(&self) -> &'static str {
-        let [r, g, b] = self.accent();
-        gnome_accent(Color { r, g, b, a: 1.0 })
-    }
-}
-
-fn gsettings(set: Vec<(&'static str, String)>) {
-    std::thread::spawn(move || {
-        for (key, value) in set {
-            let status = std::process::Command::new("gsettings")
-                .args(["set", "org.gnome.desktop.interface", key, &value])
-                .stdin(std::process::Stdio::null())
-                .status();
-            if !status.is_ok_and(|s| s.success()) {
-                tracing::debug!(key, value, "gsettings did not take the setting");
+        std::thread::spawn(move || {
+            for (key, value) in set {
+                let status = std::process::Command::new("gsettings")
+                    .args(["set", "org.gnome.desktop.interface", key, &value])
+                    .stdin(std::process::Stdio::null())
+                    .status();
+                if !status.is_ok_and(|s| s.success()) {
+                    tracing::debug!(key, value, "gsettings did not take the setting");
+                }
             }
-        }
-    });
+        });
+    }
 }
 
 /// The GNOME accent colour (GNOME 47 and later offer nine) whose hues `c` falls in; greyish

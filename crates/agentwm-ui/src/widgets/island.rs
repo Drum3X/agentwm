@@ -863,13 +863,12 @@ impl Ui {
         }
         for (idx, (run, hint, disabled, rect)) in rows.iter().enumerate() {
             let r = [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]];
-            let on_accent = (keyed_row == Some(idx)).then(|| self.accent(*dark));
             paint_option_row(
                 &mut self.fonts,
                 r,
                 run,
                 hint.as_ref(),
-                on_accent,
+                keyed_row == Some(idx),
                 if *disabled { 0.4 } else { 1.0 },
                 *dark,
                 *text_colour,
@@ -881,14 +880,15 @@ impl Ui {
     }
 }
 
-/// One of a Select's rows: its word and its key hint at the end; on the accent, black or white.
+/// One of a Select's rows: its word and its key hint at the end; on the keyboard selection, in
+/// `Tokens::selection_text`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_option_row(
     fonts: &mut agentwm_text::Fonts,
     rect: [f32; 4],
     run: &Run,
     hint: Option<&Run>,
-    on_accent: Option<Rgb>,
+    selected: bool,
     alpha: f32,
     dark: f32,
     text_colour: Rgb,
@@ -897,9 +897,8 @@ pub(crate) fn paint_option_row(
     width: usize,
 ) {
     let tokens = Tokens::for_dark(dark);
-    let (text_colour, hint_colour) = if let Some(accent) = on_accent {
-        let ink = agentwm_gfx::design::on_accent(accent);
-        (ink, ink)
+    let (text_colour, hint_colour) = if selected {
+        (tokens.selection_text, tokens.selection_text)
     } else {
         (text_colour, tokens.text_secondary)
     };
@@ -1485,8 +1484,7 @@ mod tests {
     #[test]
     fn the_highlight_fades_when_the_pointer_leaves_and_comes_back_on_a_key() {
         let mut ui = ui();
-        let accent = [0.9, 0.2, 0.6];
-        ui.set_accent(accent);
+        let selections = [Tokens::DARK.selection, Tokens::LIGHT.selection];
         let n = node(Some(list()), vec![]);
         run(&mut ui, &n, Pointer::default(), 400);
         let rows = rows_of(&ui.layout(&n, [0.0, 0.0], 1.0));
@@ -1501,7 +1499,10 @@ mod tests {
         };
         let on = paint(&mut ui);
         assert_eq!(on.len(), 1);
-        assert_ne!(on[0].colour, accent, "the pointer's highlight is neutral");
+        assert!(
+            !selections.contains(&on[0].colour),
+            "the pointer's is the hover"
+        );
         // Off the list: it fades out within the fade time.
         let away = at([5.0, 200.0], false);
         run(&mut ui, &n, away, 3);
@@ -1514,13 +1515,15 @@ mod tests {
             !run(&mut ui, &n, away, 2),
             "nothing moves once it has faded"
         );
-        // An arrow brings it back on its row, in the accent.
+        // An arrow brings it back on its row, as the neutral selection, opaque and with no hue.
         let items = ui.layout(&n, [0.0, 0.0], 1.0);
         assert!(ui.key(&items, Key::Down));
         assert_eq!(ui.list_highlighted(530), Some(2));
         let back = paint(&mut ui);
         assert_eq!(back.len(), 1);
-        assert_eq!(back[0].colour, accent);
+        assert!(selections.contains(&back[0].colour) && back[0].alpha > on[0].alpha);
+        let [r, g, b] = back[0].colour;
+        assert!(r == g && g == b);
         assert_eq!(back[0].slot, rows[2]);
         let items = ui.layout(&n, [0.0, 0.0], 1.0);
         ui.key(&items, Key::Up);

@@ -832,8 +832,6 @@ pub struct Ui {
     pub(crate) lists: HashMap<u32, widgets::island::ListState>,
     /// Rows chosen from select lists since last taken: (list, row), `None` for Escape.
     pub(crate) chosen: Vec<(u32, Option<usize>)>,
-    /// The colour of a list row reached with the keyboard: the theme's accent.
-    pub(crate) accent: Option<Rgb>,
     /// Each list highlight painted in the last frame: (highlight, the container's inset rect,
     /// the row's slot), for tests of the design rules.
     pub(crate) painted_highlights: Vec<PaintedHighlight>,
@@ -856,7 +854,6 @@ impl Ui {
             islands: HashMap::new(),
             lists: HashMap::new(),
             chosen: Vec::new(),
-            accent: None,
             painted_highlights: Vec::new(),
             list_clip: None,
             list_muted: false,
@@ -1058,18 +1055,6 @@ impl Ui {
     /// How a glass button (or island, or islet) is moving now: hover swell, press, press light.
     pub fn button_feel(&self, id: u32) -> Option<[f32; 3]> {
         self.buttons.get(&id).map(|b| b.feel())
-    }
-
-    /// Sets the theme's accent, the colour of list rows reached with the keyboard (the kit's
-    /// system blue until set).
-    pub fn set_accent(&mut self, accent: Rgb) {
-        self.accent = Some(accent);
-    }
-
-    /// The accent for glass `dark` of the way to dark.
-    pub(crate) fn accent(&self, dark: f32) -> Rgb {
-        self.accent
-            .unwrap_or_else(|| Tokens::for_dark(dark).system_blue)
     }
 
     /// A flat icon button's state: hovered, pressed.

@@ -993,9 +993,6 @@ impl Dispatch2<AgentwmGlassV1, Shell> for Quiet {
                     tint_amount as f32,
                     background_hint as f32,
                 ));
-                if let Some(t) = &shell.theme {
-                    shell.ui.set_accent(t.accent);
-                }
             }
             agentwm_glass_v1::Event::LensLight { index, light } => {
                 if let Some(&id) = shell.lens_ids.get(index as usize) {

@@ -8924,7 +8924,7 @@ fn list_row(bottom: u32, i: u32) -> u32 {
 }
 
 /// The row of the five whose left end, where no words are, stands out most from the others:
-/// the highlight (a neutral hover is lighter, the accent may be lighter or darker).
+/// the highlight (a neutral hover is lighter, the selection is far stronger).
 fn highlighted_row(shot: &Image, bottom: u32) -> usize {
     let lumas: Vec<f64> = (0..5)
         .map(|i| luma_in(shot, [446, list_row(bottom, i) - 8, 10, 16]))
@@ -9070,8 +9070,8 @@ fn the_question_is_a_list_the_user_answers_by_click_key_or_arrows() {
     user_tap(&agentwm, 28);
     assert!(!granted(ticket), "Enter on Hayır");
 
-    // The user's own pointer: the row under it lights neutral in place of the accent, the
-    // highlight goes once the pointer leaves the list, and a key brings the accent back.
+    // The user's own pointer: the row under it lights neutral in place of the selection, the
+    // highlight goes once the pointer leaves the list, and a key brings the selection back.
     let (ticket, bottom) = ask();
     let lumas = |shot: &Image| -> Vec<f64> {
         (0..5)
@@ -9088,7 +9088,7 @@ fn the_question_is_a_list_the_user_answers_by_click_key_or_arrows() {
     assert_eq!(highlighted_row(&agentwm.screenshot(), bottom), 3);
     assert!(
         (hovered[1] - hovered[0]).abs() < 2.0 && (start[1] - start[0]).abs() > 3.0,
-        "the accent gave way: {start:?} {hovered:?}"
+        "the selection gave way: {start:?} {hovered:?}"
     );
     agentwm.send(Request::PointerMotion { x: 640.0, y: 700.0 });
     std::thread::sleep(Duration::from_millis(300));
@@ -9224,7 +9224,7 @@ fn agent_input_cannot_answer_the_island_or_stop_the_share() {
     std::thread::sleep(Duration::from_millis(700));
     let waiting = || matches!(piece_ask(&agentwm, Some(ticket)), Reply::Asked { .. });
     let unmoved = || highlighted_row(&agentwm.screenshot(), bottom) == 1;
-    // The start row is the accent; an agent's pointer over the rows would turn it neutral (a
+    // The start row is the selection; an agent's pointer over the rows would turn it neutral (a
     // hover) or stronger (a press).
     let start_row = |shot: &Image| luma_in(shot, [446, list_row(bottom, 1) - 8, 10, 16]);
     let lit_at_start = start_row(&agentwm.screenshot());

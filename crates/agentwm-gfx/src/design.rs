@@ -102,7 +102,7 @@ pub enum Reached {
     /// By the pointer: the neutral highlight.
     #[default]
     Pointer,
-    /// By the keyboard: the accent.
+    /// By the keyboard: the neutral selection (`Tokens::selection`).
     Keyboard,
 }
 
@@ -119,7 +119,7 @@ pub struct Highlight {
 }
 
 impl Highlight {
-    /// Starts on `row`, a list's initially selected row: a keyboard selection, so the accent.
+    /// Starts on `row`, a list's initially selected row: a keyboard selection.
     pub fn on(row: Option<usize>) -> Highlight {
         Highlight {
             row,
@@ -151,7 +151,7 @@ impl Highlight {
         *self != before
     }
 
-    /// The keyboard moved the highlight to `row`: it shows there at once, in the accent.
+    /// The keyboard moved the highlight to `row`: it shows there at once, as the selection.
     pub fn key(&mut self, row: Option<usize>) {
         self.row = row;
         self.alpha = if row.is_some() { 1.0 } else { 0.0 };
@@ -222,17 +222,6 @@ pub fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
     };
     let (la, lb) = (lum(a), lum(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
-}
-
-/// The text colour on an accent fill: black or white, whichever contrasts more with `accent`.
-/// One of the two always reaches 4.5:1.
-pub fn on_accent(accent: [f32; 3]) -> [f32; 3] {
-    let (white, black) = ([1.0; 3], [0.0; 3]);
-    if contrast(white, accent) >= contrast(black, accent) {
-        white
-    } else {
-        black
-    }
 }
 
 /// The contrast text needs against its background: 4.5:1, or 3:1 when large (18 px and up) or
@@ -350,23 +339,6 @@ mod tests {
         assert_eq!(text::DISPLAYS.map(|t| t.size), [72.0, 60.0, 44.0, 34.0]);
         for t in text::DISPLAYS {
             assert!(t.size > text::LARGE_TITLE.size);
-        }
-    }
-
-    #[test]
-    fn text_on_the_accent_is_black_or_white_and_always_readable() {
-        let yellow = [1.0, 0.8, 0.0];
-        assert_eq!(on_accent(yellow), [0.0; 3]);
-        assert_eq!(on_accent([0.0, 0.25, 0.6]), [1.0; 3]);
-        assert_eq!(on_accent([0.2, 0.1, 0.4]), [1.0; 3]);
-        assert_eq!(on_accent([0.6, 1.0, 0.6]), [0.0; 3]);
-        for r in 0..=10 {
-            for g in 0..=10 {
-                for b in 0..=10 {
-                    let c = [r as f32 / 10.0, g as f32 / 10.0, b as f32 / 10.0];
-                    assert!(contrast(on_accent(c), c) >= 4.5, "{c:?}");
-                }
-            }
         }
     }
 
