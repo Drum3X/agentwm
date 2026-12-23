@@ -60,6 +60,9 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | B3a ✓ | Ekran paylaşımı yan adacıkta | Bitti (53e17cb, 4d0ae1f). Ada içeriğini korur, kırmızı nokta her ekranda sağdaki yan adacıkta; paylaşanın adı artık yazmıyor. |
 | B3c | Ada geçişte boş kalmasın | Sahibinin kararı (2026-12-23): yeni içerik daha erken belirir. Şimdi soru kapanırken 41 kare (yaklaşık 0,3 sn) boş cam; hedef 0, iki yazı üst üste okunmaz. Galeride de aynı (`IslandMotion`). |
 | B3d | Sahipsiz devredilen adım kalksın | Sahibinin kararı (2026-12-23): ajan 30 sn hiç sormazsa adım kendiliğinden kalkar; soran ajanın adımı hiç kesilmez. |
+| S1 | Evet yalnız sorulan şeye | Denetim bulgusu, kritik: cevaplanan sorunun numarasıyla ajan başka bir istek yaptırabiliyor; "10 dakika" ve üstünde numara 120 sn her şeye açık kalıyor, izin geri alınsa da. Numara yalnız sorulan izin için geçer, geri alınca düşer. |
+| S2 | Soruyu yalnız bilerek basılan tuş cevaplar | Denetim bulgusu: Mod+4 "Her zaman" diyor; Mod+Esc ajanları durdurmuyor, yalnız "Hayır" diyor; kararmış ekranı uyandıran tuş görünmeyen soruyu cevaplıyor. |
+| S3 | Soru altından çıkan adım ve yer değiştiren soru | Denetim bulgusu: sorunun altından gelen adıma yanlış tıklama "Yaptım" sayılabiliyor; izinli ajan, soru açıkken odağı değiştirip soruyu başka ekrana taşıyabiliyor. |
 | B3b | Adanın eski kodunun silinmesi | Kütüphaneye taşınan işin compositor'da kalan kopyası yok; `src/island.rs` ve `tests/headless/island.rs` 1.500 satırın altında; davranış aynı. |
 
 ## C. Shell parçaları
