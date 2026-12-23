@@ -76,6 +76,8 @@ impl Agentwm {
             .env_remove("XKB_DEFAULT_LAYOUT")
             .env_remove("XKB_DEFAULT_VARIANT")
             .env_remove("XKB_DEFAULT_OPTIONS")
+            // What the user refused may be asked again soon, for tests that ask more than once.
+            .env("AGENTWM_HEADLESS_REFUSAL_MS", "1000")
             // Never the user's real session: agentwm would start an accessibility bus there.
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .envs(env.iter().copied())
@@ -312,6 +314,16 @@ impl Image {
 /// How long to wait for something that must happen. Only a real failure takes this long; what
 /// must happen in time is measured by its own test.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Whether `reply` turns away what the user said no to before, without asking them.
+pub(crate) fn refused_before(reply: &Reply) -> bool {
+    matches!(reply, Reply::Error { message } if message.contains("do not ask for it again"))
+}
+
+/// What `ask` answers once an earlier no of the user's no longer holds.
+pub(crate) fn after_the_no(ask: impl Fn() -> Reply) -> Reply {
+    wait_for(PATIENCE, || Some(ask()).filter(|r| !refused_before(r))).expect("the no never ends")
+}
 
 pub(crate) fn wait_for<T>(timeout: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
     let start = Instant::now();

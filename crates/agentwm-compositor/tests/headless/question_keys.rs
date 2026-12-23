@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use agentwm_ipc::{Reply, Request, UserOp};
 
-use crate::support::{Agentwm, CLIENT, McpClient, PATIENCE, wait_for};
+use crate::support::{Agentwm, CLIENT, McpClient, PATIENCE, after_the_no, wait_for};
 
 const ESC: u32 = 1;
 const KEY_1: u32 = 2;
@@ -63,7 +63,7 @@ fn see(agentwm: &Agentwm, ticket: Option<u64>) -> Reply {
 
 /// Puts a question up; its ticket.
 fn ask(agentwm: &Agentwm) -> u64 {
-    match see(agentwm, None) {
+    match after_the_no(|| see(agentwm, None)) {
         Reply::Asked { ticket } => ticket,
         other => panic!("expected a question, got {other:?}"),
     }

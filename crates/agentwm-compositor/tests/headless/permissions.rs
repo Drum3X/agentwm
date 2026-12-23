@@ -7,7 +7,8 @@ use agentwm_ipc::{Reply, Request, SeatEvent};
 
 use crate::measure::{close, island_red, read_ppm};
 use crate::support::{
-    AGENTWM, Agentwm, CLIENT, Image, McpClient, PATIENCE, TestBus, TestSession, element, wait_for,
+    AGENTWM, Agentwm, CLIENT, Image, McpClient, PATIENCE, TestBus, TestSession, after_the_no,
+    element, wait_for,
 };
 
 #[test]
@@ -417,7 +418,9 @@ fn agents_reach_the_users_desktop_only_after_the_user_says_yes() {
     assert!(!file.exists(), "this session only");
 
     // "Always": written to permissions.toml; touching includes seeing.
-    let t = asked(ask(UserOp::Focus { window: user.id }, None));
+    let t = asked(after_the_no(|| {
+        ask(UserOp::Focus { window: user.id }, None)
+    }));
     std::thread::sleep(Duration::from_millis(700));
     tap(KEY_4);
     assert_eq!(ask(UserOp::Focus { window: user.id }, Some(t)), Reply::Ok);

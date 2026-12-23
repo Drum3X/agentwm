@@ -82,11 +82,15 @@ struct HandOver {
 
 impl Asking {
     pub fn new(file: Option<PathBuf>, backend: crate::BackendKind) -> Asking {
+        let mut questions = wait_for_tests(backend, "AGENTWM_HEADLESS_ASK_WAIT_MS")
+            .map_or_else(Questions::default, Questions::with_wait);
+        if let Some(refusal) = wait_for_tests(backend, "AGENTWM_HEADLESS_REFUSAL_MS") {
+            questions = questions.with_refusal(refusal);
+        }
         let mut asking = Asking {
             file,
             hand_over_wait: wait_for_tests(backend, "AGENTWM_HEADLESS_HAND_OVER_WAIT_MS"),
-            questions: wait_for_tests(backend, "AGENTWM_HEADLESS_ASK_WAIT_MS")
-                .map_or_else(Questions::default, Questions::with_wait),
+            questions,
             ..Default::default()
         };
         asking.reread();
@@ -157,8 +161,8 @@ impl Asking {
 }
 
 /// `AGENTWM_HEADLESS_ASK_WAIT_MS` shortens how long a question waits in the headless backend,
-/// and `AGENTWM_HEADLESS_HAND_OVER_WAIT_MS` how long a handed-over step stays unasked for, for
-/// tests of their end.
+/// `AGENTWM_HEADLESS_HAND_OVER_WAIT_MS` how long a handed-over step stays unasked for, and
+/// `AGENTWM_HEADLESS_REFUSAL_MS` how long a no holds, for tests of their end.
 fn wait_for_tests(backend: crate::BackendKind, name: &str) -> Option<Duration> {
     if backend != crate::BackendKind::Headless {
         return None;
@@ -218,6 +222,15 @@ impl State {
                 }
                 (Status::Expired, _) => {}
             }
+        }
+        if let Some(left) = self.asking.questions.refused(&rule, now) {
+            let minutes = left.as_secs().div_ceil(60).max(1);
+            return Err(Reply::Error {
+                message: format!(
+                    "the user already said no to this; do not ask for it again in the next \
+                     {minutes} min: until then it is refused without being shown to them"
+                ),
+            });
         }
         let ticket = self.asking.questions.ask(rule, reason, now);
         self.show_question();
@@ -739,6 +752,8 @@ impl State {
         if (input || moves) && self.banner_shown() {
             self.asking.reread();
             let allowed = self.asking.permissions.allows(&rule, Instant::now());
+            let refused = self.asking.questions.refused(&rule, Instant::now());
+            let refused = refused.is_some();
             let up = self.asking.questions.shown();
             let own = up.is_some_and(|q| Some(q.ticket) == ticket && q.rule == rule);
             let up = up.map(|q| q.ticket);
@@ -748,6 +763,8 @@ impl State {
                 // Its question may be answered already: it learns that, and acts, once what is
                 // on screen has gone.
                 Some(ticket) if own || up != Some(ticket) => return Reply::Asked { ticket },
+                // Refused lately: `may` says so.
+                None if !allowed && refused => {}
                 _ if input || allowed => return error(ANSWERING.into()),
                 _ => {}
             }

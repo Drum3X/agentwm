@@ -12,7 +12,8 @@ use crate::glass_support::{
 };
 use crate::measure::{close, island_red, reddish};
 use crate::support::{
-    Agentwm, CLIENT, Image, McpClient, PATIENCE, island_rested, side_by_side, wait_for,
+    Agentwm, CLIENT, Image, McpClient, PATIENCE, after_the_no, island_rested, side_by_side,
+    wait_for,
 };
 
 fn luma(p: [u8; 3]) -> f64 {
@@ -193,7 +194,7 @@ fn the_question_is_a_list_the_user_answers_by_click_key_or_arrows() {
     let agentwm = piece_agentwm("isl-ask", "dark", "white", off, &[]);
     let white = [255; 3];
     let ask = || -> (u64, u32) {
-        let Reply::Asked { ticket } = piece_ask(&agentwm, None) else {
+        let Reply::Asked { ticket } = after_the_no(|| piece_ask(&agentwm, None)) else {
             panic!("no question")
         };
         let bottom = wait_for(PATIENCE, || {
@@ -1379,7 +1380,7 @@ fn an_agent_waiting_for_an_answer_draws_no_frames() {
         };
         let start = || {
             shows(false);
-            let Reply::Asked { ticket } = ask(None) else {
+            let Reply::Asked { ticket } = after_the_no(|| ask(None)) else {
                 panic!("{what}: not asked")
             };
             shows(true);

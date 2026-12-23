@@ -240,10 +240,16 @@ pub struct Questions {
     list: Vec<Question>,
     next: u64,
     wait: Duration,
+    /// What the user said no to, and when: not asked again for `refusal`.
+    refused: Vec<(Rule, Instant)>,
+    refusal: Duration,
 }
 
 /// How long a question waits for the user, and an answer for the agent to collect it.
 pub const WAIT: Duration = Duration::from_secs(120);
+
+/// How long the user's no keeps the same agent from asking for the same thing again.
+pub const REFUSAL: Duration = Duration::from_secs(5 * 60);
 
 impl Default for Questions {
     fn default() -> Self {
@@ -258,7 +264,25 @@ impl Questions {
             list: Vec::new(),
             next: 0,
             wait: wait.min(WAIT),
+            refused: Vec::new(),
+            refusal: REFUSAL,
         }
+    }
+
+    /// A no that holds for `refusal` instead of [`REFUSAL`]: never longer, nor under a second.
+    pub fn with_refusal(self, refusal: Duration) -> Self {
+        Questions {
+            refusal: refusal.clamp(Duration::from_secs(1), REFUSAL),
+            ..self
+        }
+    }
+
+    /// How much longer `rule` may not be asked for, since the user said no to exactly that.
+    pub fn refused(&self, rule: &Rule, now: Instant) -> Option<Duration> {
+        let (_, at) = self.refused.iter().rev().find(|(r, _)| r == rule)?;
+        (*at + self.refusal)
+            .checked_duration_since(now)
+            .filter(|left| !left.is_zero())
     }
 
     /// Asks, unless the same agent already waits for the same thing; returns the ticket.
@@ -308,7 +332,13 @@ impl Questions {
         };
         q.once = answer == Answer::Once;
         q.asked = now;
-        Some((q.rule.clone(), answer))
+        let rule = q.rule.clone();
+        if answer == Answer::Deny {
+            let refusal = self.refusal;
+            self.refused.retain(|(_, at)| now < *at + refusal);
+            self.refused.push((rule.clone(), now));
+        }
+        Some((rule, answer))
     }
 
     /// The state of `ticket` for a request that needs `wanted`: it answers only for the exact
@@ -491,6 +521,67 @@ mod tests {
             q.collect(&rule("claude", Access::See, app("x")), d, t0),
             (Status::Expired, false)
         );
+    }
+
+    #[test]
+    fn a_no_holds_for_its_time_for_that_agent_and_rule_alone() {
+        use Access::*;
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let kate = rule("claude", Touch, app("kate"));
+        let others = [
+            rule("codex", Touch, app("kate")),
+            rule("claude", See, app("kate")),
+            rule("claude", Touch, app("foot")),
+            rule("claude", Touch, Target::Desktop),
+        ];
+        let mut q = Questions::default();
+        q.ask(kate.clone(), "", t);
+        q.answer_shown(Answer::Deny, t + s(10)).unwrap();
+        assert_eq!(q.refused(&kate, t + s(10)), Some(REFUSAL));
+        assert_eq!(
+            q.refused(&kate, t + s(309)),
+            Some(s(1)),
+            "looking adds none"
+        );
+        assert_eq!(q.refused(&kate, t + s(310)), None);
+        for other in &others {
+            assert_eq!(q.refused(other, t + s(10)), None, "{other:?}");
+        }
+        // Another no meanwhile leaves this one, and taking rights back is no answer.
+        q.ask(others[0].clone(), "", t + s(20));
+        q.answer_shown(Answer::Deny, t + s(20)).unwrap();
+        q.revoke(None, None);
+        q.drop_agent(None);
+        assert_eq!(q.refused(&kate, t + s(309)), Some(s(1)));
+
+        // A yes, a question that ran out (also when the no comes too late) or was dropped.
+        for answer in [
+            Answer::Once,
+            Answer::For(s(1)),
+            Answer::Session,
+            Answer::Always,
+        ] {
+            let mut q = Questions::default();
+            q.ask(kate.clone(), "", t);
+            q.answer_shown(answer, t).unwrap();
+            assert_eq!(q.refused(&kate, t), None);
+        }
+        let mut q = Questions::default();
+        q.ask(kate.clone(), "", t);
+        assert!(q.answer_shown(Answer::Deny, t + WAIT).is_none());
+        assert_eq!(q.refused(&kate, t + WAIT), None);
+        q.ask(kate.clone(), "", t);
+        q.drop_agent(None);
+        assert_eq!(q.refused(&kate, t), None);
+
+        // Shortened, never lengthened or taken away.
+        for (given, held) in [(0, s(1)), (2, s(2)), (3600, REFUSAL)] {
+            let mut q = Questions::default().with_refusal(s(given));
+            q.ask(kate.clone(), "", t);
+            q.answer_shown(Answer::Deny, t).unwrap();
+            assert_eq!(q.refused(&kate, t), Some(held));
+        }
     }
 
     #[test]
