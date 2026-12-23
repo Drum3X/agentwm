@@ -1161,3 +1161,96 @@ fn without_a_bus_of_their_own_agents_programs_never_reach_the_users() {
     );
     let _ = std::fs::remove_dir_all(&bin);
 }
+
+/// Agents that ask and are never heard of again: each question leaves when its time is over,
+/// the next one takes its place, and the user has their keyboard back. Between the asking and
+/// the end only the trace files are read, so no request can be what takes a question away.
+#[test]
+fn a_question_whose_agent_is_gone_leaves_by_itself() {
+    const KEY_4: u32 = 5;
+    const KEY_A: u32 = 30;
+    let dir = std::env::temp_dir().join(format!("agentwm-ask-end-trace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let agentwm = Agentwm::start_with_env(
+        "ask-end",
+        "[agents]\nnames = [\"claude\", \"codex\"]\n",
+        &[
+            ("AGENTWM_HEADLESS_ASK_WAIT_MS", "4000"),
+            ("AGENTWM_HEADLESS_DAMAGE", "1"),
+            ("AGENTWM_HEADLESS_ON_DEMAND", "1"),
+            ("AGENTWM_HEADLESS_TRACE", dir.to_str().unwrap()),
+        ],
+    );
+    let log = agentwm.dir.join("user.log");
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id user --color ff0000 --log-input {}",
+        log.display()
+    ));
+    agentwm.wait_for_window("user");
+    let ask = |agent: &str, reason: &str, ticket: Option<u64>| {
+        let reply = agentwm.send(Request::UserDesktop {
+            agent: agent.into(),
+            op: agentwm_ipc::UserOp::Desktop,
+            reason: reason.into(),
+            ticket,
+        });
+        match reply {
+            Reply::Asked { ticket } => ticket,
+            other => panic!("expected a question, got {other:?}"),
+        }
+    };
+    // The island's height in the last frame it moved in.
+    let height = || {
+        let text = std::fs::read_to_string(dir.join("island.txt")).unwrap_or_default();
+        let (whole, _) = text.rsplit_once('\n')?;
+        whole.lines().last()?.split(' ').nth(5)?.parse::<f64>().ok()
+    };
+    let drawn = || {
+        let text = std::fs::read_to_string(dir.join("glass-HEADLESS-1.txt"));
+        text.unwrap_or_default().lines().count()
+    };
+    // The height the island rests at, once `ok` holds for it and nothing is drawn any more.
+    let rests = |what: &str, ok: &dyn Fn(f64) -> bool| {
+        let mut last = (0, Instant::now());
+        wait_for(PATIENCE, || {
+            let now = drawn();
+            if now != last.0 {
+                last = (now, Instant::now());
+            }
+            let h = height()?;
+            (ok(h) && last.1.elapsed() > Duration::from_millis(300)).then_some(h)
+        })
+        .unwrap_or_else(|| panic!("{what}: {:?}", height()))
+    };
+
+    // The first question's reason makes it taller than the second.
+    let asked = Instant::now();
+    let first = ask("claude", "to tidy up the windows", None);
+    let tall = rests("the first question never came", &|h| h > 100.0);
+    // Asked halfway through the first one's time, so it is up for as long after it.
+    wait_for(PATIENCE, || {
+        (asked.elapsed() >= Duration::from_secs(2)).then_some(())
+    });
+    let second = ask("codex", "", None);
+    rests("the second never took its place", &|h| {
+        h > 100.0 && h < tall - 5.0
+    });
+    assert!(asked.elapsed() >= Duration::from_secs(4), "it ended early");
+    rests("the second never left", &|h| h < 60.0);
+
+    // The keyboard is the user's again, and what they type answers nothing.
+    for code in [KEY_4, KEY_A] {
+        agentwm.key(code, true);
+        agentwm.key(code, false);
+    }
+    wait_for(PATIENCE, || {
+        let got = std::fs::read_to_string(&log).unwrap_or_default();
+        got.contains("seat0 key 30 true").then_some(())
+    })
+    .expect("the user's keys never reached their window");
+    assert!(!agentwm.dir.join("cfg/agentwm/permissions.toml").exists());
+    // Their old tickets are worth nothing: both have to ask again.
+    assert!(ask("claude", "", Some(first)) > second);
+    assert!(ask("codex", "", Some(second)) > second);
+    let _ = std::fs::remove_dir_all(&dir);
+}

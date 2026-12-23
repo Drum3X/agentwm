@@ -9,9 +9,15 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use agentwm_agent::permissions::{Access, Answer, Lasts, Permissions, Rule, Status, Target};
+use agentwm_agent::permissions::{
+    Access, Answer, Lasts, Permissions, Questions, Rule, Status, Target,
+};
 use agentwm_gfx::design::Highlight;
 use agentwm_ipc::{GrantInfo, Reply};
+use smithay::reexports::calloop::{
+    RegistrationToken,
+    timer::{TimeoutAction, Timer},
+};
 
 use crate::{island::Content, state::State};
 
@@ -31,7 +37,9 @@ pub const TIMED: Duration = Duration::from_secs(10 * 60);
 #[derive(Default)]
 pub struct Asking {
     pub permissions: Permissions,
-    pub questions: agentwm_agent::permissions::Questions,
+    pub questions: Questions,
+    /// Wakes the loop when the question on screen ends, and that moment.
+    end_timer: Option<(Instant, RegistrationToken)>,
     file: Option<PathBuf>,
     /// The file's modification time when last read, to take in the user's edits.
     stamp: Option<SystemTime>,
@@ -51,9 +59,11 @@ struct HandOver {
 }
 
 impl Asking {
-    pub fn new(file: Option<PathBuf>) -> Asking {
+    pub fn new(file: Option<PathBuf>, backend: crate::BackendKind) -> Asking {
         let mut asking = Asking {
             file,
+            questions: wait_for_tests(backend)
+                .map_or_else(Questions::default, Questions::with_wait),
             ..Default::default()
         };
         asking.reread();
@@ -100,6 +110,16 @@ impl Asking {
             Err(e) => tracing::warn!("cannot write {}: {e}", file.display()),
         }
     }
+}
+
+/// `AGENTWM_HEADLESS_ASK_WAIT_MS` shortens how long a question waits in the headless backend,
+/// for tests of its end.
+fn wait_for_tests(backend: crate::BackendKind) -> Option<Duration> {
+    if backend != crate::BackendKind::Headless {
+        return None;
+    }
+    let ms = std::env::var("AGENTWM_HEADLESS_ASK_WAIT_MS").ok()?;
+    ms.parse().ok().map(Duration::from_millis)
 }
 
 /// `permissions.toml` next to the config file.
@@ -241,6 +261,7 @@ impl State {
     /// question's highlight starts on "Bir kez", a handed-over step's on its first row, as a
     /// keyboard selection.
     pub fn show_question(&mut self) {
+        self.schedule_question_end();
         let next = self.asking.questions.shown().cloned();
         let same =
             matches!((&next, &self.asking.shown), (Some(q), Some((t, _, _))) if q.ticket == *t);
@@ -262,6 +283,30 @@ impl State {
             };
             (q.ticket, Instant::now(), content)
         });
+    }
+
+    /// Takes the question on screen away when its time is over, also when no agent asks any
+    /// more and nothing is drawn. One timer, set anew only when that moment changes.
+    fn schedule_question_end(&mut self) {
+        let end = self.asking.questions.shown_ends();
+        if self.asking.end_timer.as_ref().map(|(at, _)| *at) == end {
+            return;
+        }
+        if let Some((_, timer)) = self.asking.end_timer.take() {
+            self.loop_handle.remove(timer);
+        }
+        let Some(end) = end else { return };
+        let timer = Timer::from_deadline(end);
+        let added = self.loop_handle.insert_source(timer, |_, _, state| {
+            state.asking.end_timer = None;
+            state.asking.questions.expire(Instant::now());
+            state.show_question();
+            TimeoutAction::Drop
+        });
+        match added {
+            Ok(token) => self.asking.end_timer = Some((end, token)),
+            Err(e) => tracing::warn!("no timer for the question's end: {e}"),
+        }
     }
 
     /// A key press of the user's own keyboard: while a question is shown every key goes here.
@@ -399,6 +444,7 @@ impl State {
     pub fn drop_questions(&mut self) {
         self.redraw_requested |= self.banner_shown();
         self.asking.questions.drop_agent(None);
+        self.schedule_question_end();
         self.asking.shown = None;
         self.asking.hand_over = None;
     }

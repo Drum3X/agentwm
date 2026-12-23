@@ -213,16 +213,32 @@ pub struct Question {
 }
 
 /// Questions waiting for the user, oldest first, and the answers not yet collected.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Questions {
     list: Vec<Question>,
     next: u64,
+    wait: Duration,
 }
 
 /// How long a question waits for the user, and an answer for the agent to collect it.
 pub const WAIT: Duration = Duration::from_secs(120);
 
+impl Default for Questions {
+    fn default() -> Self {
+        Questions::with_wait(WAIT)
+    }
+}
+
 impl Questions {
+    /// Questions that wait `wait` instead of [`WAIT`], never longer than it.
+    pub fn with_wait(wait: Duration) -> Self {
+        Questions {
+            list: Vec::new(),
+            next: 0,
+            wait: wait.min(WAIT),
+        }
+    }
+
     /// Asks, unless the same agent already waits for the same thing; returns the ticket.
     pub fn ask(&mut self, rule: Rule, reason: &str, now: Instant) -> u64 {
         self.expire(now);
@@ -250,8 +266,19 @@ impl Questions {
         self.list.iter().find(|q| q.status == Status::Waiting)
     }
 
+    /// When the question on screen has waited long enough: [`Self::expire`] then drops it.
+    pub fn shown_ends(&self) -> Option<Instant> {
+        self.shown().map(|q| q.asked + self.wait)
+    }
+
     /// Answers the question on screen; returns its rule and the answer for [`Permissions`].
+    /// An answer that comes when the question's time is over counts for nothing, and never for
+    /// the question behind it.
     pub fn answer_shown(&mut self, answer: Answer, now: Instant) -> Option<(Rule, Answer)> {
+        if self.shown_ends()? <= now {
+            self.expire(now);
+            return None;
+        }
         let q = self.list.iter_mut().find(|q| q.status == Status::Waiting)?;
         q.status = match answer {
             Answer::Deny => Status::Denied,
@@ -288,9 +315,9 @@ impl Questions {
             .retain(|q| agent.is_some_and(|a| q.rule.agent != a));
     }
 
-    fn expire(&mut self, now: Instant) {
-        self.list
-            .retain(|q| now.saturating_duration_since(q.asked) < WAIT);
+    /// Drops the questions, and the answers nobody collected, whose time is over.
+    pub fn expire(&mut self, now: Instant) {
+        self.list.retain(|q| now < q.asked + self.wait);
     }
 }
 
@@ -418,6 +445,63 @@ mod tests {
         q.drop_agent(Some("claude"));
         assert!(q.shown().is_none());
         assert_eq!(q.collect("claude", d, t0), (Status::Expired, false));
+    }
+
+    #[test]
+    fn a_question_ends_on_time_and_the_next_one_comes_up() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut q = Questions::default();
+        assert_eq!(q.shown_ends(), None);
+        let wanted = rule("claude", Access::See, app("kate"));
+        let a = q.ask(wanted.clone(), "", t0);
+        let b = q.ask(rule("codex", Access::See, app("kate")), "", t0 + ms(5000));
+        // Neither asking again nor another agent moves the end.
+        assert_eq!(q.ask(wanted.clone(), "", t0 + ms(9000)), a);
+        assert_eq!(q.collect("claude", a, t0 + ms(9000)).0, Status::Waiting);
+        assert_eq!(q.collect("codex", a, t0 + ms(9000)).0, Status::Expired);
+        assert_eq!(q.shown_ends(), Some(t0 + WAIT));
+
+        q.expire(t0 + WAIT - ms(1));
+        assert_eq!(q.shown().unwrap().ticket, a);
+        q.expire(t0 + WAIT);
+        assert_eq!(q.shown().unwrap().ticket, b);
+        assert_eq!(q.shown_ends(), Some(t0 + ms(5000) + WAIT));
+        q.expire(t0 + ms(5000) + WAIT);
+        assert!(q.shown().is_none());
+        assert_eq!(q.shown_ends(), None);
+
+        let mut short = Questions::with_wait(ms(10));
+        short.ask(wanted.clone(), "", t0);
+        assert_eq!(short.shown_ends(), Some(t0 + ms(10)));
+        let mut long = Questions::with_wait(WAIT * 2);
+        long.ask(wanted, "", t0);
+        assert_eq!(long.shown_ends(), Some(t0 + WAIT), "never longer");
+    }
+
+    #[test]
+    fn a_late_answer_grants_nothing_and_not_the_next_question_either() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        for answer in [
+            Answer::Once,
+            Answer::For(WAIT),
+            Answer::Session,
+            Answer::Always,
+        ] {
+            let mut q = Questions::default();
+            let a = q.ask(rule("claude", Access::See, app("kate")), "", t0);
+            let b = q.ask(rule("codex", Access::See, app("kate")), "", t0 + ms(5000));
+            // Nothing dropped the question yet: the timer has not run.
+            assert_eq!(q.shown().unwrap().ticket, a);
+            assert_eq!(q.answer_shown(answer, t0 + WAIT), None);
+            assert_eq!(q.collect("claude", a, t0 + WAIT), (Status::Expired, false));
+            assert_eq!(q.shown().unwrap().ticket, b);
+            assert_eq!(q.collect("codex", b, t0 + WAIT), (Status::Waiting, false));
+            let in_time = t0 + ms(4999) + WAIT;
+            assert!(q.answer_shown(answer, in_time).is_some());
+            assert_eq!(q.collect("codex", b, in_time).0, Status::Granted);
+        }
     }
 
     #[test]

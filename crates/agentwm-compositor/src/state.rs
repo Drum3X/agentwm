@@ -336,7 +336,10 @@ impl State {
         );
         workspaces.set_enabled_layouts(config.enabled_layouts.clone());
         workspaces.set_agent_layout(config.agents.layout);
-        let asking = crate::ask::Asking::new(crate::ask::permissions_file(config_path.as_deref()));
+        let asking = crate::ask::Asking::new(
+            crate::ask::permissions_file(config_path.as_deref()),
+            backend_kind,
+        );
         crate::glass::set_tint(&config.theme.glass);
         crate::glass::set_appearance(config.theme.appearance);
         let mut state = Self {
