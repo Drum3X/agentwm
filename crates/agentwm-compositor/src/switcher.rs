@@ -105,7 +105,9 @@ pub struct Look {
     /// Where the selection's left side is.
     slide: Option<agentwm_gfx::liquid::Spring>,
     shown: Option<Shown>,
-    last: Option<Duration>,
+    /// The clock at the last frame, which the next one counts its refreshes from (and frame
+    /// traces).
+    pub last: Option<Duration>,
     /// Whether it still moves, so frames keep coming.
     pub moving: bool,
     /// The last frame it gave: the time it moved by, its scale and opacity (for frame traces).

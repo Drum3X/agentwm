@@ -435,6 +435,8 @@ struct TracedFrame {
     scale: f64,
     alpha: f64,
     paints: u64,
+    /// The compositor's animation clock (ms) the switcher moved by, read some way into the frame.
+    clock: f64,
 }
 
 /// Opens Alt-Tab over windows of `colours` (one fills the screen when there is one) on a
@@ -481,6 +483,7 @@ fn alt_tab_at_144_hz(
                     scale: v[4],
                     alpha: v[5],
                     paints: v[6] as u64,
+                    clock: v[7],
                 }
             })
             .collect()
@@ -529,8 +532,8 @@ fn runs(frames: &[TracedFrame]) -> Vec<Vec<TracedFrame>> {
     out
 }
 
-/// How far (ms) a frame drawn `gap` ms after the last one moves the switcher: the whole
-/// refreshes that passed, but never more than the compositor's longest step (`MAX_DT` in
+/// How far (ms) a frame whose clock reads `gap` ms after the last one's moves the switcher: the
+/// whole refreshes that passed, but never more than the compositor's longest step (`MAX_DT` in
 /// switcher.rs).
 fn expected_step(gap: f64, refresh: f64) -> f64 {
     const LONGEST: f64 = 1000.0 / 30.0;
@@ -608,9 +611,23 @@ fn alt_tab_draws_a_new_evenly_moved_frame_on_every_refresh_while_it_opens() {
                 "{tone} #{}: {late} refreshes without a frame while opening",
                 i + 1
             );
+            // The refreshes that passed are counted on the clock the switcher read: it reads it
+            // some way into the frame, so near half a refresh `at` can round the other way.
+            // That clock is the real one: one offset puts every reading inside its own frame.
+            let after = opening.iter().map(|f| f.clock - f.at - f.took);
+            let before = opening.iter().map(|f| f.clock - f.at);
+            let (after, before) = (
+                after.fold(f64::MIN, f64::max),
+                before.fold(f64::MAX, f64::min),
+            );
+            assert!(
+                after <= before + 0.01,
+                "{tone} #{}: the switcher's clock was not read during its frames",
+                i + 1
+            );
             for w in opening[from..].windows(2) {
                 assert!(
-                    (w[1].dt - expected_step(w[1].at - w[0].at, REFRESH)).abs() < 0.05,
+                    (w[1].dt - expected_step(w[1].clock - w[0].clock, REFRESH)).abs() < 0.05,
                     "{tone} #{}: moved by {:.2} ms, not the refreshes that passed",
                     i + 1,
                     w[1].dt

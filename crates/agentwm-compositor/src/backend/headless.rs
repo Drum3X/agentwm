@@ -38,7 +38,8 @@ fn frame() -> Duration {
 /// `AGENTWM_HEADLESS_TRACE` names a directory: each frame drawn while the switcher shows (and
 /// the one after) adds a line to `frames.txt` there: the refresh number, when the frame began
 /// and how long it took with the GPU done (ms), the time the switcher moved by (ms), its scale
-/// and opacity, and how many pictures the compositor's own interface has painted so far. With
+/// and opacity, how many pictures the compositor's own interface has painted so far, and the
+/// animation clock the switcher moved by (ms; read later in the frame than its beginning). With
 /// `AGENTWM_HEADLESS_DUMP` set too, each such frame is also saved there as a PNG.
 fn trace() -> Option<&'static (std::time::Instant, std::path::PathBuf)> {
     static TRACE: std::sync::OnceLock<Option<(std::time::Instant, std::path::PathBuf)>> =
@@ -341,7 +342,7 @@ impl State {
                     .filter(|_| shown)
                     .unwrap_or_default();
                 let line = format!(
-                    "{} {:.3} {:.3} {:.4} {:.5} {:.5} {}\n",
+                    "{} {:.3} {:.3} {:.4} {:.5} {:.5} {} {:.6}\n",
                     screen.cycle,
                     frame_start.duration_since(trace.0).as_secs_f64() * 1000.0,
                     took.as_secs_f64() * 1000.0,
@@ -349,6 +350,7 @@ impl State {
                     s,
                     a,
                     self.own_ui.paints.len(),
+                    self.switcher_look.last.unwrap_or_default().as_secs_f64() * 1000.0,
                 );
                 use std::io::Write;
                 if let Ok(mut f) = std::fs::OpenOptions::new()
