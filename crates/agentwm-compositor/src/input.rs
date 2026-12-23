@@ -426,8 +426,7 @@ impl State {
                 return;
             }
             ButtonState::Released if self.island_buttons.remove(&button) => {
-                self.island.pressed = false;
-                self.redraw_requested = true;
+                self.island_release();
                 return;
             }
             _ => {}

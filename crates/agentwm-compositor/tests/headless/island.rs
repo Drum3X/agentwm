@@ -545,6 +545,73 @@ fn agent_input_cannot_answer_the_island_or_stop_the_share() {
     assert_eq!(casts_of(&agentwm), 0);
 }
 
+/// An agent's pointer over the resting island and over the "!" beside it, moving and pressing,
+/// changes nothing drawn there; the user's own swells and lights both.
+#[test]
+fn only_the_users_own_pointer_moves_or_lights_the_islands_glass() {
+    use agentwm_ipc::SeatEvent;
+    use serde_json::json;
+    let agentwm = piece_agentwm("isl-feel", "dark", "colourful", "", &[]);
+    // Closed, the error waits as the "!".
+    island_error(&agentwm);
+    agentwm.wait_for(|shot| island_red(shot) > 40, "the error on the island");
+    std::thread::sleep(Duration::from_millis(800));
+    user_tap(&agentwm, 1);
+    std::thread::sleep(Duration::from_millis(2000));
+    let base = agentwm.still();
+    assert!(red_in(&base, [550, 12, 28, 24]) > 100, "no \"!\" apart");
+    // How many pixels of `[x, y, w, h]` differ from the island at rest.
+    let changed = |[x, y, w, h]: [u32; 4]| {
+        std::thread::sleep(Duration::from_millis(600));
+        let shot = agentwm.screenshot();
+        let at = (y..y + h).flat_map(|j| (x..x + w).map(move |i| (i, j)));
+        at.filter(|&(i, j)| !close(shot.rgb(i, j), base.rgb(i, j)))
+            .count()
+    };
+    let all = [530, 0, 220, 60];
+    // Parts of the body's and the "!"'s edge that the user's cursor does not cover.
+    let (body, bang) = ([660, 0, 40, 60], [540, 0, 22, 23]);
+    let mut mcp = McpClient::start(&agentwm, "claude");
+    for (x, y) in [(610.0, 20.0), (564.0, 24.0)] {
+        let button = |pressed| SeatEvent::Button {
+            button: 0x110,
+            pressed,
+        };
+        for event in [SeatEvent::Motion { x, y }, button(true), button(false)] {
+            agentwm.send(Request::AgentInput {
+                agent: "claude".into(),
+                event: event.clone(),
+            });
+            assert_eq!(changed(all), 0, "agent {event:?} at {x},{y} changed it");
+        }
+        for tool in ["move_pointer", "click"] {
+            let _ = mcp.call_raw(tool, json!({ "x": x, "y": y }));
+            assert_eq!(changed(all), 0, "{tool} at {x},{y} changed the island");
+        }
+    }
+    // The user's own: hover and press on the body, hover on the "!", and all of it goes back.
+    let point = |x, y| agentwm.send(Request::PointerMotion { x, y });
+    let press = |pressed| {
+        agentwm.send(Request::PointerButton {
+            button: 0x110,
+            pressed,
+        })
+    };
+    point(610.0, 20.0);
+    let hovered = changed(body);
+    assert!(hovered > 10, "hover changed {hovered} pixels");
+    press(true);
+    let pressed = changed(body);
+    assert!(pressed > hovered, "press {pressed}, hover {hovered}");
+    press(false);
+    point(564.0, 24.0);
+    let bang = changed(bang);
+    assert!(bang > 5, "hover on the \"!\" changed {bang} pixels");
+    point(5.0, 700.0);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(changed(all), 0, "back at rest");
+}
+
 /// One frame of the island as the headless screen traced it (`island.txt`).
 #[derive(Debug, Clone, Copy)]
 struct IslandFrame {

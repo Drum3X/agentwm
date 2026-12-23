@@ -11,7 +11,7 @@ use crate::glass_support::{
     shots_click, theme_alttab_tile, theme_crop, theme_page_tiles, theme_write_png, user_tap,
 };
 use crate::measure::wallpaper;
-use crate::support::{Agentwm, Image, PATIENCE, wait_for};
+use crate::support::{Agentwm, CLIENT, Image, PATIENCE, wait_for};
 
 /// Not a check: draws glass islands over a wallpaper and saves the frames of a popup leaving
 /// its island and coming back, for showing the glass. Run with `--ignored` and
@@ -659,6 +659,8 @@ fn island_grids() {
     std::fs::create_dir_all(&base).unwrap();
     let states = [
         "rest",
+        "hover",
+        "press",
         "note",
         "error",
         "bang",
@@ -678,10 +680,29 @@ fn island_grids() {
                     .iter()
                     .enumerate()
                     .map(|(i, bg)| {
-                        let off = "[animations]\nenabled = false\n";
+                        // Only a moving island feels the pointer.
+                        let off = match *state {
+                            "hover" | "press" => "",
+                            _ => "[animations]\nenabled = false\n",
+                        };
                         let name = format!("isg{n}{}{i}", &appearance[..1]);
                         let agentwm = piece_agentwm(&name, appearance, bg, off, &[]);
+                        // A window below the picture gives the title.
+                        agentwm.action(&format!(
+                            "spawn {CLIENT} --app-id t --title 'agentwm — a title' --fixed 300x200"
+                        ));
+                        agentwm.wait_for_window("t");
                         match *state {
+                            "hover" | "press" => {
+                                agentwm.send(Request::PointerMotion { x: 600.0, y: 20.0 });
+                                std::thread::sleep(Duration::from_millis(400));
+                                if *state == "press" {
+                                    agentwm.send(Request::PointerButton {
+                                        button: 0x110,
+                                        pressed: true,
+                                    });
+                                }
+                            }
                             "note" => island_note(&agentwm),
                             "error" => drop(island_error(&agentwm)),
                             "bang" => {

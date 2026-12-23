@@ -1268,6 +1268,7 @@ impl Popup {
             },
             border_width: surface_style::LINE_WIDTH,
             color: Some(if light_tone { [1.0; 3] } else { [0.0; 3] }),
+            fixed_color: false,
             saturation: Some(surface_style::SATURATION),
             border_shade: if light_tone { 0.0 } else { 1.0 },
         };

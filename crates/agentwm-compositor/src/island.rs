@@ -1,13 +1,11 @@
 //! The Dynamic Island: one liquid glass island at the top centre of each of the user's screens.
-//! At rest it is a small pill with the focused window's title. It grows to show a notice (a
-//! note goes back by itself, a config error stays until closed), a list to answer an agent's
-//! question or a step handed to the user, and who shares the screen. Things that wait for the
-//! island go to small islands beside it: a red "!" on the left for a closed error, the share
-//! dot on the right. They part from the island and melt back into it as liquid glass droplets:
-//! one glass body whose shapes are melted together (`Lens::blob` for the "!", with a neck that
-//! thins and breaks, and `Lens::droplets` for the share dot), the softness of each bridge going
-//! to nothing as they part.
+//! At rest it is a button of clear glass with the focused window's title. It grows to show a
+//! notice (a note goes back by itself, a config error stays until closed), a list to answer an
+//! agent's question or a step handed to the user, and who shares the screen. Things that wait
+//! for the island go to small islands beside it: a red "!" on the left for a closed error, the
+//! share dot on the right. They part from the island and melt back into it as droplets.
 //!
+//! Its motion, shapes and glass are the component library's (`agentwm_ui::IslandMotion`).
 //! Everything is painted once on the CPU (`own_ui`) per content; the motion only moves the
 //! glass's shapes and the pictures' places and opacity. Light or dark comes from the theme's
 //! appearance. The island is drawn by the compositor in front of everything, so no program can
@@ -17,11 +15,18 @@ use std::{collections::HashMap, time::Duration};
 
 use agentwm_gfx::design;
 use agentwm_gfx::{
-    liquid::{Blob, BlobMaterial, Lens, Motion, Spring, popup::morph},
+    liquid::{Lens, Pointer, popup::morph},
     theme::Tokens,
 };
-use agentwm_ui::{Align, Colour, Node, Style, text_style, ts};
-use smithay::{backend::renderer::element::memory::MemoryRenderBuffer, output::Output};
+use agentwm_ui::{
+    Align, Colour, IslandFrame, IslandMotion, IsletFrame, IsletWant, Material, Node, Side, Style,
+    text_style, ts,
+};
+use smithay::{
+    backend::renderer::element::memory::MemoryRenderBuffer,
+    output::Output,
+    utils::{Logical, Point},
+};
 
 use crate::{own_ui::OwnUi, state::State};
 
@@ -78,16 +83,13 @@ pub const REST_H: f32 = 32.0;
 /// The empty pill and the widest title.
 const EMPTY_W: f32 = 100.0;
 const TITLE_MAX: f32 = 260.0;
-/// The largest corner once it grows: concentric with the list's rows LIST_PAD in.
-const MAX_RADIUS: f32 = design::LIST_RADIUS;
-/// A side island's size (a circle this wide), and the gap it parts to.
-const SIDE: f32 = 32.0;
-const GAP: f32 = 10.0;
-/// How soft the bridge to a side island is while it is close: it stretches into a neck and
-/// snaps as the island parts.
-const MELT: f32 = 16.0;
-/// How wide the neck to the "!" is where it thins.
-const NECK: f32 = 10.0;
+/// Room either side of the title: the library's small button's, with its pixel of border.
+const TITLE_PAD: f32 = 17.0;
+/// A side island's size (a circle this wide).
+const SIDE: f32 = REST_H;
+/// The side islands' ids in the motion.
+const BANG: u32 = 1;
+const SHARE: u32 = 2;
 /// The widest the island grows for a notice and for a question's list.
 const NOTE_MAX: f32 = 560.0;
 const ERROR_MAX: f32 = 640.0;
@@ -104,36 +106,7 @@ const LIST_PAD: f32 = design::LIST_INSET;
 pub const RED: [f32; 3] = Tokens::LIGHT.destructive;
 const GREEN: [f32; 3] = [22.0 / 255.0, 163.0 / 255.0, 74.0 / 255.0];
 
-/// The kit's morphing surface springs (`MORPH` in `engine.ts`): it grows along its long side
-/// with a little bounce and down critically damped, and shrinks without one.
-const GROW_W: Motion = Motion {
-    omega: morph::CROSS_SPEED,
-    zeta: morph::CROSS_DAMPING + 0.2,
-};
-const GROW_H: Motion = Motion {
-    omega: morph::CROSS_SPEED,
-    zeta: morph::OPEN_DAMPING,
-};
-const SHRINK: Motion = Motion {
-    omega: morph::CLOSE_SPEED,
-    zeta: 1.0,
-};
-/// A side island melting back: the morph's swing.
-const SPLIT: Motion = Motion {
-    omega: morph::SWING_SPEED,
-    zeta: morph::SWING_DAMPING,
-};
-
-/// The spring a side island moves on: parting on the kit's bud spring (`BUD_OUT`), slow enough
-/// that the neck stretches for about 0.15 s before it snaps; melting back on the swing.
-fn part(on: bool) -> Motion {
-    if on {
-        agentwm_gfx::liquid::tokens::springs::BUD_OUT
-    } else {
-        SPLIT
-    }
-}
-/// How long content that is replaced takes to fade out, seconds.
+/// How long a title that is replaced takes to fade out, seconds.
 const FADE_OUT: f32 = morph::CLOSE_FADE;
 
 /// The error's close button, a flat icon button of the kit.
@@ -175,6 +148,7 @@ struct Built {
 /// The sheets one screen's island paints into.
 #[derive(Clone, Copy)]
 struct Sheets {
+    title: [&'static str; 2],
     main: [&'static str; 2],
     bang: &'static str,
     share: &'static str,
@@ -195,6 +169,7 @@ impl Sheets {
                     Box::leak(format!("island-{what}-{output}").into_boxed_str())
                 };
                 Sheets {
+                    title: [leak("title-a"), leak("title-b")],
                     main: [leak("a"), leak("b")],
                     bang: leak("bang"),
                     share: leak("share"),
@@ -206,19 +181,22 @@ impl Sheets {
 }
 
 /// One screen's island in motion.
+#[derive(Default)]
 struct Screen {
-    w: Spring,
-    h: Spring,
-    /// How far the side islands have parted: 0 melted in, 1 apart.
-    left: Spring,
-    right: Spring,
-    left_on: bool,
-    right_on: bool,
-    /// The content shown, which of the two main sheets it is in, and the one before it while
-    /// it fades out (its place and opacity).
-    shown: Option<Built>,
+    motion: Option<IslandMotion>,
+    /// Its shapes as last drawn, and whether its glass answers the pointer (there is glass and
+    /// animations are on).
+    frame: Option<IslandFrame>,
+    live: bool,
+    /// The title, which of its two sheets it is in, and the one before it while it fades out.
+    title: Option<Built>,
+    title_sheet: usize,
+    old_title: Option<(Built, f32)>,
+    /// The content shown and the one fading out, by the motion's keys, and the sheet of the
+    /// last one painted.
+    contents: Vec<(u64, Built)>,
+    next_key: u64,
     sheet: usize,
-    fading: Option<(Built, [f32; 2], f32)>,
     /// The "!" and the share dot, painted once per tone (with glass and without).
     bang: Option<(u8, bool, Picture)>,
     share: Option<(u8, Picture)>,
@@ -231,29 +209,6 @@ struct Screen {
     /// What the last frame gave, for frame traces: the time it moved by, the island's size,
     /// the content's opacity and how far the side islands are apart.
     drawn: [f32; 6],
-}
-
-impl Screen {
-    fn new() -> Screen {
-        Screen {
-            w: Spring::at(EMPTY_W),
-            h: Spring::at(REST_H),
-            left: Spring::at(0.0),
-            right: Spring::at(0.0),
-            left_on: false,
-            right_on: false,
-            shown: None,
-            sheet: 0,
-            fading: None,
-            bang: None,
-            share: None,
-            highlight_picture: None,
-            last: None,
-            moving: true,
-            hits: Vec::new(),
-            drawn: [0.0; 6],
-        }
-    }
 }
 
 /// Every screen's island, and what the user did with it.
@@ -270,11 +225,44 @@ pub struct Island {
     /// sent over IPC in a real session), and whether its button is held there.
     pub pointer: Option<Hit>,
     pub pressed: bool,
+    /// Where that same pointer is while it is on an island (the screen, and logical from its
+    /// corner), and the part of the glass its press holds: the resting body or a side island.
+    at: Option<(String, [f32; 2])>,
+    held: Option<Option<u32>>,
 }
 
 impl Island {
     pub fn moving(&self) -> bool {
         self.screens.values().any(|s| s.moving)
+    }
+
+    /// The user's own pointer as `part` of the island on `output` feels it.
+    fn felt(&self, output: &str) -> impl Fn(Option<u32>) -> Pointer + use<> {
+        let at = self.at.as_ref().filter(|a| a.0 == output).map(|a| a.1);
+        let held = self.held;
+        move |part| match held {
+            // A press belongs to the glass it began on.
+            Some(h) if h != part => Pointer::default(),
+            _ => Pointer {
+                at,
+                down: held.is_some(),
+            },
+        }
+    }
+
+    /// Tells the glass that the user's pointer or its button changed, so that a press shorter
+    /// than a frame counts too; true when something moves because of it.
+    fn feel(&mut self) -> bool {
+        let mut moving = false;
+        for name in self.screens.keys().cloned().collect::<Vec<_>>() {
+            let felt = self.felt(&name);
+            if let Some(s) = self.screens.get_mut(&name).filter(|s| s.live)
+                && let (Some(motion), Some(frame)) = (&mut s.motion, &s.frame)
+            {
+                moving |= motion.step(frame, felt, 0.0);
+            }
+        }
+        moving
     }
 
     /// What the island on `output` is at `at` (logical, from the screen's corner).
@@ -300,10 +288,10 @@ pub type Placed = (Picture, [f32; 4], f32, Option<[f32; 4]>);
 pub struct IslandView {
     /// Pictures front to back, each with its place, opacity and the rectangle it is cut to.
     pub pictures: Vec<Placed>,
-    /// The glass under them, when glass is on; else plain panels (front to back) with places.
-    pub glass: Option<Lens>,
+    /// The glass under them with its copy slots, when glass is on; else plain panels (front to
+    /// back) with places.
+    pub glass: Vec<(Lens, usize)>,
     pub plain: Vec<(Picture, [f32; 4])>,
-    pub slot: usize,
 }
 
 /// `AGENTWM_HEADLESS_NO_ISLAND` hides the island in the headless backend, for tests of glass
@@ -314,8 +302,11 @@ pub fn hidden_for_tests(backend: crate::BackendKind) -> bool {
         && *HIDDEN.get_or_init(|| std::env::var_os("AGENTWM_HEADLESS_NO_ISLAND").is_some())
 }
 
-/// The copy slot of the island's glass.
-pub const SLOT: usize = crate::glass::OWN_UI + 3;
+/// The copy slot of the glass of the island's body (`None`) or of a side island apart from it,
+/// after the switcher's three.
+fn slot(part: Option<u32>) -> usize {
+    crate::glass::OWN_UI + 3 + part.unwrap_or(0) as usize
+}
 
 /// What the island wants to show on a screen: its main content, and whether the "!" and the
 /// share dot wait beside it.
@@ -501,13 +492,13 @@ fn node(
         },
         Content::Rest { title: Some(t) } => {
             let style = text_style(ts::CALLOUT, 600);
-            let t = truncate(own, t, &style, TITLE_MAX.min(max_w - 32.0));
+            let t = truncate(own, t, &style, TITLE_MAX.min(max_w - 2.0 * TITLE_PAD));
             let words = text(&t, style, Colour::TEXT);
-            let w = own.measure(&words)[0] + 32.0;
+            let w = own.measure(&words)[0] + 2.0 * TITLE_PAD;
             if w < EMPTY_W {
                 centred(words, [EMPTY_W, REST_H], own)
             } else {
-                pill_row(vec![words], REST_H, 16.0, 0.0)
+                pill_row(vec![words], REST_H, TITLE_PAD, 0.0)
             }
         }
         Content::Share { who } => {
@@ -742,112 +733,39 @@ fn list_node(
     }
 }
 
-fn smoothstep(a: f32, b: f32, v: f32) -> f32 {
-    let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
-/// The island's shapes on a screen this frame: the body and its corner, the "!" circle and the
-/// share circle (centre and radius), each with how soft its bridge to the body is.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Shapes {
-    pub body: [f32; 4],
-    pub radius: f32,
-    pub bang: Option<([f32; 2], f32, f32)>,
-    pub share: Option<([f32; 2], f32, f32)>,
-}
-
-/// Where the shapes are for an island `w` by `h` on a screen `screen_w` wide, the "!" parted
-/// by `left` and the share circle by `right` (0 melted in, 1 apart); None for a side island
-/// not shown.
-pub fn shapes(screen_w: f32, [w, h]: [f32; 2], left: Option<f32>, right: Option<f32>) -> Shapes {
-    let body = [((screen_w - w) / 2.0).round(), TOP, w, h];
-    let radius = (h / 2.0).min(MAX_RADIUS);
-    let soft = |s: f32| MELT * (1.0 - smoothstep(0.55, 1.0, s));
-    let size = |s: f32| SIDE / 2.0 * lerp(0.5, 1.0, s.clamp(0.0, 1.0));
-    let cy = TOP + SIDE / 2.0;
-    let bang = left.map(|s| {
-        let cx = lerp(body[0] + SIDE / 2.0, body[0] - GAP - SIDE / 2.0, s);
-        ([cx, cy], size(s), soft(s))
-    });
-    let share = right.map(|s| {
-        let cx = lerp(body[0] + w - SIDE / 2.0, body[0] + w + GAP + SIDE / 2.0, s);
-        ([cx, cy], size(s), soft(s))
-    });
-    Shapes {
-        body,
-        radius,
-        bang,
-        share,
+/// `content` painted into `sheet`, as wide as keeps it centred on whole pixels of a screen
+/// `screen_w` wide.
+fn build(
+    own: &mut OwnUi,
+    sheet: &'static str,
+    key: Key,
+    screen_w: f32,
+    scale: i32,
+    white: Option<(usize, [f32; 3])>,
+    close: (bool, bool),
+) -> Built {
+    let (mut node, hits, mut size) = node(own, &key.0, key.2 as f32, white);
+    if (screen_w - size[0]) as i32 % 2 != 0 {
+        node = Node::Row {
+            children: vec![node],
+            gap: 0.0,
+            pad: [0.0, 1.0, 0.0, 0.0],
+            align: Align::Start,
+        };
+        size[0] += 1.0;
+    }
+    let tone = f32::from(key.1);
+    let painted = own.paint(sheet, &node, scale, tone, Tokens::for_dark(tone).page);
+    Built {
+        key,
+        picture: painted.buffer,
+        size,
+        hits,
+        white,
+        close,
     }
 }
 
-/// The red glass of the "!" droplet: the island's frosted surface tinted the kit's red, so the
-/// whole droplet is red glass rather than a red disc inside clear glass.
-pub fn red_glass() -> BlobMaterial {
-    BlobMaterial {
-        frost: 0.85,
-        blur: crate::switcher::PANEL_BLUR,
-        bend_curve: crate::switcher::RIM_BEND_CURVE,
-        bend_depth: 1.0,
-        border_alpha: 0.3,
-        border_width: 0.5,
-        color: Some(RED),
-        saturation: Some(1.4),
-        border_shade: 1.0,
-    }
-}
-
-/// The island's glass: the kit's frosted surface (the Alt-Tab panel's material and gentle rim)
-/// for the body, the "!" melted in as a second box of red glass whose neck thins and breaks,
-/// and the share circle as a droplet. One lens whose canvas covers every shape.
-pub fn glass(shapes: &Shapes, dark: f32) -> Lens {
-    let mut lens = crate::switcher::panel_glass(shapes.body, shapes.radius, dark);
-    let [bx, by, bw, bh] = shapes.body;
-    let centre = [bx + bw / 2.0, by + bh / 2.0];
-    // The canvas reaches over every shape, with the room the kit keeps around a surface.
-    let pad = lens.cx - bw / 2.0;
-    let (mut x0, mut y0, mut x1, mut y1) = (bx, by, bx + bw, by + bh);
-    let mut reach = |[cx, cy]: [f32; 2], r: f32| {
-        x0 = x0.min(cx - r);
-        y0 = y0.min(cy - r);
-        x1 = x1.max(cx + r);
-        y1 = y1.max(cy + r);
-    };
-    if let Some((c, r, k)) = shapes.bang {
-        reach(c, r);
-        // The neck lies between the droplet's right edge and the body's left one: it thins to
-        // a thread there before it breaks.
-        let neck = (bx + c[0] + r) / 2.0 - centre[0];
-        lens.blob = Some(Blob {
-            x: c[0] - centre[0],
-            y: c[1] - centre[1],
-            hx: r,
-            hy: r,
-            r,
-            k: k.max(0.01),
-            neck: Some([neck, NECK]),
-            fade: None,
-            material: Some(red_glass()),
-        });
-    }
-    if let Some((c, r, k)) = shapes.share {
-        reach(c, r);
-        lens.droplets
-            .push([c[0] - centre[0], c[1] - centre[1], r, k.max(0.01)]);
-    }
-    lens.left = x0 - pad;
-    lens.top = y0 - pad;
-    lens.width = x1 - x0 + 2.0 * pad;
-    lens.height = y1 - y0 + 2.0 * pad;
-    lens.cx = centre[0] - lens.left;
-    lens.cy = centre[1] - lens.top;
-    lens
-}
 /// Where row `row`'s highlight is drawn for a content placed at `at` in an island whose body
 /// is `body`: the row's place, and the part of it that may show (inside that row, and inside
 /// the body LIST_PAD in). None when nothing of it shows.
@@ -861,13 +779,6 @@ pub fn highlight_place(
     let rect = [at[0] + r[0], at[1] + r[1], r[2], r[3]];
     let shown = design::clip_highlight(rect, rect, design::inset(body, LIST_PAD))?;
     Some((rect, shown))
-}
-
-/// The new content shows as the island reaches its size: its opacity when the island is `w`
-/// by `h` on its way to `target`.
-pub fn content_alpha([w, h]: [f32; 2], [tw, th]: [f32; 2]) -> f32 {
-    let off = ((w - tw).abs() / tw.max(1.0)).max((h - th).abs() / th.max(1.0));
-    1.0 - smoothstep(0.0, 0.2, off)
 }
 
 impl State {
@@ -939,9 +850,10 @@ impl State {
         let dark = self.config.theme.appearance.dark();
         let ink = u8::from(dark > 0.5);
         let tone = f32::from(ink);
-        let max_w = (screen_w - 2.0 * (GAP + SIDE + 16.0)).max(160.0);
-        let wants = self.island_wants(output, focused);
+        let max_w = (screen_w - 2.0 * (IslandMotion::GAP + SIDE + 16.0)).max(160.0);
         let name = output.name();
+        let title = self.island_title(&name);
+        let wants = self.island_wants(output, focused);
         let sheets = Sheets::of(&name);
         let highlight = self.island.highlight;
         let selection = Tokens::for_dark(tone);
@@ -954,8 +866,9 @@ impl State {
         };
         let over_close = self.island.pointer == Some(Hit::Close);
         let close = (over_close, over_close && pressed);
+        let felt = self.island.felt(&name);
         let own = &mut self.own_ui;
-        let screen = self.island.screens.entry(name).or_insert_with(Screen::new);
+        let screen = self.island.screens.entry(name).or_default();
         let key: Key = (wants.main, ink, max_w as u32);
         let white =
             (self.island.keyed && key.0.is_list()).then_some((highlight, selection.selection_text));
@@ -964,39 +877,46 @@ impl State {
         } else {
             (false, false)
         };
-        let changed = screen.shown.as_ref().is_none_or(|b| b.key != key);
-        // The keys moving the selection, or the pointer coming onto or off the close button,
-        // repaint the words in place, without the fade of a new content.
-        let rewhite = !changed
-            && screen
-                .shown
-                .as_ref()
-                .is_some_and(|b| b.white != white || b.close != close);
-        if changed || rewhite {
-            let next = 1 - screen.sheet;
-            own.set_icon_button(CLOSE_ID, close.0, close.1);
-            let (node, hits, size) = node(own, &key.0, max_w, white);
-            let painted = own.paint(
-                sheets.main[next],
-                &node,
-                scale,
-                tone,
-                Tokens::for_dark(tone).page,
-            );
-            if changed && let Some(old) = screen.shown.take() {
-                let at = [((screen_w - old.size[0]) / 2.0).round(), TOP];
-                screen.fading = Some((old, at, screen.drawn[3]));
+        let title_key: Key = (Content::Rest { title }, ink, key.2);
+        if screen.title.as_ref().is_none_or(|b| b.key != title_key) {
+            screen.title_sheet = 1 - screen.title_sheet;
+            let sheet = sheets.title[screen.title_sheet];
+            let new = build(own, sheet, title_key, screen_w, scale, None, (false, false));
+            let shown = screen.motion.as_ref().map_or(0.0, |m| m.fades().label);
+            if let Some(old) = screen.title.replace(new)
+                && shown > 0.0
+            {
+                screen.old_title = Some((old, shown));
             }
-            screen.shown = Some(Built {
-                key,
-                picture: painted.buffer,
-                size,
-                hits,
-                white,
-                close,
+        }
+        let rest = screen.title.as_ref()?.size;
+        let mut content = None;
+        if !matches!(key.0, Content::Rest { .. }) {
+            let shown = screen.motion.as_ref().and_then(|m| m.fades().content);
+            let same = shown
+                .and_then(|(k, _)| screen.contents.iter().position(|c| c.0 == k))
+                .filter(|&i| screen.contents[i].1.key == key);
+            // The keys moving the selection, or the pointer coming onto or off the close
+            // button, repaint the words in place, without the fade of a new content.
+            let stale = same.is_none_or(|i| {
+                let b = &screen.contents[i].1;
+                b.white != white || b.close != close
             });
-            screen.sheet = next;
-            screen.moving = true;
+            if stale {
+                if same.is_none() {
+                    screen.sheet = 1 - screen.sheet;
+                    screen.next_key += 1;
+                }
+                own.set_icon_button(CLOSE_ID, close.0, close.1);
+                let sheet = sheets.main[screen.sheet];
+                let built = build(own, sheet, key, screen_w, scale, white, close);
+                match same {
+                    Some(i) => screen.contents[i].1 = built,
+                    None => screen.contents.push((screen.next_key, built)),
+                }
+            }
+            let i = same.unwrap_or(screen.contents.len() - 1);
+            content = Some((screen.contents[i].0, screen.contents[i].1.size));
         }
         if wants.bang
             && screen
@@ -1019,12 +939,21 @@ impl State {
             let painted = own.paint(sheets.share, &node, scale, tone, [0.0; 3]);
             screen.share = Some((ink, painted.buffer));
         }
-        if wants.bang != screen.left_on || wants.share != screen.right_on {
-            screen.moving = true;
+        let mut islets = Vec::new();
+        if wants.bang {
+            islets.push(IsletWant {
+                id: BANG,
+                side: Side::Left,
+                tint: Some(RED),
+            });
         }
-        screen.left_on = wants.bang;
-        screen.right_on = wants.share;
-        let built = screen.shown.clone()?;
+        if wants.share {
+            islets.push(IsletWant {
+                id: SHARE,
+                side: Side::Right,
+                tint: None,
+            });
+        }
         // A second picture of the same frame (a screenshot, a screen copy) moves nothing.
         let again = screen.last == Some(now);
         let dt = if again {
@@ -1032,100 +961,106 @@ impl State {
         } else {
             crate::switcher::refresh_step(&mut screen.last, screen.moving, now, refresh)
         };
-        let [tw, th] = built.size;
+        let middle = [screen_w / 2.0, TOP];
+        let motion = screen
+            .motion
+            .get_or_insert_with(|| IslandMotion::new(rest, content, &islets));
+        motion.want(rest, content, &islets);
         if settle {
-            screen.w = Spring::at(tw);
-            screen.h = Spring::at(th);
-            screen.left = Spring::at(f32::from(u8::from(screen.left_on)));
-            screen.right = Spring::at(f32::from(u8::from(screen.right_on)));
-            screen.fading = None;
-            screen.moving = false;
+            motion.jump();
+            screen.old_title = None;
         } else if dt > 0.0 {
-            let growing = tw * th > screen.w.x * screen.h.x;
-            let (mw, mh) = if growing {
-                (GROW_W, GROW_H)
-            } else {
-                (SHRINK, SHRINK)
-            };
-            let mut moving = screen.w.step(tw, mw, dt);
-            moving |= screen.h.step(th, mh, dt);
-            moving |= screen.left.step(
-                f32::from(u8::from(screen.left_on)),
-                part(screen.left_on),
-                dt,
-            );
-            moving |= screen.right.step(
-                f32::from(u8::from(screen.right_on)),
-                part(screen.right_on),
-                dt,
-            );
-            if let Some((_, _, a)) = &mut screen.fading {
+            let shown = motion.frame(middle);
+            motion.step(&shown, felt, dt);
+            if let Some((_, a)) = &mut screen.old_title {
                 *a -= dt / FADE_OUT;
                 if *a <= 0.0 {
-                    screen.fading = None;
-                } else {
-                    moving = true;
+                    screen.old_title = None;
                 }
             }
-            screen.moving = moving;
         }
-        let (w, h) = (screen.w.x.max(SIDE), screen.h.x.max(REST_H * 0.8));
-        let alpha = content_alpha([w, h], [tw, th]);
-        let left = (screen.left_on || screen.left.x > 0.002).then_some(screen.left.x);
-        let right = (screen.right_on || screen.right.x > 0.002).then_some(screen.right.x);
-        let shapes = shapes(screen_w, [w, h], left, right);
+        screen.live = !settle;
+        screen.moving = motion.moving() || screen.old_title.is_some();
+        let frame = motion.frame(middle);
+        let fades = motion.fades();
+        let used = [fades.content, fades.leaving].map(|f| f.map(|f| f.0));
+        screen.contents.retain(|(k, _)| used.contains(&Some(*k)));
+        let alpha = fades.content.map_or(fades.label, |c| c.1);
+        let islet = |id: u32| frame.islets.iter().find(|i| i.id == id);
         if !again {
-            screen.drawn = [dt, w, h, alpha, screen.left.x, screen.right.x];
+            let part = |id| islet(id).map_or(0.0, |i| i.part);
+            let [_, _, w, h] = frame.body;
+            screen.drawn = [dt, w, h, alpha, part(BANG), part(SHARE)];
         }
 
         // Content never shows outside the glass: it is cut to the largest rectangle inside the
         // body's rounded outline that keeps its full width and height but for the corners'
         // reach (the corner of this rectangle lies on the corner's arc).
         let clip = {
-            let [x, y, w, h] = shapes.body;
-            let r = shapes.radius.min(w / 2.0).min(h / 2.0);
+            let [x, y, w, h] = frame.body;
+            let r = frame.radius.min(w / 2.0).min(h / 2.0);
             let inset = r * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
             [x + inset, y + inset, w - 2.0 * inset, h - 2.0 * inset]
         };
+        // What is painted on glass that is pulled goes along with it. It does not swell with
+        // it: the pictures keep their own pixels, so words stay sharp.
+        let along = |part: Option<u32>, [x, y, w, h]: [f32; 4]| {
+            let [dx, dy] = motion
+                .button(part)
+                .map_or([0.0; 2], |b| b.transform([x, y, w, h]).0);
+            [x + dx, y + dy, w, h]
+        };
         let mut pictures = Vec::new();
         let mut hits = Vec::new();
-        let side = |s: f32, ([cx, cy], r, _): ([f32; 2], f32, f32)| {
-            let d = SIDE * r / (SIDE / 2.0);
-            ([cx - d / 2.0, cy - d / 2.0, d, d], smoothstep(0.6, 1.0, s))
+        let marks = [
+            (BANG, Hit::Bang, screen.bang.as_ref().map(|b| &b.2)),
+            (SHARE, Hit::Share, screen.share.as_ref().map(|s| &s.1)),
+        ];
+        for (id, hit, picture) in marks {
+            if let (Some(i), Some(p)) = (islet(id), picture) {
+                let rect = i.rect();
+                pictures.push((p.clone(), along(Some(id), rect), i.mark_alpha(), None));
+                if i.apart {
+                    hits.push((hit, rect));
+                }
+            }
+        }
+        let place = |b: &Built| {
+            let [w, h] = b.size;
+            [((screen_w - w) / 2.0).round(), TOP, w, h]
         };
-        if let (Some(b), Some((_, _, p))) = (shapes.bang, &screen.bang) {
-            let s = screen.left.x.clamp(0.0, 1.0);
-            let (rect, a) = side(s, b);
-            pictures.push((p.clone(), rect, a, None));
-            if screen.left_on && s > 0.9 {
-                hits.push((Hit::Bang, rect));
+        let shown = |key: Option<u64>| {
+            let found = screen.contents.iter().find(|c| Some(c.0) == key);
+            found.map(|c| &c.1)
+        };
+        let built = shown(fades.content.map(|c| c.0));
+        let leaving = shown(fades.leaving.map(|c| c.0));
+        for (b, a) in [
+            (built, alpha),
+            (leaving, fades.leaving.map_or(0.0, |l| l.1)),
+        ] {
+            if let Some(b) = b {
+                pictures.push((b.picture.clone(), place(b), a.clamp(0.0, 1.0), Some(clip)));
             }
         }
-        if let (Some(b), Some((_, p))) = (shapes.share, &screen.share) {
-            let s = screen.right.x.clamp(0.0, 1.0);
-            let (rect, a) = side(s, b);
-            pictures.push((p.clone(), rect, a, None));
-            if screen.right_on && s > 0.9 {
-                hits.push((Hit::Share, rect));
-            }
+        let titles = [
+            screen.title.as_ref().map(|b| (b, fades.label)),
+            screen.old_title.as_ref().map(|(b, a)| (b, *a)),
+        ];
+        for (b, a) in titles.into_iter().flatten() {
+            let (rect, clip) = if frame.resting {
+                let [dx, dy, ..] = along(None, frame.body);
+                let (dx, dy) = (dx - frame.body[0], dy - frame.body[1]);
+                let moved = |[x, y, w, h]: [f32; 4]| [x + dx, y + dy, w, h];
+                (moved(place(b)), moved(clip))
+            } else {
+                (place(b), clip)
+            };
+            pictures.push((b.picture.clone(), rect, a, Some(clip)));
         }
-        let at = [((screen_w - tw) / 2.0).round(), TOP];
-        pictures.push((
-            built.picture.clone(),
-            [at[0], at[1], tw, th],
-            alpha,
-            Some(clip),
-        ));
-        if let Some((old, old_at, a)) = &screen.fading {
-            pictures.push((
-                old.picture.clone(),
-                [old_at[0], old_at[1], old.size[0], old.size[1]],
-                a.clamp(0.0, 1.0),
-                Some(clip),
-            ));
-        }
-        let rows: Vec<[f32; 4]> = built
-            .hits
+        let at = built.map_or([0.0; 2], |b| [place(b)[0], TOP]);
+        let own_hits: &[(Hit, [f32; 4])] = built.map_or(&[], |b| &b.hits);
+        let rows: Vec<[f32; 4]> = own_hits
             .iter()
             .filter_map(|(h, r)| matches!(h, Hit::Row(_)).then_some(*r))
             .collect();
@@ -1165,52 +1100,69 @@ impl State {
                 let painted = own.paint(sheets.highlight, &fill, scale, tone, [0.0; 3]);
                 screen.highlight_picture = Some((size_key, painted.buffer));
             }
-            if let Some((rect, shown)) = highlight_place(&rows, index, at, shapes.body)
+            if let Some((rect, shown)) = highlight_place(&rows, index, at, frame.body)
                 && let Some((_, p)) = &screen.highlight_picture
             {
                 pictures.push((p.clone(), rect, alpha * opacity, Some(shown)));
             }
         }
         if alpha > 0.5 {
-            for (hit, [x, y, w, h]) in &built.hits {
+            for (hit, [x, y, w, h]) in own_hits {
                 hits.push((*hit, [at[0] + x, at[1] + y, *w, *h]));
             }
         }
-        hits.push((Hit::Body, shapes.body));
-        screen.hits = hits;
+        hits.push((Hit::Body, frame.body));
 
         let mut plain = Vec::new();
-        let lens = if glass {
-            Some(self::glass(&shapes, dark))
+        let mut lenses = Vec::new();
+        if glass {
+            let page = Tokens::for_dark(dark).page;
+            let made = motion.lenses(&frame, Material::CLEAR, dark, page);
+            lenses.extend(made.into_iter().map(|(part, lens)| (lens, slot(part))));
         } else {
             let look = crate::own_ui::PanelLook::GlassFallback;
             let m = crate::own_ui::PANEL_MARGIN;
-            let [x, y, w, h] = shapes.body;
-            let p = own.paint_panel(sheets.panels[0], [w, h], shapes.radius, scale, dark, look);
-            plain.push((p.buffer, [x - m, y - m, p.size[0], p.size[1]]));
-            for (i, c) in [(1, shapes.bang), (2, shapes.share)] {
-                if let Some(([cx, cy], r, _)) = c {
-                    let p =
-                        own.paint_panel(sheets.panels[i], [2.0 * r, 2.0 * r], r, scale, dark, look);
-                    plain.push((p.buffer, [cx - r - m, cy - r - m, p.size[0], p.size[1]]));
+            let round = |i: &IsletFrame| (i.rect(), i.r);
+            let panels = [
+                Some((frame.body, frame.radius)),
+                islet(BANG).map(round),
+                islet(SHARE).map(round),
+            ];
+            for (sheet, panel) in sheets.panels.into_iter().zip(panels) {
+                if let Some(([x, y, w, h], r)) = panel {
+                    let p = own.paint_panel(sheet, [w, h], r, scale, dark, look);
+                    plain.push((p.buffer, [x - m, y - m, p.size[0], p.size[1]]));
                 }
             }
-            None
-        };
+        }
+        screen.hits = hits;
+        screen.frame = Some(frame);
         Some(IslandView {
             pictures,
-            glass: lens,
+            glass: lenses,
             plain,
-            slot: SLOT,
         })
     }
 
     /// The user's own pointer moved to `at` (global logical): the row or close button under it
-    /// gets the hover. Called only for the user's own seat, and only with input that may
-    /// answer the island (`may_grant`). Asks for a frame only when what is under it changed.
-    pub fn island_pointer(&mut self, at: smithay::utils::Point<f64, smithay::utils::Logical>) {
-        let under = self
-            .island_hit_at(at)
+    /// gets the hover, and the glass that is a button now feels it. Called only for the user's
+    /// own seat, and only with input that may answer the island (`may_grant`). Asks for a frame
+    /// only when something changes.
+    pub fn island_pointer(&mut self, at: Point<f64, Logical>) {
+        let on = self.island_at(at);
+        // The glass a press holds keeps the pointer past its edge; a pointer that drags
+        // something else belongs to that.
+        let busy = self.drag.is_some() || self.seat.get_pointer().is_some_and(|p| p.is_grabbed());
+        let place = on
+            .as_ref()
+            .filter(|(_, _, hit)| self.island.held.is_some() || (hit.is_some() && !busy))
+            .map(|(name, local, _)| (name.clone(), *local));
+        if self.island.at != place {
+            self.island.at = place;
+            self.redraw_requested |= self.island.feel();
+        }
+        let under = on
+            .and_then(|o| o.2)
             .filter(|h| matches!(h, Hit::Row(_) | Hit::Close));
         if under == self.island.pointer {
             return;
@@ -1223,11 +1175,9 @@ impl State {
         self.redraw_requested = true;
     }
 
-    /// What of an island on one of the user's screens is at `at` (global logical).
-    fn island_hit_at(
-        &self,
-        at: smithay::utils::Point<f64, smithay::utils::Logical>,
-    ) -> Option<Hit> {
+    /// Which of the user's screens `at` (global logical) is on, where on it, and what of its
+    /// island is there.
+    fn island_at(&self, at: Point<f64, Logical>) -> Option<(String, [f32; 2], Option<Hit>)> {
         let output = self.space.outputs().find(|o| {
             self.space
                 .output_geometry(o)
@@ -1241,18 +1191,28 @@ impl State {
             (at.x - area.loc.x as f64) as f32,
             (at.y - area.loc.y as f64) as f32,
         ];
-        self.island.hit(&output.name(), local)
+        let name = output.name();
+        let hit = self.island.hit(&name, local);
+        Some((name, local, hit))
     }
 
     /// The user's own pointer pressed at `at` (global logical): true when it was on an island,
     /// which takes the press. Called only for the user's own seat.
-    pub fn island_click(
-        &mut self,
-        at: smithay::utils::Point<f64, smithay::utils::Logical>,
-    ) -> bool {
-        let Some(hit) = self.island_hit_at(at) else {
+    pub fn island_click(&mut self, at: Point<f64, Logical>) -> bool {
+        let Some((name, local, Some(hit))) = self.island_at(at) else {
             return false;
         };
+        // Only glass that is a button now is pressed: the body at rest and the side islands.
+        let screen = self.island.screens.get(&name);
+        let resting = screen.is_some_and(|s| s.frame.as_ref().is_some_and(|f| f.resting));
+        self.island.held = match hit {
+            Hit::Body if resting => Some(None),
+            Hit::Bang => Some(Some(BANG)),
+            Hit::Share => Some(Some(SHARE)),
+            _ => None,
+        };
+        self.island.at = Some((name, local));
+        self.island.feel();
         self.island.pressed = true;
         self.redraw_requested = true;
         match hit {
@@ -1262,6 +1222,14 @@ impl State {
             Hit::Body | Hit::Share => {}
         }
         true
+    }
+
+    /// The button the island took is up again.
+    pub fn island_release(&mut self) {
+        self.island.pressed = false;
+        self.island.held = None;
+        self.island.feel();
+        self.redraw_requested = true;
     }
 
     /// The user's Esc while an error is open on the island closes it; true when it did.
@@ -1344,59 +1312,6 @@ mod tests {
     }
 
     #[test]
-    fn a_side_island_starts_inside_the_island_and_parts_to_a_gap_with_its_neck_gone() {
-        let melted = shapes(1280.0, [200.0, 32.0], Some(0.0), Some(0.0));
-        let b = melted.body;
-        let ([cx, _], r, k) = melted.bang.unwrap();
-        assert!(cx - r >= b[0] && k == MELT, "inside and melted: {melted:?}");
-        let ([cx, _], r, _) = melted.share.unwrap();
-        assert!(cx + r <= b[0] + b[2] + 0.01);
-        let apart = shapes(1280.0, [200.0, 32.0], Some(1.0), Some(1.0));
-        let ([cx, _], r, k) = apart.bang.unwrap();
-        assert!(
-            (b[0] - (cx + r) - GAP).abs() < 0.01 && k < 0.01,
-            "{apart:?}"
-        );
-        let ([cx, _], r, k) = apart.share.unwrap();
-        assert!((cx - r - (b[0] + b[2]) - GAP).abs() < 0.01 && k < 0.01);
-        // On the way the bridge is still there, softer.
-        let mid = shapes(1280.0, [200.0, 32.0], Some(0.8), None);
-        let (_, _, k) = mid.bang.unwrap();
-        assert!(k > 0.0 && k < MELT);
-    }
-
-    #[test]
-    fn the_glass_reaches_over_every_shape_and_the_bang_is_red_glass() {
-        let s = shapes(1280.0, [300.0, 48.0], Some(1.0), Some(1.0));
-        for dark in [0.0, 1.0] {
-            let lens = glass(&s, dark);
-            let [bx, by, bw, bh] = s.body;
-            assert!((lens.left + lens.cx - (bx + bw / 2.0)).abs() < 0.01);
-            assert!((lens.top + lens.cy - (by + bh / 2.0)).abs() < 0.01);
-            assert!((lens.hx - bw / 2.0).abs() < 0.01 && (lens.hy - bh / 2.0).abs() < 0.01);
-            let ([cx, _], r, _) = s.bang.unwrap();
-            assert!(lens.left <= cx - r);
-            let ([cx, _], r, _) = s.share.unwrap();
-            assert!(lens.left + lens.width >= cx + r);
-            assert_eq!(lens.droplets.len(), 1);
-            let blob = lens.blob.unwrap();
-            let m = blob.material.unwrap();
-            assert_eq!(m.color, Some(RED));
-            assert!(m.frost > 0.8, "red through and through");
-            assert!(blob.neck.is_some());
-            // The gentle rim of the Alt-Tab panel.
-            let r = lens.refraction.unwrap();
-            assert_eq!(r.radial, crate::switcher::RIM_RADIAL);
-            assert_eq!(r.refract, crate::switcher::RIM_REFRACT);
-            assert_eq!(lens.tune.bend_curve, crate::switcher::RIM_BEND_CURVE);
-            // The page's tone does not wash the red out.
-            let mut toned = lens.clone();
-            toned.on_page_eased([1.0; 3], 1.0);
-            assert_eq!(toned.blob.unwrap().material.unwrap().color, Some(RED));
-        }
-    }
-
-    #[test]
     fn long_titles_are_cut_with_an_ellipsis_and_short_ones_kept() {
         let mut own = OwnUi::default();
         let style = text_style(ts::CALLOUT, 600);
@@ -1414,7 +1329,7 @@ mod tests {
             None,
         );
         assert!(
-            size[0] <= TITLE_MAX + 32.0 + 1.0 && size[1] == REST_H,
+            size[0] <= TITLE_MAX + 2.0 * TITLE_PAD + 1.0 && size[1] == REST_H,
             "{size:?}"
         );
         let (_, _, empty) = node(&mut own, &Content::Rest { title: None }, 1000.0, None);
@@ -1438,13 +1353,6 @@ mod tests {
         assert!(last[1] + last[3] <= size[1], "{last:?} in {size:?}");
         assert_eq!(size[0], LIST_W);
     }
-
-    #[test]
-    fn content_shows_only_as_the_island_reaches_its_size() {
-        assert_eq!(content_alpha([400.0, 300.0], [400.0, 300.0]), 1.0);
-        assert_eq!(content_alpha([100.0, 32.0], [400.0, 300.0]), 0.0);
-        assert!(content_alpha([380.0, 290.0], [400.0, 300.0]) > 0.5);
-    }
 }
 
 #[cfg(test)]
@@ -1465,15 +1373,20 @@ mod design_tests {
         }
         assert_eq!(rows[0][0], LIST_PAD);
         assert_eq!(rows[0][0] + rows[0][2], size[0] - LIST_PAD);
-        assert_eq!(MAX_RADIUS, design::concentric(design::ROW_RADIUS, LIST_PAD));
+        assert_eq!(
+            design::LIST_RADIUS,
+            design::concentric(design::ROW_RADIUS, LIST_PAD)
+        );
         // On the springs from the resting pill to the list, for every row the keys reach.
         let screen_w = 1280.0;
         let at = [((screen_w - size[0]) / 2.0).round(), TOP];
-        let (mut w, mut h) = (Spring::at(EMPTY_W), Spring::at(REST_H));
+        let middle = [screen_w / 2.0, TOP];
+        let mut motion = IslandMotion::new([EMPTY_W, REST_H], None, &[]);
+        motion.want([EMPTY_W, REST_H], Some((1, size)), &[]);
         for frame in 0..200 {
-            w.step(size[0], GROW_W, 1.0 / 144.0);
-            h.step(size[1], GROW_H, 1.0 / 144.0);
-            let body = shapes(screen_w, [w.x, h.x], None, None).body;
+            let shown = motion.frame(middle);
+            motion.step(&shown, |_| Pointer::default(), 1.0 / 144.0);
+            let body = motion.frame(middle).body;
             let inner = design::inset(body, LIST_PAD);
             for row in 0..rows.len() {
                 let Some((rect, shown)) = highlight_place(&rows, row, at, body) else {

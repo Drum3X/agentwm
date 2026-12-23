@@ -146,6 +146,9 @@ pub struct BlobMaterial {
     pub border_width: f32,
     #[serde(default)]
     pub color: Option<Rgb>,
+    /// Whether `color` is its own: the page's tone leaves it as it is.
+    #[serde(default)]
+    pub fixed_color: bool,
     #[serde(default)]
     pub saturation: Option<f32>,
     #[serde(default = "default_one")]
@@ -554,6 +557,7 @@ impl Lens {
         if let Some(mat) = self.blob.as_mut().and_then(|b| b.material.as_mut())
             && self.kind != Kind::Tinted
             && !self.fixed_color
+            && !mat.fixed_color
         {
             mat.color = Some([t; 3]);
             mat.border_shade = 1.0 - t;

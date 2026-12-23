@@ -99,7 +99,7 @@ impl IsletFrame {
 pub struct IslandFrame {
     pub body: [f32; 4],
     pub radius: f32,
-    /// How far it has grown out of its resting pill (0 to 1).
+    /// How far it has grown out of its resting pill (0 to 1), or shows content.
     pub grown: f32,
     /// Without content: a button.
     pub resting: bool,
@@ -258,6 +258,9 @@ impl IslandMotion {
         let grown = ((h - rest_h) / (self.target[1].max(rest_h + 1.0) - rest_h))
             .clamp(0.0, 1.0)
             .max(((h - rest_h) / 24.0).clamp(0.0, 1.0));
+        // Content no higher than the resting pill frosts it too, as it shows.
+        let held = [self.fades.content, self.fades.leaving].map(|f| f.map_or(0.0, |f| f.1));
+        let grown = grown.max(held[0]).max(held[1]).min(1.0);
         IslandFrame {
             body,
             radius: (h / 2.0).min(MAX_RADIUS),
@@ -480,6 +483,7 @@ fn tinted_glass(colour: Rgb) -> BlobMaterial {
         border_alpha: 0.3,
         border_width: 0.5,
         color: Some(colour),
+        fixed_color: true,
         saturation: Some(1.4),
         border_shade: 1.0,
     }

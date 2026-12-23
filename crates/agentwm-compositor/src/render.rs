@@ -1334,17 +1334,19 @@ where
             Err(e) => tracing::warn!("cannot draw the island: {e:?}"),
         }
     }
-    if let (Some(turned), Some(lens)) = (turned, &view.glass) {
-        let (made, _) = crate::glass::own_elements(
-            renderer,
-            lens,
-            1.0,
-            view.slot,
-            output_scale,
-            screen,
-            turned,
-        );
-        out.extend(made.into_iter().map(OutputElement::Liquid));
+    if let Some(turned) = turned {
+        for (lens, slot) in &view.glass {
+            let (made, _) = crate::glass::own_elements(
+                renderer,
+                lens,
+                1.0,
+                *slot,
+                output_scale,
+                screen,
+                turned,
+            );
+            out.extend(made.into_iter().map(OutputElement::Liquid));
+        }
     }
     out
 }

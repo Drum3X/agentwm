@@ -128,3 +128,38 @@ fn only_parts_that_are_buttons_ask_for_a_pointer() {
     );
     assert_eq!(asked, vec![Some(BANG.id)]);
 }
+
+#[test]
+fn a_tinted_islet_keeps_its_colour_on_every_page_while_melted_in_and_apart() {
+    let mut m = IslandMotion::new(REST, None, &[]);
+    m.want(REST, None, &[BANG]);
+    let (mut melted, mut apart) = (0, 0);
+    for _ in 0..300 {
+        step(&mut m, Pointer::default(), DT);
+        for (part, mut lens) in m.lenses(&m.frame(AT), Material::CLEAR, 1.0, [0.0; 3]) {
+            lens.on_page_eased([1.0; 3], 1.0);
+            if let Some(glass) = lens.blob.and_then(|b| b.material) {
+                assert_eq!(glass.color, BANG.tint);
+                melted += 1;
+            } else if part == Some(BANG.id) {
+                assert_eq!(Some(lens.color), BANG.tint);
+                apart += 1;
+            }
+        }
+    }
+    assert!(melted > 5 && apart > 5, "{melted} {apart}");
+}
+
+#[test]
+fn content_as_low_as_the_resting_pill_frosts_it_too() {
+    let mut m = IslandMotion::new(REST, None, &[]);
+    assert_eq!(m.frame(AT).grown, 0.0);
+    m.want(REST, Some((1, [260.0, REST[1]])), &[]);
+    let mut last = 0.0;
+    while step(&mut m, Pointer::default(), DT) {
+        let grown = m.frame(AT).grown;
+        assert!((grown - last).abs() < 0.3, "from {last} to {grown}");
+        last = grown;
+    }
+    assert_eq!(m.frame(AT).grown, 1.0);
+}
