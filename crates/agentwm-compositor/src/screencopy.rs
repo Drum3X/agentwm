@@ -430,21 +430,10 @@ impl State {
         self.redraw_requested = true;
         count
     }
-
-    /// The words of the corner tag while a program shares the screen.
-    pub fn sharing_text(&self) -> Option<String> {
-        let casts = self.casts();
-        if casts.is_empty() {
-            return None;
-        }
-        let mut programs: Vec<&str> = casts.iter().map(|(p, _)| p.as_str()).collect();
-        programs.dedup();
-        Some(format!("Ekran paylaşılıyor: {}", programs.join(", ")))
-    }
 }
 
 impl State {
-    /// Screen `output` as programs get it: without the sharing tag, which is for the user.
+    /// Screen `output` as programs get it: without the island, which is for the user.
     pub fn capture_for_programs(&mut self, output: &Output) -> anyhow::Result<(u32, u32, Vec<u8>)> {
         self.screencopy.untagged = true;
         let shot = self.capture_output(output);

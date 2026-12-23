@@ -170,7 +170,7 @@ pub struct State {
     pub switcher: Option<crate::switcher::SwitcherUi>,
     /// How the switcher's glass moves; it keeps drawing while the switcher goes.
     pub switcher_look: crate::switcher::Look,
-    /// The Dynamic Island: notices, questions and who shares the screen, with their motion.
+    /// The Dynamic Island: notices, questions and the share dot, with their motion.
     pub island: crate::island::Island,
     /// Buttons of the user's pointer the island took when pressed: their release is its too.
     pub island_buttons: HashSet<u32>,

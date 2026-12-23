@@ -21,6 +21,7 @@ test(=theme::the_glass_takes_the_theme_tint_and_a_faint_hint_of_what_is_behind_i
 | test(=island::the_island_moves_on_every_refresh_and_rests_without_painting)
 | test(=island::a_pressed_dark_glass_button_lights_up_but_its_words_stay_readable)
 | test(=secondary::secondary_text_stays_readable_and_paler_on_glass_over_any_page)
+| test(=share::the_share_dot_parts_and_melts_and_the_island_keeps_its_content)
 | test(=shadow::fill_tests::fills_and_clears_match_the_per_pixel_formula)
 '''
 threads-required = 3
@@ -59,6 +60,7 @@ not (
   | test(=island::the_island_moves_on_every_refresh_and_rests_without_painting)
   | test(=island::the_island_page_is_a_button_that_grows_lists_and_buds_islets)
   | test(=secondary::secondary_text_stays_readable_and_paler_on_glass_over_any_page)
+  | test(=share::the_share_dot_parts_and_melts_and_the_island_keeps_its_content)
   | test(=theme::the_appearance_not_the_page_picks_light_or_dark)
   | test(=theme::the_glass_takes_the_theme_tint_and_a_faint_hint_of_what_is_behind_it)
 )

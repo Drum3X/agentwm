@@ -311,14 +311,15 @@ impl State {
             let took = frame_start.elapsed();
             // The island, while it moves and on the frame it came to rest: when the frame
             // began and how long it took, how far its motion went, its size, the content's
-            // opacity, how far the "!" and the share dot are apart, and how many CPU paints
-            // there were so far.
+            // opacity, how far the "!" and the share dot are apart, how many CPU paints there
+            // were so far, and the opacity of what shows on the body and of the dot.
             let moving = self.island.moving();
             let was = std::mem::replace(&mut screen.traced_pieces, [moving, false])[0];
             let dump = moving || was;
-            if let Some([dt, w, h, a, l, r]) = self.island.drawn(&name).filter(|_| dump) {
+            if let Some([dt, w, h, a, l, r, shown, dot]) = self.island.drawn(&name).filter(|_| dump)
+            {
                 let line = format!(
-                    "{} {:.3} {:.3} {:.4} {:.3} {:.3} {:.5} {:.5} {:.5} {}\n",
+                    "{} {:.3} {:.3} {:.4} {:.3} {:.3} {:.5} {:.5} {:.5} {} {:.5} {:.5}\n",
                     screen.cycle,
                     frame_start.duration_since(trace.0).as_secs_f64() * 1000.0,
                     took.as_secs_f64() * 1000.0,
@@ -329,6 +330,8 @@ impl State {
                     l,
                     r,
                     self.own_ui.paints.len(),
+                    shown,
+                    dot,
                 );
                 use std::io::Write;
                 if let Ok(mut f) = std::fs::OpenOptions::new()

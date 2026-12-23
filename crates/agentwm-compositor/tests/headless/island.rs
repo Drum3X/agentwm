@@ -10,7 +10,7 @@ use crate::glass_support::{
     IslandPage, SHELL, THEME_BACKGROUNDS, centre_of, island_cast, island_error, island_note,
     keep_shot, piece_agentwm, piece_ask, user_tap,
 };
-use crate::measure::{close, island_red, read_ppm, reddish};
+use crate::measure::{close, island_red, reddish};
 use crate::support::{
     Agentwm, CLIENT, Image, McpClient, PATIENCE, island_rested, side_by_side, wait_for,
 };
@@ -49,7 +49,7 @@ fn user_click(agentwm: &Agentwm, x: f64, y: f64) {
 }
 
 /// The red pixels of `[x, y, w, h]`.
-fn red_in(shot: &Image, [x, y, w, h]: [u32; 4]) -> usize {
+pub(crate) fn red_in(shot: &Image, [x, y, w, h]: [u32; 4]) -> usize {
     let mut n = 0;
     for j in y..y + h {
         for i in x..x + w {
@@ -61,7 +61,7 @@ fn red_in(shot: &Image, [x, y, w, h]: [u32; 4]) -> usize {
 
 /// The runs of row `y` that differ from the page `bg`: the island's body and the islands
 /// beside it, left to right (runs closer than 3 px are one).
-fn island_runs(shot: &Image, y: u32, bg: [u8; 3]) -> Vec<(u32, u32)> {
+pub(crate) fn island_runs(shot: &Image, y: u32, bg: [u8; 3]) -> Vec<(u32, u32)> {
     let mut runs: Vec<(u32, u32)> = Vec::new();
     for x in 200..1080 {
         let p = shot.rgb(x, y);
@@ -77,7 +77,7 @@ fn island_runs(shot: &Image, y: u32, bg: [u8; 3]) -> Vec<(u32, u32)> {
 }
 
 /// How wide the island's body is, near its top (above any words), over a page `bg`.
-fn island_width(shot: &Image, bg: [u8; 3]) -> u32 {
+pub(crate) fn island_width(shot: &Image, bg: [u8; 3]) -> u32 {
     island_runs(shot, 13, bg)
         .into_iter()
         .find(|(a, b)| *a <= 640 && *b >= 640)
@@ -322,70 +322,6 @@ fn the_question_is_a_list_the_user_answers_by_click_key_or_arrows() {
     gone();
 }
 
-/// While a program shares the screen the island widens to a red dot and who shares. When
-/// something else needs the island the dot parts into a small island on the right, and melts
-/// back once that ends. Neither is in the picture programs get.
-#[test]
-fn sharing_widens_the_island_and_parts_beside_what_else_needs_it() {
-    let off = "[animations]\nenabled = false\n";
-    let agentwm = piece_agentwm("isl-share", "dark", "white", off, &[]);
-    let white = [255; 3];
-    island_cast(&agentwm);
-    let merged = |shot: &Image| {
-        let runs = island_runs(shot, 13, white);
-        runs.len() == 1 && island_width(shot, white) > 200 && island_red(shot) > 20
-    };
-    agentwm.wait_for(merged, "the island widened with the red dot");
-    // A question takes the island; the dot waits on the right, in a circle of its own.
-    let Reply::Asked { ticket } = piece_ask(&agentwm, None) else {
-        panic!("no question")
-    };
-    let apart = |shot: &Image| {
-        let runs = island_runs(shot, 13, white);
-        runs.len() == 2 && {
-            let (a, b) = runs[1];
-            (16..=40).contains(&(b - a + 1)) && red_in(shot, [a, 16, b - a + 1, 16]) > 20
-        }
-    };
-    agentwm.wait_for(apart, "the dot apart on the right");
-    let runs = island_runs(&agentwm.screenshot(), 13, white);
-    assert!(runs[1].0 > 840 + 6, "beside the list, not on it: {runs:?}");
-
-    // What programs capture has none of it.
-    let out = agentwm.dir.join("shared.ppm");
-    agentwm.action(&format!("spawn sh -c 'grim -t ppm {}'", out.display()));
-    let (w, _, rgb) = wait_for(PATIENCE, || read_ppm(&out)).expect("grim ran");
-    let shared = Image {
-        width: w as u32,
-        data: rgb
-            .chunks(3)
-            .flat_map(|p| [p[0], p[1], p[2], 255])
-            .collect(),
-    };
-    assert!(
-        (0..400).all(|y| (300..980).all(|x| close(shared.rgb(x, y), white))),
-        "the island is in the shared picture"
-    );
-
-    std::thread::sleep(Duration::from_millis(700));
-    user_tap(&agentwm, 1);
-    assert!(matches!(
-        piece_ask(&agentwm, Some(ticket)),
-        Reply::Error { .. }
-    ));
-    agentwm.wait_for(merged, "the dot melted back in once the question went");
-    // A note: apart again, and back in once the note goes by itself.
-    island_note(&agentwm);
-    agentwm.wait_for(apart, "the dot apart beside the note");
-    agentwm.wait_for(merged, "the dot back once the note went");
-    // The stop key still stops it.
-    agentwm.action("stop-casts");
-    agentwm.wait_for(
-        |shot| island_red(shot) == 0 && island_width(shot, white) < 120,
-        "the island back at rest",
-    );
-}
-
 /// Agent input reaches nothing of the island: neither the agent seat's keys and pointer sent
 /// straight, nor the MCP tools click, key, type_text, element_action and wm_action, answer the
 /// question or move its highlight, close or open the error, or stop the cast.
@@ -526,12 +462,12 @@ fn agent_input_cannot_answer_the_island_or_stop_the_share() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(open(&agentwm), "agent input closed the error");
     user_tap(&agentwm, 1);
-    // The "!" beside the island widened for the share: the first run of its top row, red.
+    // The "!", the island and the share dot: the first run of the top row, red.
     let bang_x = |agentwm: &Agentwm| {
         let shot = agentwm.screenshot();
         let runs = island_runs(&shot, 13, white);
         let (a, b) = *runs.first()?;
-        (runs.len() >= 2 && red_in(&shot, [a, 12, b - a + 1, 24]) > 100)
+        (runs.len() == 3 && red_in(&shot, [a, 12, b - a + 1, 24]) > 100)
             .then_some((a + b) as f64 / 2.0)
     };
     let bang = |agentwm: &Agentwm| bang_x(agentwm).is_some();
@@ -556,7 +492,7 @@ fn agent_input_cannot_answer_the_island_or_stop_the_share() {
     let _ = mcp.call_raw("click", json!({ "x": bx, "y": 24.0 }));
     std::thread::sleep(Duration::from_millis(300));
     assert!(
-        bang(&agentwm) && island_runs(&agentwm.screenshot(), 13, white).len() == 2,
+        bang(&agentwm) && island_runs(&agentwm.screenshot(), 13, white).len() == 3,
         "agent input opened the error"
     );
     assert_eq!(casts_of(&agentwm), 1);
@@ -716,24 +652,27 @@ fn a_pressed_dark_glass_button_lights_up_but_its_words_stay_readable() {
 
 /// One frame of the island as the headless screen traced it (`island.txt`).
 #[derive(Debug, Clone, Copy)]
-struct IslandFrame {
-    cycle: u64,
-    took: f64,
-    dt: f64,
-    w: f64,
-    h: f64,
-    alpha: f64,
-    left: f64,
-    right: f64,
-    paints: u64,
+pub(crate) struct IslandFrame {
+    pub(crate) cycle: u64,
+    pub(crate) took: f64,
+    pub(crate) dt: f64,
+    pub(crate) w: f64,
+    pub(crate) h: f64,
+    pub(crate) alpha: f64,
+    pub(crate) left: f64,
+    pub(crate) right: f64,
+    pub(crate) paints: u64,
+    /// The opacity of the strongest picture on the body, and of the share dot.
+    pub(crate) shown: f64,
+    pub(crate) dot: f64,
 }
 
-fn island_frames(dir: &Path) -> Vec<IslandFrame> {
+pub(crate) fn island_frames(dir: &Path) -> Vec<IslandFrame> {
     let text = std::fs::read_to_string(dir.join("island.txt")).unwrap_or_default();
     text.lines()
         .filter_map(|l| {
             let v: Vec<f64> = l.split(' ').filter_map(|w| w.parse().ok()).collect();
-            (v.len() == 10).then(|| IslandFrame {
+            (v.len() == 12).then(|| IslandFrame {
                 cycle: v[0] as u64,
                 took: v[2],
                 dt: v[3],
@@ -743,6 +682,8 @@ fn island_frames(dir: &Path) -> Vec<IslandFrame> {
                 left: v[7],
                 right: v[8],
                 paints: v[9] as u64,
+                shown: v[10],
+                dot: v[11],
             })
         })
         .collect()
@@ -750,7 +691,7 @@ fn island_frames(dir: &Path) -> Vec<IslandFrame> {
 
 /// The frames of the next motion of the island: what `act` set off, until it rests again.
 /// Rest is counted in refreshes, not in time: a busy machine draws them more slowly.
-fn island_motion(dir: &Path, act: impl FnOnce()) -> Vec<IslandFrame> {
+pub(crate) fn island_motion(dir: &Path, act: impl FnOnce()) -> Vec<IslandFrame> {
     const REST: u64 = 86;
     let from = island_frames(dir).len();
     act();
@@ -769,15 +710,14 @@ fn island_motion(dir: &Path, act: impl FnOnce()) -> Vec<IslandFrame> {
 /// on every refresh, paints on the CPU only when its content changes (never while it morphs
 /// nor at rest), and comes to rest. Each motion is saved as a contact sheet under
 /// target/karsilastirma/l6/island/frames/: a note growing and shrinking back, an error closing
-/// into the "!" and the "!" melting back, a question opening, and the share dot parting and
-/// melting back.
+/// into the "!" and the "!" melting back, and a question opening. (The share dot's: `share.rs`.)
 #[test]
 fn the_island_moves_on_every_refresh_and_rests_without_painting() {
     const REFRESH: f64 = 1000.0 / 144.0;
     let out =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/karsilastirma/l6/island/frames");
     std::fs::create_dir_all(&out).unwrap();
-    // Four stories, each on a screen of its own.
+    // Three stories, each on a screen of its own.
     let scene = |part: &&str| {
         let name = format!("isl-pace-{part}");
         let dir = std::env::temp_dir().join(format!("agentwm-{name}-trace-{}", std::process::id()));
@@ -958,38 +898,11 @@ fn the_island_moves_on_every_refresh_and_rests_without_painting() {
                 assert!(rows.iter().all(|n| (20..400).contains(n)), "{rows:?}");
                 check("question-close", &answer, [300, 0, 680, 340]);
             }
-            _ => {
-                // Sharing: the island widens, and the dot parts beside a note and melts back.
-                // (Casting changes workspaces and so the title too: only its sheet is kept.)
-                let share = island_motion(&dir, || island_cast(&agentwm));
-                piece_sheet(
-                    &dir,
-                    &share.iter().map(|f| f.cycle).collect::<Vec<_>>(),
-                    wide,
-                    &out.join("share-widen.png"),
-                );
-                island_rested(&dir);
-                let part = island_motion(&dir, || island_note(&agentwm));
-                assert!(
-                    part.iter().any(|f| f.right > 0.999),
-                    "the dot parted beside the note"
-                );
-                let mut both = part.clone();
-                if both.last().unwrap().right > 0.002 {
-                    both.extend(island_motion(&dir, || {}));
-                }
-                assert!(both.last().unwrap().right < 0.002, "the dot melted back");
-                piece_sheet(
-                    &dir,
-                    &both.iter().map(|f| f.cycle).collect::<Vec<_>>(),
-                    wide,
-                    &out.join("share-split-merge.png"),
-                );
-            }
+            other => unreachable!("{other}"),
         }
         let _ = std::fs::remove_dir_all(&dir);
     };
-    side_by_side(4, &["note", "error", "question", "share"], scene);
+    side_by_side(3, &["note", "error", "question"], scene);
 }
 
 /// Where the part of the screen that `AGENTWM_HEADLESS_DUMP` saves begins (set above).
@@ -1145,7 +1058,7 @@ fn a_takeover_and_a_lock_let_go_of_the_islands_glass() {
 }
 
 /// Every second of the dumped frames `cycles`, cropped to `region`, in rows of six.
-fn piece_sheet(dir: &Path, cycles: &[u64], [x, y, w, h]: [u32; 4], path: &Path) {
+pub(crate) fn piece_sheet(dir: &Path, cycles: &[u64], [x, y, w, h]: [u32; 4], path: &Path) {
     let picked: Vec<u64> = cycles.iter().step_by(2).copied().collect();
     let cols = 6u32;
     let rows = (picked.len() as u32).div_ceil(cols).max(1);
@@ -1414,7 +1327,7 @@ fn the_resting_island_draws_no_frames() {
             }
             _ => {
                 island_cast(&agentwm);
-                until("the share never showed", &|f| f.w > 200.0);
+                until("the share never showed", &|f| f.right > 0.99);
                 rest("share");
             }
         }

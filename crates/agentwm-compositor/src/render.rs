@@ -52,7 +52,7 @@ pub type Banner = (MemoryRenderBuffer, (i32, i32));
 /// user's windows agents work in, each with a tag naming the agent.
 #[derive(Default)]
 pub struct Overlay {
-    /// The Dynamic Island: a notice, a question, a step handed to the user, who shares.
+    /// The Dynamic Island: a notice, a question, a step handed to the user, the share dot.
     pub island: Option<crate::island::IslandView>,
     /// Window rectangles in global logical coordinates.
     pub frames: Vec<(Rectangle<i32, Logical>, Banner)>,

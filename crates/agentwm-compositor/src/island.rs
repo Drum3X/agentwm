@@ -1,9 +1,9 @@
 //! The Dynamic Island: one liquid glass island at the top centre of each of the user's screens.
 //! At rest it is a button of clear glass with the focused window's title. It grows to show a
 //! notice (a note goes back by itself, a config error stays until closed), a list to answer an
-//! agent's question or a step handed to the user, and who shares the screen. Things that wait
-//! for the island go to small islands beside it: a red "!" on the left for a closed error, the
-//! share dot on the right. They part from the island and melt back into it as droplets.
+//! agent's question or a step handed to the user. Small islands go beside it: a red "!" on the
+//! left for a closed error, and on the right a red dot for as long as a program shares the
+//! screen. They part from the island and melt back into it as droplets.
 //!
 //! Its motion, shapes and glass are the component library's (`agentwm_ui::IslandMotion`).
 //! Everything is painted once on the CPU (`own_ui`) per content; the motion only moves the
@@ -37,8 +37,6 @@ type Picture = MemoryRenderBuffer;
 pub enum Content {
     /// At rest: the focused window's title, if a window is focused.
     Rest { title: Option<String> },
-    /// Programs share the screen.
-    Share { who: String },
     /// A short note; it goes by itself.
     Info { text: String },
     /// A config error; it stays until the user closes it or the config is fixed.
@@ -211,8 +209,9 @@ struct Screen {
     /// Where things were drawn last, logical from the screen's corner.
     hits: Vec<(Hit, [f32; 4])>,
     /// What the last frame gave, for frame traces: the time it moved by, the island's size,
-    /// the content's opacity and how far the side islands are apart.
-    drawn: [f32; 6],
+    /// the content's opacity, how far the side islands are apart, and the opacity of the
+    /// strongest picture on the body (title, content or either going) and of the share dot.
+    drawn: [f32; 8],
 }
 
 /// Every screen's island, and what the user did with it.
@@ -278,8 +277,9 @@ impl Island {
     }
 
     /// The last frame of `output`'s island, for frame traces: the time it moved by, its width,
-    /// height, content opacity, and how far the "!" and the share dot are apart.
-    pub fn drawn(&self, output: &str) -> Option<[f32; 6]> {
+    /// height, content opacity, how far the "!" and the share dot are apart, and the opacity
+    /// of what shows on the body and of the dot.
+    pub fn drawn(&self, output: &str) -> Option<[f32; 8]> {
         self.screens.get(output).map(|s| s.drawn)
     }
 }
@@ -312,7 +312,7 @@ fn slot(part: Option<u32>) -> usize {
 }
 
 /// What the island wants to show on a screen: its main content, and whether the "!" and the
-/// share dot wait beside it.
+/// share dot are beside it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wants {
     pub main: Content,
@@ -320,35 +320,30 @@ pub struct Wants {
     pub share: bool,
 }
 
-/// What goes where: a question or handed-over step first, then an open error, a note, the
-/// share indicator, and at rest the title. `focused` screens show all of it, others only the
-/// share indicator and the title. What waits goes beside: a closed (or covered) error as the
-/// "!", sharing as the dot.
+/// What goes where: a question or handed-over step first, then an open error, a note, and at
+/// rest the title. Screens that are not `focused` show only the title. A closed (or covered)
+/// error waits beside it as the "!"; the dot is beside it on every screen while one is shared.
 pub fn wants(
     focused: bool,
     list: Option<&Content>,
     error: Option<&str>,
     closed: Option<&str>,
     info: Option<&str>,
-    share: Option<&str>,
+    share: bool,
     title: Option<String>,
 ) -> Wants {
     let open_error = error.filter(|e| closed != Some(*e));
-    let main = match (focused, list, open_error, info, share) {
+    let main = match (focused, list, open_error, info) {
         (true, Some(c), ..) => c.clone(),
         (true, None, Some(e), ..) => Content::Error {
             text: e.to_string(),
         },
-        (true, None, None, Some(i), _) => Content::Info {
+        (true, None, None, Some(i)) => Content::Info {
             text: i.to_string(),
-        },
-        (_, _, _, _, Some(who)) => Content::Share {
-            who: who.to_string(),
         },
         _ => Content::Rest { title },
     };
     let bang = focused && error.is_some() && !matches!(main, Content::Error { .. });
-    let share = share.is_some() && !matches!(main, Content::Share { .. });
     Wants { main, bang, share }
 }
 
@@ -497,16 +492,6 @@ fn node(own: &mut OwnUi, content: &Content, max_w: f32) -> (Node, Hits, [f32; 2]
             } else {
                 pill_row(vec![words], REST_H, TITLE_PAD, 0.0)
             }
-        }
-        Content::Share { who } => {
-            let style = text_style(ts::CALLOUT, 600);
-            let t = truncate(own, who, &style, NOTE_MAX.min(max_w - 48.0));
-            pill_row(
-                vec![dot(), text(&t, style, Colour::TEXT)],
-                REST_H,
-                16.0,
-                8.0,
-            )
         }
         Content::Info { text: t } => {
             let style = text_style(ts::BODY, 500);
@@ -805,7 +790,7 @@ impl State {
             .as_ref()
             .filter(|n| n.kind != crate::notice::NoticeKind::Error)
             .map(|n| n.text.as_str());
-        let share = self.sharing_text();
+        let share = !self.casts().is_empty();
         let title = self.island_title(&output.name());
         wants(
             focused,
@@ -813,7 +798,7 @@ impl State {
             self.island_error(),
             self.island.closed.as_deref(),
             info,
-            share.as_deref(),
+            share,
             title,
         )
     }
@@ -997,11 +982,6 @@ impl State {
         screen.contents.retain(|(k, _)| used.contains(&Some(*k)));
         let alpha = fades.content.map_or(fades.label, |c| c.1);
         let islet = |id: u32| frame.islets.iter().find(|i| i.id == id);
-        if !again {
-            let part = |id| islet(id).map_or(0.0, |i| i.part);
-            let [_, _, w, h] = frame.body;
-            screen.drawn = [dt, w, h, alpha, part(BANG), part(SHARE)];
-        }
 
         // Content never shows outside the glass: it is cut to the largest rectangle inside the
         // body's rounded outline that keeps its full width and height but for the corners'
@@ -1022,6 +1002,7 @@ impl State {
         };
         let mut pictures = Vec::new();
         let mut hits = Vec::new();
+        let mut dot_alpha = 0.0;
         let marks = [
             (BANG, Hit::Bang, screen.bang.as_ref().map(|b| &b.2)),
             (SHARE, Hit::Share, screen.share.as_ref().map(|s| &s.1)),
@@ -1033,8 +1014,12 @@ impl State {
                 if i.apart {
                     hits.push((hit, rect));
                 }
+                if id == SHARE {
+                    dot_alpha = i.mark_alpha();
+                }
             }
         }
+        let on_body = pictures.len();
         let place = |b: &Built| {
             let [w, h] = b.size;
             [((screen_w - w) / 2.0).round(), TOP, w, h]
@@ -1082,6 +1067,14 @@ impl State {
                 (place(b), clip)
             };
             pictures.push((b.picture.clone(), rect, a, Some(clip)));
+        }
+        if !again {
+            let part = |id| islet(id).map_or(0.0, |i| i.part);
+            let [_, _, w, h] = frame.body;
+            let shown = pictures[on_body..].iter().map(|p| p.2);
+            let shown = shown.fold(0.0, f32::max);
+            let (bang, dot) = (part(BANG), part(SHARE));
+            screen.drawn = [dt, w, h, alpha, bang, dot, shown, dot_alpha];
         }
         let at = built.map_or([0.0; 2], |b| [place(b)[0], TOP]);
         let own_hits: &[(Hit, [f32; 4])] = built.map_or(&[], |b| &b.hits);
@@ -1289,12 +1282,12 @@ mod tests {
     #[test]
     fn a_question_takes_the_island_first_and_the_rest_waits_beside_it() {
         let q = question();
-        let w = wants(true, Some(&q), Some("bad"), None, None, Some("obs"), None);
+        let w = wants(true, Some(&q), Some("bad"), None, None, true, None);
         assert_eq!(w.main, q);
         assert!(w.bang, "the error waits as the \"!\"");
         assert!(w.share);
         // An open error, then a closed one.
-        let w = wants(true, None, Some("bad"), None, None, None, None);
+        let w = wants(true, None, Some("bad"), None, None, false, None);
         assert!(matches!(w.main, Content::Error { .. }) && !w.bang);
         let w = wants(
             true,
@@ -1302,7 +1295,7 @@ mod tests {
             Some("bad"),
             Some("bad"),
             None,
-            None,
+            false,
             Some("t".into()),
         );
         assert_eq!(
@@ -1313,26 +1306,29 @@ mod tests {
         );
         assert!(w.bang);
         // A different error opens again.
-        let w = wants(true, None, Some("worse"), Some("bad"), None, None, None);
+        let w = wants(true, None, Some("worse"), Some("bad"), None, false, None);
         assert!(matches!(w.main, Content::Error { .. }));
-        // Sharing alone widens the island; a note puts it beside.
-        let w = wants(true, None, None, None, None, Some("obs"), None);
-        assert!(matches!(w.main, Content::Share { .. }) && !w.share);
-        let w = wants(true, None, None, None, Some("ok"), Some("obs"), None);
-        assert!(matches!(w.main, Content::Info { .. }) && w.share);
-        // Another screen: only sharing and the title.
+        // Sharing changes nothing the island shows: the dot is beside it.
+        for (error, info) in [(None, None), (None, Some("ok")), (Some("bad"), None)] {
+            let title = || Some("t".to_string());
+            let with = wants(true, None, error, None, info, true, title());
+            let without = wants(true, None, error, None, info, false, title());
+            assert_eq!(with.main, without.main);
+            assert!(with.share && !without.share);
+        }
+        // Another screen: only the title and the dot.
         let w = wants(
             false,
             Some(&q),
             Some("bad"),
             None,
             None,
-            None,
+            false,
             Some("t".into()),
         );
         assert!(matches!(w.main, Content::Rest { .. }) && !w.bang);
-        let w = wants(false, Some(&q), None, None, None, Some("obs"), None);
-        assert!(matches!(w.main, Content::Share { .. }));
+        let w = wants(false, Some(&q), None, None, None, true, None);
+        assert!(matches!(w.main, Content::Rest { .. }) && w.share);
     }
 
     #[test]

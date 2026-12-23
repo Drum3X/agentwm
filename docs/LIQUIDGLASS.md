@@ -56,7 +56,7 @@ Camın nasıl çalıştığı ve bozulmaması gereken kurallar. Nasıl bu hâle 
 
 ## 11. Dynamic Island'ın davranışı
 
-Ekranın üst ortasında, yalnız odaklı ekranda; compositor çizer. Hareketi, şekilleri ve camı kütüphanenindir (`agentwm_ui::IslandMotion`), galerideki adayla aynıdır; camının yumuşak gölgesi vardır. Programlara giden görüntüde (paylaşım, ekran kopyası) yoktur.
+Her ekranın üst ortasında; not, hata ve soru yalnız odaklı ekranda. Compositor çizer. Hareketi, şekilleri ve camı kütüphanenindir (`agentwm_ui::IslandMotion`), galerideki adayla aynıdır; camının yumuşak gölgesi vardır. Programlara giden görüntüde (paylaşım, ekran kopyası) yoktur.
 
 - **Durgun:** odaktaki pencerenin başlığı, sığmazsa "…" ile. Ada berrak camdan bir düğmedir (`Material::CLEAR`, 32 px); büyüdükçe ya da içerik gösterdikçe buzlanır. Tıklama şimdilik yalnız his.
 - **Düğme hissi:** durgun ada ve ayrılmış yan adacıklar kullanıcının faresiyle şişer, basınca ışıklanır, çekilince gelir. Ada içerik gösterirken gövdenin kendi hissi yoktur. Üstündeki yazı camla kayar ama büyümez: yeniden boyanmadan keskin kalsın diye. Animasyonlar ya da cam kapalıyken his yoktur.
@@ -64,7 +64,7 @@ Ekranın üst ortasında, yalnız odaklı ekranda; compositor çizer. Hareketi, 
 - **Hata:** × ya da Esc'e kadar açık kalır. Kapanınca solda tamamen kırmızı cam damla içinde "!" ayrılır; tıklanınca geri eriyip hatayı açar; hata düzelince kaybolur.
 - **İzin sorusu:** alt alta liste; fare, rakam, oklar + Enter; Esc hayır. Vurgu "Bir kez"de başlar; fare listeden çıktıktan sonra ilk ok ya da Enter yalnız vurguyu satırında gösterir, cevap vermez.
 - **Devredilen adım:** aynı liste; tıklama ya da Super+Enter / Super+Backspace. Oklar ve Enter pencereye gider.
-- **Ekran paylaşımı:** her zaman sağda, içinde yalnız kırmızı nokta olan yan adacık.
+- **Ekran paylaşımı:** paylaşım sürdükçe her ekranda, adanın sağında, içinde yalnız kırmızı nokta olan yan adacık durur; ada ne gösteriyorsa (başlık, not, hata, soru) onu göstermeye devam eder. Kimin paylaştığı adada yazmaz. Tıklama yalnız his.
 - **Öncelik:** soru her zaman adayı ilk alır.
 - **Güvenlik:** tıklama, hover, ok, Enter ve Esc yalnız kullanıcının kendi seat'inden (`may_grant`). Gerçek oturumda IPC girdisi sayılmaz. Ajan soruyu cevaplayamaz, vurguyu oynatamaz, hatayı kapatamaz, paylaşımı durduramaz, camı şişiremez, ışıklandıramaz. Kullanıcının basılı tuttuğu camı yalnız kendi bırakışı bırakır; devralma ve kilit başlayınca cam kendiliğinden bırakır. Testler: `agent_input_cannot_answer_the_island_or_stop_the_share`, `only_the_users_own_pointer_moves_or_lights_the_islands_glass`.
 - **Hareket:** içerik camın o anki gövdesine kırpılır; büyüme yalnız camı ve resimleri oynatır, yeniden boyama yoktur.

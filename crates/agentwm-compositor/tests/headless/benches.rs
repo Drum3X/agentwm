@@ -637,6 +637,7 @@ fn island_grids() {
         "question-press",
         "hand-over",
         "share",
+        "share-note",
         "share-beside",
     ];
     // `AGENTWM_GRIDS_STATES=question,hand-over` draws only those.
@@ -709,6 +710,10 @@ fn island_grids() {
                                 ticket: None,
                             })),
                             "share" => island_cast(&agentwm),
+                            "share-note" => {
+                                island_cast(&agentwm);
+                                island_note(&agentwm);
+                            }
                             "share-beside" => {
                                 island_cast(&agentwm);
                                 drop(piece_ask(&agentwm, None));
