@@ -15,7 +15,7 @@ use std::{collections::HashMap, time::Duration};
 
 use agentwm_gfx::design::{self, Highlight, Reached};
 use agentwm_gfx::{
-    liquid::{Lens, Pointer, popup::morph},
+    liquid::{Lens, Pointer},
     theme::{SECONDARY_DIM, Tokens},
 };
 use agentwm_ui::{
@@ -101,9 +101,6 @@ const LIST_PAD: f32 = design::LIST_INSET;
 pub const RED: [f32; 3] = Tokens::LIGHT.destructive;
 const GREEN: [f32; 3] = [22.0 / 255.0, 163.0 / 255.0, 74.0 / 255.0];
 
-/// How long a title that is replaced takes to fade out, seconds.
-const FADE_OUT: f32 = morph::CLOSE_FADE;
-
 /// The error's close button, a flat icon button of the kit.
 const CLOSE_ID: u32 = 0x4953_0002;
 /// The list of a question or a handed-over step.
@@ -133,6 +130,8 @@ type Hits = Vec<(Hit, [f32; 4])>;
 #[derive(Clone)]
 struct Built {
     key: Key,
+    /// The sheet it is painted in.
+    sheet: &'static str,
     picture: Picture,
     /// A list's words again, each hint in the ink of a hovered or pressed row: shown on the row
     /// under the pointer, so the highlight moves without painting. Painted at the first hover.
@@ -193,12 +192,10 @@ struct Screen {
     /// The title, which of its two sheets it is in, and the one before it while it fades out.
     title: Option<Built>,
     title_sheet: usize,
-    old_title: Option<(Built, f32)>,
-    /// The content shown and the one fading out, by the motion's keys, and the sheet of the
-    /// last one painted.
+    old_title: Option<Built>,
+    /// The content shown and the one fading out, by the motion's keys.
     contents: Vec<(u64, Built)>,
     next_key: u64,
-    sheet: usize,
     /// The "!" and the share dot, painted once per tone (with glass and without).
     bang: Option<(u8, bool, Picture)>,
     share: Option<(u8, Picture)>,
@@ -744,6 +741,7 @@ fn paint_words(
     let painted = own.paint(sheet, &node, scale, tone, Tokens::for_dark(tone).page);
     Built {
         key,
+        sheet,
         picture: painted.buffer,
         lit: None,
         size,
@@ -850,14 +848,15 @@ impl State {
         };
         let title_key: Key = (Content::Rest { title }, ink, key.2);
         if screen.title.as_ref().is_none_or(|b| b.key != title_key) {
-            screen.title_sheet = 1 - screen.title_sheet;
+            let fades = screen.motion.as_mut().is_some_and(|m| m.relabel());
+            if fades {
+                screen.title_sheet = 1 - screen.title_sheet;
+            }
             let sheet = sheets.title[screen.title_sheet];
             let new = build(own, sheet, title_key, screen_w, scale, None, (false, false));
-            let shown = screen.motion.as_ref().map_or(0.0, |m| m.fades().label);
-            if let Some(old) = screen.title.replace(new)
-                && shown > 0.0
-            {
-                screen.old_title = Some((old, shown));
+            let old = screen.title.replace(new);
+            if fades {
+                screen.old_title = old;
             }
         }
         let rest = screen.title.as_ref()?.size;
@@ -870,8 +869,7 @@ impl State {
             && b.keyed.is_some()
             && !settle
         {
-            let sheet = sheets.main[screen.sheet];
-            *b = build(own, sheet, b.key.clone(), screen_w, scale, None, b.close);
+            *b = build(own, b.sheet, b.key.clone(), screen_w, scale, None, b.close);
         }
         let mut content = None;
         if !matches!(key.0, Content::Rest { .. }) {
@@ -885,12 +883,18 @@ impl State {
                 b.keyed != keyed || b.close != close
             });
             if stale {
-                if same.is_none() {
-                    screen.sheet = 1 - screen.sheet;
-                    screen.next_key += 1;
-                }
+                let sheet = match same {
+                    Some(i) => screen.contents[i].1.sheet,
+                    None => {
+                        screen.next_key += 1;
+                        // Not over the picture that still fades out.
+                        let stays = screen.motion.as_ref().and_then(|m| m.staying());
+                        let stays = screen.contents.iter().find(|c| Some(c.0) == stays);
+                        let taken = stays.map(|c| c.1.sheet);
+                        sheets.main[usize::from(taken == Some(sheets.main[0]))]
+                    }
+                };
                 own.set_icon_button(CLOSE_ID, close.0, close.1);
-                let sheet = sheets.main[screen.sheet];
                 let built = build(own, sheet, key, screen_w, scale, keyed, close);
                 match same {
                     Some(i) => screen.contents[i].1 = built,
@@ -955,18 +959,11 @@ impl State {
         if settle {
             motion.jump();
             highlight.step(f32::INFINITY);
-            screen.old_title = None;
         } else if dt > 0.0 {
             let shown = motion.frame(middle);
             motion.step(&shown, felt, dt);
             if list {
                 highlight.step(dt);
-            }
-            if let Some((_, a)) = &mut screen.old_title {
-                *a -= dt / FADE_OUT;
-                if *a <= 0.0 {
-                    screen.old_title = None;
-                }
             }
         }
         screen.live = !settle;
@@ -975,9 +972,12 @@ impl State {
             && highlight.reached == Reached::Pointer
             && !highlight.hovering()
             && highlight.shown().is_some();
-        screen.moving = motion.moving() || screen.old_title.is_some() || fading;
+        screen.moving = motion.moving() || fading;
         let frame = motion.frame(middle);
         let fades = motion.fades();
+        if fades.old_label <= 0.0 {
+            screen.old_title = None;
+        }
         let used = [fades.content, fades.leaving].map(|f| f.map(|f| f.0));
         screen.contents.retain(|(k, _)| used.contains(&Some(*k)));
         let alpha = fades.content.map_or(fades.label, |c| c.1);
@@ -1055,7 +1055,7 @@ impl State {
         }
         let titles = [
             screen.title.as_ref().map(|b| (b, fades.label)),
-            screen.old_title.as_ref().map(|(b, a)| (b, *a)),
+            screen.old_title.as_ref().map(|b| (b, fades.old_label)),
         ];
         for (b, a) in titles.into_iter().flatten() {
             let (rect, clip) = if frame.resting {
@@ -1107,10 +1107,21 @@ impl State {
                 highlight_fill(highlight, place, place, inner, tone, alpha)
                 && let Some((_, p)) = &screen.highlight_picture
             {
-                pictures.push((p.clone(), place, a, Some(shown)));
+                if shown[2] >= place[2] - 0.01 {
+                    pictures.push((p.clone(), place, a, Some(shown)));
+                } else {
+                    // While the body is narrower than the row, the picture's two ends stand at the ends
+                    // of what shows, so its corners stay round without painting it again.
+                    let [x, y, w, h] = shown;
+                    let half = (x + w / 2.0).round() - x;
+                    let end = [x + w - place[2], place[1], place[2], place[3]];
+                    let start = [x, place[1], place[2], place[3]];
+                    pictures.push((p.clone(), start, a, Some([x, y, half, h])));
+                    pictures.push((p.clone(), end, a, Some([x + half, y, w - half, h])));
+                }
             }
         }
-        if alpha > 0.5 {
+        if motion.arrived() {
             for (hit, [x, y, w, h]) in own_hits {
                 hits.push((*hit, [at[0] + x, at[1] + y, *w, *h]));
             }

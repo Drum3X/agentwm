@@ -50,14 +50,13 @@ fn part(on: bool) -> Motion {
     if on { springs::BUD_OUT } else { SPLIT }
 }
 
-/// How long content that is replaced takes to fade out, seconds.
-const FADE_OUT: f32 = morph::CLOSE_FADE;
+/// How long one content takes to give way to the next, seconds.
+const CROSSFADE: f32 = morph::CLOSE_FADE;
 
-/// Content shows as the island reaches its size: its opacity when the island is `w` by `h` on
-/// its way to `target`.
-fn content_alpha([w, h]: [f32; 2], [tw, th]: [f32; 2]) -> f32 {
-    let off = ((w - tw).abs() / tw.max(1.0)).max((h - th).abs() / th.max(1.0));
-    1.0 - smoothstep(0.0, 0.2, off)
+/// The opacity of a text `share` of the way in. The shares of the two that change add up to 1:
+/// where they meet both are at 0.4, and little before and after one clearly leads.
+fn opacity(share: f32) -> f32 {
+    smoothstep(0.0, 1.0, share).powf(4.0 / 3.0)
 }
 
 /// An islet the host wants beside the island: [`Islet`] without its mark.
@@ -113,6 +112,8 @@ pub struct IslandFrame {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct IslandFades {
     pub label: f32,
+    /// The replaced label's ([`IslandMotion::relabel`]), while it fades out.
+    pub old_label: f32,
     /// The content's key and opacity.
     pub content: Option<(u64, f32)>,
     /// The replaced content's, while it fades out.
@@ -134,7 +135,8 @@ pub struct IslandMotion {
     rest: [f32; 2],
     target: [f32; 2],
     content: Option<u64>,
-    fades: IslandFades,
+    /// How far in each text is, 0 to 1 (see [`opacity`]).
+    shares: IslandFades,
     islets: Vec<IsletAnim>,
     button: Button,
     /// The pointers of the last step, by part.
@@ -154,8 +156,9 @@ impl IslandMotion {
             rest,
             target: rest,
             content: None,
-            fades: IslandFades {
+            shares: IslandFades {
                 label: 1.0,
+                old_label: 0.0,
                 content: None,
                 leaving: None,
             },
@@ -178,13 +181,18 @@ impl IslandMotion {
         self.target = target;
         let key = content.map(|c| c.0);
         if self.content != key {
-            if let Some(old) = self.fades.content.take()
-                && old.1 > 0.004
-            {
-                self.fades.leaving = Some(old);
+            let shares = &mut self.shares;
+            let old = shares.content.take();
+            let stays = staying(old, shares.leaving);
+            if let Some(key) = key {
+                // One that had barely come in hands its place to the next.
+                let from = old.filter(|_| stays != old).map_or(0.0, |o| o.1);
+                shares.content = Some((key, from));
+                shares.leaving = stays;
+            } else {
+                shares.leaving = stays.or(old);
             }
             self.content = key;
-            self.fades.content = key.map(|k| (k, 0.0));
             self.moving = true;
         }
         for a in &mut self.islets {
@@ -208,12 +216,39 @@ impl IslandMotion {
         }
     }
 
+    /// The key of the content that stays, fading out, if another one comes now: the host must not
+    /// paint over its picture.
+    pub fn staying(&self) -> Option<u64> {
+        staying(self.shares.content, self.shares.leaving).map(|c| c.0)
+    }
+
+    /// The label is another text from now on: the old one gives way to it. False if the old one
+    /// was hardly in, and the new one just takes its place.
+    pub fn relabel(&mut self) -> bool {
+        let old = self.shares.label;
+        if old < 0.5 {
+            return false;
+        }
+        self.shares.old_label = old;
+        self.shares.label = 0.0;
+        self.moving = true;
+        true
+    }
+
+    /// Whether the body is so near its size that what it holds is where it is seen, and can be
+    /// pressed.
+    pub fn arrived(&self) -> bool {
+        let far = |x: f32, t: f32| (x - t).abs() / t.max(1.0);
+        far(self.w.x, self.target[0]).max(far(self.h.x, self.target[1])) < 0.1
+    }
+
     /// Everything at its target at once, the glass at rest (animations off).
     pub fn jump(&mut self) {
         self.w = Spring::at(self.target[0]);
         self.h = Spring::at(self.target[1]);
-        self.fades = IslandFades {
+        self.shares = IslandFades {
             label: if self.content.is_some() { 0.0 } else { 1.0 },
+            old_label: 0.0,
             content: self.content.map(|k| (k, 1.0)),
             leaving: None,
         };
@@ -237,7 +272,14 @@ impl IslandMotion {
     }
 
     pub fn fades(&self) -> IslandFades {
-        self.fades
+        let shares = self.shares;
+        let seen = |c: Option<(u64, f32)>| c.map(|(key, share)| (key, opacity(share)));
+        IslandFades {
+            label: opacity(shares.label),
+            old_label: opacity(shares.old_label),
+            content: seen(shares.content),
+            leaving: seen(shares.leaving),
+        }
     }
 
     /// The button of the body (`None`) or of an islet: how its glass feels, and how what is
@@ -261,9 +303,12 @@ impl IslandMotion {
         let grown = ((h - rest_h) / (self.target[1].max(rest_h + 1.0) - rest_h))
             .clamp(0.0, 1.0)
             .max(((h - rest_h) / 24.0).clamp(0.0, 1.0));
-        // Content no higher than the resting pill frosts it too, as it shows.
-        let held = [self.fades.content, self.fades.leaving].map(|f| f.map_or(0.0, |f| f.1));
-        let grown = grown.max(held[0]).max(held[1]).min(1.0);
+        // Content no higher than the resting pill frosts it too, as it takes over from the label;
+        // one content giving way to another leaves the frost alone.
+        let share = |c: Option<(u64, f32)>| c.map_or(0.0, |c| c.1);
+        let held = share(self.shares.content) + share(self.shares.leaving);
+        let labels = self.shares.label + self.shares.old_label;
+        let grown = grown.max(smoothstep(0.0, 1.0, held / (held + labels).max(1e-6)));
         IslandFrame {
             body,
             radius: (h / 2.0).min(MAX_RADIUS),
@@ -334,26 +379,7 @@ impl IslandMotion {
         let mh = grow(self.h.x, self.target[1], GROW_H);
         let mut moving = self.w.step(self.target[0], mw, dt);
         moving |= self.h.step(self.target[1], mh, dt);
-        let size = self.size();
-        let label = if self.content.is_none() {
-            content_alpha(size, self.rest)
-        } else {
-            (self.fades.label - dt / FADE_OUT).max(0.0)
-        };
-        moving |= label != self.fades.label;
-        self.fades.label = label;
-        if let Some((_, a)) = &mut self.fades.content {
-            let shown = content_alpha(size, self.target);
-            moving |= shown != *a;
-            *a = shown;
-        }
-        if let Some((_, a)) = &mut self.fades.leaving {
-            *a -= dt / FADE_OUT;
-            moving = true;
-            if *a <= 0.0 {
-                self.fades.leaving = None;
-            }
-        }
+        moving |= self.step_shares(dt);
         for a in &mut self.islets {
             let on = a.present;
             moving |= a.part.step(if on { 1.0 } else { 0.0 }, part(on), dt);
@@ -361,6 +387,36 @@ impl IslandMotion {
         self.islets
             .retain(|a| a.present || a.part.x > 0.0 || a.part.v.abs() > 0.0);
         moving
+    }
+
+    /// What is wanted comes in at its own pace, and the strongest of the rest gives way by just
+    /// as much, so the body is never empty, whenever the change came. Any other fades by itself.
+    fn step_shares(&mut self, dt: f32) -> bool {
+        let before = self.shares;
+        let step = dt / CROSSFADE;
+        let s = &mut self.shares;
+        let resting = self.content.is_none();
+        let wanted = match &mut s.content {
+            Some((_, share)) => share,
+            None => &mut s.label,
+        };
+        *wanted = (*wanted + step).min(1.0);
+        let room = 1.0 - *wanted;
+        let mut none = 0.0;
+        let mut rest = [
+            &mut s.old_label,
+            s.leaving.as_mut().map_or(&mut none, |l| &mut l.1),
+        ]
+        .into_iter()
+        .chain((!resting).then_some(&mut s.label))
+        .collect::<Vec<_>>();
+        rest.sort_by(|a, b| b.total_cmp(a));
+        for (i, share) in rest.into_iter().enumerate() {
+            let own = if i == 0 { *share } else { *share - step };
+            *share = own.min(room).max(0.0);
+        }
+        s.leaving = s.leaving.filter(|l| l.1 > 0.0);
+        self.shares != before
     }
 
     /// The glass of `frame` on a page of colour `surface`, front to back: the body's lens (`None`)
@@ -452,6 +508,12 @@ impl IslandMotion {
         front.extend(out);
         front
     }
+}
+
+/// Which of the content and the one already leaving stays to fade out when another comes: the
+/// one that shows more.
+fn staying(content: Option<(u64, f32)>, leaving: Option<(u64, f32)>) -> Option<(u64, f32)> {
+    content.filter(|c| c.1 >= 0.5).or(leaving)
 }
 
 /// Where an islet of diameter `side` is beside `body`, as far as it has parted.

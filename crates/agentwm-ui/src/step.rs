@@ -485,7 +485,7 @@ impl Ui {
         }
         // Step Input and Search fields (droplets, focus, wait timer, press light, height spring).
         let began = bg_pointer.down && !self.was_down;
-        for item in items {
+        for (i, item) in items.iter().enumerate() {
             if let Item::Input {
                 id,
                 rect,
@@ -1252,7 +1252,7 @@ impl Ui {
                 };
                 let st = self.icon_buttons.entry(*id).or_default();
                 let before = *st;
-                st.0 = inside(bg_pointer.at);
+                st.0 = inside(crate::widgets::island::seen_at(items, i, bg_pointer.at));
                 if bg_pointer.down && !self.was_down && st.0 {
                     st.1 = true;
                 }

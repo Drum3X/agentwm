@@ -95,7 +95,8 @@ fn sharing_puts_the_dot_beside_the_island_whatever_it_shows() {
 }
 
 /// On a stepped 144 Hz clock: the share going on and off at rest and beside a question leaves
-/// the island's content alone, and the islet is never without its dot. What opens and closes
+/// the island's content alone, and the islet is never without its dot. No frame of any motion
+/// shows the body without content. What opens and closes
 /// beside the dot moves exactly as it does without it. The dot is painted once. A sheet of each
 /// motion goes to target/karsilastirma/b3/frames/.
 #[test]
@@ -112,7 +113,7 @@ fn the_share_dot_parts_and_melts_and_the_island_keeps_its_content() {
         ("error", true),
         ("error", false),
     ];
-    let empties = side_by_side(4, &stories, |&(part, shared)| {
+    let moved = side_by_side(4, &stories, |&(part, shared)| {
         let name = format!("isl-dot-{part}-{shared}");
         let dir = std::env::temp_dir().join(format!("agentwm-{name}-trace-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -130,8 +131,8 @@ fn the_share_dot_parts_and_melts_and_the_island_keeps_its_content() {
         );
         titled(&agentwm, "first", false);
         island_rested(&dir);
-        // The motion `act` sets off, up to the rest that is `ok`: its frames with
-        // nothing on the island, those of them at its resting height, and how many paints it took.
+        // The motion `act` sets off, up to the rest that is `ok`: its frames counted,
+        // none of them with nothing on the island, and how many paints it took.
         let motion = |what: &str, act: &dyn Fn(), ok: &dyn Fn(&IslandFrame) -> bool| {
             let before = island_frames(&dir).last().unwrap().paints;
             let mut frames = island_motion(&dir, act);
@@ -139,11 +140,11 @@ fn the_share_dot_parts_and_melts_and_the_island_keeps_its_content() {
                 frames.extend(island_motion(&dir, || {}));
             }
             let empty: Vec<_> = frames.iter().filter(|f| f.shown <= 0.004).collect();
-            let growing = empty.iter().filter(|f| f.h > 33.0).count();
+            let faintest = frames.iter().map(|f| f.shown).fold(1.0, f64::min);
             let paints = frames.last().unwrap().paints - before;
             eprintln!(
-                "{part}, shared {shared}, {what}: {} frames, {} empty ({growing} while it grows \
-                 or shrinks), {paints} paints",
+                "{part}, shared {shared}, {what}: {} frames, {} empty, strongest at least \
+                 {faintest:.2}, {paints} paints",
                 frames.len(),
                 empty.len(),
             );
@@ -166,7 +167,12 @@ fn the_share_dot_parts_and_melts_and_the_island_keeps_its_content() {
                     &out.join(format!("{part}-{what}.png")),
                 );
             }
-            (empty.len(), empty.len() - growing, paints)
+            assert_eq!(
+                empty.len(),
+                0,
+                "{part}, shared {shared}, {what}: empty frames"
+            );
+            (frames.len(), paints)
         };
         let share = |on: bool| {
             if on {
@@ -180,24 +186,23 @@ fn the_share_dot_parts_and_melts_and_the_island_keeps_its_content() {
             }
         };
         let ask = || drop(piece_ask(&agentwm, None));
-        let mut empty = Vec::new();
+        let mut moved = Vec::new();
         match part {
             "rest" => {
-                assert_eq!(share(true), (0, 0, 1), "only the dot painted");
-                // (The stop key's own note opens as every note does.)
-                assert_eq!(share(false).1, 0);
+                assert_eq!(share(true).1, 1, "only the dot painted");
+                share(false);
             }
             "asked" => {
                 motion("open", &ask, &|f| f.h > 250.0);
-                assert_eq!(share(true), (0, 0, 1), "only the dot painted");
-                assert_eq!(share(false).0, 0);
+                assert_eq!(share(true).1, 1, "only the dot painted");
+                share(false);
             }
-            _ if shared => assert_eq!(share(true), (0, 0, 1), "only the dot painted"),
+            _ if shared => assert_eq!(share(true).1, 1, "only the dot painted"),
             _ => {}
         }
         let low = |f: &IslandFrame| f.h < 33.0;
         let mut opens = |what, act: &dyn Fn(), ok: &dyn Fn(&IslandFrame) -> bool| {
-            empty.push((motion(what, act, ok), what));
+            moved.push((motion(what, act, ok), what));
         };
         match part {
             "question" => {
@@ -214,12 +219,12 @@ fn the_share_dot_parts_and_melts_and_the_island_keeps_its_content() {
             _ => {}
         }
         let _ = std::fs::remove_dir_all(&dir);
-        empty
+        moved
     });
     for i in [2, 4, 6] {
         assert_eq!(
-            empties[i],
-            empties[i + 1],
+            moved[i],
+            moved[i + 1],
             "{}: the dot changed it",
             stories[i].0
         );

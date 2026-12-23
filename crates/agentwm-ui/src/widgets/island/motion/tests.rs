@@ -84,6 +84,7 @@ fn the_jump_lands_on_what_is_wanted_and_rests() {
         fades,
         IslandFades {
             label: 0.0,
+            old_label: 0.0,
             content: Some((1, 1.0)),
             leaving: None
         }
@@ -162,4 +163,85 @@ fn content_as_low_as_the_resting_pill_frosts_it_too() {
         last = grown;
     }
     assert_eq!(m.frame(AT).grown, 1.0);
+}
+
+/// The two strongest opacities of what the body holds.
+fn strongest(m: &IslandMotion) -> [f32; 2] {
+    let f = m.fades();
+    let of = |c: Option<(u64, f32)>| c.map_or(0.0, |c| c.1);
+    let mut all = [f.label, f.old_label, of(f.content), of(f.leaving)];
+    all.sort_by(|a, b| b.total_cmp(a));
+    [all[0], all[1]]
+}
+
+/// Whatever the island is asked to show, and however soon it changes its mind, one text is
+/// always at least at 0.39 and no second one above 0.4; the glass neither jumps nor flickers.
+#[test]
+fn the_body_is_never_empty_and_never_shows_two_texts_alike() {
+    const LEAST: f32 = 0.39;
+    const MOST_SECOND: f32 = 0.4;
+    let other: Option<(u64, [f32; 2])> = Some((2, [300.0, 60.0]));
+    let low: Option<(u64, [f32; 2])> = Some((3, [260.0, REST[1]]));
+    let long = 2.0;
+    // What is wanted, and for how long; no content twice is the title changing.
+    let mut stories = vec![
+        vec![(BIG, long), (None, long)],
+        vec![(BIG, long), (other, long), (None, long)],
+        vec![
+            (low, long),
+            (Some((4, [240.0, REST[1]])), long),
+            (None, long),
+        ],
+        vec![(None, long), (None, long)],
+    ];
+    for part in 1..=14 {
+        let soon = part as f32 * 0.01;
+        stories.push(vec![(BIG, soon), (None, long)]);
+        stories.push(vec![(BIG, long), (None, soon), (BIG, long)]);
+        stories.push(vec![(BIG, long), (other, soon), (BIG, long)]);
+        stories.push(vec![(BIG, soon), (other, soon), (low, soon), (None, long)]);
+        stories.push(vec![(BIG, long), (other, soon), (None, soon), (low, long)]);
+        stories.push(vec![(None, soon), (None, soon), (BIG, soon), (None, long)]);
+    }
+    let (mut least, mut second, mut sum) = (1.0f32, 0.0f32, [1.0f32, 1.0]);
+    for hz in [60.0, 144.0, 240.0] {
+        for (n, story) in stories.iter().enumerate() {
+            let mut m = IslandMotion::new(REST, None, &[]);
+            let mut last: Option<(u64, [f32; 2])> = None;
+            for (k, &(content, time)) in story.iter().enumerate() {
+                if content.is_none() && last.is_none() {
+                    m.relabel();
+                }
+                // A key is used once.
+                let content = content.map(|(key, size)| (key + 10 * k as u64, size));
+                last = content;
+                let quick = time < long || story.iter().any(|s| s.1 < long);
+                let mut grown = m.frame(AT).grown;
+                let (from, up) = (grown, content.is_some());
+                for _ in 0..(time * hz) as usize {
+                    m.want(REST, content, &[]);
+                    step(&mut m, Pointer::default(), 1.0 / hz);
+                    let [a, b] = strongest(&m);
+                    let at = format!("{hz} Hz, story {n}, part {k}: {a} {b}");
+                    assert!(a >= LEAST, "{at}");
+                    assert!(b <= MOST_SECOND, "{at}");
+                    least = least.min(a);
+                    second = second.max(b);
+                    sum = [sum[0].min(a + b), sum[1].max(a + b)];
+                    let now = m.frame(AT).grown;
+                    if !quick {
+                        let turned = if up { now < grown } else { now > grown };
+                        assert!(!turned || (now - grown).abs() < 1e-3, "{at}: {grown} {now}");
+                        assert!(
+                            from < 1.0 || !up || now > 0.999,
+                            "{at}: the frost dips: {now}"
+                        );
+                    }
+                    grown = now;
+                }
+            }
+            assert_eq!(strongest(&m), [1.0, 0.0], "story {n}");
+        }
+    }
+    eprintln!("strongest >= {least}, second <= {second}, sum {sum:?}");
 }

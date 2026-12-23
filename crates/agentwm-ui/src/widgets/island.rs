@@ -126,6 +126,25 @@ fn row_at(rows: &[(Run, Option<Run>, bool, [f32; 4])], at: Option<[f32; 2]>) -> 
     })
 }
 
+/// The pointer for item `i`: none where the item lies in an island that has not grown over that
+/// spot yet.
+pub(crate) fn seen_at(items: &[Item], i: usize, at: Option<[f32; 2]>) -> Option<[f32; 2]> {
+    let body = items[..i].iter().enumerate().rev().find_map(|(k, item)| {
+        let Item::Island {
+            body,
+            label,
+            contents,
+            ..
+        } = item
+        else {
+            return None;
+        };
+        let held = label.0 + contents.iter().map(|c| c.0).sum::<usize>();
+        (i <= k + held).then_some(*body)
+    });
+    at.filter(|&[x, y]| body.is_none_or(|[l, t, w, h]| x >= l && y >= t && x < l + w && y < t + h))
+}
+
 impl Ui {
     /// Lays out a [`Node::Island`] with the top left of its area at `at`.
     #[allow(clippy::too_many_arguments)]
@@ -169,7 +188,6 @@ impl Ui {
             resting,
             islets: shapes,
         } = state.motion.frame([cx, at[1]]);
-        let h = body[3];
         let fades = state.motion.fades();
         let label_alpha = fades.label;
         let groups: Vec<(Node, f32)> = [fades.leaving, fades.content]
@@ -195,7 +213,7 @@ impl Ui {
         if label_alpha > 0.004 {
             out.push(Item::Text {
                 x: cx - run.width / 2.0,
-                baseline: at[1] + (h - run.height()) / 2.0 + run.ascent,
+                baseline: at[1] + (rest_h - run.height()) / 2.0 + run.ascent,
                 run,
                 colour: text,
                 alpha: 1.0,
@@ -305,7 +323,7 @@ impl Ui {
     ) -> bool {
         let mut moving = false;
         let began = bg_pointer.down && !self.was_down && self.grabbed_button.is_none();
-        for item in items {
+        for (i, item) in items.iter().enumerate() {
             match item {
                 Item::Island { id, .. } => {
                     let Some(frame) = island_frame(item) else {
@@ -340,7 +358,7 @@ impl Ui {
                 }
                 Item::SelectList { id, rows, .. } => {
                     let st = self.lists.entry(*id).or_default();
-                    let under = row_at(rows, bg_pointer.at);
+                    let under = row_at(rows, seen_at(items, i, bg_pointer.at));
                     // The pointer moves the highlight only when it moves, so keys keep theirs.
                     if bg_pointer.at != st.last_at {
                         st.last_at = bg_pointer.at;

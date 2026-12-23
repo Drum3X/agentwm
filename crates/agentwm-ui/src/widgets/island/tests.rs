@@ -172,9 +172,10 @@ fn it_grows_to_hold_content_on_the_morph_springs_and_shrinks_back() {
     let most = widths.iter().cloned().fold(0.0, f32::max);
     assert!(most > target[0] + 0.5, "most {most} target {}", target[0]);
     assert!((widths.last().unwrap() - target[0]).abs() < 0.01);
-    // The label fades out first; the content shows only as the island nears its size.
-    assert_eq!(alphas[1].0, 0.0);
-    assert!(alphas[1].1 < 1.0);
+    // The content comes in as the label goes, long before the island has its size.
+    assert!(alphas[4].0 > 0.01 && alphas[4].0 < 0.3, "{:?}", alphas[4]);
+    assert!(alphas[1].1 < 1.0 && alphas[1].1 > 0.9);
+    assert!(alphas[20].0 > 0.99);
     assert!(alphas[40].1 == 0.0);
     assert!((alphas.last().unwrap().0 - 1.0).abs() < 1e-3);
     // While grown it is not one big button: a press on its body clicks nothing.
