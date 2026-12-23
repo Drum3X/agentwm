@@ -1,6 +1,6 @@
 use smithay::{
-    backend::input::{ButtonState, InputTime, KeyState},
-    input::keyboard::Keycode,
+    backend::input::{Axis, AxisSource, ButtonState, InputTime, KeyState},
+    input::{keyboard::Keycode, pointer::AxisFrame},
 };
 use std::{
     ffi::OsStr,
@@ -327,6 +327,24 @@ impl State {
                 }
                 Reply::Ok
             }
+            Request::PointerWheel { dx, dy } => {
+                self.user_active();
+                if self.wake_monitors() {
+                    return Reply::Ok;
+                }
+                let mut frame = AxisFrame::new(InputTime::now()).source(AxisSource::Wheel);
+                for (axis, notches) in [(Axis::Horizontal, dx), (Axis::Vertical, dy)] {
+                    if notches != 0.0 {
+                        frame = frame
+                            .value(axis, notches * 15.0)
+                            .v120(axis, (notches * 120.0) as i32);
+                    }
+                }
+                self.synthetic_input = true;
+                self.pointer_axis(frame, (dx * 15.0, dy * 15.0));
+                self.synthetic_input = false;
+                Reply::Ok
+            }
             Request::PointerButton { button, pressed } => {
                 self.user_active();
                 self.input_spent = pressed && self.wake_monitors();
@@ -499,6 +517,7 @@ fn draws(request: &Request) -> bool {
         | Request::Swipe { .. }
         | Request::PointerMotion { .. }
         | Request::PointerMove { .. }
+        | Request::PointerWheel { .. }
         | Request::PointerButton { .. }
         | Request::AgentHello { .. }
         | Request::Launch { .. }
@@ -583,6 +602,7 @@ fn agent_may(name: &str, own: Option<&str>, request: &Request) -> Result<(), Str
         | Request::Key { .. }
         | Request::PointerMotion { .. }
         | Request::PointerMove { .. }
+        | Request::PointerWheel { .. }
         | Request::PointerButton { .. }
         | Request::Revoke { .. }
         | Request::AgentReplay { .. }

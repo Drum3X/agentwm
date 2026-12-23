@@ -744,6 +744,7 @@ impl State {
         let liquid = self.glass_lenses(&output.name());
         let now = self.anim_now();
         let pointer = self.pointer_on(&output.name());
+        let pointer = pointer.filter(|_| !self.island.covering);
         let controls = self.controls_views(
             &output.name(),
             now,

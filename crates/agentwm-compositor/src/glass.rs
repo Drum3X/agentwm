@@ -473,6 +473,7 @@ impl State {
         self.glass.last = Some(now);
         let feel = Feel::default();
         let pointer = self.seat.get_pointer().map(|p| p.current_location());
+        let pointer = pointer.filter(|_| !self.island.covering);
         let corners: HashMap<String, (f64, f64)> = self
             .space
             .outputs()
@@ -562,7 +563,7 @@ impl State {
     /// The islands of `output` as liquid glass: a lens for each of their shapes, white glass
     /// over light things and black over dark, as the kit picks it for its page.
     pub fn glass_lenses(&self, output: &str) -> Lenses {
-        let local = self.pointer_on(output);
+        let local = self.pointer_on(output).filter(|_| !self.island.covering);
         let aim = |lens: &agentwm_gfx::liquid::Lens| aim_at(local, lens);
         let mut lenses = Vec::new();
         for island in self.glass.screens.get(output).into_iter().flatten() {

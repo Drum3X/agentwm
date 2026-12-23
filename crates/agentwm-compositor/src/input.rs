@@ -103,18 +103,7 @@ impl State {
                         frame = frame.stop(axis);
                     }
                 }
-                let pointer = self.seat.get_pointer().expect("seat has a pointer");
-                if self.taken_over().is_some() {
-                    let (dx, dy) = (amount(Axis::Horizontal), amount(Axis::Vertical));
-                    let wheel = agentwm_ipc::SeatEvent::Wheel {
-                        dx: dx / 15.0,
-                        dy: dy / 15.0,
-                    };
-                    self.takeover_input(wheel, pointer.current_location());
-                    return;
-                }
-                pointer.axis(self, frame);
-                pointer.frame(self);
+                self.pointer_axis(frame, (amount(Axis::Horizontal), amount(Axis::Vertical)));
             }
             _ => {}
         }
@@ -446,6 +435,7 @@ impl State {
             self.question_pointer();
         }
         let drag = self.drag;
+        self.island.covering = false;
         let under = match drag {
             Some(drag) => {
                 self.drag_to(drag, pos);
@@ -453,7 +443,10 @@ impl State {
             }
             // Over the switcher the pointer selects previews and rests on no window.
             None if self.switcher_pointer(pos) => None,
-            None => self.surface_under(pos),
+            None => {
+                self.island.covering = self.island_covers(pos);
+                self.users_surface_under(pos)
+            }
         };
         pointer.motion(
             self,
@@ -464,6 +457,25 @@ impl State {
                 time,
             },
         );
+        pointer.frame(self);
+    }
+
+    /// The user scrolled by `frame`, which moves `amount` sideways and down.
+    pub fn pointer_axis(&mut self, frame: AxisFrame, amount: (f64, f64)) {
+        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let at = pointer.current_location();
+        if self.taken_over().is_some() {
+            let wheel = agentwm_ipc::SeatEvent::Wheel {
+                dx: amount.0 / 15.0,
+                dy: amount.1 / 15.0,
+            };
+            self.takeover_input(wheel, at);
+            return;
+        }
+        if self.island_covers(at) {
+            return;
+        }
+        pointer.axis(self, frame);
         pointer.frame(self);
     }
 

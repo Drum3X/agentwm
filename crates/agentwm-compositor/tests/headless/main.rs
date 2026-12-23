@@ -16,6 +16,8 @@ mod glass_support;
 mod input;
 #[cfg(feature = "glass")]
 mod island;
+#[cfg(feature = "glass")]
+mod island_input;
 mod layouts;
 mod measure;
 mod permissions;

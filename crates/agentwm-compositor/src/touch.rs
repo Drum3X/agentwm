@@ -12,7 +12,7 @@ use agentwm_ipc::SeatEvent;
 use agentwm_layout::WindowId;
 use smithay::{
     backend::input::{Axis, AxisSource, ButtonState, InputTime, KeyState},
-    desktop::{PopupPointerGrab, find_popup_root_surface},
+    desktop::find_popup_root_surface,
     input::{
         keyboard::{FilterResult, KeyboardSource, Keycode},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
@@ -82,7 +82,6 @@ impl State {
     /// What the user holds down that `events` would mix with. Looked at before anything is
     /// moved for them, since it is asked again and again until the user lets go.
     fn held_in_the_way(&self, events: &[SeatEvent]) -> Option<&'static str> {
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
         let mixes = |e: &SeatEvent| {
             matches!(
@@ -99,13 +98,7 @@ impl State {
                  change what is typed or clicked; nothing was done. Try again in a moment",
             );
         }
-        // A menu's grab only keeps other programs' surfaces from getting anything; any other
-        // comes from a button held down.
-        let menu = pointer
-            .with_grab(|_, g| g.is::<PopupPointerGrab<State>>())
-            .unwrap_or(false);
-        let dragging =
-            !self.user_buttons.is_empty() || self.drag.is_some() || (pointer.is_grabbed() && !menu);
+        let dragging = self.pointer_held();
         let users_keys = keyboard.pressed_keys();
         events.iter().find_map(|event| match event {
             SeatEvent::Motion { .. }
@@ -314,6 +307,8 @@ impl State {
             self.agents_button(button, false);
         }
         pointer.frame(self);
+        // Where the agent left the pointer counts as known: the window keeps it under the island.
+        self.island.covering = self.island_covers(pointer.current_location());
         // Caps Lock, a latch or a layout switch outlives its key: back to the user's.
         let after = keyboard.modifier_state().serialized;
         if after != before {

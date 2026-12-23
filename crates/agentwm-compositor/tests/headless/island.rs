@@ -86,7 +86,7 @@ pub(crate) fn island_width(shot: &Image, bg: [u8; 3]) -> u32 {
 }
 
 /// How far down the island reaches at `x`, over a page `bg`.
-fn island_bottom(shot: &Image, x: u32, bg: [u8; 3]) -> u32 {
+pub(crate) fn island_bottom(shot: &Image, x: u32, bg: [u8; 3]) -> u32 {
     (40..700)
         .find(|y| {
             shot.rgb(x, *y)

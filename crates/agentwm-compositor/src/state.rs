@@ -959,6 +959,7 @@ impl State {
         self.refresh_panel();
         self.refresh_output_management();
         self.settle_if_moved();
+        self.island_recheck();
         if std::mem::take(&mut self.redraw_requested) {
             self.tty_queue_redraw();
             if let crate::backend::Backend::Headless(data) = &mut self.backend {

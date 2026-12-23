@@ -58,6 +58,11 @@ pub enum Request {
         dx: f64,
         dy: f64,
     },
+    /// Turns the mouse wheel by notches (parts of one too), right and down positive.
+    PointerWheel {
+        dx: f64,
+        dy: f64,
+    },
     /// Presses or releases a mouse button (Linux code: BTN_LEFT is 272, BTN_RIGHT 273).
     PointerButton {
         button: u32,

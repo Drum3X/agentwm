@@ -45,7 +45,7 @@ impl State {
     ) {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let from = pointer.current_location();
-        let under = self.surface_under(from);
+        let under = self.users_surface_under(from);
         let hold = self.hold(&under);
         pointer.relative_motion(
             self,
@@ -94,7 +94,7 @@ impl State {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
         let at = pointer.current_location();
-        let Some((surface, origin)) = self.surface_under(at) else {
+        let Some((surface, origin)) = self.users_surface_under(at) else {
             return;
         };
         let focused = keyboard

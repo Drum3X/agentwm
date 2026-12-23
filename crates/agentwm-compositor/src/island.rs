@@ -25,6 +25,7 @@ use crate::state::State;
 use content::Built;
 
 mod content;
+mod under;
 mod view;
 
 pub use view::IslandView;
@@ -150,6 +151,9 @@ pub struct Island {
     /// corner), and the part of the glass its press holds: the resting body or a side island.
     at: Option<(String, [f32; 2])>,
     held: Option<Option<u32>>,
+    /// Whether it keeps the user's pointer from what is under it, as the windows know it
+    /// (`under.rs`).
+    pub covering: bool,
 }
 
 impl Island {
