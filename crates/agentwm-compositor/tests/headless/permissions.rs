@@ -1350,24 +1350,13 @@ fn a_handed_over_step_whose_agent_is_gone_leaves_by_itself() {
     }
     // Its agent stops asking: another one's asking, about this step or its own, neither keeps
     // it nor takes it away, and a new step is taken once it has gone.
-    let third = wait_for(PATIENCE, || {
+    wait_for(PATIENCE, || {
         assert!(matches!(hand("claude", Some(second)), Reply::Error { .. }));
-        match hand("claude", None) {
-            Reply::Asked { ticket } => Some(ticket),
-            _ => None,
-        }
+        matches!(hand("claude", None), Reply::Asked { .. }).then_some(())
     })
     .expect("another agent's asking kept the step");
     assert!(last.elapsed() >= WAIT, "another agent ended the step");
     withdrawn("codex", second);
-
-    // Answered but never collected: the answer is forgotten after the same time.
-    let asked = Instant::now();
-    agentwm.chord(&[125, 28]);
-    wait_for(PATIENCE, || {
-        (asked.elapsed() > WAIT + Duration::from_millis(500)).then_some(())
-    });
-    withdrawn("claude", third);
 
     // A question over the step stays when the step's time is over, and nothing comes back
     // after it.

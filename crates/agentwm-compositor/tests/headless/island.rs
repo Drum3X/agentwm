@@ -7,8 +7,8 @@ use agentwm_gfx::design::contrast;
 use agentwm_ipc::{Reply, Request};
 
 use crate::glass_support::{
-    IslandPage, SHELL, THEME_BACKGROUNDS, centre_of, island_cast, island_error, island_note,
-    keep_shot, piece_agentwm, piece_ask, user_tap,
+    IslandPage, SHELL, THEME_BACKGROUNDS, centre_of, frames_drawn, island_cast, island_error,
+    island_note, keep_shot, piece_agentwm, piece_ask, trace_dir, user_tap,
 };
 use crate::measure::{close, island_red, reddish};
 use crate::support::{
@@ -720,8 +720,7 @@ fn the_island_moves_on_every_refresh_and_rests_without_painting() {
     // Three stories, each on a screen of its own.
     let scene = |part: &&str| {
         let name = format!("isl-pace-{part}");
-        let dir = std::env::temp_dir().join(format!("agentwm-{name}-trace-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = trace_dir(&name);
         let agentwm = piece_agentwm(
             &name,
             "dark",
@@ -1255,8 +1254,7 @@ fn the_island_page_is_a_button_that_grows_lists_and_buds_islets() {
 fn the_resting_island_draws_no_frames() {
     let scene = |part: &&str| {
         let name = format!("isl-idle-{part}");
-        let dir = std::env::temp_dir().join(format!("agentwm-{name}-trace-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = trace_dir(&name);
         let agentwm = piece_agentwm(
             &name,
             "dark",
@@ -1269,24 +1267,19 @@ fn the_resting_island_draws_no_frames() {
                 ("AGENTWM_HEADLESS_TRACE", dir.to_str().unwrap()),
             ],
         );
-        // One line per frame drawn. Read from the file: a picture over IPC draws one itself.
-        let drawn = || {
-            let text = std::fs::read_to_string(dir.join("glass-HEADLESS-1.txt"));
-            text.unwrap_or_default().lines().count()
-        };
-        // Waits until 400 ms pass without a frame, then counts those of the next second.
-        let rest = |what: &str| {
+        let drawn = || frames_drawn(&dir);
+        let quiet_after = |what: &str| {
             wait_for(PATIENCE, || {
                 let before = drawn();
                 std::thread::sleep(Duration::from_millis(400));
-                (drawn() == before).then_some(())
+                (drawn() == before).then_some(before)
             })
-            .unwrap_or_else(|| panic!("{what}: never stops drawing"));
-            let before = drawn();
+            .unwrap_or_else(|| panic!("{what}: never stops drawing"))
+        };
+        let rest = |what: &str| {
+            let before = quiet_after(what);
             std::thread::sleep(Duration::from_secs(1));
-            let frames = drawn() - before;
-            eprintln!("{what}: {frames} frames in a second at rest");
-            assert_eq!(frames, 0, "{what}: drawn at rest");
+            assert_eq!(drawn() - before, 0, "{what}: drawn at rest");
         };
         let until = |what: &str, ok: &dyn Fn(IslandFrame) -> bool| {
             wait_for(PATIENCE, || ok(*island_frames(&dir).last()?).then_some(()))
@@ -1314,10 +1307,21 @@ fn the_resting_island_draws_no_frames() {
                 rest("question");
             }
             "note" => {
-                island_note(&agentwm);
-                until("the note never opened", &|f| f.w > 200.0);
-                rest("note");
-                until("the note never went by itself", &|f| f.w < 110.0);
+                // It goes by itself: counted up to the first frame of its going, by the trace.
+                // Gone before this test saw it rest, nothing was counted: another note.
+                let frames = wait_for(PATIENCE, || {
+                    let n = island_frames(&dir).len();
+                    island_note(&agentwm);
+                    let opened = |_| island_frames(&dir)[n..].iter().any(|f| f.w > 200.0);
+                    until("the note never opened", &opened);
+                    let before = quiet_after("note") as u64;
+                    until("the note never went by itself", &|f| f.w < 110.0);
+                    let trace = island_frames(&dir);
+                    let up = trace.iter().rfind(|f| f.cycle <= before)?.w > 200.0;
+                    let going = trace.iter().find(|f| f.cycle > before)?;
+                    up.then_some(going.cycle - before - 1)
+                });
+                assert_eq!(frames, Some(0), "note: drawn at rest");
                 rest("after the note");
             }
             "error" => {
@@ -1342,8 +1346,7 @@ fn the_resting_island_draws_no_frames() {
 fn an_agent_waiting_for_an_answer_draws_no_frames() {
     side_by_side(2, &["question", "step"], |what| {
         let name = format!("isl-wait-{what}");
-        let dir = std::env::temp_dir().join(format!("agentwm-{name}-trace-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = trace_dir(&name);
         let env = [
             ("AGENTWM_HEADLESS_DAMAGE", "1"),
             ("AGENTWM_HEADLESS_ON_DEMAND", "1"),
@@ -1363,10 +1366,7 @@ fn an_agent_waiting_for_an_answer_draws_no_frames() {
             "step" => step(ticket),
             _ => piece_ask(&agentwm, ticket),
         };
-        let drawn = || {
-            let text = std::fs::read_to_string(dir.join("glass-HEADLESS-1.txt"));
-            text.unwrap_or_default().lines().count()
-        };
+        let drawn = || frames_drawn(&dir);
         // Waits until the list is open, or gone, and the screen rests.
         let shows = |open: bool| {
             wait_for(PATIENCE, || {

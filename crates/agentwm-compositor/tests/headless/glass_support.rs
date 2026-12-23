@@ -200,6 +200,20 @@ pub(crate) fn island_error(agentwm: &Agentwm) -> String {
     good
 }
 
+/// An empty place for the frame trace of the scene `name`.
+pub(crate) fn trace_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("agentwm-{name}-trace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// How many frames were drawn, by the trace in `dir`, a line each: a picture over IPC would
+/// draw one itself.
+pub(crate) fn frames_drawn(dir: &std::path::Path) -> usize {
+    let text = std::fs::read_to_string(dir.join("glass-HEADLESS-1.txt"));
+    text.unwrap_or_default().lines().count()
+}
+
 /// Touches the config file, so a short "reloaded" note comes and goes by itself.
 pub(crate) fn island_note(agentwm: &Agentwm) {
     let cfg = agentwm.dir.join("cfg/agentwm/config.toml");
