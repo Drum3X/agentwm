@@ -45,7 +45,10 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 |---|---|---|
 | B0 ✓ | Boştaki adanın camı | Berrak: galerideki adanın, yani düğmelerin camı; büyüdükçe buzluya döner (2026-12-23). Yan adacıklar iki adada da aynı (32 px daire, 10 px boşluk), öyle kalır. |
 | B1a ✓ | Ortak çekirdek kütüphanede | Adanın hareketi, şekilleri ve camı `agentwm-ui`'de dışarıdan da kullanılabiliyor; galerideki ada aynı. |
-| B1b | Durgun hâl, not ve hata | Compositor adası bu çekirdekle: boşta berrak düğme, hover ve basma hissi yalnız kullanıcının faresiyle; ayrılan "!" ve yeniden açma çalışıyor; büyürken yeniden boyama yok. |
+| B1b ✓ | Durgun hâl, not ve hata | Bitti (d93a099). Boşta berrak düğme, hover ve basma yalnız kullanıcının faresiyle. |
+| B1c ✓ | Denetçinin bulduğu kusurlar | Bitti (2266de2, e217ac5). "!" renk atlamıyor; yalnız kullanıcının kendi bırakması basışı bitiriyor. |
+| B1d | Basılı camda okunur yazı | Koyu temada berrak düğmenin ışığı yazı ile en az 4,5:1 kontrast kalacak kadar açılıyor; bütün berrak düğmelerde. |
+| A2e | Alt-Tab hız testinin ölçüsü | Test, geçen yenilemeyi compositor ile aynı andan sayıyor (yarım yenileme sınırında 5 koşuda 1 kez yanılıyor). |
 | B2 | İzin sorusu ve devredilen adım | Liste kütüphaneden; ajan girdisi testi aynen geçiyor. Ajan cevap beklerken de boşa kare yok (MCP her 250 ms soruyor ve her IPC isteği bir kare çizdiriyor: saniyede yaklaşık 4). |
 | B3 | Ekran paylaşımı ve eski kodun silinmesi | Kırmızı noktalı adacık; geçişte boş kare yok; eski çizim kodu yok. |
 
