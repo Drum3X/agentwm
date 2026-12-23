@@ -27,6 +27,8 @@ use crate::state::State;
 /// The blurred copy is made this many times smaller than the screen: blurring needs no detail,
 /// and the GPU spreads it back out smoothly.
 const BLUR_SHRINK: u32 = 4;
+/// The side of the small copy the accent is found on.
+const ACCENT_SIZE: u32 = 96;
 
 #[derive(Debug, Clone, PartialEq)]
 struct Key {
@@ -74,7 +76,8 @@ impl Shown {
 struct Made {
     output: String,
     key: Key,
-    result: Result<(RgbaImage, Option<RgbaImage>), String>,
+    /// The picture, its blurred copy and its dominant colour.
+    result: Result<(RgbaImage, Option<RgbaImage>, [f32; 3]), String>,
 }
 
 #[derive(Default)]
@@ -86,6 +89,8 @@ pub struct Wallpapers {
     failed: HashMap<String, Key>,
     send: Option<Sender<Made>>,
     slides: Slides,
+    /// The accent the picture shown gives: its dominant colour, or the system blue.
+    accent: Option<[f32; 3]>,
 }
 
 /// The pictures of a folder shown one after another.
@@ -225,6 +230,26 @@ impl State {
         self.redraw_requested = true;
     }
 
+    /// The theme's accent: the user's own `theme.accent` if they set one; else, with a
+    /// wallpaper, its dominant colour (the system blue if it has no vivid colour); else the
+    /// preset's.
+    pub fn accent(&self) -> [f32; 3] {
+        let own = &self.config.theme;
+        let c = own.accent;
+        match self.wallpapers.accent {
+            Some(a) if !own.accent_own && self.config.background.image.is_some() => a,
+            _ => [c.r, c.g, c.b],
+        }
+    }
+
+    /// The wallpaper's accent changed: the glass programs, agentwm's own UI and what programs
+    /// are told take it.
+    fn accent_changed(&mut self) {
+        self.tell_theme();
+        self.apply_accent_setting();
+        self.redraw_requested = true;
+    }
+
     /// Whether a wallpaper is fading into the next.
     pub fn wallpaper_fading(&self) -> bool {
         self.wallpapers
@@ -267,7 +292,11 @@ impl State {
         }
         self.wallpapers.asked.remove(&made.output);
         match made.result {
-            Ok((image, blurred)) => {
+            Ok((image, blurred, accent)) => {
+                if self.wallpapers.accent != Some(accent) {
+                    self.wallpapers.accent = Some(accent);
+                    self.accent_changed();
+                }
                 self.wallpapers.failed.remove(&made.output);
                 let before = self
                     .wallpapers
@@ -313,8 +342,9 @@ fn buffer(image: &RgbaImage) -> MemoryRenderBuffer {
     )
 }
 
-fn make(key: &Key) -> Result<(RgbaImage, Option<RgbaImage>), String> {
+fn make(key: &Key) -> Result<(RgbaImage, Option<RgbaImage>, [f32; 3]), String> {
     let picture = read(&key.path).map_err(|e| format!("{}: {e}", key.path.display()))?;
+    let accent = accent_of(&picture);
     let mut screen = place(&picture, key.fit, key.size);
     premultiply(&mut screen);
     let blurred = (key.blur > 0).then(|| {
@@ -327,7 +357,19 @@ fn make(key: &Key) -> Result<(RgbaImage, Option<RgbaImage>), String> {
         );
         imageops::fast_blur(&small, key.blur as f32)
     });
-    Ok((screen, blurred))
+    Ok((screen, blurred, accent))
+}
+
+/// The accent `picture` gives (`agentwm_gfx::accent`), found on a small copy of it; clear
+/// pixels count for nothing.
+fn accent_of(picture: &RgbaImage) -> [f32; 3] {
+    let small = imageops::thumbnail(picture, ACCENT_SIZE, ACCENT_SIZE);
+    agentwm_gfx::accent::accent_of(
+        small
+            .pixels()
+            .filter(|p| p[3] > 127)
+            .map(|p| [p[0], p[1], p[2]]),
+    )
 }
 
 /// A PNG, JPEG, WebP or JPEG XL (GNOME's own wallpapers) picture.
@@ -434,6 +476,23 @@ mod tests {
         assert_eq!(center.get_pixel(0, 0).0[3], 0);
     }
 
+    #[test]
+    fn the_accent_is_found_on_a_small_copy_and_skips_clear_pixels() {
+        // A large picture, mostly blue with a red stripe, under a clear band of green.
+        let big = RgbaImage::from_fn(1200, 800, |x, y| {
+            if y < 300 {
+                Rgba([0, 255, 0, 0])
+            } else if x < 200 {
+                Rgba([220, 30, 30, 255])
+            } else {
+                Rgba([30, 90, 220, 255])
+            }
+        });
+        let [r, g, b] = accent_of(&big);
+        assert!(b > 0.8 && r < 0.2 && g < 0.5, "{:?}", [r, g, b]);
+        let grey = RgbaImage::from_pixel(64, 64, Rgba([90, 90, 90, 255]));
+        assert_eq!(accent_of(&grey), agentwm_gfx::accent::SYSTEM_BLUE);
+    }
     #[test]
     fn half_clear_pixels_are_premultiplied() {
         let mut img = RgbaImage::from_pixel(1, 1, Rgba([200, 100, 0, 128]));

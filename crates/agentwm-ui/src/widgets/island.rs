@@ -863,7 +863,7 @@ impl Ui {
         }
         for (idx, (run, hint, disabled, rect)) in rows.iter().enumerate() {
             let r = [rect[0] - shift[0], rect[1] - shift[1], rect[2], rect[3]];
-            let on_accent = keyed_row == Some(idx);
+            let on_accent = (keyed_row == Some(idx)).then(|| self.accent(*dark));
             paint_option_row(
                 &mut self.fonts,
                 r,
@@ -881,14 +881,14 @@ impl Ui {
     }
 }
 
-/// One of a Select's rows: its word and its key hint at the end; white on the accent.
+/// One of a Select's rows: its word and its key hint at the end; on the accent, black or white.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_option_row(
     fonts: &mut agentwm_text::Fonts,
     rect: [f32; 4],
     run: &Run,
     hint: Option<&Run>,
-    on_accent: bool,
+    on_accent: Option<Rgb>,
     alpha: f32,
     dark: f32,
     text_colour: Rgb,
@@ -897,8 +897,9 @@ pub(crate) fn paint_option_row(
     width: usize,
 ) {
     let tokens = Tokens::for_dark(dark);
-    let (text_colour, hint_colour) = if on_accent {
-        ([1.0; 3], [1.0; 3])
+    let (text_colour, hint_colour) = if let Some(accent) = on_accent {
+        let ink = agentwm_gfx::design::on_accent(accent);
+        (ink, ink)
     } else {
         (text_colour, tokens.text_secondary)
     };

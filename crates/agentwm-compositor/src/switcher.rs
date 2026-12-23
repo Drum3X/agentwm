@@ -90,10 +90,16 @@ pub struct Shown {
     pub label: Option<String>,
 }
 
+/// The selection's slide: the kit's Tabs slide speed, critically damped.
+const SELECT_SLIDE: agentwm_gfx::liquid::tokens::Motion = agentwm_gfx::liquid::tokens::Motion {
+    omega: agentwm_gfx::liquid::tokens::springs::SLIDE.omega,
+    zeta: 1.0,
+};
+
 /// How the switcher's glass moves, with the kit's own motions: the panel comes and goes as
 /// the kit's Dialog pane (`DialogMotion`: a spring from 0.92 up with a fade in, a short fade
 /// and shrink out), and the selection keeps its resting shape and only slides from icon to
-/// icon on the kit's Tabs slide spring (`springs::SLIDE`).
+/// icon, critically damped (`SELECT_SLIDE`): no overshoot, never past the panel's edge.
 pub struct Look {
     motion: agentwm_gfx::liquid::DialogMotion,
     /// Where the selection's left side is.
@@ -255,7 +261,16 @@ impl Look {
             let dt = dt.min(MAX_DT);
             let mut moving = look.motion.step(dt);
             if let Some(x) = &mut look.slide {
-                moving |= x.step(goal, agentwm_gfx::liquid::tokens::springs::SLIDE, dt);
+                let before = x.x;
+                moving |= x.step(goal, SELECT_SLIDE, dt);
+                // Never past the icon it goes to, nor out past the first or last icon.
+                let (lo, hi) = rects
+                    .iter()
+                    .fold((goal, goal), |(lo, hi), r| (lo.min(r[0]), hi.max(r[0])));
+                if (before - goal) * (x.x - goal) < 0.0 {
+                    *x = agentwm_gfx::liquid::Spring::at(goal);
+                }
+                x.x = x.x.clamp(lo, hi);
             }
             look.dark = if dt >= 1.0 {
                 target
@@ -1003,6 +1018,45 @@ mod tests {
         let (rect, _, _) = f.highlight.expect("rests on the new icon");
         let icon = f.icons[2].0;
         assert!(rect[0] < icon.x as f32 && rect[0] + rect[2] > icon.right() as f32);
+    }
+
+    #[test]
+    fn the_selection_slides_without_overshoot_and_never_past_the_panels_edge() {
+        let n = 5;
+        let x_of = |i: usize| selection_rect(shown_of(n, i, None).icons[i].1)[0];
+        let (first, last) = (x_of(0), x_of(n as usize - 1));
+        let mut look = Look::default();
+        look.step(Some(shown_of(n, 0, None)), 0.0, true).unwrap();
+        // To the last icon: only ever forward, and never past it.
+        let mut prev = first;
+        for _ in 0..300 {
+            let f = look
+                .step(Some(shown_of(n, n as usize - 1, None)), DT, false)
+                .unwrap();
+            let x = f.highlight.unwrap().0[0];
+            assert!(
+                x >= prev - 0.01 && x <= last + 0.01,
+                "{prev} -> {x}, last {last}"
+            );
+            prev = x;
+        }
+        assert!((prev - last).abs() < 0.5);
+        // Turned back mid-way while fast: still never out past the first icon.
+        for i in [0usize, 4, 0, 4, 0] {
+            for _ in 0..6 {
+                let f = look.step(Some(shown_of(n, i, None)), DT, false).unwrap();
+                let x = f.highlight.unwrap().0[0];
+                assert!((first - 0.01..=last + 0.01).contains(&x), "{x}");
+            }
+        }
+        for _ in 0..300 {
+            let f = look.step(Some(shown_of(n, 0, None)), DT, false).unwrap();
+            assert!(
+                f.highlight.unwrap().0[0] >= first - 0.01,
+                "past the first icon"
+            );
+        }
+        assert!(!look.moving);
     }
 
     #[test]

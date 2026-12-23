@@ -136,6 +136,9 @@ fn part(on: bool) -> Motion {
 /// How long content that is replaced takes to fade out, seconds.
 const FADE_OUT: f32 = morph::CLOSE_FADE;
 
+/// The error's close button, a flat icon button of the kit.
+const CLOSE_ID: u32 = 0x4953_0002;
+
 /// What part of the island a point is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
@@ -163,8 +166,10 @@ struct Built {
     picture: Picture,
     size: [f32; 2],
     hits: Vec<(Hit, [f32; 4])>,
-    /// The list row painted white on the accent.
-    white: Option<usize>,
+    /// The list row on the accent and its words' colour (black or white, whichever reads).
+    white: Option<(usize, [f32; 3])>,
+    /// The close button's hover and press.
+    close: (bool, bool),
 }
 
 /// The sheets one screen's island paints into.
@@ -257,10 +262,14 @@ pub struct Island {
     screens: HashMap<String, Screen>,
     /// The error the user closed: it waits as the red "!" until it changes or is fixed.
     pub closed: Option<String>,
-    /// The list row picked with the arrow keys, and whether the keys moved it (then it is the
-    /// accent).
+    /// The list row picked, and whether it is a keyboard selection (the start row or one the
+    /// arrow keys moved to): then it is the accent.
     pub highlight: usize,
     pub keyed: bool,
+    /// The row or close button under the user's own pointer (never an agent's, never input
+    /// sent over IPC in a real session), and whether its button is held there.
+    pub pointer: Option<Hit>,
+    pub pressed: bool,
 }
 
 impl Island {
@@ -478,12 +487,12 @@ fn centred(child: Node, size: [f32; 2], own: &mut OwnUi) -> Node {
 
 /// The node for `content` at most `max_w` wide (the screen's room), with its controls' places
 /// from its corner, and its size.
-/// `white`: the list row whose words are white on the accent (reached with the keyboard).
+/// `white`: the list row on the accent (reached with the keyboard) and its words' colour.
 fn node(
     own: &mut OwnUi,
     content: &Content,
     max_w: f32,
-    white: Option<usize>,
+    white: Option<(usize, [f32; 3])>,
 ) -> (Node, Hits, [f32; 2]) {
     let mut hits = Vec::new();
     let node = match content {
@@ -612,7 +621,7 @@ fn error_node(own: &mut OwnUi, t: &str, max_w: f32, hits: &mut Hits) -> Node {
     let h = (wh + 28.0).max(48.0).ceil();
     hits.push((Hit::Close, [w - 12.0 - 22.0 - 6.0, 7.0, 34.0, 34.0]));
     // A flat icon button: glass is never put on glass.
-    let close = agentwm_ui::icon_button(0x4953_0002, agentwm_ui::Icon::Close, 22.0, Colour::TEXT);
+    let close = agentwm_ui::icon_button(CLOSE_ID, agentwm_ui::Icon::Close, 22.0, Colour::TEXT);
     Node::Row {
         children: vec![
             Node::Space { size: [0.0, h] },
@@ -649,7 +658,7 @@ fn list_node(
     title: &str,
     body: &str,
     rows: &[(&str, &str)],
-    white: Option<usize>,
+    white: Option<(usize, [f32; 3])>,
     max_w: f32,
     hits: &mut Hits,
 ) -> Node {
@@ -686,10 +695,9 @@ fn list_node(
     for (i, (word, keys)) in rows.iter().enumerate() {
         let y = top + i as f32 * (ROW_H + ROW_GAP);
         hits.push((Hit::Row(i), [LIST_PAD, y, w - 2.0 * LIST_PAD, ROW_H]));
-        let ink = if white == Some(i) {
-            Colour::Fixed([1.0; 3])
-        } else {
-            Colour::TEXT
+        let ink = match white {
+            Some((row, c)) if row == i => Colour::Fixed(c),
+            _ => Colour::TEXT,
         };
         list.push(Node::Row {
             children: vec![
@@ -935,20 +943,36 @@ impl State {
         let name = output.name();
         let sheets = Sheets::of(&name);
         let highlight = self.island.highlight;
-        let accent = {
-            let a = self.config.theme.accent;
-            [a.r, a.g, a.b]
+        let accent = self.accent();
+        // The row the user's own pointer is over, while the keys have not moved the highlight
+        // since; and the close button under it. Pressed while the button is held.
+        let pressed = self.island.pressed;
+        let hover = match self.island.pointer {
+            Some(Hit::Row(r)) if !self.island.keyed => Some(r),
+            _ => None,
         };
+        let close = (self.island.pointer == Some(Hit::Close), pressed);
         let own = &mut self.own_ui;
         let screen = self.island.screens.entry(name).or_insert_with(Screen::new);
         let key: Key = (wants.main, ink, max_w as u32);
-        let white = (self.island.keyed && key.0.is_list()).then_some(highlight);
+        let white = (self.island.keyed && key.0.is_list())
+            .then_some((highlight, design::on_accent(accent)));
+        let close = if matches!(key.0, Content::Error { .. }) {
+            close
+        } else {
+            (false, false)
+        };
         let changed = screen.shown.as_ref().is_none_or(|b| b.key != key);
-        // The keys moving the accent repaint the words in place (the row under it turns white),
-        // without the fade of a new content.
-        let rewhite = !changed && screen.shown.as_ref().is_some_and(|b| b.white != white);
+        // The keys moving the accent, or the pointer coming onto or off the close button,
+        // repaint the words in place, without the fade of a new content.
+        let rewhite = !changed
+            && screen
+                .shown
+                .as_ref()
+                .is_some_and(|b| b.white != white || b.close != close);
         if changed || rewhite {
             let next = 1 - screen.sheet;
+            own.set_icon_button(CLOSE_ID, close.0, close.1);
             let (node, hits, size) = node(own, &key.0, max_w, white);
             let painted = own.paint(
                 sheets.main[next],
@@ -967,6 +991,7 @@ impl State {
                 size,
                 hits,
                 white,
+                close,
             });
             screen.sheet = next;
             screen.moving = true;
@@ -1102,15 +1127,24 @@ impl State {
             .iter()
             .filter_map(|(h, r)| matches!(h, Hit::Row(_)).then_some(*r))
             .collect();
-        if let Some(row) = rows.get(highlight) {
-            // The one highlighted row: neutral where it starts, the accent once the keys moved
-            // it. It moves to its row at once and never leaves the body, LIST_PAD in. It is
-            // painted once per colour and size (with the content, not while it grows) and drawn
-            // after the words, so it lies under them.
+        let shown_row = white.map(|(r, _)| r).or(hover);
+        if let Some(index) = shown_row
+            && let Some(row) = rows.get(index)
+        {
+            // The one highlighted row: the accent where the list starts and where the keys
+            // move it, neutral under the user's pointer (stronger while pressed), gone once
+            // the pointer left. It moves to its row at once and never leaves the body,
+            // LIST_PAD in. It is painted once per colour and size (with the content, not
+            // while it grows) and drawn after the words, so it lies under them.
             let (colour, opacity) = if white.is_some() {
                 (accent, 1.0)
             } else {
-                let t = Tokens::for_dark(tone).highlight;
+                let tokens = Tokens::for_dark(tone);
+                let t = if pressed {
+                    tokens.highlight_pressed()
+                } else {
+                    tokens.highlight
+                };
                 (t.color, t.alpha)
             };
             let bits = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -1129,7 +1163,7 @@ impl State {
                 let painted = own.paint(sheets.highlight, &fill, scale, tone, [0.0; 3]);
                 screen.highlight_picture = Some((size_key, painted.buffer));
             }
-            if let Some((rect, shown)) = highlight_place(&rows, highlight, at, shapes.body)
+            if let Some((rect, shown)) = highlight_place(&rows, index, at, shapes.body)
                 && let Some((_, p)) = &screen.highlight_picture
             {
                 pictures.push((p.clone(), rect, alpha * opacity, Some(shown)));
@@ -1169,37 +1203,55 @@ impl State {
         })
     }
 
+    /// The user's own pointer moved to `at` (global logical): the row or close button under it
+    /// gets the hover. Called only for the user's own seat, and only with input that may
+    /// answer the island (`may_grant`). Asks for a frame only when what is under it changed.
+    pub fn island_pointer(&mut self, at: smithay::utils::Point<f64, smithay::utils::Logical>) {
+        let under = self
+            .island_hit_at(at)
+            .filter(|h| matches!(h, Hit::Row(_) | Hit::Close));
+        if under == self.island.pointer {
+            return;
+        }
+        self.island.pointer = under;
+        if let Some(Hit::Row(r)) = under {
+            self.island.highlight = r;
+            self.island.keyed = false;
+        }
+        self.redraw_requested = true;
+    }
+
+    /// What of an island on one of the user's screens is at `at` (global logical).
+    fn island_hit_at(
+        &self,
+        at: smithay::utils::Point<f64, smithay::utils::Logical>,
+    ) -> Option<Hit> {
+        let output = self.space.outputs().find(|o| {
+            self.space
+                .output_geometry(o)
+                .is_some_and(|g| g.to_f64().contains(at))
+        })?;
+        if self.is_agent_output(output) {
+            return None;
+        }
+        let area = self.space.output_geometry(output)?;
+        let local = [
+            (at.x - area.loc.x as f64) as f32,
+            (at.y - area.loc.y as f64) as f32,
+        ];
+        self.island.hit(&output.name(), local)
+    }
+
     /// The user's own pointer pressed at `at` (global logical): true when it was on an island,
     /// which takes the press. Called only for the user's own seat.
     pub fn island_click(
         &mut self,
         at: smithay::utils::Point<f64, smithay::utils::Logical>,
     ) -> bool {
-        let Some(output) = self
-            .space
-            .outputs()
-            .find(|o| {
-                self.space
-                    .output_geometry(o)
-                    .is_some_and(|g| g.to_f64().contains(at))
-            })
-            .cloned()
-        else {
+        let Some(hit) = self.island_hit_at(at) else {
             return false;
         };
-        if self.is_agent_output(&output) {
-            return false;
-        }
-        let Some(area) = self.space.output_geometry(&output) else {
-            return false;
-        };
-        let local = [
-            (at.x - area.loc.x as f64) as f32,
-            (at.y - area.loc.y as f64) as f32,
-        ];
-        let Some(hit) = self.island.hit(&output.name(), local) else {
-            return false;
-        };
+        self.island.pressed = true;
         self.redraw_requested = true;
         match hit {
             Hit::Close => self.island.closed = self.island_error().map(str::to_string),
@@ -1400,7 +1452,7 @@ mod design_tests {
     #[test]
     fn the_list_highlight_stays_in_one_row_and_inside_the_body_as_it_grows() {
         let mut own = OwnUi::default();
-        let (_, hits, size) = node(&mut own, &tests::question(), 1000.0, Some(2));
+        let (_, hits, size) = node(&mut own, &tests::question(), 1000.0, Some((2, [1.0; 3])));
         let rows: Vec<[f32; 4]> = hits
             .iter()
             .filter_map(|(h, r)| matches!(h, Hit::Row(_)).then_some(*r))

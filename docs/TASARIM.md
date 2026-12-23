@@ -31,7 +31,7 @@ Sayıların hepsi tek bir yerde: `crates/agentwm-gfx/src/design.rs` (`agentwm_ui
 - Renk satıra nasıl gelindiğine göre:
   - işaretçi: nötr `Tokens.highlight` (koyu görünümde beyaz %12, açıkta siyah %8), menüler dahil her yerde;
   - basılı satır: aynı renk bir basamak güçlü (alfa × 1,5, `Tokens::highlight_pressed`);
-  - klavye: temanın accent rengi, düz dolgu, üstündeki yazı beyaz. Shell accent'i compositor'ın temasından alır (`Ui::set_accent`); verilmemişse kitin mavisi (`system_blue`).
+  - klavye (listenin başlangıç satırı dahil): temanın accent rengi (§10), düz dolgu, üstündeki yazı siyah ya da beyaz, hangisi okunursa (`design::on_accent`). Shell accent'i compositor'ın temasından alır (`Ui::set_accent`); verilmemişse kitin mavisi (`system_blue`).
 - Seçenek listesinde seçili olan kalın yazıyla gösterilir; vurgu seçim değildir.
 - Her satırın hover, basılı ve (gerekirse) devre dışı hâli var. Devre dışı satır %40 opak ve vurgu almaz.
 
@@ -53,7 +53,14 @@ HIG'in macOS tablosu. Bileşenler `text_style(ts::BODY, 500)` gibi adla seçer, 
 
 - Ağırlık (400, 500, 600, 700) role göre ayrı seçilir; boyut tablodan gelir.
 - Eski boyutlar şöyle taşındı: 14 ve 15 → `BODY`, 13 → `CALLOUT`, 12 → `SUBHEADLINE`, 16 → `TITLE3`, 17 ve 18 → `TITLE2`, 20 → `TITLE1`, 24 → `LARGE_TITLE`. Düğme boyları: küçük `CALLOUT`, orta `BODY`, büyük `TITLE3`, en büyük `TITLE2`.
-- Tablonun dışında yalnızca büyük rakamlar var (saat, sayaç, kartlardaki derece ve tarih): `DISPLAY_LARGE` 72, `DISPLAY` 60, `DISPLAY_SMALL` 44, `DISPLAY_MINI` 34. Bunlar eski boylarında kaldı.
+- **Display stilleri** (`text::DISPLAYS`): tablonun dışında, yalnız büyük rakamlar için (saat, sayaç, kartlardaki derece ve tarih); yazı için kullanılmaz.
+
+| ad | boyut / satır | nerede |
+|---|---|---|
+| `DISPLAY_LARGE` | 72 / 86, 600 | en büyük saat |
+| `DISPLAY` | 60 / 72, 600 | saat, sayaç |
+| `DISPLAY_SMALL` | 44 / 44, 300 | kart rakamı (derece, tarih) |
+| `DISPLAY_MINI` | 34 / 34, 600 | küçük kart rakamı |
 
 ## 5. Cam katmanları
 
@@ -85,12 +92,23 @@ HIG'in macOS tablosu. Bileşenler `text_style(ts::BODY, 500)` gibi adla seçer, 
 6. Camın içinde cam yok mu?
 7. Token dışı bir sayı ya da renk yok mu? Yoksa ve gerekiyorsa sahibine sor.
 
-## 9. Açık sorular
+## 9. Kararlar (L7'nin açık soruları)
 
-Henüz karar verilmemiş noktalar; şimdiki görünüş korunuyor:
+Sahibinin cevaplarıyla:
 
-- Listenin açılıştaki başlangıç vurgusu (ör. izin sorusunda "Bir kez") nötr renkte; oklar kullanılınca accent'e dönüyor.
-- Klavye vurgusunda yazı beyaz; çok açık bir accent (ör. sarı) seçilirse beyaz yazının kontrastı düşer.
-- compositor'ın adasında işaretçi hover'ı yok (yalnız tıklama ve tuşlar); bu yüzden oradaki × düğmesinin ve satırların hover/basılı hâli de yok.
-- Alt-Tab seçicisi simgeler arasında kayarak geçiyor; bu bir liste değil, o yüzden §3'teki "hemen geçer" kuralı ona uygulanmadı.
-- Arama paletinin köşesi alanın yüksekliğinin yarısı; 48'lik alanda 24 ile eşmerkezli, daha küçük boylarda değil.
+- **Başlangıç satırı klavye seçimidir.** Bir liste açıldığında baştan seçili gelen satır (izin sorusunda "Bir kez", select/ada listelerinin ilk satırı, arama paletinin ilk sonucu) en baştan accent renginde görünür (`Highlight::on`). Fareyle gelinen vurgu yine nötr.
+- **Accent üstündeki yazı otomatik.** Siyah ya da beyaz, hangisi accent'le daha yüksek kontrast veriyorsa (`design::on_accent`); ikisinden biri her renkte en az 4,5:1 verir. Sarı gibi açık accent'te yazı siyah olur.
+- **compositor'ın adasında da hover var.** İzin sorusu ve ajan adımı listesinin satırları ve hata mesajındaki × fareyle üzerine gelince parlar, basınca bir ton güçlenir; öteki listeler gibi. Yalnız kullanıcının kendi faresi izlenir: ajanların imleçleri (kendi seat'leri) ve gerçek oturumda IPC ile gönderilen girdi hiçbir hover ya da basılı hâl üretmez (`may_grant` ile aynı kural). Tıklamayla izin verme kuralı değişmedi. Hover yalnız üzerindeki satır değişince çizim ister; dururken hiçbir şey yeniden çizilmez (`docs/LIQUIDGLASS.md` §10).
+- **Alt-Tab seçicisi kayar**, ama aşmadan: kritik sönümlü yay (`SELECT_SLIDE`), hedef simgeyi hiç geçmez ve ilk/son simgenin dışına, panelin kenarına taşmaz.
+- **Arama paletinin köşesi**: kapalıyken kapsül (yarıçap = yükseklik / 2); sonuçlar açılıp büyüyünce öteki listeler gibi eşmerkezli, `ROW_RADIUS + LIST_INSET` = 24 (`Field::corner`).
+- **Büyük rakam boyutları** §4'teki display stilleri: 72, 60, 44, 34 (`text::DISPLAYS`), yalnız rakamlar için.
+- **Accent duvar kağıdından gelir** (§10).
+
+## 10. Accent: duvar kağıdının baskın rengi
+
+- Android'in Material You'su gibi: duvar kağıdının en yaygın **canlı** rengi accent olur (`agentwm_gfx::accent`).
+- Hesap: resmin küçük bir kopyasında (96 piksel) her piksel renk tonuna göre 36 kutuya (10°) ayrılır, doygunluğu kadar ağırlık alır. Griye yakın (doygunluk < 0,2), siyaha yakın ve beyaza yakın pikseller sayılmaz. En ağır kutu (komşularıyla birlikte) kazanır; accent o kutudaki piksellerin ortalaması.
+- Resimde canlı renk yoksa (gri, siyah-beyaz) accent sistem mavisi (#007aff).
+- Hesap çizimde yapılmaz: duvar kağıdı değişince bir kez, duvar kağıdını hazırlayan iş parçacığında. Slayt gösterisinde her yeni resimde yeniden.
+- Bu renk compositor'ın kendi arayüzüne (ada, izin sorusu) ve cam temasıyla shell'e gider (`Ui::set_accent`); GNOME'un `accent-color` ayarı da en yakın GNOME accent'ine çekilir (yalnız agentwm oturumken, `color-scheme` ile aynı yerde).
+- Kullanıcı `theme.accent` yazdıysa o kazanır. Duvar kağıdı yoksa temanın (preset'in) accent'i kullanılır. Odaklı pencerenin çerçevesi ve yapışma önizlemesi temanın accent'inde kaldı.

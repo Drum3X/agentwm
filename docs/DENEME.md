@@ -994,3 +994,9 @@ Beğenmediğin her şeyi (renk, boyut, hız, his) yazman yeterli.
     1. Galeride (`agentwm-shell --gallery island 300,120`) ve gündelik kullanımda: yazılar küçüldü (gövde 13); okunur ve dengeli mi?
     2. Bir ajandan masaüstü izni iste, oklarla gez: accent renkli vurgu ve beyaz yazı hoş mu?
     3. Galerideki seçim kutusu ve menülerde fareyi satırlar üstünde gezdir, sonra dışarı çık: köşeler ve vurgu artık uyumlu mu?
+- L7b (accent duvar kağıdından, rehberin açık soruları kapandı, `docs/TASARIM.md` §9–10): accent artık duvar kağıdının baskın canlı rengi (canlı renk yoksa sistem mavisi); slaytta her yeni resimle değişiyor. Listenin başlangıç satırı baştan accent renginde; accent üstündeki yazı okunacak şekilde siyah ya da beyaz. compositor'ın adasında (izin sorusu, hata ×) fare hover'ı ve basılı hâli var; yalnız senin faren. Alt-Tab seçicisi aşmadan kayıyor. Arama paleti açılınca köşesi 24.
+  - Ajan testleri gösterdi: baskın renk seçici (çoğu mavi + biraz kırmızı → mavi, gri → sistem mavisi, renkli geçiş → en geniş bant), açık/koyu accent'te yazı kontrastı ≥ 4,5, ajan imleci ve MCP tıklamaları adada hover/basılı hâl üretmiyor ve izin veremiyor, senin farenle satır nötr parlıyor, çıkınca sönüyor, okla accent geri geliyor; Alt-Tab seçicisi hedefi ve paneli hiç geçmiyor; arama köşesi kapalı 24 kapsül, açık 24. Izgaralar `target/karsilastirma/l7/tasarim2/`.
+  - Elle denemen gereken (oturumu yeniden açtıktan sonra):
+    1. Duvar kağıdı değişince (slayt, dakikada bir) ada listesinin, shell'in seçili satırlarının rengi resme uyuyor mu, hoş mu?
+    2. Bir ajandan izin iste: "Bir kez" baştan renkli mi; fareyle satırların ve × düğmesinin parlaması doğru mu?
+    3. Alt-Tab'da hızlıca ileri geri git: seçici hiç taşmadan, yumuşak kayıyor mu?

@@ -70,12 +70,15 @@ pub mod text {
     pub const SUBHEADLINE: TextStyle = s(11.0, 14.0, 400);
     pub const FOOTNOTE: TextStyle = s(10.0, 13.0, 400);
     pub const CAPTION: TextStyle = s(10.0, 13.0, 400);
-    /// Large figures (a clock, a counter) outside the HIG table; kept at their sizes.
+    /// Display styles: big figures only (a clock, a counter, a card's number), outside the HIG
+    /// table. Never for words.
     pub const DISPLAY: TextStyle = s(60.0, 72.0, 600);
     pub const DISPLAY_LARGE: TextStyle = s(72.0, 86.0, 600);
     /// A card's figure (the weather card's temperature, the calendar card's date).
     pub const DISPLAY_SMALL: TextStyle = s(44.0, 44.0, 300);
     pub const DISPLAY_MINI: TextStyle = s(34.0, 34.0, 600);
+    /// The display styles, largest first.
+    pub const DISPLAYS: [TextStyle; 4] = [DISPLAY_LARGE, DISPLAY, DISPLAY_SMALL, DISPLAY_MINI];
     /// The smallest size the scale allows.
     pub const MIN_SIZE: f32 = 10.0;
 
@@ -116,11 +119,12 @@ pub struct Highlight {
 }
 
 impl Highlight {
-    /// Starts on `row` as though the pointer had put it there.
+    /// Starts on `row`, a list's initially selected row: a keyboard selection, so the accent.
     pub fn on(row: Option<usize>) -> Highlight {
         Highlight {
             row,
             alpha: if row.is_some() { 1.0 } else { 0.0 },
+            reached: Reached::Keyboard,
             ..Highlight::default()
         }
     }
@@ -220,6 +224,17 @@ pub fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
+/// The text colour on an accent fill: black or white, whichever contrasts more with `accent`.
+/// One of the two always reaches 4.5:1.
+pub fn on_accent(accent: [f32; 3]) -> [f32; 3] {
+    let (white, black) = ([1.0; 3], [0.0; 3]);
+    if contrast(white, accent) >= contrast(black, accent) {
+        white
+    } else {
+        black
+    }
+}
+
 /// The contrast text needs against its background: 4.5:1, or 3:1 when large (18 px and up) or
 /// bold.
 pub fn contrast_needed(size: f32, weight: u16) -> f32 {
@@ -282,6 +297,11 @@ mod tests {
     #[test]
     fn the_highlight_moves_at_once_fades_on_leave_and_comes_back_on_a_key() {
         let mut start = Highlight::on(Some(1));
+        assert_eq!(
+            start.reached,
+            Reached::Keyboard,
+            "the start row is a key selection"
+        );
         assert!(!start.step(1.0));
         start.pointer(None);
         assert_eq!(
@@ -323,6 +343,31 @@ mod tests {
         assert_eq!(clip_highlight(slot, slot, narrow).unwrap()[2], 60.0);
         assert_eq!(clip_highlight(slot, slot, [200.0, 0.0, 10.0, 10.0]), None);
         assert_eq!(inset([0.0, 0.0, 40.0, 40.0], 8.0), [8.0, 8.0, 24.0, 24.0]);
+    }
+
+    #[test]
+    fn display_sizes_are_the_big_figures() {
+        assert_eq!(text::DISPLAYS.map(|t| t.size), [72.0, 60.0, 44.0, 34.0]);
+        for t in text::DISPLAYS {
+            assert!(t.size > text::LARGE_TITLE.size);
+        }
+    }
+
+    #[test]
+    fn text_on_the_accent_is_black_or_white_and_always_readable() {
+        let yellow = [1.0, 0.8, 0.0];
+        assert_eq!(on_accent(yellow), [0.0; 3]);
+        assert_eq!(on_accent([0.0, 0.25, 0.6]), [1.0; 3]);
+        assert_eq!(on_accent([0.2, 0.1, 0.4]), [1.0; 3]);
+        assert_eq!(on_accent([0.6, 1.0, 0.6]), [0.0; 3]);
+        for r in 0..=10 {
+            for g in 0..=10 {
+                for b in 0..=10 {
+                    let c = [r as f32 / 10.0, g as f32 / 10.0, b as f32 / 10.0];
+                    assert!(contrast(on_accent(c), c) >= 4.5, "{c:?}");
+                }
+            }
+        }
     }
 
     #[test]

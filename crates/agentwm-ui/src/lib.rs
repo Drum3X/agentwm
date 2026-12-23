@@ -1077,6 +1077,12 @@ impl Ui {
         self.icon_buttons.get(&id).copied()
     }
 
+    /// Sets a flat icon button's state from outside, for a host that tracks the pointer itself
+    /// (the compositor's own UI): hovered, pressed.
+    pub fn set_icon_button_state(&mut self, id: u32, hovered: bool, pressed: bool) {
+        self.icon_buttons.insert(id, (hovered, pressed));
+    }
+
     /// The list highlights painted in the last frame.
     pub fn painted_highlights(&self) -> &[PaintedHighlight] {
         &self.painted_highlights

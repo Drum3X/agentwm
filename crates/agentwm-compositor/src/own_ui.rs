@@ -39,6 +39,8 @@ pub struct OwnUi {
     /// page that turns does not have them painted again): what they were painted for and
     /// their picture.
     panels: HashMap<(&'static str, u8), (String, MemoryRenderBuffer)>,
+    /// Flat icon buttons' hover and press, set by the caller: part of what a sheet shows.
+    icon_states: std::collections::BTreeMap<u32, (bool, bool)>,
     /// How long each paint took, newest last, for the frame-time bench.
     pub paints: Vec<Duration>,
 }
@@ -71,6 +73,12 @@ impl OwnUi {
         self.ui.get_or_insert_with(|| Ui::new(Fonts::system()))
     }
 
+    /// Sets flat icon button `id`'s hover and press, which the compositor tracks itself.
+    pub fn set_icon_button(&mut self, id: u32, hovered: bool, pressed: bool) {
+        self.icon_states.insert(id, (hovered, pressed));
+        self.ui().set_icon_button_state(id, hovered, pressed);
+    }
+
     /// How big `node` lays out, logical pixels.
     pub fn measure(&mut self, node: &Node) -> [f32; 2] {
         self.ui().measure(node)
@@ -87,7 +95,10 @@ impl OwnUi {
         surface: [f32; 3],
     ) -> Painted {
         let scale = scale.max(1);
-        let key = format!("{scale} {:.3} {surface:?} {node:?}", dark);
+        let key = format!(
+            "{scale} {:.3} {surface:?} {:?} {node:?}",
+            dark, self.icon_states
+        );
         if let Some(sheet) = self.sheets.get(name)
             && sheet.key == key
         {

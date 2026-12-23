@@ -9,6 +9,7 @@
 //! The way the glass bends what is behind it follows the idea of bilalgursen/liquid-glass
 //! (github.com/bilalgursen/liquid-glass, MIT), a WebGL kit; the code is this project's own.
 
+pub mod accent;
 pub mod design;
 pub mod glass;
 pub mod jelly;

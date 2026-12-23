@@ -8923,13 +8923,21 @@ fn list_row(bottom: u32, i: u32) -> u32 {
     bottom - 12 - (5 - i) * 36 - (4 - i) * 2 + 18
 }
 
-/// The row of the five whose left end, where no words are, is the brightest: the highlight.
+/// The row of the five whose left end, where no words are, stands out most from the others:
+/// the highlight (a neutral hover is lighter, the accent may be lighter or darker).
 fn highlighted_row(shot: &Image, bottom: u32) -> usize {
     let lumas: Vec<f64> = (0..5)
         .map(|i| luma_in(shot, [446, list_row(bottom, i) - 8, 10, 16]))
         .collect();
+    let mut sorted = lumas.clone();
+    sorted.sort_by(f64::total_cmp);
+    let median = sorted[2];
     (0..5)
-        .max_by(|a, b| lumas[*a].total_cmp(&lumas[*b]))
+        .max_by(|a, b| {
+            (lumas[*a] - median)
+                .abs()
+                .total_cmp(&(lumas[*b] - median).abs())
+        })
         .unwrap()
 }
 
@@ -9062,6 +9070,44 @@ fn the_question_is_a_list_the_user_answers_by_click_key_or_arrows() {
     user_tap(&agentwm, 28);
     assert!(!granted(ticket), "Enter on Hayır");
 
+    // The user's own pointer: the row under it lights neutral in place of the accent, the
+    // highlight goes once the pointer leaves the list, and a key brings the accent back.
+    let (ticket, bottom) = ask();
+    let lumas = |shot: &Image| -> Vec<f64> {
+        (0..5)
+            .map(|i| luma_in(shot, [446, list_row(bottom, i) - 8, 10, 16]))
+            .collect()
+    };
+    let start = lumas(&agentwm.screenshot());
+    agentwm.send(Request::PointerMotion {
+        x: 640.0,
+        y: list_row(bottom, 3) as f64,
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let hovered = lumas(&agentwm.screenshot());
+    assert_eq!(highlighted_row(&agentwm.screenshot(), bottom), 3);
+    assert!(
+        (hovered[1] - hovered[0]).abs() < 2.0 && (start[1] - start[0]).abs() > 3.0,
+        "the accent gave way: {start:?} {hovered:?}"
+    );
+    agentwm.send(Request::PointerMotion { x: 640.0, y: 700.0 });
+    std::thread::sleep(Duration::from_millis(300));
+    let left = lumas(&agentwm.screenshot());
+    assert!(
+        left.iter().all(|l| (l - left[0]).abs() < 2.0),
+        "no row lit once the pointer left: {left:?}"
+    );
+    user_tap(&agentwm, 108);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        highlighted_row(&agentwm.screenshot(), bottom),
+        4,
+        "the key moves on from there"
+    );
+    user_tap(&agentwm, 1);
+    assert!(!granted(ticket));
+    gone();
+
     // A click on Hayır, then on Bir kez.
     let (ticket, bottom) = ask();
     user_click(&agentwm, 640.0, list_row(bottom, 0) as f64);
@@ -9178,6 +9224,11 @@ fn agent_input_cannot_answer_the_island_or_stop_the_share() {
     std::thread::sleep(Duration::from_millis(700));
     let waiting = || matches!(piece_ask(&agentwm, Some(ticket)), Reply::Asked { .. });
     let unmoved = || highlighted_row(&agentwm.screenshot(), bottom) == 1;
+    // The start row is the accent; an agent's pointer over the rows would turn it neutral (a
+    // hover) or stronger (a press).
+    let start_row = |shot: &Image| luma_in(shot, [446, list_row(bottom, 1) - 8, 10, 16]);
+    let lit_at_start = start_row(&agentwm.screenshot());
+    let unlit = || (start_row(&agentwm.screenshot()) - lit_at_start).abs() < 3.0;
     // Every row, the "!" on the left, the dot on the right and where the close button is.
     let mut places: Vec<(f64, f64)> = (0..5)
         .map(|i| (640.0, list_row(bottom, i) as f64))
@@ -9219,6 +9270,7 @@ fn agent_input_cannot_answer_the_island_or_stop_the_share() {
         assert!(waiting(), "{event:?} ({reply:?}) answered the question");
     }
     assert!(unmoved(), "agent keys moved the highlight");
+    assert!(unlit(), "agent pointer motion gave a hover or a press");
 
     let mut mcp = McpClient::start(&agentwm, "claude");
     let mut calls: Vec<(&str, serde_json::Value)> = places
@@ -9242,6 +9294,7 @@ fn agent_input_cannot_answer_the_island_or_stop_the_share() {
         assert_eq!(casts_of(&agentwm), 1, "{tool} {args} stopped the cast");
     }
     assert!(unmoved(), "MCP calls moved the highlight");
+    assert!(unlit(), "MCP calls lit a row or the highlight");
 
     // The user's own key answers it; the error opens on the island, and agents can neither
     // close it nor, closed, open it again.

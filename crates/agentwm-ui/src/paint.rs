@@ -1648,7 +1648,7 @@ impl Ui {
                             let list_alpha = ((cur_h - row_h - 12.0) / 36.0).clamp(0.0, 1.0);
                             clear_rounded_rect(
                                 [sx, sy + row_h, w, (cur_h - row_h).max(0.0)],
-                                (row_h / 2.0).min(24.0),
+                                agentwm_gfx::design::LIST_RADIUS,
                                 list_alpha,
                                 scale,
                                 layer,
@@ -1716,7 +1716,8 @@ impl Ui {
                                             *id, &shl, row, row, inner, *dark, list_alpha,
                                             [0.0; 2], scale, layer, width,
                                         );
-                                    let text_colour = &if keyed { [1.0; 3] } else { *text_colour };
+                                    let ink = agentwm_gfx::design::on_accent(self.accent(*dark));
+                                    let text_colour = &if keyed { ink } else { *text_colour };
                                     if ry + (SEARCH_ROW_H + 16.0) / 2.0 <= sy + cur_h - 4.0 {
                                         self.icons.paint_alpha(
                                             *icon,

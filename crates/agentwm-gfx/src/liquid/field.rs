@@ -328,6 +328,14 @@ impl Field {
             .collect()
     }
 
+    /// The corner of a field `row_h` tall now `h` tall: a capsule while closed; grown open (a
+    /// search with its results) concentric with its list rows, LIST_INSET in.
+    pub fn corner(row_h: f32, h: f32) -> f32 {
+        let open = crate::design::LIST_RADIUS.min(h / 2.0);
+        let t = clamp01((h - row_h) / row_h.max(1.0));
+        row_h / 2.0 + (open - row_h / 2.0) * t
+    }
+
     /// Builds the single `Lens` for this field (`GlassInput` or `GlassSearch`) on `surface`.
     /// `rect` is `[x, y, full_width, row_height]`; the lens height uses `self.height.x`.
     pub fn lens(&self, rect: [f32; 4], surface: Rgb) -> Lens {
@@ -353,7 +361,8 @@ impl Field {
         let pad_top = 12.0f32;
         let pad_bottom = 64.0f32;
 
-        let mut lens = Lens::button(x, y, w, h, Some(row_h / 2.0), surface);
+        let radius = Self::corner(row_h, h);
+        let mut lens = Lens::button(x, y, w, h, Some(radius), surface);
         lens.kind = Kind::Surface;
         lens.left = x - pad_x;
         lens.top = y - pad_top;
@@ -364,7 +373,7 @@ impl Field {
         lens.cy = pad_top + h / 2.0;
         lens.hx = (w / 2.0 - pull / 2.0).max(row_h / 2.0);
         lens.hy = h / 2.0;
-        lens.radius = row_h / 2.0;
+        lens.radius = radius;
         lens.body_x = -pull / 2.0;
         lens.band = None;
         lens.bevel = DESIGN_HEIGHT * 0.42;
@@ -447,6 +456,18 @@ impl Field {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_field_is_a_capsule_and_an_open_search_is_concentric_with_its_rows() {
+        assert_eq!(Field::corner(48.0, 48.0), 24.0);
+        assert_eq!(Field::corner(36.0, 36.0), 18.0);
+        assert_eq!(Field::corner(36.0, 300.0), crate::design::LIST_RADIUS);
+        assert_eq!(Field::corner(48.0, 300.0), crate::design::LIST_RADIUS);
+        let mut f = Field::search(1);
+        f.height = Spring::at(320.0);
+        let l = f.lens([0.0, 0.0, 400.0, search_tune::HEIGHT], [1.0; 3]);
+        assert_eq!(l.radius, 24.0);
+    }
 
     #[test]
     fn input_droplet_pinches_off_when_filled_and_melts_back_when_cleared_at_144hz() {

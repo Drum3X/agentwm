@@ -379,6 +379,11 @@ impl State {
             self.takeover_input(agentwm_ipc::SeatEvent::Motion { x: 0.0, y: 0.0 }, pos);
             return;
         }
+        // Hover on the island follows only the user's own pointer: never an agent's (agents
+        // have seats of their own) and, in a real session, never input sent over IPC.
+        if may_grant(self.synthetic_input, self.backend_kind) && !self.locked() {
+            self.island_pointer(pos);
+        }
         let drag = self.drag;
         let under = match drag {
             Some(drag) => {
@@ -420,7 +425,11 @@ impl State {
                 self.island_buttons.insert(button);
                 return;
             }
-            ButtonState::Released if self.island_buttons.remove(&button) => return,
+            ButtonState::Released if self.island_buttons.remove(&button) => {
+                self.island.pressed = false;
+                self.redraw_requested = true;
+                return;
+            }
             _ => {}
         }
         self.glass_button(button, state == ButtonState::Pressed);

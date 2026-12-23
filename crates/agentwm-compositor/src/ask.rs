@@ -198,7 +198,8 @@ impl State {
         a.next_hand_over += 1;
         if a.shown.is_none() {
             self.island.highlight = 0;
-            self.island.keyed = false;
+            self.island.keyed = true;
+            self.island.pointer = None;
         }
         let a = &mut self.asking;
         let text: String = text.chars().take(300).collect();
@@ -236,7 +237,8 @@ impl State {
     }
 
     /// Puts the oldest waiting question on screen, or takes the answered one away. A new
-    /// question's highlight starts on "Bir kez"; a handed-over step's on its first row.
+    /// question's highlight starts on "Bir kez", a handed-over step's on its first row, as a
+    /// keyboard selection (the accent).
     pub fn show_question(&mut self) {
         let next = self.asking.questions.shown().cloned();
         let same =
@@ -244,7 +246,8 @@ impl State {
         if same {
             return;
         }
-        self.island.keyed = false;
+        self.island.keyed = true;
+        self.island.pointer = None;
         self.island.highlight = if next.is_some() {
             crate::island::QUESTION_START
         } else {
@@ -283,6 +286,7 @@ impl State {
             KEY_ENTER | KEY_KP_ENTER => self.island.highlight,
             KEY_UP | KEY_DOWN => {
                 let last = crate::island::QUESTION_ROWS.len() - 1;
+                self.island.pointer = None;
                 self.island.keyed = true;
                 let h = &mut self.island.highlight;
                 *h = if code == KEY_UP {

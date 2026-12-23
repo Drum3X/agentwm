@@ -303,7 +303,9 @@ impl State {
             Request::PointerMotion { x, y } => {
                 self.user_active();
                 self.wake_monitors();
+                self.synthetic_input = true;
                 self.pointer_motion((x, y).into(), InputTime::now());
+                self.synthetic_input = false;
                 if self.needs_relayout {
                     self.relayout();
                 }
@@ -313,7 +315,9 @@ impl State {
                 self.user_active();
                 self.wake_monitors();
                 let d = (dx, dy).into();
+                self.synthetic_input = true;
                 self.relative_pointer_motion(d, d, InputTime::now());
+                self.synthetic_input = false;
                 if self.needs_relayout {
                     self.relayout();
                 }
