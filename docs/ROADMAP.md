@@ -44,7 +44,7 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | Kart | İş | Bitti sayılır |
 |---|---|---|
 | B0 ✓ | Boştaki adanın camı | Berrak: galerideki adanın, yani düğmelerin camı; büyüdükçe buzluya döner (2026-12-23). Yan adacıklar iki adada da aynı (32 px daire, 10 px boşluk), öyle kalır. |
-| B1a | Ortak çekirdek kütüphanede | Adanın hareketi, şekilleri ve camı `agentwm-ui`'de dışarıdan da kullanılabiliyor; galerideki ada aynı. |
+| B1a ✓ | Ortak çekirdek kütüphanede | Adanın hareketi, şekilleri ve camı `agentwm-ui`'de dışarıdan da kullanılabiliyor; galerideki ada aynı. |
 | B1b | Durgun hâl, not ve hata | Compositor adası bu çekirdekle: boşta berrak düğme, hover ve basma hissi yalnız kullanıcının faresiyle; ayrılan "!" ve yeniden açma çalışıyor; büyürken yeniden boyama yok. |
 | B2 | İzin sorusu ve devredilen adım | Liste kütüphaneden; ajan girdisi testi aynen geçiyor. Ajan cevap beklerken de boşa kare yok (MCP her 250 ms soruyor ve her IPC isteği bir kare çizdiriyor: saniyede yaklaşık 4). |
 | B3 | Ekran paylaşımı ve eski kodun silinmesi | Kırmızı noktalı adacık; geçişte boş kare yok; eski çizim kodu yok. |
