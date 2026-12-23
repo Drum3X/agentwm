@@ -144,6 +144,8 @@ impl State {
                 keyboard.with_xkb_state(self, |ctx| ctx.xkb().lock().unwrap().active_layout()),
             );
         }
+        // Right Alt types other characters, whatever the layout makes of it.
+        let right_alt = pressed.iter().any(|c| c.raw() == KEY_RIGHTALT + 8);
         // What is still held once this key is let go, read as `held` is.
         let held_after = self
             .us_keymap
@@ -183,6 +185,10 @@ impl State {
                         FilterResult::Forward
                     };
                 }
+                // What an earlier press whose release never came left behind: this press's own
+                // release goes where the press goes.
+                state.suppressed_keys.remove(&raw);
+                state.agent_keys.remove(&raw);
                 // It woke the monitors, on a question nobody had seen yet.
                 if spent {
                     state.suppressed_keys.insert(raw);
@@ -201,8 +207,10 @@ impl State {
                 // Switching to another VT and the stop key work over a question too. (Input that
                 // may not grant was turned away above.)
                 let vt = vt_key(handle.modified_sym(), state.backend_kind);
-                let plain = !(mods.ctrl || mods.alt || mods.shift || mods.logo)
+                let level = mods.iso_level3_shift || mods.iso_level5_shift || right_alt;
+                let plain = !(mods.ctrl || mods.alt || mods.shift || mods.logo || level)
                     && held == HeldMods::default();
+                let modifier = handle.modified_sym().is_modifier_key();
                 let stops = !state.locked()
                     && state.bound_action(mods, held, &handle) == Some(Action::StopAgents);
                 if vt.is_none() && state.question_shown() {
@@ -210,7 +218,7 @@ impl State {
                     if stops {
                         return FilterResult::Intercept(Some(Action::StopAgents));
                     }
-                    state.question_key(raw.saturating_sub(8), plain);
+                    state.question_key(raw.saturating_sub(8), plain, modifier);
                     return FilterResult::Intercept(None);
                 }
                 // The user's plain Esc closes an open error on the island; it goes nowhere else.
@@ -219,7 +227,7 @@ impl State {
                     state.suppressed_keys.insert(raw);
                     return FilterResult::Intercept(None);
                 }
-                if mods.logo && state.hand_over_key(raw.saturating_sub(8)) {
+                if mods.logo && state.hand_over_key(raw.saturating_sub(8), modifier) {
                     state.suppressed_keys.insert(raw);
                     return FilterResult::Intercept(None);
                 }
@@ -366,6 +374,8 @@ fn held_mods(keymap: &xkb::Keymap, keys: impl IntoIterator<Item = xkb::Keycode>)
     held
 }
 
+const KEY_RIGHTALT: u32 = 100;
+
 pub const BTN_LEFT: u32 = 0x110;
 pub const BTN_RIGHT: u32 = 0x111;
 
@@ -456,6 +466,10 @@ impl State {
         // The click that woke the monitors on a question goes nowhere, nor does its release.
         // (Kept apart by source: IPC input must not use up the user's own release.)
         let click = (button, self.synthetic_input);
+        if pressed {
+            // Left by a press whose release never came.
+            self.spent_buttons.remove(&click);
+        }
         if std::mem::take(&mut self.input_spent) {
             self.spent_buttons.insert(click);
             return;

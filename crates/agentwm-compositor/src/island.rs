@@ -798,19 +798,23 @@ impl State {
             .map(|n| n.text.as_str());
         let share = !self.casts().is_empty();
         let title = self.island_title(&output.name());
-        wants(
-            focused,
-            self.asking.content(),
+        // The list stays on the screen it came up on; the rest follows the focus.
+        let list = self.asking.content_on(&output.name());
+        let mut wants = wants(
+            focused || list.is_some(),
+            list,
             self.island_error(),
             self.island.closed.as_deref(),
             info,
             share,
             title,
-        )
+        );
+        wants.bang &= focused;
+        wants
     }
 
     /// The island to draw on `output`, one of the user's screens; `focused` says whether it is
-    /// the screen notices and questions show on.
+    /// the screen notices show on.
     pub fn island_view(
         &mut self,
         output: &Output,
@@ -1184,9 +1188,11 @@ impl State {
             self.island.at = place;
             self.redraw_requested |= self.island.feel();
         }
-        let under = on
-            .and_then(|o| o.2)
-            .filter(|h| matches!(h, Hit::Row(_) | Hit::Close));
+        // The rows of a list that is on its way out are nothing to move onto.
+        let under = on.and_then(|(name, _, hit)| match hit? {
+            Hit::Row(_) if self.island.list_drawn(&name) != self.asking.content() => None,
+            hit => matches!(hit, Hit::Row(_) | Hit::Close).then_some(hit),
+        });
         if under == self.island.pointer {
             return;
         }
@@ -1225,8 +1231,10 @@ impl State {
         let Some((name, local, Some(hit))) = self.island_at(at) else {
             return false;
         };
-        // Rows answer only for the list drawn: what is up may have changed since that frame.
-        let current = self.island.list_drawn(&name) == self.asking.content();
+        // Rows answer only for the list drawn: what is up may have changed since that frame. And
+        // only once the user's own pointer moved onto them: one that rests there chose nothing.
+        let current = self.island.list_drawn(&name) == self.asking.content()
+            && self.island.pointer == Some(hit);
         // Only glass that is a button now is pressed: the body at rest and the side islands.
         let screen = self.island.screens.get(&name);
         let resting = screen.is_some_and(|s| s.frame.as_ref().is_some_and(|f| f.resting));

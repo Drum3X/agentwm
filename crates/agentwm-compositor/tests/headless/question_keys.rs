@@ -11,10 +11,13 @@ const KEY_1: u32 = 2;
 const KEY_4: u32 = 5;
 const KEY_A: u32 = 30;
 const ENTER: u32 = 28;
+const KEY_B: u32 = 48;
+const UP: u32 = 103;
 const DOWN: u32 = 108;
 const CTRL: u32 = 29;
 const SHIFT: u32 = 42;
 const ALT: u32 = 56;
+const RIGHT_ALT: u32 = 100;
 const CAPS: u32 = 58;
 const SUPER: u32 = 125;
 /// A little more than the time a question takes no answer.
@@ -85,7 +88,9 @@ fn a_key_with_a_modifier_held_answers_no_question() {
         }
     }
     assert!(agentwm.window("user").visible, "Mod+4 ran its binding");
-    // Caps Lock does not count, and no arrow above moved the highlight off "Bir kez".
+    // Caps Lock does not count, and no arrow above moved the highlight off "Bir kez". (The
+    // keys above were typing: it takes no answer for a moment after them.)
+    std::thread::sleep(SETTLED);
     tap(&agentwm, CAPS);
     tap(&agentwm, ENTER);
     assert!(matches!(see(&agentwm, Some(ticket)), Reply::Desktop { .. }));
@@ -162,9 +167,10 @@ fn input_that_wakes_the_monitors_answers_nothing() {
     };
     let ticket = ask(&agentwm);
     std::thread::sleep(SETTLED);
-    for y in (60..320).step_by(20) {
-        let y = f64::from(y);
-        agentwm.send(Request::PointerMotion { x: 640.0, y });
+    // The last one is beside the island, over the window.
+    let rows = (60..320).step_by(20).map(|y| (640.0, f64::from(y)));
+    for (x, y) in rows.chain([(300.0, 600.0)]) {
+        agentwm.send(Request::PointerMotion { x, y });
         off();
         click();
         asked(ticket, "the waking click");
@@ -204,10 +210,17 @@ fn input_that_wakes_the_monitors_answers_nothing() {
         typed(&agentwm).contains("seat0 key 30 true").then_some(())
     })
     .expect("the waking key was lost");
+    // The waking click over the window went nowhere.
+    let log = typed(&agentwm);
+    assert!(!log.contains("seat0 button"), "{log}");
 }
 
 fn click(agentwm: &Agentwm, y: f64) {
     agentwm.send(Request::PointerMotion { x: 640.0, y });
+    click_here(agentwm);
+}
+
+fn click_here(agentwm: &Agentwm) {
     for pressed in [true, false] {
         agentwm.send(Request::PointerButton {
             button: 272,
@@ -229,7 +242,7 @@ fn start_step(agentwm: &Agentwm) -> u64 {
 }
 
 /// Clicks down the screen's middle until `done`; where that was.
-fn click_until(agentwm: &Agentwm, done: impl Fn() -> bool) -> f64 {
+fn click_until(agentwm: &Agentwm, mut done: impl FnMut() -> bool) -> f64 {
     (60..400)
         .step_by(10)
         .map(f64::from)
@@ -243,18 +256,38 @@ fn click_until(agentwm: &Agentwm, done: impl Fn() -> bool) -> f64 {
 #[test]
 fn a_step_that_came_up_or_back_takes_no_answer_yet() {
     let agentwm = start("qk-step", "");
+    // Where the step has a row, found by answering one.
     let step = start_step(&agentwm);
-    let waiting = |what: &str| {
+    agentwm.refreshes(2);
+    std::thread::sleep(SETTLED);
+    let mut answer = Reply::Ok;
+    let row = click_until(&agentwm, || {
+        answer = hand(&agentwm, Some(step));
+        answer != Reply::Asked { ticket: step }
+    });
+    // A click on that row once the list is drawn, but before the step has settled.
+    let early = |step, came: std::time::Instant, what: &str| {
+        agentwm.refreshes(2);
+        click(&agentwm, row);
+        assert!(came.elapsed() < Duration::from_millis(550), "too slow");
         assert_eq!(
             hand(&agentwm, Some(step)),
             Reply::Asked { ticket: step },
             "{what} answered the step"
         );
     };
-    for y in (60..400).step_by(10) {
-        click(&agentwm, f64::from(y));
-    }
-    waiting("a click on a step that just came up");
+    let came = std::time::Instant::now();
+    let step = start_step(&agentwm);
+    early(step, came, "a click on a step that just came up");
+    ask(&agentwm);
+    std::thread::sleep(SETTLED);
+    let came = std::time::Instant::now();
+    tap(&agentwm, ESC);
+    early(step, came, "a click as the question went");
+    // Settled, the same click does answer.
+    std::thread::sleep(SETTLED);
+    click(&agentwm, row);
+    assert_eq!(hand(&agentwm, Some(step)), answer);
     drop(agentwm);
     // A chord already on its way as the step came up.
     let agentwm = start("qk-step-keys", "");
@@ -278,20 +311,6 @@ fn a_step_that_came_up_or_back_takes_no_answer_yet() {
         waiting("a key as the question went");
         assert!(matches!(see(&agentwm, Some(ticket)), Reply::Error { .. }));
     }
-    // Clicks all over the island right after the question went.
-    let ticket = ask(&agentwm);
-    std::thread::sleep(SETTLED);
-    tap(&agentwm, ESC);
-    for y in (60..400).step_by(10) {
-        click(&agentwm, f64::from(y));
-    }
-    waiting("a click as the question went");
-    assert!(matches!(see(&agentwm, Some(ticket)), Reply::Error { .. }));
-    // Settled, the same clicks do answer.
-    std::thread::sleep(SETTLED);
-    click_until(&agentwm, || {
-        hand(&agentwm, Some(step)) != Reply::Asked { ticket: step }
-    });
 }
 
 /// One refresh a second: the question's rows are still drawn when the step has settled.
@@ -341,7 +360,7 @@ fn a_click_counts_only_for_the_list_that_is_drawn() {
 }
 
 #[test]
-fn an_agent_cannot_move_a_question_and_a_moved_one_settles_again() {
+fn an_agent_cannot_move_the_focus_and_a_question_stays_on_its_screen() {
     let agentwm = Agentwm::start_full(
         "qk-move",
         "[animations]\nenabled = false\n[agents]\nnames = [\"claude\", \"codex\"]\n",
@@ -383,18 +402,18 @@ fn an_agent_cannot_move_a_question_and_a_moved_one_settles_again() {
             "{op:?}: {reply:?}"
         );
     }
-    // The user takes it to the other screen: no answer yet, then one.
-    std::thread::sleep(SETTLED);
+    // The focus going back and forth (a program can do that by activating its windows) neither
+    // takes the question along nor keeps it from settling.
+    let began = std::time::Instant::now();
+    while began.elapsed() < SETTLED {
+        agentwm.action("focus-output-right");
+        agentwm.action("focus-output-left");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     agentwm.action("focus-output-right");
-    tap(&agentwm, KEY_1);
-    assert_eq!(
-        codex(Some(ticket)),
-        Reply::Asked { ticket },
-        "answered unseen"
-    );
-    std::thread::sleep(SETTLED);
-    tap(&agentwm, KEY_1);
-    assert!(matches!(codex(Some(ticket)), Reply::Desktop { .. }));
+    agentwm.refreshes(2);
+    // Its rows are on the first screen still, and take an answer there.
+    click_until(&agentwm, || codex(Some(ticket)) != Reply::Asked { ticket });
     for op in moves {
         let reply = send(&agentwm, op.clone(), None);
         assert!(!matches!(reply, Reply::Error { .. }), "{op:?}: {reply:?}");
@@ -459,6 +478,8 @@ fn an_agents_input_waits_for_the_answer_and_goes_through_once() {
             return Some(());
         }
         tap(&agentwm, KEY_1);
+        // Keys without a pause are typing.
+        std::thread::sleep(SETTLED);
         None
     })
     .expect("the question was never answered");
@@ -523,4 +544,182 @@ fn an_allowed_input_waits_behind_the_next_question_and_a_step() {
     // "Bir kez" was that one time.
     assert!(matches!(input(Some(ticket)), Reply::Asked { .. }));
     assert_eq!(presses(), 1);
+}
+
+#[test]
+fn typing_on_without_looking_up_answers_nothing() {
+    let agentwm = start("qk-typing", "\"Mod+4\" = \"focus-workspace 4\"\n");
+    // Longer than the question needs to settle, never still for as long as that.
+    let type_on = |keys: &[u32]| {
+        for _ in 0..6 {
+            agentwm.chord(keys);
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    };
+    let ticket = ask(&agentwm);
+    let asked = |what: &str| {
+        assert_eq!(
+            see(&agentwm, Some(ticket)),
+            Reply::Asked { ticket },
+            "{what}"
+        );
+    };
+    type_on(&[KEY_A]);
+    tap(&agentwm, KEY_4);
+    asked("a digit in a sentence");
+    type_on(&[KEY_4]);
+    asked("digits all along");
+    std::thread::sleep(SETTLED);
+    for typed in [&[KEY_A][..], &[SHIFT, KEY_4]] {
+        agentwm.chord(typed);
+        tap(&agentwm, ENTER);
+        asked("Enter at the end of a sentence");
+        std::thread::sleep(SETTLED);
+    }
+    // Someone who answers is as quick as ever: a bare modifier is not typing, nor are arrows.
+    for code in [SHIFT, DOWN, DOWN, UP, UP, ENTER] {
+        tap(&agentwm, code);
+    }
+    assert!(matches!(see(&agentwm, Some(ticket)), Reply::Desktop { .. }));
+
+    // A step takes no chord of someone in the middle of others.
+    let step = start_step(&agentwm);
+    type_on(&[SUPER, KEY_4]);
+    agentwm.chord(&[SUPER, ENTER]);
+    assert_eq!(hand(&agentwm, Some(step)), Reply::Asked { ticket: step });
+    std::thread::sleep(SETTLED);
+    agentwm.chord(&[SUPER, ENTER]);
+    assert_eq!(hand(&agentwm, Some(step)), Reply::Ok);
+}
+
+/// AltGr+4 is "$" on the Turkish layout; right Alt may also be the key that changes layouts.
+#[test]
+fn a_key_with_right_alt_held_answers_no_question() {
+    for (name, layout) in [
+        ("qk-altgr", "layout = \"tr\""),
+        ("qk-ralt", "layout = \"us,de\"\noptions = \"grp:toggle\""),
+    ] {
+        let agentwm = Agentwm::start(
+            name,
+            &format!("[animations]\nenabled = false\n[input.keyboard]\n{layout}\n"),
+        );
+        let ticket = ask(&agentwm);
+        for code in [KEY_4, ENTER] {
+            std::thread::sleep(SETTLED);
+            agentwm.chord(&[RIGHT_ALT, code]);
+            assert_eq!(
+                see(&agentwm, Some(ticket)),
+                Reply::Asked { ticket },
+                "{layout}: AltGr+{code} answered"
+            );
+        }
+        std::thread::sleep(SETTLED);
+        tap(&agentwm, KEY_1);
+        assert!(matches!(see(&agentwm, Some(ticket)), Reply::Desktop { .. }));
+    }
+}
+
+#[test]
+fn a_pointer_that_rests_where_a_row_appears_does_not_answer() {
+    let agentwm = start("qk-rest", "");
+    let ticket = ask(&agentwm);
+    agentwm.refreshes(2);
+    std::thread::sleep(SETTLED);
+    let asked = |ticket| see(&agentwm, Some(ticket)) == Reply::Asked { ticket };
+    let row = click_until(&agentwm, || !asked(ticket));
+    let ticket = ask(&agentwm);
+    agentwm.refreshes(2);
+    std::thread::sleep(SETTLED);
+    click_here(&agentwm);
+    assert!(asked(ticket), "a click where the pointer rested answered");
+    click(&agentwm, row + 1.0);
+    assert!(!asked(ticket), "the pointer moved onto the row");
+}
+
+#[test]
+fn a_question_takes_no_answer_without_a_screen_and_settles_on_the_one_that_is_back() {
+    let name = "qk-unplug";
+    let dir = std::env::temp_dir().join(format!("agentwm-{name}-{}", std::process::id()));
+    let unplug = dir.join("unplug");
+    let agentwm = Agentwm::start_with_env(
+        name,
+        "[animations]\nenabled = false\n",
+        &[("AGENTWM_HEADLESS_UNPLUG", unplug.to_str().unwrap())],
+    );
+    let screens = |there: bool| {
+        wait_for(PATIENCE, || {
+            let Reply::Outputs { outputs } = agentwm.send(Request::Outputs) else {
+                panic!("no outputs")
+            };
+            (outputs.iter().any(|o| o.name == "HEADLESS-1") == there).then_some(())
+        })
+        .expect("the screen did not come or go")
+    };
+    let ticket = ask(&agentwm);
+    let step = |ticket| hand(&agentwm, ticket);
+    for up in ["question", "step"] {
+        let (ticket, answer): (u64, &[u32]) = if up == "step" {
+            (start_step(&agentwm), &[SUPER, ENTER])
+        } else {
+            (ticket, &[KEY_1])
+        };
+        let state = || match up {
+            "step" => step(Some(ticket)),
+            _ => see(&agentwm, Some(ticket)),
+        };
+        let asked = |what: &str| assert_eq!(state(), Reply::Asked { ticket }, "{up}: {what}");
+        std::thread::sleep(SETTLED);
+        std::fs::write(&unplug, "").unwrap();
+        screens(false);
+        agentwm.chord(answer);
+        asked("answered as the screen went");
+        std::thread::sleep(SETTLED);
+        agentwm.chord(answer);
+        asked("answered without a screen");
+        std::thread::sleep(SETTLED);
+        std::fs::remove_file(&unplug).unwrap();
+        screens(true);
+        agentwm.chord(answer);
+        asked("answered as the screen came back");
+        std::thread::sleep(SETTLED);
+        agentwm.chord(answer);
+        assert_ne!(state(), Reply::Asked { ticket }, "{up}: never answered");
+    }
+}
+
+/// A press whose release never comes (its keyboard went) leaves nothing behind for the next.
+#[test]
+fn a_press_that_reaches_a_window_is_followed_by_its_release() {
+    let agentwm = start("qk-release", "");
+    let ticket = ask(&agentwm);
+    agentwm.send(Request::PointerMotion { x: 300.0, y: 600.0 });
+    let button = |pressed| {
+        agentwm.send(Request::PointerButton {
+            button: 272,
+            pressed,
+        })
+    };
+    agentwm.action("power-off-monitors");
+    button(true);
+    agentwm.key(KEY_A, true);
+    std::thread::sleep(SETTLED);
+    tap(&agentwm, KEY_1);
+    assert!(matches!(see(&agentwm, Some(ticket)), Reply::Desktop { .. }));
+    agentwm.send(Request::PointerMotion { x: 300.0, y: 601.0 });
+    for pressed in [true, false] {
+        button(pressed);
+        agentwm.key(KEY_A, pressed);
+    }
+    // What the window gets after both.
+    tap(&agentwm, KEY_B);
+    let log = wait_for(PATIENCE, || {
+        Some(typed(&agentwm)).filter(|t| t.contains("seat0 key 48 false"))
+    })
+    .expect("the window gets no keys");
+    let count = |line: &str| log.matches(line).count();
+    assert_eq!(count("seat0 button 272 true"), 1, "{log}");
+    assert_eq!(count("seat0 button 272 false"), 1, "{log}");
+    // Smithay drops the second press of a key that never came up, so neither half arrives.
+    let halves = ["true", "false"].map(|p| count(&format!("seat0 key 30 {p}")));
+    assert_eq!(halves[0], halves[1], "{log}");
 }

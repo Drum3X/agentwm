@@ -517,6 +517,8 @@ fn mcp_tools_on_the_users_desktop_wait_for_the_answer() {
             }
             agentwm.key(code, true);
             agentwm.key(code, false);
+            // One key after another without a pause is typing, which answers nothing.
+            std::thread::sleep(Duration::from_millis(700));
             None
         })
         .expect("the question was never answered");

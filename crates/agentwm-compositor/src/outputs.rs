@@ -56,6 +56,8 @@ impl State {
     pub fn remove_output(&mut self, output: &Output) {
         self.space.unmap_output(output);
         self.arrange_outputs();
+        // Now, so that a question on it settles again also when it is back at once.
+        self.settle_if_moved();
     }
 
     /// Scale and rotation from the config. The window in a session keeps its own rotation.

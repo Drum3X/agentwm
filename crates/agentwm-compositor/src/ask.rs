@@ -21,7 +21,8 @@ use smithay::reexports::calloop::{
 
 use crate::{island::Content, state::State};
 
-/// Keys pressed this soon after a question appears answer nothing: the user was typing.
+/// An answer counts only this long after the question appeared, and after the last key that
+/// answered nothing: the user was typing.
 const SETTLE: Duration = Duration::from_millis(600);
 
 // evdev codes.
@@ -53,7 +54,8 @@ pub struct Asking {
     /// The screens come back (from being off, or from another VT): the first frame on one
     /// starts the settle time anew once more, since lighting them can take longer than it.
     settle_on_frame: bool,
-    /// The screen the question or step was on when last looked at.
+    /// The screen the question came up on: it stays there, wherever the focus goes, until it
+    /// goes or the screen does. None while the user has no screen.
     screen: Option<String>,
     /// A step an agent handed to the user, shown while no question is.
     hand_over: Option<HandOver>,
@@ -74,6 +76,8 @@ struct HandOver {
     asked: Instant,
     /// When it came up, or last came back into sight.
     since: Instant,
+    /// The screen it is on, as for the question.
+    screen: Option<String>,
 }
 
 impl Asking {
@@ -116,6 +120,27 @@ impl Asking {
                 .filter(|h| h.done.is_none())
                 .map(|h| &h.content),
         }
+    }
+
+    /// When what is up came up (or was typed over), and the screen it is on.
+    fn up(&self) -> Option<(Instant, Option<&str>)> {
+        match (&self.shown, &self.hand_over) {
+            (Some((_, since, _)), _) => Some((*since, self.screen.as_deref())),
+            (None, Some(h)) if h.done.is_none() => Some((h.since, h.screen.as_deref())),
+            _ => None,
+        }
+    }
+
+    /// The banner, for the screen it is on.
+    pub fn content_on(&self, output: &str) -> Option<&Content> {
+        self.content()
+            .filter(|_| self.up().is_some_and(|(_, on)| on == Some(output)))
+    }
+
+    /// Whether what is up takes an answer: the user has it on a screen, and for a moment now.
+    fn settled(&self) -> bool {
+        self.up()
+            .is_some_and(|(since, on)| on.is_some() && since.elapsed() >= SETTLE)
     }
 
     fn write(&mut self) {
@@ -269,8 +294,10 @@ impl State {
             done: None,
             asked: Instant::now(),
             since: Instant::now(),
+            screen: None,
         });
         let ticket = a.next_hand_over;
+        self.settle_if_moved();
         self.schedule_hand_over_end();
         Reply::Asked { ticket }
     }
@@ -307,22 +334,25 @@ impl State {
 
     /// A key press with Super held: Enter or Backspace answer a handed-over step while no
     /// question is up. Other keys go on to the window, since the step may be typing there. One
-    /// that just came up, or back into sight, takes no answer yet.
-    pub fn hand_over_key(&mut self, code: u32) -> bool {
+    /// that just came up, or back into sight, takes no answer yet, and chords pressed until
+    /// then (not a bare `modifier`) make it wait anew.
+    pub fn hand_over_key(&mut self, code: u32, modifier: bool) -> bool {
         const KEY_BACKSPACE: u32 = 14;
         const KEY_ENTER: u32 = 28;
         if self.question_shown() || !self.hand_over_shown() {
             return false;
+        }
+        self.settle_if_moved();
+        let settled = self.asking.settled();
+        if !settled && !modifier {
+            self.settle_again();
         }
         let done = match code {
             KEY_ENTER => true,
             KEY_BACKSPACE => false,
             _ => return false,
         };
-        self.settle_if_moved();
-        if let Some(h) = &mut self.asking.hand_over
-            && h.since.elapsed() >= SETTLE
-        {
+        if settled && let Some(h) = &mut self.asking.hand_over {
             h.done = Some(done);
         }
         true
@@ -359,6 +389,8 @@ impl State {
             };
             (q.ticket, Instant::now(), content)
         });
+        self.asking.screen = None;
+        self.settle_if_moved();
     }
 
     /// Takes the question on screen away when its time is over, also when no agent asks any
@@ -385,7 +417,8 @@ impl State {
         }
     }
 
-    /// What is up was out of sight here until now, so its settle time starts anew.
+    /// What is up was out of sight until now, or the user is typing: its settle time starts
+    /// anew.
     fn settle_again(&mut self) {
         if let Some((_, since, _)) = &mut self.asking.shown {
             *since = Instant::now();
@@ -402,22 +435,29 @@ impl State {
         self.settle_again();
     }
 
-    /// The same when the question or step is on another screen than before, whatever moved it.
+    /// Gives what is up its screen: the focused one as it comes up, another once that one has
+    /// gone. It settles there from now; with no screen at all, from when one is back and lit.
     pub fn settle_if_moved(&mut self) {
-        let screen = self.banner_shown().then(|| {
-            // With one screen it stays there, also while an agent's has the focus.
-            match &self.user_outputs()[..] {
-                [only] => only.name(),
-                _ => self.workspaces.focused_screen().to_string(),
-            }
-        });
-        if self.asking.screen == screen {
+        let Some((_, on)) = self.asking.up() else {
+            return;
+        };
+        let outputs = self.user_outputs();
+        if outputs.iter().any(|o| Some(&*o.name()) == on) {
             return;
         }
-        if self.asking.screen.is_some() && screen.is_some() {
-            self.settle_again();
+        // With one screen it is there, also while an agent's has the focus.
+        let focused = self.workspaces.focused_screen();
+        let output = outputs.iter().find(|o| o.name() == focused);
+        let screen = output.or(outputs.first()).map(|o| o.name());
+        let a = &mut self.asking;
+        a.settle_on_frame |= screen.is_none();
+        self.redraw_requested |= screen.is_some();
+        if a.shown.is_some() {
+            a.screen = screen;
+        } else if let Some(h) = &mut a.hand_over {
+            h.screen = screen;
         }
-        self.asking.screen = screen;
+        self.settle_again();
     }
 
     /// A frame is on a real screen.
@@ -428,20 +468,25 @@ impl State {
     }
 
     /// A key press of the user's own keyboard: while a question is shown every key goes here.
-    /// One with a modifier held (not `plain`) answers nothing.
+    /// One with a modifier held (not `plain`) answers nothing. Keys that answer nothing, and any
+    /// before it has settled, are typing: the wait starts anew (a bare `modifier` is neither).
     /// Once it has been up a moment 1–4 or Esc answer, Up and Down move the highlight over
     /// the island's list and Enter picks the highlighted row; once the pointer has left the
     /// list the first of these only shows the highlight. True when it was taken.
-    pub fn question_key(&mut self, code: u32, plain: bool) -> bool {
+    pub fn question_key(&mut self, code: u32, plain: bool, modifier: bool) -> bool {
         const KEY_ENTER: u32 = 28;
         const KEY_KP_ENTER: u32 = 96;
         const KEY_UP: u32 = 103;
         const KEY_DOWN: u32 = 108;
         self.settle_if_moved();
-        let Some((_, since, _)) = &self.asking.shown else {
+        if !self.question_shown() {
             return false;
-        };
-        if !plain || since.elapsed() < SETTLE {
+        }
+        if modifier {
+            return true;
+        }
+        if !plain || !self.asking.settled() {
+            self.settle_again();
             return true;
         }
         // Enter must never grant a row the user cannot see.
@@ -470,7 +515,10 @@ impl State {
                 self.redraw_requested = true;
                 return true;
             }
-            _ => return true,
+            _ => {
+                self.settle_again();
+                return true;
+            }
         };
         self.answer_question(row);
         true
@@ -499,14 +547,12 @@ impl State {
     /// the handed-over step (done, or will not do it), as the row's key would.
     pub fn answer_row(&mut self, row: usize) {
         self.settle_if_moved();
-        if let Some((_, since, _)) = &self.asking.shown {
-            if since.elapsed() >= SETTLE {
-                self.answer_question(row);
-            }
-        } else if let Some(h) = &mut self.asking.hand_over
-            && h.done.is_none()
-            && h.since.elapsed() >= SETTLE
-        {
+        if !self.asking.settled() {
+            return;
+        }
+        if self.question_shown() {
+            self.answer_question(row);
+        } else if let Some(h) = &mut self.asking.hand_over {
             h.done = Some(row == 0);
         }
     }

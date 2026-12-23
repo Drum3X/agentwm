@@ -164,11 +164,26 @@ pub fn init(
 
     // Refreshes on a fixed beat, as a screen's vblanks, however long a frame took.
     let mut next = std::time::Instant::now() + frame();
+    // While this file exists every screen is unplugged, for tests.
+    let unplug = std::env::var_os("AGENTWM_HEADLESS_UNPLUG").map(std::path::PathBuf::from);
+    let mut unplugged: Vec<Output> = Vec::new();
     event_loop
         .handle()
         .insert_source(Timer::from_duration(frame()), move |_, _, state| {
             if let Some(now) = &mut state.stepped_clock {
                 *now += frame();
+            }
+            if let Some(file) = &unplug {
+                if !file.exists() {
+                    for output in unplugged.drain(..) {
+                        state.add_output(&output);
+                    }
+                } else if unplugged.is_empty() {
+                    unplugged = state.user_outputs();
+                    for output in &unplugged {
+                        state.remove_output(output);
+                    }
+                }
             }
             let draw = !on_demand() || state.headless_wants_frame();
             for output in state.user_outputs().iter().filter(|_| draw) {
