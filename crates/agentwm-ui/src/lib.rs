@@ -21,11 +21,11 @@ mod tests;
 mod widgets;
 
 pub use builders::*;
-pub use paint::highlight_fill;
 pub(crate) use paint::{blit_transformed, blit_transformed_clipped, fill_alpha};
+pub use paint::{highlight_fill, shape_truncated};
 use state::*;
 pub use widgets::island::{
-    IslandFades, IslandFrame, IslandMotion, IsletFrame, IsletItem, IsletWant,
+    IslandContents, IslandFades, IslandFrame, IslandMotion, IsletFrame, IsletItem, IsletWant,
 };
 use widgets::{action_button, counter as counter_widget, date_reel, slide_to_confirm};
 

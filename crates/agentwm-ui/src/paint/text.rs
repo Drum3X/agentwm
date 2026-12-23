@@ -2,7 +2,8 @@
 
 use super::*;
 
-pub(crate) fn shape_truncated(fonts: &mut Fonts, text: &str, style: &Style, max_w: f32) -> Run {
+/// `text` shaped to fit `max_w` wide, with an ellipsis where it was cut.
+pub fn shape_truncated(fonts: &mut Fonts, text: &str, style: &Style, max_w: f32) -> Run {
     let full = fonts.shape(text, style);
     if full.width <= max_w || max_w <= 12.0 {
         return full;

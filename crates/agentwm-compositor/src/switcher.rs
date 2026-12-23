@@ -750,9 +750,7 @@ impl State {
         let ink = f32::from(u8::from(dark > 0.5));
         let label = frame.label.as_ref().map(|text| {
             let node = label_node(text);
-            let painted = self
-                .own_ui
-                .paint("switcher-label", &node, scale, ink, SURFACE);
+            let painted = self.own_ui.paint("switcher-label", &node, scale, ink);
             let [w, h] = painted.size;
             let at = [frame.label_at[0] - w / 2.0, frame.label_at[1], w, h];
             (
@@ -1092,7 +1090,6 @@ mod tests {
             0.0,
             crate::own_ui::PanelLook::Glass,
         );
-        assert!(painted.lenses.is_empty(), "the panel is not glass");
         let m = crate::own_ui::PANEL_MARGIN;
         assert_eq!(painted.size, [size[0] + 2.0 * m, size[1] + 2.0 * m]);
     }
@@ -1442,7 +1439,7 @@ mod tests {
                 };
                 let began = std::time::Instant::now();
                 let f = look.step(Some(shown(sel, Some(title))), DT, false).unwrap();
-                let painted = own.paint("switcher-label", &label_node(title), 2, f.dark, SURFACE);
+                let painted = own.paint("switcher-label", &label_node(title), 2, f.dark);
                 let _ = panel_glass(f.strip, f.radius * f.scale, f.dark);
                 std::hint::black_box((&painted.buffer, &f.highlight));
                 times.push(began.elapsed().as_secs_f64() * 1000.0);

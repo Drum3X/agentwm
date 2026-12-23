@@ -22,7 +22,7 @@ pub mod frosted {
 
 use std::{collections::HashMap, time::Duration};
 
-use agentwm_gfx::liquid::{Lens, controls::Layer};
+use agentwm_gfx::liquid::controls::Layer;
 use agentwm_ui::{
     Fonts, Item, Node, Ui,
     design::{Highlight, Reached},
@@ -52,17 +52,12 @@ pub struct OwnUi {
     pub paints: Vec<Duration>,
 }
 
-/// One painted piece: its picture and its size in logical pixels, and the glass its nodes ask
-/// for, logical from the piece's corner.
-#[allow(
-    dead_code,
-    reason = "the glass and freshness are for the pieces still to come"
-)]
+/// One painted piece: its picture and its size in logical pixels.
 pub struct Painted {
     pub buffer: MemoryRenderBuffer,
     pub size: [f32; 2],
-    pub lenses: Vec<Lens>,
     /// Whether it was painted now; false when the picture of the frame before still holds.
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by tests"))]
     pub fresh: bool,
 }
 
@@ -72,7 +67,6 @@ struct Sheet {
     bytes: Vec<u8>,
     buffer: MemoryRenderBuffer,
     size: [f32; 2],
-    lenses: Vec<Lens>,
 }
 
 impl OwnUi {
@@ -110,18 +104,11 @@ impl OwnUi {
     }
 
     /// Paints `node` as sheet `name` at `scale`, its text in the colours for glass `dark` of the
-    /// way from light (0) to dark (1); `surface` is the page colour its glass is made for.
-    pub fn paint(
-        &mut self,
-        name: &'static str,
-        node: &Node,
-        scale: i32,
-        dark: f32,
-        surface: [f32; 3],
-    ) -> Painted {
+    /// way from light (0) to dark (1).
+    pub fn paint(&mut self, name: &'static str, node: &Node, scale: i32, dark: f32) -> Painted {
         let scale = scale.max(1);
         let key = format!(
-            "{scale} {:.3} {surface:?} {:?} {:?} {node:?}",
+            "{scale} {:.3} {:?} {:?} {node:?}",
             dark, self.icon_states, self.list_rows
         );
         if let Some(sheet) = self.sheets.get(name)
@@ -130,7 +117,6 @@ impl OwnUi {
             return Painted {
                 buffer: sheet.buffer.clone(),
                 size: sheet.size,
-                lenses: sheet.lenses.clone(),
                 fresh: false,
             };
         }
@@ -138,7 +124,6 @@ impl OwnUi {
         let ui = self.ui();
         let size = ui.measure(node).map(|v| v.ceil());
         let items = ui.layout(node, [0.0, 0.0], dark);
-        let lenses = ui.lenses(&items, surface);
         let (w, h) = (
             (size[0] as usize * scale as usize).max(1),
             (size[1] as usize * scale as usize).max(1),
@@ -149,7 +134,6 @@ impl OwnUi {
             bytes: Vec::new(),
             buffer: MemoryRenderBuffer::new(Fourcc::Argb8888, (1, 1), 1, Transform::Normal, None),
             size: [0.0; 2],
-            lenses: Vec::new(),
         });
         let resized = sheet.canvas.width != w || sheet.canvas.height != h;
         if resized || sheet.canvas.scale != scale as f32 {
@@ -183,11 +167,9 @@ impl OwnUi {
         }
         sheet.key = key;
         sheet.size = size;
-        sheet.lenses = lenses.clone();
         let painted = Painted {
             buffer: sheet.buffer.clone(),
             size,
-            lenses,
             fresh: true,
         };
         if self.paints.len() >= 4096 {
@@ -204,6 +186,11 @@ impl OwnUi {
         (&canvas.pixels, canvas.width)
     }
 
+    /// The fonts everything here is painted with.
+    pub fn fonts(&mut self) -> &mut Fonts {
+        &mut self.ui().fonts
+    }
+
     /// Lets a sheet go, as when its piece closes.
     pub fn forget(&mut self, name: &str) {
         self.sheets.remove(name);
@@ -212,9 +199,9 @@ impl OwnUi {
 
     /// Paints a plain (not glass) panel `size` big with corners of `radius` as sheet `name`, in
     /// `look` for a page `dark` of the way from light (0) to dark (1), with its shadow around
-    /// it. The picture is [`PANEL_MARGIN`] bigger on every side than the panel. The glass
-    /// looks are only light or dark (past the middle), so a page that turns slowly does not
-    /// have the panel painted again on every frame.
+    /// it. The picture is [`PANEL_MARGIN`] bigger on every side than the panel. It is only
+    /// light or dark (past the middle), so a page that turns slowly does not have the panel
+    /// painted again on every frame.
     pub fn paint_panel(
         &mut self,
         name: &'static str,
@@ -225,20 +212,16 @@ impl OwnUi {
         look: PanelLook,
     ) -> Painted {
         let scale = scale.max(1);
-        let dark = match look {
-            PanelLook::Popover => dark,
-            PanelLook::Glass | PanelLook::GlassFallback => f32::from(u8::from(dark > 0.5)),
-        };
+        let tone = u8::from(dark > 0.5);
+        let dark = f32::from(tone);
         let key = format!("{scale} {:.3} {radius} {size:?} {look:?}", dark);
         let full = [size[0] + 2.0 * PANEL_MARGIN, size[1] + 2.0 * PANEL_MARGIN];
-        let tone = (look != PanelLook::Popover && dark > 0.5) as u8;
         if let Some((had, buffer)) = self.panels.get(&(name, tone))
             && *had == key
         {
             return Painted {
                 buffer: buffer.clone(),
                 size: full,
-                lenses: Vec::new(),
                 fresh: false,
             };
         }
@@ -262,7 +245,6 @@ impl OwnUi {
         Painted {
             buffer,
             size: full,
-            lenses: Vec::new(),
             fresh: true,
         }
     }
@@ -271,12 +253,6 @@ impl OwnUi {
 /// What a plain panel looks like inside its edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelLook {
-    /// The kit's solid popover.
-    #[allow(
-        dead_code,
-        reason = "the kit's solid panels are for the pieces still to come"
-    )]
-    Popover,
     /// Nothing inside and no edge: the frosted glass drawn on the GPU under it shows with its
     /// own hairline rim; only the shadow is painted.
     Glass,
@@ -288,32 +264,15 @@ pub enum PanelLook {
 /// Room around a plain panel's picture for its shadow, logical pixels.
 pub const PANEL_MARGIN: f32 = 72.0;
 
-/// The kit's solid popover (`bg-popover` = `--background`, `border-border`, and the popover's
+/// The edge and shadow of the kit's popover (`border-border`, and its
 /// `shadow-[0_16px_48px_-12px_rgba(0,0,0,0.25),0_2px_6px_rgba(0,0,0,0.05)]` in
 /// `ui/navigation-menu.tsx`; colours from `styles.css`), light and dark.
 pub mod popover {
-    /// `--background`: #fbfbfc light, #08090a dark.
-    pub const FILL_LIGHT: [f32; 3] = [
-        0xfb as f32 / 255.0,
-        0xfb as f32 / 255.0,
-        0xfc as f32 / 255.0,
-    ];
-    pub const FILL_DARK: [f32; 3] = [
-        0x08 as f32 / 255.0,
-        0x09 as f32 / 255.0,
-        0x0a as f32 / 255.0,
-    ];
     /// `--border`: black at 8 % light, white at 7.5 % dark; one pixel inside the edge.
     pub const BORDER_LIGHT: [f32; 4] = [0.0, 0.0, 0.0, 0.08];
     pub const BORDER_DARK: [f32; 4] = [1.0, 1.0, 1.0, 0.075];
     /// The shadow's layers: y offset, blur, spread, alpha.
     pub const SHADOW: [[f32; 4]; 2] = [[16.0, 48.0, -12.0, 0.25], [2.0, 6.0, 0.0, 0.05]];
-
-    /// The panel's fill on a page `dark` of the way to dark.
-    pub fn fill(dark: f32) -> [f32; 3] {
-        let t = dark.clamp(0.0, 1.0);
-        [0, 1, 2].map(|i| FILL_LIGHT[i] + (FILL_DARK[i] - FILL_LIGHT[i]) * t)
-    }
 
     pub fn border(dark: f32) -> [f32; 4] {
         let t = dark.clamp(0.0, 1.0);
@@ -333,10 +292,6 @@ fn panel_pixels(
     h: usize,
 ) -> Vec<[f32; 4]> {
     let (fill, border) = match look {
-        PanelLook::Popover => {
-            let [r, g, b] = popover::fill(dark);
-            ([r, g, b, 1.0], popover::border(dark))
-        }
         PanelLook::Glass => ([0.0; 4], [0.0; 4]),
         PanelLook::GlassFallback => {
             let [r, g, b] = frosted::fallback(dark);
@@ -448,15 +403,15 @@ mod tests {
     #[test]
     fn a_sheet_is_painted_once_until_what_it_shows_changes() {
         let mut own = OwnUi::default();
-        let first = own.paint("t", &label("Firefox"), 1, 0.0, [1.0; 3]);
+        let first = own.paint("t", &label("Firefox"), 1, 0.0);
         assert!(first.fresh);
         assert!(first.size[0] > 32.0 && first.size[1] > 16.0);
-        let again = own.paint("t", &label("Firefox"), 1, 0.0, [1.0; 3]);
+        let again = own.paint("t", &label("Firefox"), 1, 0.0);
         assert!(!again.fresh, "nothing changed, nothing is painted");
         assert_eq!(own.paints.len(), 1);
-        assert!(own.paint("t", &label("Firefox"), 1, 1.0, [1.0; 3]).fresh);
-        assert!(own.paint("t", &label("Files"), 1, 1.0, [1.0; 3]).fresh);
-        let big = own.paint("t", &label("Files"), 2, 1.0, [1.0; 3]);
+        assert!(own.paint("t", &label("Firefox"), 1, 1.0).fresh);
+        assert!(own.paint("t", &label("Files"), 1, 1.0).fresh);
+        let big = own.paint("t", &label("Files"), 2, 1.0);
         assert!(big.fresh);
         assert_eq!(own.sheets["t"].canvas.width, (big.size[0] * 2.0) as usize);
     }
@@ -464,25 +419,25 @@ mod tests {
     #[test]
     fn text_is_painted_into_the_picture_in_the_tone_asked_for() {
         let mut own = OwnUi::default();
-        own.paint("t", &label("Terminal"), 1, 0.0, [1.0; 3]);
+        own.paint("t", &label("Terminal"), 1, 0.0);
         let sheet = &own.sheets["t"];
         let inked: Vec<_> = sheet.bytes.chunks_exact(4).filter(|p| p[3] > 128).collect();
         assert!(!inked.is_empty(), "the text left ink");
         assert!(inked.iter().all(|p| p[0] < 80), "dark text on light glass");
-        own.paint("t", &label("Terminal"), 1, 1.0, [1.0; 3]);
+        own.paint("t", &label("Terminal"), 1, 1.0);
         let sheet = &own.sheets["t"];
         let inked: Vec<_> = sheet.bytes.chunks_exact(4).filter(|p| p[3] > 200).collect();
         assert!(inked.iter().all(|p| p[0] > 180), "white text on dark glass");
     }
 
     #[test]
-    fn a_plain_panel_is_the_kits_popover_with_its_shadow_painted_once() {
+    fn a_plain_panel_has_the_popovers_edge_and_its_shadow_painted_once() {
         let mut own = OwnUi::default();
         let (w, h) = (200.0, 100.0);
-        let first = own.paint_panel("p", [w, h], 26.0, 1, 0.0, PanelLook::Popover);
+        let first = own.paint_panel("p", [w, h], 26.0, 1, 0.0, PanelLook::GlassFallback);
         assert!(first.fresh);
         assert!(
-            !own.paint_panel("p", [w, h], 26.0, 1, 0.0, PanelLook::Popover)
+            !own.paint_panel("p", [w, h], 26.0, 1, 0.0, PanelLook::GlassFallback)
                 .fresh,
             "kept"
         );
@@ -493,16 +448,16 @@ mod tests {
             26.0,
             1.0,
             0.0,
-            PanelLook::Popover,
+            PanelLook::GlassFallback,
             pw,
             h as usize + 2 * m,
         );
         let at = |x: usize, y: usize| pixels[y * pw + x];
         let mid = at(m + 100, m + 50);
         assert_eq!(mid[3], 1.0, "opaque, not glass");
-        assert!((mid[0] - popover::FILL_LIGHT[0]).abs() < 1e-4);
+        assert!((mid[0] - frosted::FALLBACK_LIGHT[0]).abs() < 1e-4);
         // The hairline darkens the edge a little; the shadow falls mostly below.
-        assert!(at(m + 100, m)[0] < mid[0] && at(m + 100, m)[0] > 0.85);
+        assert!(at(m + 100, m)[0] < mid[0] && at(m + 100, m)[0] > 0.8);
         let below = at(m + 100, m + 100 + 20)[3];
         let above = at(m + 100, m - 20)[3];
         assert!(
@@ -515,11 +470,11 @@ mod tests {
             26.0,
             1.0,
             1.0,
-            PanelLook::Popover,
+            PanelLook::GlassFallback,
             pw,
             h as usize + 2 * m,
         );
-        assert!((dark[(m + 50) * pw + m + 100][0] - popover::FILL_DARK[0]).abs() < 1e-4);
+        assert!((dark[(m + 50) * pw + m + 100][0] - frosted::FALLBACK_DARK[0]).abs() < 1e-4);
         // Over glass nothing is painted inside or on the edge (the glass has its own rim); the
         // shadow stays outside.
         for d in [0.0, 1.0] {

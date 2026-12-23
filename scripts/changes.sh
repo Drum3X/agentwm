@@ -27,7 +27,7 @@ slow_modules() {
     case "$path" in
       "" | *.md | LICENSE | docs/ic-ice.toml) ;;
       scripts/* | .github/* | tests/agent-tasks/*) ;;
-      crates/agentwm-compositor/src/island.rs) found+="island|secondary|share|" ;;
+      crates/agentwm-compositor/src/island.rs | crates/agentwm-compositor/src/island/*) found+="island|secondary|share|" ;;
       crates/agentwm-compositor/src/switcher.rs) found+="alt_tab|" ;;
       crates/agentwm-compositor/tests/headless/*support.rs) echo all; return ;;
       crates/agentwm-compositor/tests/headless/main.rs) echo all; return ;;

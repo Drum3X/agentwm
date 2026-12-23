@@ -1,6 +1,6 @@
 //! Notices: config errors stay until the config is fixed, other notices go away by themselves
-//! (drawn as the kit's Toast by `pieces`); and the small tag naming an agent on a window it
-//! works in, drawn here.
+//! (the island shows them, `island.rs`); and the small tag naming an agent on a window it works
+//! in, drawn here with a font of its own.
 
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use smithay::{
 const PADDING: u32 = 12;
 const FONT_PX: f32 = agentwm_ui::ts::BODY.size;
 const MAX_LINES: usize = 12;
+const BACKGROUND: [f32; 4] = [0.95, 0.55, 0.1, 1.0];
 const INFO_FOR: Duration = Duration::from_millis(2500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +53,7 @@ impl Notice {
         self.kind == NoticeKind::Info && now.saturating_sub(self.shown_at) > INFO_FOR
     }
 
-    /// The banner for an output `max_width` physical pixels wide, and its size.
+    /// The tag at most `max_width` physical pixels wide, and its size.
     pub fn picture(
         &mut self,
         fonts: &mut Fonts,
@@ -61,7 +62,7 @@ impl Notice {
     ) -> (&MemoryRenderBuffer, (i32, i32)) {
         let stale = !matches!(&self.picture, Some((w, s, _, _)) if *w == max_width && *s == scale);
         if stale {
-            let (w, h, pixels) = draw(fonts.get(), &self.text, self.kind, max_width, scale);
+            let (w, h, pixels) = draw(fonts.get(), &self.text, max_width, scale);
             let buffer = MemoryRenderBuffer::from_slice(
                 &pixels,
                 Fourcc::Argb8888,
@@ -151,24 +152,13 @@ fn wrap<F: Font>(font: &impl ScaleFont<F>, text: &str, max: f32) -> Vec<String> 
     lines
 }
 
-/// Premultiplied ARGB8888 pixels of the banner (bytes B, G, R, A).
-fn draw(
-    font: Option<&FontVec>,
-    text: &str,
-    kind: NoticeKind,
-    max_width: u32,
-    scale: i32,
-) -> (u32, u32, Vec<u8>) {
+/// Premultiplied ARGB8888 pixels of the tag (bytes B, G, R, A).
+fn draw(font: Option<&FontVec>, text: &str, max_width: u32, scale: i32) -> (u32, u32, Vec<u8>) {
     let scale = scale.max(1) as f32;
     let pad = (PADDING as f32 * scale) as u32;
-    let background: [f32; 4] = match kind {
-        NoticeKind::Error => [0.62, 0.11, 0.13, 0.94],
-        NoticeKind::Info => [0.12, 0.45, 0.24, 0.94],
-        NoticeKind::Agent => [0.95, 0.55, 0.1, 1.0],
-    };
     let Some(font) = font else {
         let (w, h) = (max_width.min(400), 2 * pad);
-        return (w, h, fill(w, h, background));
+        return (w, h, fill(w, h, BACKGROUND));
     };
     let scaled = font.as_scaled(PxScale::from(FONT_PX * scale));
     let line_h = (scaled.height() + scaled.line_gap()).ceil();
@@ -184,7 +174,7 @@ fn draw(
         .fold(0.0f32, f32::max);
     let w = (text_w.ceil() as u32 + 2 * pad).min(max_width.max(1));
     let h = (line_h * lines.len() as f32).ceil() as u32 + 2 * pad;
-    let mut pixels = fill(w, h, background);
+    let mut pixels = fill(w, h, BACKGROUND);
     for (i, line) in lines.iter().enumerate() {
         let mut x = pad as f32;
         let baseline = pad as f32 + i as f32 * line_h + scaled.ascent();
@@ -228,14 +218,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn banners_draw_with_or_without_a_font() {
+    fn tags_draw_with_or_without_a_font() {
         let mut fonts = Fonts::default();
         let font = fonts.get();
         let long = "config.toml: TOML parse error at line 3, column 7\n  |\n3 | gap = \"wide\"\n  |       ^^^^^^\ninvalid type: string \"wide\", expected f64";
-        let (w, h, px) = draw(font, long, NoticeKind::Error, 300, 1);
+        let (w, h, px) = draw(font, long, 300, 1);
         assert!(w <= 300 && h > 0);
         assert_eq!(px.len(), (w * h * 4) as usize);
-        let (w2, h2, _) = draw(None, long, NoticeKind::Info, 800, 2);
+        let (w2, h2, _) = draw(None, long, 800, 2);
         assert_eq!((w2, h2), (400, 48));
     }
 }

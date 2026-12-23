@@ -41,13 +41,50 @@ impl std::ops::Deref for IsletItem {
     }
 }
 
+/// What the content keys of an [`IslandMotion`] stand for: the content shown and the one that
+/// still fades out.
+pub struct IslandContents<T> {
+    kept: Vec<(u64, T)>,
+    last_key: u64,
+}
+
+impl<T> Default for IslandContents<T> {
+    fn default() -> Self {
+        IslandContents {
+            kept: Vec::new(),
+            last_key: 0,
+        }
+    }
+}
+
+impl<T> IslandContents<T> {
+    pub fn get(&self, key: u64) -> Option<&T> {
+        self.kept.iter().find(|c| c.0 == key).map(|c| &c.1)
+    }
+
+    pub fn get_mut(&mut self, key: u64) -> Option<&mut T> {
+        self.kept.iter_mut().find(|c| c.0 == key).map(|c| &mut c.1)
+    }
+
+    /// Another content, under a key of its own.
+    pub fn add(&mut self, content: T) -> u64 {
+        self.last_key += 1;
+        self.kept.push((self.last_key, content));
+        self.last_key
+    }
+
+    /// Lets go of every content the motion no longer shows.
+    pub fn keep(&mut self, fades: IslandFades) {
+        let used = [fades.content, fades.leaving].map(|f| f.map(|f| f.0));
+        self.kept.retain(|(k, _)| used.contains(&Some(*k)));
+    }
+}
+
 /// One [`Node::Island`] across frames: its motion, and the nodes and marks that its contents'
 /// keys and its islets' ids stand for.
 pub(crate) struct IslandState {
     pub(crate) motion: IslandMotion,
-    /// The content shown and the one fading out, by key.
-    contents: Vec<(u64, Node)>,
-    next_key: u64,
+    contents: IslandContents<Node>,
     marks: Vec<(u32, IsletMark)>,
 }
 
@@ -70,18 +107,13 @@ impl IslandState {
         let first = state.is_none();
         let mut state = state.unwrap_or_else(|| IslandState {
             motion: IslandMotion::new(rest, None, &[]),
-            contents: Vec::new(),
-            next_key: 0,
+            contents: IslandContents::default(),
             marks: Vec::new(),
         });
         let shown = state.motion.fades().content.map(|c| c.0);
         let content = content.map(|(node, size)| {
-            let same = shown.filter(|&k| state.node(k) == Some(node));
-            let key = same.unwrap_or_else(|| {
-                state.next_key += 1;
-                state.contents.push((state.next_key, node.clone()));
-                state.next_key
-            });
+            let same = shown.filter(|&k| state.contents.get(k) == Some(node));
+            let key = same.unwrap_or_else(|| state.contents.add(node.clone()));
             (key, size)
         });
         if first {
@@ -89,9 +121,7 @@ impl IslandState {
         } else {
             state.motion.want(rest, content, &wants);
         }
-        let fades = state.motion.fades();
-        let used = [fades.content, fades.leaving].map(|f| f.map(|f| f.0));
-        state.contents.retain(|(k, _)| used.contains(&Some(*k)));
+        state.contents.keep(state.motion.fades());
         for i in islets {
             match state.marks.iter_mut().find(|m| m.0 == i.id) {
                 Some(m) => m.1 = i.mark.clone(),
@@ -99,10 +129,6 @@ impl IslandState {
             }
         }
         state
-    }
-
-    fn node(&self, key: u64) -> Option<&Node> {
-        self.contents.iter().find(|c| c.0 == key).map(|c| &c.1)
     }
 }
 
@@ -193,7 +219,7 @@ impl Ui {
         let groups: Vec<(Node, f32)> = [fades.leaving, fades.content]
             .into_iter()
             .flatten()
-            .filter_map(|(key, a)| Some((state.node(key)?.clone(), a)))
+            .filter_map(|(key, a)| Some((state.contents.get(key)?.clone(), a)))
             .collect();
         let parts: Vec<(IsletFrame, IsletMark)> = shapes
             .into_iter()

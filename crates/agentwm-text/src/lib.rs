@@ -323,12 +323,12 @@ impl Fonts {
     /// when the word alone is wider; at each newline too.
     pub fn wrap(&mut self, text: &str, style: &Style, max: f32) -> Vec<Run> {
         let mut lines = Vec::new();
-        for paragraph in text.split('\n') {
+        for paragraph in text.lines() {
             let mut line = String::new();
             for word in paragraph.split_inclusive(' ') {
-                let tried = format!("{line}{}", word.trim_end());
-                if line.is_empty() || self.shape(&tried, style).width <= max {
-                    line.push_str(word);
+                let tried = format!("{line}{word}");
+                if line.is_empty() || self.shape(tried.trim_end(), style).width <= max {
+                    line = tried;
                 } else {
                     lines.push(self.shape(line.trim_end(), style));
                     line = word.to_string();
@@ -566,6 +566,13 @@ mod tests {
         assert!(lines.iter().all(|l| l.width <= 90.0));
         assert_eq!(lines.last().unwrap().text, "yes");
         assert!(!lines[0].text.ends_with(' '));
+        // Spaces at the end of a line hang over instead of starting the next one, and a last
+        // newline adds no line.
+        let full = f.shape("one two", &s).width;
+        let lines = f.wrap("one two   three\n", &s, full);
+        let words: Vec<_> = lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(words, ["one two", "three"]);
+        assert!(f.wrap("", &s, full).is_empty());
         let cut = f.wrap("Çokuzunbirkelimeburadabitmiyor", &s, 60.0);
         assert!(cut.len() > 2 && cut.iter().all(|l| l.width <= 60.0));
         assert_eq!(

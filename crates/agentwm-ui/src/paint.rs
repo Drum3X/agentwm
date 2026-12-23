@@ -20,7 +20,8 @@ mod toaster;
 
 use controls::paint_badge;
 pub(crate) use shapes::*;
-pub(crate) use text::*;
+pub use text::shape_truncated;
+pub(crate) use text::wrap_lines;
 
 impl Ui {
     /// Draws the base (non-overlay) text and icons of `items` into `layer` (premultiplied RGBA,
