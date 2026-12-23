@@ -74,15 +74,6 @@ struct HandOver {
     asked: Instant,
     /// When it came up, or last came back into sight.
     since: Instant,
-    /// Whether it came back (from under a question, on another screen or with the screens).
-    back: bool,
-}
-
-impl HandOver {
-    fn settle_again(&mut self) {
-        self.since = Instant::now();
-        self.back = true;
-    }
 }
 
 impl Asking {
@@ -278,7 +269,6 @@ impl State {
             done: None,
             asked: Instant::now(),
             since: Instant::now(),
-            back: false,
         });
         let ticket = a.next_hand_over;
         self.schedule_hand_over_end();
@@ -317,7 +307,7 @@ impl State {
 
     /// A key press with Super held: Enter or Backspace answer a handed-over step while no
     /// question is up. Other keys go on to the window, since the step may be typing there. One
-    /// that just came back into sight takes no answer yet.
+    /// that just came up, or back into sight, takes no answer yet.
     pub fn hand_over_key(&mut self, code: u32) -> bool {
         const KEY_BACKSPACE: u32 = 14;
         const KEY_ENTER: u32 = 28;
@@ -331,7 +321,7 @@ impl State {
         };
         self.settle_if_moved();
         if let Some(h) = &mut self.asking.hand_over
-            && !(h.back && h.since.elapsed() < SETTLE)
+            && h.since.elapsed() >= SETTLE
         {
             h.done = Some(done);
         }
@@ -359,7 +349,7 @@ impl State {
         if next.is_none()
             && let Some(h) = &mut self.asking.hand_over
         {
-            h.settle_again();
+            h.since = Instant::now();
         }
         self.asking.shown = next.map(|q| {
             let content = Content::Question {
@@ -401,7 +391,7 @@ impl State {
             *since = Instant::now();
         }
         if let Some(h) = &mut self.asking.hand_over {
-            h.settle_again();
+            h.since = Instant::now();
         }
     }
 

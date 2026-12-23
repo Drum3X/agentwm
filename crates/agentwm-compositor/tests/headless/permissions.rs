@@ -681,11 +681,13 @@ fn agents_type_into_the_users_windows_with_permission_framed_and_without_key_bin
         "the user types on"
     );
     assert_eq!(send(hand(), Some(ticket)), Reply::Asked { ticket });
+    std::thread::sleep(Duration::from_millis(700));
     agentwm.chord(&[125, 28]);
     assert_eq!(send(hand(), Some(ticket)), Reply::Ok);
     let Reply::Asked { ticket } = send(hand(), None) else {
         panic!()
     };
+    std::thread::sleep(Duration::from_millis(700));
     agentwm.chord(&[125, 14]);
     assert!(
         matches!(send(hand(), Some(ticket)), Reply::Error { message } if message.contains("will not"))

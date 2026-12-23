@@ -255,6 +255,21 @@ fn a_step_that_came_up_or_back_takes_no_answer_yet() {
         click(&agentwm, f64::from(y));
     }
     waiting("a click on a step that just came up");
+    drop(agentwm);
+    // A chord already on its way as the step came up.
+    let agentwm = start("qk-step-keys", "");
+    let step = start_step(&agentwm);
+    let waiting = |what: &str| {
+        assert_eq!(
+            hand(&agentwm, Some(step)),
+            Reply::Asked { ticket: step },
+            "{what} answered the step"
+        );
+    };
+    for answer in [28, 14] {
+        agentwm.chord(&[SUPER, answer]);
+        waiting("a key on a step that just came up");
+    }
     for answer in [28, 14] {
         let ticket = ask(&agentwm);
         std::thread::sleep(SETTLED);
@@ -383,5 +398,23 @@ fn an_agent_cannot_move_a_question_and_a_moved_one_settles_again() {
     for op in moves {
         let reply = send(&agentwm, op.clone(), None);
         assert!(!matches!(reply, Reply::Error { .. }), "{op:?}: {reply:?}");
+    }
+}
+
+/// An answer its agent never collects is forgotten after the time a step stays unasked for.
+#[test]
+fn an_answered_step_nobody_asks_about_is_forgotten() {
+    let agentwm = Agentwm::start_with_env(
+        "qk-forgotten",
+        "[animations]\nenabled = false\n",
+        &[("AGENTWM_HEADLESS_HAND_OVER_WAIT_MS", "1500")],
+    );
+    for (wait, collected) in [(0, true), (2000, false)] {
+        let step = start_step(&agentwm);
+        std::thread::sleep(SETTLED);
+        agentwm.chord(&[SUPER, ENTER]);
+        std::thread::sleep(Duration::from_millis(wait));
+        let reply = hand(&agentwm, Some(step));
+        assert_eq!(reply == Reply::Ok, collected, "after {wait} ms: {reply:?}");
     }
 }
