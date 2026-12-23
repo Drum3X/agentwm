@@ -115,6 +115,10 @@ pub struct Lens {
     /// learns how light it is (agentwm-glass-v1 `lens_light`).
     #[serde(default)]
     pub probe_only: bool,
+    /// The most a press may light its face, as relative luminance, so its text stays readable
+    /// (`theme::lit_max`); 1 (the default) is no limit.
+    #[serde(default = "default_one")]
+    pub lit_max: f32,
 }
 
 fn default_one() -> f32 {
@@ -378,6 +382,7 @@ impl Lens {
             fade: 1.0,
             backdrop_range: None,
             probe_only: false,
+            lit_max: 1.0,
         }
     }
 
@@ -919,6 +924,7 @@ impl Lens {
         };
         u.push(("uGlowHalo", F2(halo)));
         u.push(("uGlowBlob", F1(clamp01(self.glow_blob))));
+        u.push(("uLitMax", F1(self.lit_max)));
         match self.light {
             Some([x, y, radius, amount]) => {
                 u.push(("uLight", F4([x / unit, y / unit, radius / unit, amount])));

@@ -3,11 +3,12 @@
 use std::path::Path;
 use std::time::Duration;
 
+use agentwm_gfx::design::contrast;
 use agentwm_ipc::{Reply, Request};
 
 use crate::glass_support::{
-    IslandPage, centre_of, island_cast, island_error, island_note, piece_agentwm, piece_ask,
-    user_tap,
+    IslandPage, SHELL, THEME_BACKGROUNDS, centre_of, island_cast, island_error, island_note,
+    keep_shot, piece_agentwm, piece_ask, user_tap,
 };
 use crate::measure::{close, island_red, read_ppm, reddish};
 use crate::support::{
@@ -610,6 +611,88 @@ fn only_the_users_own_pointer_moves_or_lights_the_islands_glass() {
     point(5.0, 700.0);
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(changed(all), 0, "back at rest");
+}
+
+/// How a glass button reads: the WCAG contrast of its white words (the lightest pixel in
+/// `[x, y, w, h]`) against the lightest of the glass right above and below them (that box's
+/// first and last rows), and the mean luma of that glass.
+fn press_contrast(shot: &Image, [x, y, w, h]: [u32; 4]) -> (f32, f64) {
+    let of = |p: [u8; 3]| p.map(|c| c as f32 / 255.0);
+    let lightest = |at: &mut dyn Iterator<Item = (u32, u32)>| {
+        at.map(|(i, j)| shot.rgb(i, j))
+            .max_by(|a, b| luma(*a).total_cmp(&luma(*b)))
+            .unwrap()
+    };
+    let words = lightest(&mut (y..y + h).flat_map(|j| (x..x + w).map(move |i| (i, j))));
+    let rows = || (x..x + w).flat_map(|i| [(i, y), (i, y + h - 1)]);
+    let face = lightest(&mut rows());
+    let mean = rows().map(|(i, j)| luma(shot.rgb(i, j))).sum::<f64>() / (2 * w) as f64;
+    (contrast(of(words), of(face)), mean)
+}
+
+/// Held down in the dark appearance, a clear glass button lights up, but only as far as its
+/// white words stay readable (4.5:1) over any page, from the flash just after the press on: the
+/// island (its motion slowed down to be seen in full) and a button of the shell's gallery.
+#[test]
+fn a_pressed_dark_glass_button_lights_up_but_its_words_stay_readable() {
+    // Where the pointer goes, beside the words, so the cursor does not cover them; the words.
+    let island = ([574.0, 20.0], [592, 13, 98, 21]);
+    let button = ([112.0, 122.0], [124, 112, 38, 21]);
+    let scenes: Vec<_> = [("island", island), ("button", button)]
+        .into_iter()
+        .flat_map(|what| THEME_BACKGROUNDS.iter().map(move |bg| (what, *bg)))
+        .collect();
+    let seen = side_by_side(4, &scenes, |((what, ([x, y], words)), bg)| {
+        let name = format!("press-{what}-{bg}");
+        let slow = "[animations]\nslowdown = 4.0\n";
+        let agentwm = piece_agentwm(&name, "dark", bg, slow, &[]);
+        if *what == "island" {
+            agentwm.action(&format!(
+                "spawn {CLIENT} --app-id t --title 'agentwm — a title' --fixed 300x200"
+            ));
+            agentwm.wait_for_window("t");
+        } else {
+            agentwm.action(&format!("spawn {SHELL} --gallery buttons 100,100"));
+        }
+        agentwm.still();
+        agentwm.send(Request::PointerMotion { x: *x, y: *y });
+        let shot = agentwm.still();
+        let hover = press_contrast(&shot, *words);
+        agentwm.send(Request::PointerButton {
+            button: 0x110,
+            pressed: true,
+        });
+        // Every picture on the way, until it is lit and has stood still for 600 ms.
+        let (mut before, mut least, mut shots) = (shot.data, f32::MAX, 0);
+        let mut since = std::time::Instant::now();
+        let held = wait_for(PATIENCE, || {
+            let shot = agentwm.screenshot();
+            let now = press_contrast(&shot, *words);
+            least = least.min(now.0);
+            if shot.data != before {
+                (before, since) = (shot.data, std::time::Instant::now());
+                shots += 1;
+            }
+            (shots > 0 && since.elapsed() > Duration::from_millis(600)).then_some(now)
+        })
+        .expect("the held button never came to rest");
+        keep_shot(&agentwm, &name);
+        eprintln!(
+            "{what} on {bg}: hover {:.2} luma {:.0}; held {:.2} luma {:.0}; least of {shots} {least:.2}",
+            hover.0, hover.1, held.0, held.1
+        );
+        (least, held.1 - hover.1)
+    });
+    for (((what, _), bg), (least, brighter)) in scenes.iter().zip(seen) {
+        assert!(
+            least >= 4.5,
+            "{what} on {bg}: its words fall to {least:.2}:1"
+        );
+        assert!(
+            brighter > 8.0,
+            "{what} on {bg}: only {brighter:.0} brighter"
+        );
+    }
 }
 
 /// One frame of the island as the headless screen traced it (`island.txt`).

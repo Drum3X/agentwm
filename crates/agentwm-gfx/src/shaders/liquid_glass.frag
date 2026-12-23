@@ -37,6 +37,8 @@ uniform vec4 uGlow;
 uniform vec2 uGlowHalo;
 uniform float uGlowBlob;
 uniform vec4 uLight;
+// The most a press may light the face (lens.rs `lit_max`), relative luminance; 1: no limit.
+uniform float uLitMax;
 uniform vec4 uBlobMat;
 uniform vec4 uBlobLine;
 uniform vec4 uBlobLook;
@@ -107,6 +109,12 @@ vec3 frosted(vec2 p, float sigma) {
   }
   return sum / total;
 }
+// WCAG's relative luminance of an sRGB colour.
+float relativeLuminance(vec3 c) {
+  vec3 linear = mix(c / 12.92, pow((max(c, 0.0) + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+  return dot(linear, vec3(0.2126, 0.7152, 0.0722));
+}
+
 // The sharp bend: the backdrop at p pushed by bend, its colours split slightly.
 vec3 bent(vec2 p, vec2 bend, float split, float lod) {
   return vec3(
@@ -756,6 +764,7 @@ void main() {
   // unless the light is kept to the body (uGlowBlob: how much of it the blob takes).
   // Melted, the light of a press on a neighbour runs on into this side of the bridge.
   float glassL = max(dot(glass, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+  vec3 unlit = glass;
   float glowHere = glowAt * mix(uGlowBlob, 1.0, lit);
   if (uNearCount > 0.0) glowHere = glowHere * ownLight + glowNear;
   glass *= pow(glassL, 1.0 / (1.0 + glowHere)) / glassL;
@@ -765,6 +774,22 @@ void main() {
   float white = uLight.w > 0.0 ? uLight.w * max(1.0 - length(local - uLight.xy) / max(uLight.z, 1e-3), 0.0) : 0.0;
   if (uNearCount > 0.0) white = white * ownLight + lightNear;
   if (white > 0.0) glass = mix(glass, vec3(1.0), min(white, 1.0));
+  // Neither lights the face past uLitMax: what they add eases off towards it, so the light keeps
+  // its shape and its hue. The rim's line is no ground for text and lights up in full.
+  if (uLitMax < 1.0 && glowHere + white > 0.0) {
+    float from = relativeLuminance(unlit);
+    float to = relativeLuminance(glass);
+    float room = max(uLitMax - from, 1e-4);
+    float held = from + room * (1.0 - exp(-max(to - from, 0.0) / room));
+    // (A colour scaled by s has about s^2.2 the luminance.)
+    float free = min(rimLine, 1.0);
+    // Tinted glass has no limit: across the bridge to it this side's ends too, so no line shows.
+    for (int i = 0; i < 4; i++) {
+      if (float(i) >= uNearCount) break;
+      if (uNearLook[i].y < 0.5) free = max(free, smoothstep(0.0, 0.5, nearT[i]));
+    }
+    if (held < to) glass *= mix(pow(held / to, 1.0 / 2.2), 1.0, free);
+  }
 
   // Bordered body (outline buttons): a flat line just inside the edge.
   glass = mix(glass, lineColor, smoothstep(-lineWidth - aa, -lineWidth + aa, dist) * lineAlpha);

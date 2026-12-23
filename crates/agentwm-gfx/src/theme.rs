@@ -76,6 +76,21 @@ pub fn ink_light(appearance: Appearance, page: Option<f32>, frost: f32) -> f32 {
     }
 }
 
+/// The most a press may light glass whose text reads against `ink` (as `ink_light` gives it), as
+/// relative luminance: what leaves that text 4.5:1, and a little to spare. Dark ink needs no
+/// limit (1): light only helps it.
+pub fn lit_max(ink: f32) -> f32 {
+    const SPARE: f32 = 1.05;
+    let ink = ink.clamp(0.0, 1.0);
+    let (light, dark) = (Tokens::LIGHT.text, Tokens::DARK.text);
+    let text = [0, 1, 2].map(|i| dark[i] + (light[i] - dark[i]) * ink);
+    // Contrast with black is (L + 0.05) / 0.05.
+    let against_black = crate::design::contrast(text, [0.0; 3]);
+    let most = (0.05 * against_black / (4.5 * SPARE) - 0.05).max(0.0);
+    let t = ((ink - PAGE_NUDGE) / (0.5 - PAGE_NUDGE)).clamp(0.0, 1.0);
+    most + (1.0 - most) * t * t * (3.0 - 2.0 * t)
+}
+
 /// The colour of the page glass of `appearance` is made for over what it saw (`seen`): the
 /// kit's page for that appearance, moved toward what is behind by `PAGE_NUDGE`.
 pub fn surface(appearance: Appearance, seen: Option<Rgb>) -> Rgb {
@@ -529,6 +544,21 @@ mod tests {
             }
             // Page not known yet: the appearance.
             assert_eq!(ink_light(a, None, 0.0), a.light());
+        }
+    }
+
+    #[test]
+    fn a_press_lights_glass_only_as_far_as_its_ink_stays_readable() {
+        let grey = |l: f32| [1.055 * l.powf(1.0 / 2.4) - 0.055; 3];
+        for i in 0..=12 {
+            let ink = PAGE_NUDGE * i as f32 / 12.0;
+            let text =
+                [0, 1, 2].map(|c| Tokens::DARK.text[c] * (1.0 - ink) + Tokens::LIGHT.text[c] * ink);
+            let held = crate::design::contrast(text, grey(lit_max(ink)));
+            assert!((4.5..4.8).contains(&held), "ink {ink}: {held}");
+        }
+        for ink in [0.5, 0.88, 1.0] {
+            assert_eq!(lit_max(ink), 1.0, "dark ink needs no limit");
         }
     }
 

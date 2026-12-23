@@ -12,6 +12,10 @@ pub(crate) const GLASS_CLIENT: &str = env!("CARGO_BIN_EXE_agentwm-glass-client")
 
 pub(crate) const SHELL: &str = env!("CARGO_BIN_EXE_agentwm-shell");
 
+/// The backgrounds of the theme grids and tests: `theme_background` and `piece_background`.
+pub(crate) const THEME_BACKGROUNDS: &[&str] =
+    &["white", "lightgrey", "darkgrey", "black", "colourful"];
+
 fn theme_background(name: &str, x: u32, y: u32) -> [u8; 3] {
     match name {
         "white" => [255; 3],

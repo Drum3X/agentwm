@@ -419,6 +419,11 @@ impl LiquidElement {
                         frost,
                     ));
                 }
+                if lens.kind == agentwm_gfx::liquid::Kind::Button
+                    && super::appearance() == agentwm_gfx::theme::Appearance::Dark
+                {
+                    lens.lit_max = light.map_or(1.0, agentwm_gfx::theme::lit_max);
+                }
             }
             let body = Rectangle::new(
                 Point::from((

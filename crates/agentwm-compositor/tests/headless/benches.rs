@@ -6,12 +6,13 @@ use std::time::Duration;
 use agentwm_ipc::{Reply, Request};
 
 use crate::glass_support::{
-    IslandPage, SHELL, bench_glide, centre_of, coordinate_wallpaper, glass_cost_agentwm,
-    glass_counts, island_cast, island_error, island_note, mean_luma, piece_agentwm, piece_ask,
-    shots_click, theme_alttab_tile, theme_crop, theme_page_tiles, theme_write_png, user_tap,
+    IslandPage, SHELL, THEME_BACKGROUNDS, bench_glide, centre_of, coordinate_wallpaper,
+    glass_cost_agentwm, glass_counts, island_cast, island_error, island_note, mean_luma,
+    piece_agentwm, piece_ask, shots_click, theme_alttab_tile, theme_crop, theme_page_tiles,
+    theme_write_png, user_tap,
 };
 use crate::measure::wallpaper;
-use crate::support::{Agentwm, CLIENT, Image, PATIENCE, wait_for};
+use crate::support::{Agentwm, CLIENT, Image, PATIENCE, side_by_side, wait_for};
 
 /// Not a check: draws glass islands over a wallpaper and saves the frames of a popup leaving
 /// its island and coming back, for showing the glass. Run with `--ignored` and
@@ -535,9 +536,6 @@ fn shell_gallery_shots() {
     assert!(worst.is_empty(), "differences above 1/255: {worst:#?}");
 }
 
-/// The backgrounds of the theme grids: name, wallpaper colour at (x, y).
-const THEME_BACKGROUNDS: &[&str] = &["white", "lightgrey", "darkgrey", "black", "colourful"];
-
 /// Rows of equal tiles, side by side, into one picture.
 fn theme_grid(path: &Path, rows: &[Vec<(u32, u32, Vec<u8>)>]) {
     let (tw, th) = (rows[0][0].0, rows[0][0].1);
@@ -726,6 +724,48 @@ fn island_grids() {
             })
             .collect();
         theme_grid(&base.join(format!("{state}.png")), &rows);
+    }
+}
+
+/// The gallery's buttons held down one at a time, and only hovered, in both appearances over
+/// five pages: one grid each under target/karsilastirma/l6/buttons-press/ (rows and columns as
+/// `island_grids`).
+#[test]
+#[ignore]
+fn button_press_grids() {
+    let base = grids_dir("l6/buttons-press");
+    std::fs::create_dir_all(&base).unwrap();
+    // Default clear glass, no frost, much frost, and one tinted blue.
+    let buttons = [
+        ("clear", 112.0, 122.0),
+        ("frost0", 112.0, 212.0),
+        ("frost1", 472.0, 212.0),
+        ("tinted", 212.0, 122.0),
+    ];
+    for held in [false, true] {
+        for (name, x, y) in buttons {
+            let scenes: Vec<_> = ["dark", "light"]
+                .into_iter()
+                .flat_map(|look| THEME_BACKGROUNDS.iter().map(move |bg| (look, *bg)))
+                .collect();
+            let tiles = side_by_side(4, &scenes, |(look, bg)| {
+                let agentwm = piece_agentwm(&format!("bp-{name}-{look}-{bg}"), look, bg, "", &[]);
+                agentwm.action(&format!("spawn {SHELL} --gallery buttons 100,100"));
+                agentwm.still();
+                agentwm.send(Request::PointerMotion { x, y });
+                agentwm.still();
+                if held {
+                    agentwm.send(Request::PointerButton {
+                        button: 0x110,
+                        pressed: true,
+                    });
+                }
+                piece_crop(&agentwm.still(), [80, 80, 500, 180])
+            });
+            let rows: Vec<_> = tiles.chunks(5).map(<[_]>::to_vec).collect();
+            let state = if held { "press" } else { "hover" };
+            theme_grid(&base.join(format!("{name}-{state}.png")), &rows);
+        }
     }
 }
 
