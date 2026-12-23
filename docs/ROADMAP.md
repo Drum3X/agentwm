@@ -70,6 +70,7 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | S9 ✓ | Hayır denen istek 5 dk sorulmaz | Bitti (fa98af2). Sahibinin kararı (2026-12-23): aynı ajanın aynı isteği 5 dakika ekrana gelmeden reddedilir. |
 | S10 ✓ | Evet boşa harcanmaz | Bitti (06841ad). Gerçekleşmeyen istek "Bir kez"i harcamaz, izin yine tek kullanımlık; soru ya da adım açıkken ajan pencere kapatamaz. |
 | S11 | Son denetimin küçük bulguları | "Bir kez" yalnız sorulan işe; ajanın kendi programı kullanıcının klavyesini alamaz; tıklama kullanıcının tuttuğu tuşla karışmaz; reddedilen girdi odağı oynatmaz. |
+| S12 | Yazarken çıkan soru önce ok ya da fare ister | Sahibinin kararı (2026-12-24): yazı yazılırken çıkan ya da üstüne yazı yazılan soruda Enter ve rakamlar, ancak bir ok tuşundan ya da fare satıra geldikten sonra cevaplar. Esc her zaman "Hayır". |
 | B3b ✓ | Adanın eski kodunun silinmesi | Bitti (6108b6b, df94a1e). Kütüphaneye taşınan işin compositor'da kalan kopyası yok; `src/island.rs` ve `tests/headless/island.rs` 1.500 satırın altında; davranış aynı. |
 
 ## C. Shell parçaları
