@@ -31,8 +31,8 @@ Amaç: her kartın kontrolü hızlı ve güvenilir olsun.
 | Kart | İş | Bitti sayılır |
 |---|---|---|
 | A1 ✓ | `scripts/check` ve `scripts/install` | Bitti (2026-12-23). Tam kontrol yaklaşık 4–5 dakika. |
-| A2 ✓ | Titrek testler | Bitti (2026-12-23). Altı testin nedeni giderildi; test adımı 230 sn yerine yaklaşık 100 sn. |
-| A3 | `headless.rs` (10.320 satır) konulara bölünür | Davranış ve test sayısı aynı, hiçbir dosya 1.500 satırı geçmiyor. |
+| A2 | Titrek testler | Sürüyor: sekiz test düzeltildi (A2, A2b), test adımı 230 sn yerine 100–150 sn. Kalan: sabit beklemelerin taranması (A2c), tam kontrol art arda 5 kez temiz. |
+| A3 ✓ | `headless.rs` konulara bölündü | Bitti (2026-12-23). 17 dosya, en büyüğü 1.422 satır, test sayısı aynı. |
 | A4 | `agentwm-ui`'nin `paint.rs`, `step.rs`, `tests.rs` dosyaları bölünür | Çıkan pikseller aynı, testler aynı. |
 | A5 | Boşa çizilen kareler | Soru ve bildirim açıkken hiçbir şey kıpırdamıyorsa kare çizilmiyor (şimdi saniyede 144). |
 | A6 | Özelliksiz derleme | `--no-default-features` testleri derleniyor ve `scripts/check`'e giriyor. |
