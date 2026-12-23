@@ -561,6 +561,7 @@ impl State {
                 }
             }
         }
+        self.note_user_button(button, state);
         pointer.button(
             self,
             &ButtonEvent {

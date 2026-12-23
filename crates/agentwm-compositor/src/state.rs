@@ -114,6 +114,8 @@ pub struct State {
     pub binds: Vec<ResolvedBind>,
     /// Keys whose press triggered a binding; their release is not sent to clients.
     pub suppressed_keys: HashSet<u32>,
+    /// Mouse buttons the user holds down in a window.
+    pub user_buttons: HashSet<u32>,
     /// US layout, to match bindings by key position when the active layout gives a
     /// non-Latin symbol (e.g. `ğ` where US has `[`).
     pub us_keymap: Option<xkb::Keymap>,
@@ -391,6 +393,7 @@ impl State {
             config_path,
             binds: Vec::new(),
             suppressed_keys: HashSet::new(),
+            user_buttons: HashSet::new(),
             us_keymap: crate::input::us_keymap(),
             chord_layout: None,
             workspaces,

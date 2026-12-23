@@ -3,21 +3,22 @@
 //!
 //! The input goes through the user's own seat, since the user's programs (Chrome among them)
 //! may know no other, but straight to the window: none of it reaches the user's key bindings,
-//! the compositor's own window moving, or the permission question.
+//! the compositor's own window moving, or the permission question, and nothing an agent presses
+//! stays down after its request.
 
 use std::{sync::Arc, time::Instant};
 
 use agentwm_ipc::SeatEvent;
 use agentwm_layout::WindowId;
 use smithay::{
-    backend::input::{Axis, AxisSource, ButtonState, KeyState},
+    backend::input::{Axis, AxisSource, ButtonState, InputTime, KeyState},
     desktop::{PopupPointerGrab, find_popup_root_surface},
     input::{
-        keyboard::{FilterResult, Keycode},
+        keyboard::{FilterResult, KeyboardSource, Keycode},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
-    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
-    utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER},
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
     wayland::compositor::get_parent,
 };
 
@@ -88,34 +89,25 @@ impl State {
     ) -> Result<(), String> {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
-        // What a button held down sends everything to, wherever the pointer is. A menu's grab
-        // does not: it only keeps other programs' surfaces from getting anything.
+        // A menu's grab only keeps other programs' surfaces from getting anything; any other
+        // comes from a button held down.
         let menu = pointer
             .with_grab(|_, g| g.is::<PopupPointerGrab<State>>())
             .unwrap_or(false);
-        let held = pointer
-            .grab_start_data()
-            .filter(|_| !menu)
-            .map(|start| start.focus.map(|(s, _)| s));
-        let client = |s: &WlSurface| s.client().map(|c| c.id());
-        let own_client = self
-            .windows
-            .get(&id)
-            .and_then(|w| w.toplevel())
-            .and_then(|t| client(t.wl_surface()));
-        let busy = || "the user is holding a mouse button elsewhere; try again in a moment".into();
+        let dragging = !self.user_buttons.is_empty() || (pointer.is_grabbed() && !menu);
+        let users_keys = keyboard.pressed_keys();
         let mut at = pointer.current_location();
         for event in events {
             match event {
                 SeatEvent::Motion { .. }
                 | SeatEvent::Wheel { .. }
                 | SeatEvent::Button { pressed: true, .. } => {
-                    if let Some(start) = &held
-                        && !start
-                            .as_ref()
-                            .is_some_and(|s| !s.alive() || self.part_of_window(s, id))
-                    {
-                        return Err(busy());
+                    if dragging {
+                        return Err(
+                            "the user is holding a mouse button; nothing was done. Try again in a \
+                             moment"
+                                .into(),
+                        );
                     }
                     let moved = matches!(event, SeatEvent::Motion { .. });
                     if let SeatEvent::Motion { x, y } = event {
@@ -138,20 +130,7 @@ impl State {
                         });
                     }
                 }
-                // Let go even when something came over the window since the press; a menu
-                // entry's surface may be gone by then, so its program is enough.
-                SeatEvent::Button { pressed: false, .. } => {
-                    if let Some(start) = &held
-                        && !start
-                            .as_ref()
-                            .is_some_and(|s| !s.alive() || client(s) == own_client)
-                    {
-                        return Err(busy());
-                    }
-                }
-                SeatEvent::Key { pressed: true, .. }
-                | SeatEvent::Text { .. }
-                | SeatEvent::Keys { .. } => {
+                SeatEvent::Key { pressed: true, .. } => {
                     if !keyboard
                         .current_focus()
                         .is_some_and(|s| self.part_of_window(&s, id))
@@ -162,8 +141,23 @@ impl State {
                             id.0
                         ));
                     }
+                    if let SeatEvent::Key { code, .. } = event
+                        && users_keys.contains(&Keycode::new(code + 8))
+                        && !self.kept_from_windows(*code)
+                    {
+                        return Err(
+                            "the user is holding down a key this input needs; nothing was done. \
+                             Try again in a moment"
+                                .into(),
+                        );
+                    }
                 }
-                SeatEvent::Key { pressed: false, .. } | SeatEvent::Focus { .. } => {}
+                SeatEvent::Button { pressed: false, .. }
+                | SeatEvent::Key { pressed: false, .. }
+                | SeatEvent::Focus { .. } => {}
+                SeatEvent::Text { .. } | SeatEvent::Keys { .. } => {
+                    unreachable!("turned into keys before")
+                }
             }
         }
         Ok(())
@@ -171,7 +165,11 @@ impl State {
 
     /// Replays `events` into the user's window `id` for `agent`; the window is focused and
     /// shown first. Motion positions are relative to the window and stay inside it. Refused
-    /// when one of them would reach anything else.
+    /// when one of them would reach anything else, or would mix with what the user holds down.
+    ///
+    /// Nothing `events` press outlives the call: what they leave down is let go at its end, so
+    /// between two requests the seat holds only the user's own keys and buttons. No key binding,
+    /// question, stop key or lock can come in between.
     pub fn user_input(
         &mut self,
         agent: &str,
@@ -186,6 +184,17 @@ impl State {
             .get(&id)
             .cloned()
             .ok_or_else(|| format!("the user has no window {}", id.0))?;
+        let events = self.as_keys(events)?;
+        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let before = keyboard.modifier_state().serialized;
+        let presses = |e: &SeatEvent| matches!(e, SeatEvent::Key { pressed: true, .. });
+        if before.depressed | before.latched != 0 && events.iter().any(presses) {
+            return Err(
+                "the user is holding a modifier key (Shift, Ctrl, Alt or Super), which would \
+                 change what is typed; nothing was done. Try again in a moment"
+                    .into(),
+            );
+        }
         self.workspaces.focus_window(id);
         self.relayout();
         let rect = self
@@ -194,15 +203,16 @@ impl State {
             .ok_or("the window is not on screen")?
             .to_f64();
         let surface = window.toplevel().map(|t| t.wl_surface().clone());
-        let seat = self.seat.clone();
-        let pointer = seat.get_pointer().expect("seat has a pointer");
-        let keyboard = seat.get_keyboard().expect("seat has a keyboard");
+        let pointer = self.seat.get_pointer().expect("seat has a pointer");
         if keyboard.current_focus() != surface {
             keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
         }
         self.check_input(id, rect, &events)?;
         self.mark_touched(agent, id)?;
-        let time = smithay::backend::input::InputTime::now();
+        let time = InputTime::now();
+        let source = KeyboardSource::new_auxiliary();
+        let mut keys: Vec<u32> = Vec::new();
+        let mut buttons: Vec<u32> = Vec::new();
         for event in events {
             let serial = SERIAL_COUNTER.next_serial();
             match event {
@@ -217,19 +227,17 @@ impl State {
                     pointer.motion(self, under, &event);
                 }
                 SeatEvent::Button { button, pressed } => {
+                    // Only what these events pressed is theirs to let go.
+                    if buttons.contains(&button) == pressed {
+                        continue;
+                    }
                     self.point_at_window(id, serial, time);
-                    let state = if pressed {
-                        ButtonState::Pressed
+                    if pressed {
+                        buttons.push(button);
                     } else {
-                        ButtonState::Released
-                    };
-                    let event = ButtonEvent {
-                        button,
-                        state,
-                        serial,
-                        time,
-                    };
-                    pointer.button(self, &event);
+                        buttons.retain(|b| *b != button);
+                    }
+                    self.agents_button(button, pressed);
                 }
                 SeatEvent::Wheel { dx, dy } => {
                     self.point_at_window(id, serial, time);
@@ -244,28 +252,60 @@ impl State {
                     pointer.axis(self, frame);
                 }
                 SeatEvent::Key { code, pressed } => {
-                    let state = if pressed {
-                        KeyState::Pressed
+                    if keys.contains(&code) == pressed {
+                        continue;
+                    }
+                    if pressed {
+                        // An earlier click may have given the keyboard to something else.
+                        if !keyboard
+                            .current_focus()
+                            .is_some_and(|s| self.part_of_window(&s, id))
+                        {
+                            continue;
+                        }
+                        keys.push(code);
                     } else {
-                        KeyState::Released
-                    };
-                    // A key let go while something else has the keyboard is only noted.
-                    let ours = keyboard
-                        .current_focus()
-                        .is_some_and(|s| self.part_of_window(&s, id));
-                    keyboard.input::<(), _>(
-                        self,
-                        Keycode::new(code + 8),
-                        state,
-                        serial,
-                        time,
-                        |_, _, _| match ours {
-                            true => FilterResult::Forward,
-                            false => FilterResult::Intercept(()),
-                        },
-                    );
+                        keys.retain(|k| *k != code);
+                    }
+                    self.agents_key(source, code, pressed);
                 }
                 SeatEvent::Focus { .. } => {}
+                SeatEvent::Text { .. } | SeatEvent::Keys { .. } => {
+                    unreachable!("turned into keys above")
+                }
+            }
+            pointer.frame(self);
+        }
+        for code in keys.into_iter().rev() {
+            self.agents_key(source, code, false);
+        }
+        for button in buttons.into_iter().rev() {
+            self.agents_button(button, false);
+        }
+        pointer.frame(self);
+        // Caps Lock, a latch or a layout switch outlives its key: back to the user's.
+        let after = keyboard.modifier_state().serialized;
+        if after != before {
+            keyboard.with_xkb_state(self, |mut xkb| {
+                xkb.set_modifier_mask(
+                    before.depressed,
+                    before.latched,
+                    before.locked,
+                    before.layout_effective,
+                );
+            });
+        }
+        Ok(())
+    }
+
+    /// `events` with text and named keys as the presses and releases that type them in the
+    /// user's keyboard layout; fails when one has no key there.
+    fn as_keys(&mut self, events: Vec<SeatEvent>) -> Result<Vec<SeatEvent>, String> {
+        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let mut out = Vec::new();
+        let key = |code, pressed| SeatEvent::Key { code, pressed };
+        for event in events {
+            match event {
                 SeatEvent::Text { text } => {
                     let keysyms: Vec<_> = text.chars().map(crate::typing::char_keysym).collect();
                     let strokes =
@@ -277,14 +317,9 @@ impl State {
                             format!("these characters are not in the keyboard layout: {missing:?}")
                         })?;
                     for stroke in strokes {
-                        for &m in &stroke.mods {
-                            crate::agents::agent_key(self, &keyboard, m, true);
-                        }
-                        crate::agents::agent_key(self, &keyboard, stroke.key, true);
-                        crate::agents::agent_key(self, &keyboard, stroke.key, false);
-                        for &m in stroke.mods.iter().rev() {
-                            crate::agents::agent_key(self, &keyboard, m, false);
-                        }
+                        out.extend(stroke.mods.iter().map(|&m| key(m, true)));
+                        out.extend([key(stroke.key, true), key(stroke.key, false)]);
+                        out.extend(stroke.mods.iter().rev().map(|&m| key(m, false)));
                     }
                 }
                 SeatEvent::Keys { keys } => {
@@ -301,33 +336,85 @@ impl State {
                             format!("these keys are not in the keyboard layout: {missing:?}")
                         })?;
                     let mut held: Vec<u32> = Vec::new();
-                    for stroke in strokes {
-                        for code in stroke.mods.into_iter().chain([stroke.key]) {
-                            if !held.contains(&code) {
-                                crate::agents::agent_key(self, &keyboard, code, true);
-                                held.push(code);
-                            }
+                    for code in strokes
+                        .into_iter()
+                        .flat_map(|s| [s.mods, vec![s.key]].concat())
+                    {
+                        if !held.contains(&code) {
+                            out.push(key(code, true));
+                            held.push(code);
                         }
                     }
-                    for code in held.into_iter().rev() {
-                        crate::agents::agent_key(self, &keyboard, code, false);
-                    }
+                    out.extend(held.into_iter().rev().map(|code| key(code, false)));
                 }
+                event => out.push(event),
             }
-            pointer.frame(self);
         }
-        Ok(())
+        Ok(out)
+    }
+
+    /// Whether the user's press of `code` went to a binding, a question or a taken-over screen,
+    /// so that no window knows of it.
+    fn kept_from_windows(&self, code: u32) -> bool {
+        self.suppressed_keys.contains(&(code + 8)) || self.agent_keys.contains(&(code + 8))
+    }
+
+    /// A key of an agent's on the user's seat, from a source of its own: smithay lets a key go
+    /// only once every source has, and none of it runs through the user's key bindings.
+    fn agents_key(&mut self, source: KeyboardSource, code: u32, pressed: bool) {
+        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let keycode = Keycode::new(code + 8);
+        let state = if pressed {
+            KeyState::Pressed
+        } else {
+            KeyState::Released
+        };
+        let serial = SERIAL_COUNTER.next_serial();
+        let time = InputTime::now();
+        // The key that answered the question may still be down. The seat would swallow the same
+        // key from an agent, but the window never saw it: it gets the agent's directly.
+        if keyboard.pressed_keys().contains(&keycode) && self.kept_from_windows(code) {
+            keyboard.input_forward(self, keycode, state, serial, time, false);
+            return;
+        }
+        keyboard.input_from_source::<(), _>(
+            source,
+            self,
+            keycode,
+            state,
+            serial,
+            time,
+            |_, _, _| FilterResult::Forward,
+        );
+    }
+
+    fn agents_button(&mut self, button: u32, pressed: bool) {
+        let event = ButtonEvent {
+            button,
+            state: if pressed {
+                ButtonState::Pressed
+            } else {
+                ButtonState::Released
+            },
+            serial: SERIAL_COUNTER.next_serial(),
+            time: InputTime::now(),
+        };
+        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        pointer.button(self, &event);
+    }
+
+    /// Notes a button of the user's that goes to the windows.
+    pub fn note_user_button(&mut self, button: u32, state: ButtonState) {
+        match state {
+            ButtonState::Pressed => self.user_buttons.insert(button),
+            ButtonState::Released => self.user_buttons.remove(&button),
+        };
     }
 
     /// Buttons and the wheel go to what the pointer was last moved onto, which may be out of
     /// date: moves it, where it is, onto what is there now, or onto nothing when that is not
     /// part of window `id`.
-    fn point_at_window(
-        &mut self,
-        id: WindowId,
-        serial: smithay::utils::Serial,
-        time: smithay::backend::input::InputTime,
-    ) {
+    fn point_at_window(&mut self, id: WindowId, serial: smithay::utils::Serial, time: InputTime) {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let location = pointer.current_location();
         let under = self

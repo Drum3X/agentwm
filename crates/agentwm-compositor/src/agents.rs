@@ -850,7 +850,7 @@ pub(crate) fn strokes(
     }
 }
 
-pub(crate) fn agent_key(
+fn agent_key(
     state: &mut State,
     keyboard: &smithay::input::keyboard::KeyboardHandle<State>,
     code: u32,

@@ -3,6 +3,7 @@
 //!
 //! Taken from kwm-compositor (github.com/Drum3X/kwm, 645c13d).
 
+mod agent_keys;
 mod agents;
 mod alt_tab;
 #[cfg(feature = "glass")]

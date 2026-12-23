@@ -211,12 +211,11 @@ fn input_for_a_window_never_reaches_a_window_over_it() {
         desk.log("user")
     );
 
-    // Over two requests: the button is held on the window, the way over the other is refused,
-    // and letting go still works.
+    // Nothing is held over two requests: the button is let go at the end of the first.
     assert_eq!(desk.input(vec![motion(20, 20), button(true)]), Reply::Ok);
+    desk.wait_log("user", "seat0 button 272 false");
     desk.refused(vec![motion(x, y)], covered);
     assert_eq!(desk.input(vec![button(false)]), Reply::Ok);
-    desk.wait_log("user", "seat0 button 272 false");
 
     // The user's pointer is over the other window: no scrolling or clicking where it is.
     let user = desk.agentwm.window("user");

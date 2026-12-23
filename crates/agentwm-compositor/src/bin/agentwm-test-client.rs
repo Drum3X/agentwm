@@ -15,6 +15,7 @@
 //! `--fullscreen` asks to be fullscreen before the first commit, as games and video players do.
 //! `--log-input` binds every seat there is at start and writes a line per pointer and keyboard
 //! event to PATH, starting with the seat's name, and a line for each seat and screen it sees.
+//! Modifiers are logged as "mods HELD LOCKED", the two xkb masks.
 //! `--menu` (with `--log-input`) works like an app menu: a click on the window opens a 200x100
 //! popup of that colour that grabs the seat; a click on the popup opens a dialog (a child window
 //! titled "dialog", whose key lines end with " dialog") and closes the popup once the dialog
@@ -795,6 +796,11 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, App> 
                 app.log(format_args!("{seat} focus{suffix}"))
             }
             wl_keyboard::Event::Leave { .. } => app.log(format_args!("{seat} unfocus")),
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_locked,
+                ..
+            } => app.log(format_args!("{seat} mods {mods_depressed} {mods_locked}")),
             wl_keyboard::Event::Key { key, state, .. } => {
                 let pressed = state == wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed);
                 let on = self.keyboard_on.lock().unwrap().clone();
