@@ -174,6 +174,10 @@ pub struct State {
     pub island: crate::island::Island,
     /// Buttons of the user's pointer the island took when pressed: their release is its too.
     pub island_buttons: HashSet<u32>,
+    /// The key or button press being handled only woke the monitors on a question or step.
+    pub input_spent: bool,
+    /// The buttons of such presses, and whether each came over IPC, until let go.
+    pub spent_buttons: HashSet<(u32, bool)>,
     /// The compositor's own interface drawn with agentwm-ui.
     pub own_ui: crate::own_ui::OwnUi,
     /// What a key pressed while it is open asked of it, done once the key is handled.
@@ -422,6 +426,8 @@ impl State {
             switcher_look: Default::default(),
             island: Default::default(),
             island_buttons: HashSet::new(),
+            input_spent: false,
+            spent_buttons: HashSet::new(),
             own_ui: Default::default(),
             pending_switcher: None,
             events: Default::default(),

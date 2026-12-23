@@ -286,9 +286,7 @@ impl State {
             }
             Request::Key { code, pressed } => {
                 self.user_active();
-                if pressed {
-                    self.wake_monitors();
-                }
+                self.input_spent = pressed && self.wake_monitors();
                 let state = if pressed {
                     KeyState::Pressed
                 } else {
@@ -304,7 +302,9 @@ impl State {
             }
             Request::PointerMotion { x, y } => {
                 self.user_active();
-                self.wake_monitors();
+                if self.wake_monitors() {
+                    return Reply::Ok;
+                }
                 self.synthetic_input = true;
                 self.pointer_motion((x, y).into(), InputTime::now());
                 self.synthetic_input = false;
@@ -315,7 +315,9 @@ impl State {
             }
             Request::PointerMove { dx, dy } => {
                 self.user_active();
-                self.wake_monitors();
+                if self.wake_monitors() {
+                    return Reply::Ok;
+                }
                 let d = (dx, dy).into();
                 self.synthetic_input = true;
                 self.relative_pointer_motion(d, d, InputTime::now());
@@ -327,9 +329,7 @@ impl State {
             }
             Request::PointerButton { button, pressed } => {
                 self.user_active();
-                if pressed {
-                    self.wake_monitors();
-                }
+                self.input_spent = pressed && self.wake_monitors();
                 let state = if pressed {
                     ButtonState::Pressed
                 } else {

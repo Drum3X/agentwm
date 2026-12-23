@@ -15,13 +15,18 @@ impl State {
     /// Called for the user's own input that should light the screens again: a key or button
     /// press, pointer movement, scrolling, the start of a gesture or a touch. Key releases are
     /// left out, or letting go of the key that turned them off would turn them on again.
-    pub fn wake_monitors(&mut self) {
+    ///
+    /// True when that is all this input may do: a question or a handed-over step is up, and
+    /// nobody could see it.
+    pub fn wake_monitors(&mut self) -> bool {
         if !self.monitors_off {
-            return;
+            return false;
         }
         self.monitors_off = false;
         self.tty_wake_screens();
         self.needs_relayout = true;
         self.redraw_requested = true;
+        self.settle_again(true);
+        self.banner_shown()
     }
 }

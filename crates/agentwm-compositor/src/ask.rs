@@ -48,6 +48,9 @@ pub struct Asking {
     stamp: Option<SystemTime>,
     /// The question on screen, when it appeared, and its banner.
     shown: Option<(u64, Instant, Content)>,
+    /// The screens come back (from being off, or from another VT): the first frame on one
+    /// starts the settle time anew once more, since lighting them can take longer than it.
+    settle_on_frame: bool,
     /// A step an agent handed to the user, shown while no question is.
     hand_over: Option<HandOver>,
     next_hand_over: u64,
@@ -366,11 +369,28 @@ impl State {
         }
     }
 
+    /// What is up was out of sight until now, so its settle time starts anew; with
+    /// `on_frame` once more at the first frame a real screen shows.
+    pub fn settle_again(&mut self, on_frame: bool) {
+        self.asking.settle_on_frame = on_frame;
+        if let Some((_, since, _)) = &mut self.asking.shown {
+            *since = Instant::now();
+        }
+    }
+
+    /// A frame is on a real screen.
+    pub fn settle_on_frame(&mut self) {
+        if self.asking.settle_on_frame {
+            self.settle_again(false);
+        }
+    }
+
     /// A key press of the user's own keyboard: while a question is shown every key goes here.
+    /// One with a modifier held (not `plain`) answers nothing.
     /// Once it has been up a moment 1–4 or Esc answer, Up and Down move the highlight over
     /// the island's list and Enter picks the highlighted row; once the pointer has left the
     /// list the first of these only shows the highlight. True when it was taken.
-    pub fn question_key(&mut self, code: u32) -> bool {
+    pub fn question_key(&mut self, code: u32, plain: bool) -> bool {
         const KEY_ENTER: u32 = 28;
         const KEY_KP_ENTER: u32 = 96;
         const KEY_UP: u32 = 103;
@@ -378,7 +398,7 @@ impl State {
         let Some((_, since, _)) = &self.asking.shown else {
             return false;
         };
-        if since.elapsed() < SETTLE {
+        if !plain || since.elapsed() < SETTLE {
             return true;
         }
         // Enter must never grant a row the user cannot see.

@@ -7,7 +7,7 @@ use smithay::{
         KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
-        keyboard::{FilterResult, Keysym, ModifiersState, xkb},
+        keyboard::{FilterResult, Keysym, KeysymHandle, ModifiersState, xkb},
         pointer::{AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, MotionEvent},
     },
     utils::{Logical, Point, SERIAL_COUNTER},
@@ -33,10 +33,17 @@ impl State {
         ) {
             self.user_active();
         }
-        if self.monitors_off && wakes_monitors(&event) {
-            self.wake_monitors();
-        }
+        let spent = wakes_monitors(&event) && self.wake_monitors();
         self.pointer_visibility(&event);
+        if spent {
+            // Keys and buttons go on, to be dropped together with their release.
+            match event {
+                InputEvent::Keyboard { .. } | InputEvent::PointerButton { .. } => {
+                    self.input_spent = true;
+                }
+                _ => return,
+            }
+        }
         match event {
             InputEvent::Keyboard { event } => self.on_key::<I>(event),
             InputEvent::PointerMotion { event } => {
@@ -129,6 +136,7 @@ impl State {
 
     pub fn handle_key(&mut self, keycode: xkb::Keycode, key_state: KeyState, time: InputTime) {
         let raw: u32 = keycode.raw();
+        let spent = std::mem::take(&mut self.input_spent);
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
         let pressed = keyboard.pressed_keys();
         if key_state == KeyState::Pressed && pressed.is_empty() {
@@ -175,6 +183,11 @@ impl State {
                         FilterResult::Forward
                     };
                 }
+                // It woke the monitors, on a question nobody had seen yet.
+                if spent {
+                    state.suppressed_keys.insert(raw);
+                    return FilterResult::Intercept(None);
+                }
                 // An agent's question on screen takes the user's keys, and only theirs: agent
                 // input goes through the agents' own seats, never here.
                 // Keys sent over IPC in a real session never answer it: any of the user's processes
@@ -185,8 +198,18 @@ impl State {
                     state.suppressed_keys.insert(raw);
                     return FilterResult::Intercept(None);
                 }
-                if state.question_key(raw.saturating_sub(8)) {
+                // Switching to another VT and the stop key work over a question too. (Input that
+                // may not grant was turned away above.)
+                let vt = vt_key(handle.modified_sym(), state.backend_kind);
+                if vt.is_none() && state.question_shown() {
                     state.suppressed_keys.insert(raw);
+                    let hit = state.bound_action(mods, held, &handle);
+                    if hit == Some(Action::StopAgents) && !state.locked() {
+                        return FilterResult::Intercept(hit);
+                    }
+                    let plain = !(mods.ctrl || mods.alt || mods.shift || mods.logo)
+                        && held == HeldMods::default();
+                    state.question_key(raw.saturating_sub(8), plain);
                     return FilterResult::Intercept(None);
                 }
                 // The user's Esc closes an open error on the island; it goes nowhere else.
@@ -198,12 +221,8 @@ impl State {
                     state.suppressed_keys.insert(raw);
                     return FilterResult::Intercept(None);
                 }
-                let vt = handle.modified_sym().raw();
-                let first = Keysym::XF86_Switch_VT_1.raw();
-                if state.backend_kind == crate::BackendKind::Tty
-                    && (first..=Keysym::XF86_Switch_VT_12.raw()).contains(&vt)
-                {
-                    state.pending_vt = Some((vt - first + 1) as i32);
+                if vt.is_some() {
+                    state.pending_vt = vt;
                     state.suppressed_keys.insert(raw);
                     return FilterResult::Intercept(None);
                 }
@@ -214,30 +233,13 @@ impl State {
                 let Some(sym) = handle.raw_latin_sym_or_raw_current_sym() else {
                     return FilterResult::Forward;
                 };
-                let us_sym = (sym.raw() > 0xff)
-                    .then(|| {
-                        state
-                            .us_keymap
-                            .as_ref()
-                            .map(|k| us_sym(k, handle.raw_code()))
-                    })
-                    .flatten()
-                    .flatten();
-                let hit = state.binds.iter().find(|b| {
-                    matches(b, mods, held, sym)
-                        || us_sym.is_some_and(|us| matches(b, mods, held, us))
-                });
+                let hit = state.bound_action(mods, held, &handle);
                 // While the switcher is open its keys work with any modifiers, its own binds
                 // still move it, and nothing else reaches the windows or runs.
                 if state.switcher.is_some() {
                     state.suppressed_keys.insert(raw);
-                    if let Some(bind) = hit
-                        && matches!(
-                            bind.action,
-                            Action::NextWindow(_) | Action::PreviousWindow(_)
-                        )
-                    {
-                        return FilterResult::Intercept(Some(bind.action.clone()));
+                    if let Some(Action::NextWindow(_) | Action::PreviousWindow(_)) = hit {
+                        return FilterResult::Intercept(hit);
                     }
                     let base = handle.raw_syms().first().copied().unwrap_or(sym);
                     state.pending_switcher =
@@ -245,9 +247,9 @@ impl State {
                     return FilterResult::Intercept(None);
                 }
                 match hit {
-                    Some(bind) => {
+                    Some(action) => {
                         state.suppressed_keys.insert(raw);
-                        FilterResult::Intercept(Some(bind.action.clone()))
+                        FilterResult::Intercept(Some(action))
                     }
                     None if state.taken_over().is_some() => {
                         state.agent_keys.insert(raw);
@@ -290,6 +292,31 @@ impl State {
             }
         }
     }
+
+    /// What the user bound to this key press.
+    fn bound_action(
+        &self,
+        mods: &ModifiersState,
+        held: HeldMods,
+        handle: &KeysymHandle<'_>,
+    ) -> Option<Action> {
+        let sym = handle.raw_latin_sym_or_raw_current_sym()?;
+        let us = (sym.raw() > 0xff)
+            .then(|| us_sym(self.us_keymap.as_ref()?, handle.raw_code()))
+            .flatten();
+        let hit = self.binds.iter().find(|b| {
+            matches(b, mods, held, sym) || us.is_some_and(|us| matches(b, mods, held, us))
+        });
+        hit.map(|b| b.action.clone())
+    }
+}
+
+/// The VT that `sym` (Ctrl+Alt+F1…F12) switches to in a real session.
+fn vt_key(sym: Keysym, backend: crate::BackendKind) -> Option<i32> {
+    let first = Keysym::XF86_Switch_VT_1.raw();
+    let vt = sym.raw();
+    (backend == crate::BackendKind::Tty && (first..=Keysym::XF86_Switch_VT_12.raw()).contains(&vt))
+        .then(|| (vt - first + 1) as i32)
 }
 
 /// Whether input may answer an agent's question, hand-over or let agents go on. In a real
@@ -424,6 +451,16 @@ impl State {
         // when the screen was taken over or locked meanwhile.
         let grants = may_grant(self.synthetic_input, self.backend_kind);
         let pressed = state == ButtonState::Pressed;
+        // The click that woke the monitors on a question goes nowhere, nor does its release.
+        // (Kept apart by source: IPC input must not use up the user's own release.)
+        let click = (button, self.synthetic_input);
+        if std::mem::take(&mut self.input_spent) {
+            self.spent_buttons.insert(click);
+            return;
+        }
+        if !pressed && self.spent_buttons.remove(&click) {
+            return;
+        }
         match held_by_island(self.island_buttons.contains(&button), pressed, grants) {
             Some(true) => {
                 self.island_buttons.remove(&button);
@@ -803,6 +840,15 @@ mod tests {
         // Tests drive the nested and headless backends over IPC, standing in for the user.
         assert!(may_grant(true, BackendKind::Headless));
         assert!(may_grant(true, BackendKind::Winit));
+    }
+
+    #[test]
+    fn only_a_real_session_switches_vts() {
+        use crate::BackendKind;
+        let f3 = Keysym::XF86_Switch_VT_3;
+        assert_eq!(vt_key(f3, BackendKind::Tty), Some(3));
+        assert_eq!(vt_key(Keysym::F3, BackendKind::Tty), None);
+        assert_eq!(vt_key(f3, BackendKind::Headless), None);
     }
 
     #[test]

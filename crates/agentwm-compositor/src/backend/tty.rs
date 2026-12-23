@@ -900,6 +900,7 @@ impl State {
 
     fn activate_session(&mut self) {
         tracing::info!("session active again");
+        self.settle_again(true);
         let Some(tty) = tty_of(&mut self.backend) else {
             return;
         };
@@ -969,6 +970,7 @@ impl State {
             Err(e) => tracing::warn!("frame not shown: {e:?}"),
         }
         self.frames.shown(&name, std::time::Instant::now());
+        self.settle_on_frame();
         self.next_frame(crtc);
     }
 
