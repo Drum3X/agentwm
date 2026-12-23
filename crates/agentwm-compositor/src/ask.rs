@@ -197,6 +197,7 @@ impl State {
             };
         }
         a.next_hand_over += 1;
+        self.redraw_requested = true;
         if a.shown.is_none() {
             self.island.highlight = Highlight::on(Some(0));
             self.island.pointer = None;
@@ -243,9 +244,10 @@ impl State {
         let next = self.asking.questions.shown().cloned();
         let same =
             matches!((&next, &self.asking.shown), (Some(q), Some((t, _, _))) if q.ticket == *t);
-        if same {
+        if same || (next.is_none() && self.asking.shown.is_none()) {
             return;
         }
+        self.redraw_requested = true;
         self.island.pointer = None;
         self.island.highlight = Highlight::on(Some(if next.is_some() {
             crate::island::QUESTION_START
@@ -325,9 +327,7 @@ impl State {
         {
             self.asking.write();
         }
-        self.asking.shown = None;
         self.show_question();
-        self.redraw_requested = true;
     }
 
     /// The user's own click on row `row` of the island's list: it answers the question, or
@@ -397,6 +397,7 @@ impl State {
 
     /// Questions of stopped agents are dropped unanswered.
     pub fn drop_questions(&mut self) {
+        self.redraw_requested |= self.banner_shown();
         self.asking.questions.drop_agent(None);
         self.asking.shown = None;
         self.asking.hand_over = None;
@@ -527,6 +528,7 @@ impl State {
         if let Err(reply) = self.may(rule, reason, ticket) {
             return reply;
         }
+        self.redraw_requested |= crate::ipc::op_draws(&op);
         if self.needs_relayout {
             self.relayout();
         }

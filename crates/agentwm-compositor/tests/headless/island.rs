@@ -1356,7 +1356,7 @@ fn the_resting_island_draws_no_frames() {
                 ("AGENTWM_HEADLESS_TRACE", dir.to_str().unwrap()),
             ],
         );
-        // One line per frame drawn. Read from the file: a request over IPC draws one itself.
+        // One line per frame drawn. Read from the file: a picture over IPC draws one itself.
         let drawn = || {
             let text = std::fs::read_to_string(dir.join("glass-HEADLESS-1.txt"));
             text.unwrap_or_default().lines().count()
@@ -1421,4 +1421,81 @@ fn the_resting_island_draws_no_frames() {
         let _ = std::fs::remove_dir_all(&dir);
     };
     side_by_side(5, &["both", "question", "note", "error", "share"], scene);
+}
+
+/// An agent waiting for the user asks for the answer every 250 ms, as `agentwm mcp` does: that
+/// draws nothing, while a question or a step still comes and goes on a resting screen.
+#[test]
+fn an_agent_waiting_for_an_answer_draws_no_frames() {
+    side_by_side(2, &["question", "step"], |what| {
+        let name = format!("isl-wait-{what}");
+        let dir = std::env::temp_dir().join(format!("agentwm-{name}-trace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let env = [
+            ("AGENTWM_HEADLESS_DAMAGE", "1"),
+            ("AGENTWM_HEADLESS_ON_DEMAND", "1"),
+            ("AGENTWM_HEADLESS_TRACE", dir.to_str().unwrap()),
+        ];
+        let agentwm = piece_agentwm(&name, "dark", "white", "", &env);
+        let step = |ticket| {
+            let text = "type your password".into();
+            agentwm.send(Request::UserDesktop {
+                agent: "claude".into(),
+                op: agentwm_ipc::UserOp::HandOver { text },
+                reason: String::new(),
+                ticket,
+            })
+        };
+        let ask = |ticket| match *what {
+            "step" => step(ticket),
+            _ => piece_ask(&agentwm, ticket),
+        };
+        let drawn = || {
+            let text = std::fs::read_to_string(dir.join("glass-HEADLESS-1.txt"));
+            text.unwrap_or_default().lines().count()
+        };
+        // Waits until the list is open, or gone, and the screen rests.
+        let shows = |open: bool| {
+            wait_for(PATIENCE, || {
+                let h = island_frames(&dir).last().map_or(0.0, |f| f.h);
+                let before = drawn();
+                std::thread::sleep(Duration::from_millis(400));
+                ((if open { h > 100.0 } else { h < 60.0 }) && drawn() == before).then_some(())
+            })
+            .unwrap_or_else(|| panic!("{what}: open {open} never drawn"));
+        };
+        let start = || {
+            shows(false);
+            let Reply::Asked { ticket } = ask(None) else {
+                panic!("{what}: not asked")
+            };
+            shows(true);
+            ticket
+        };
+
+        let ticket = start();
+        let before = drawn();
+        for _ in 0..8 {
+            assert_eq!(ask(Some(ticket)), Reply::Asked { ticket }, "{what}");
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        assert_eq!(drawn() - before, 0, "{what}: drawn while waiting");
+        if *what == "step" {
+            agentwm.key(125, true);
+            user_tap(&agentwm, 28);
+            agentwm.key(125, false);
+        } else {
+            user_tap(&agentwm, 1);
+        }
+        shows(false);
+        let done = ask(Some(ticket));
+        assert_eq!(done == Reply::Ok, *what == "step", "{done:?}");
+
+        // Withdrawn: the user stops the agents.
+        start();
+        let action = "stop-agents".into();
+        agentwm.send(Request::Action { action });
+        shows(false);
+        let _ = std::fs::remove_dir_all(&dir);
+    });
 }

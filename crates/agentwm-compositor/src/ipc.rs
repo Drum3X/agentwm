@@ -10,7 +10,7 @@ use std::{
 };
 
 use agentwm_config::Action;
-use agentwm_ipc::{OutputInfo, Reply, Request};
+use agentwm_ipc::{OutputInfo, Reply, Request, UserOp};
 use anyhow::Context;
 use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic};
 
@@ -84,7 +84,9 @@ impl State {
                                         return Ok(PostAction::Remove);
                                     }
                                     Ok(req) => {
-                                        state.redraw_requested = true;
+                                        // Answering may do a layout that was waiting.
+                                        state.redraw_requested |=
+                                            draws(&req) || state.needs_relayout;
                                         // Looked up per request: the agent may have said hello since.
                                         let agent = peer.and_then(|pid| state.caller_agent(pid));
                                         state.handle_ipc_from(peer, agent.as_deref(), req)
@@ -466,6 +468,68 @@ impl State {
                 }
             }
         }
+    }
+}
+
+/// Whether `request` asks for a frame of the user's screens: those that only read do not, so
+/// that an agent asking again and again leaves a resting screen at rest. In doubt, it does.
+fn draws(request: &Request) -> bool {
+    match request {
+        Request::Version
+        | Request::Windows
+        | Request::Outputs
+        | Request::Workspaces
+        | Request::Agents
+        | Request::AgentBus { .. }
+        | Request::AgentLog { .. }
+        | Request::AgentReplay { .. }
+        | Request::AgentClipboard { text: None, .. }
+        | Request::RecordAgentAction { .. }
+        | Request::FrameStats { .. }
+        | Request::Events
+        | Request::Casts
+        | Request::Permissions => false,
+        // Mostly an agent asking for the answer again. A question or a step that comes or goes
+        // asks for the frame itself, and so does what the user allowed (`op_draws`).
+        Request::UserDesktop { .. } => false,
+        // A picture moves the island's motion on and drops a notice whose time is over.
+        Request::Screenshot { .. }
+        | Request::Action { .. }
+        | Request::Key { .. }
+        | Request::Swipe { .. }
+        | Request::PointerMotion { .. }
+        | Request::PointerMove { .. }
+        | Request::PointerButton { .. }
+        | Request::AgentHello { .. }
+        | Request::Launch { .. }
+        | Request::AgentInput { .. }
+        | Request::AgentAction { .. }
+        | Request::AgentClose { .. }
+        | Request::AgentClipboard { text: Some(_), .. }
+        | Request::DebugGlass { .. }
+        | Request::DebugControls { .. }
+        | Request::AgentNotification { .. }
+        | Request::AgentNotify { .. }
+        | Request::Revoke { .. } => true,
+    }
+}
+
+/// The same for what an agent does on the user's desktop once it is allowed.
+pub fn op_draws(op: &UserOp) -> bool {
+    match op {
+        UserOp::Desktop
+        | UserOp::Notifications { .. }
+        | UserOp::Clipboard { text: None }
+        | UserOp::A11y { touch: false, .. } => false,
+        UserOp::Screenshot { .. }
+        | UserOp::Action { .. }
+        | UserOp::Focus { .. }
+        | UserOp::Close { .. }
+        | UserOp::HandOver { .. }
+        | UserOp::Launch { .. }
+        | UserOp::A11y { touch: true, .. }
+        | UserOp::Input { .. }
+        | UserOp::Clipboard { text: Some(_) } => true,
     }
 }
 

@@ -53,6 +53,7 @@ not (
   | test(=glass::moving_islands_reach_for_each_other_and_let_go_once_they_settle)
   | test(=island::a_pressed_dark_glass_button_lights_up_but_its_words_stay_readable)
   | test(=island::a_takeover_and_a_lock_let_go_of_the_islands_glass)
+  | test(=island::an_agent_waiting_for_an_answer_draws_no_frames)
   | test(=island::only_the_users_own_pointer_moves_or_lights_the_islands_glass)
   | test(=island::the_island_moves_on_every_refresh_and_rests_without_painting)
   | test(=island::the_island_page_is_a_button_that_grows_lists_and_buds_islets)
