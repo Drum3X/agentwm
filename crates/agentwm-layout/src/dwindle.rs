@@ -307,10 +307,13 @@ fn cut_rects(axis: Axis, ratio: f64, r: Rect, gap: f64) -> (Rect, Rect) {
 }
 
 /// The smallest size a part of the tree needs: side by side the widths add up, stacked the
-/// heights do.
+/// heights do. A window needs at least the one pixel that `fit` gives every part.
 fn min_of(node: &Node, natural: Rect, mins: &MinSizes, gap: f64) -> (f64, f64) {
     match node {
-        Node::Leaf(id) => mins.get(id).copied().unwrap_or_default(),
+        Node::Leaf(id) => {
+            let (w, h) = mins.get(id).copied().unwrap_or_default();
+            (w.max(1.0), h.max(1.0))
+        }
         Node::Split(s) => {
             let axis = axis_in(s, natural);
             let (na, nb) = cut_rects(axis, s.ratio, natural, gap);
@@ -661,5 +664,18 @@ mod tests {
         assert!(l.apply(Command::AdjustWidth(0.25)));
         let p = l.arrange(AREA);
         assert!(rect(&p, 2).h > rect(&p, 1).h);
+    }
+
+    /// A window without a smallest size still takes a pixel, which must not come out of the
+    /// room of the window next to it.
+    #[test]
+    fn a_nested_window_gets_its_smallest_width() {
+        let mut l = layout(3);
+        l.set_min_sizes(&MinSizes::from([(WindowId(3), (1500.0, 0.0))]));
+        // 2000x600 work area: 1 | 2 | 3, where 2 and 3 share what 1 leaves them.
+        let p = l.arrange(Rect::new(0.0, 0.0, 2016.0, 616.0));
+        assert_eq!(rect(&p, 1), Rect::new(8.0, 8.0, 483.0, 600.0));
+        assert_eq!(rect(&p, 2), Rect::new(499.0, 8.0, 1.0, 600.0));
+        assert_eq!(rect(&p, 3), Rect::new(508.0, 8.0, 1500.0, 600.0));
     }
 }
