@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Installs the pushed HEAD on this machine through the owner's NixOS config: updates its agentwm
+# input, switches, then commits and pushes its flake.lock.
+# Usage: scripts/install
+#
+# AGENTWM_CONFIG_DIR: the config repository (default /home/drum3x/Config).
+# AGENTWM_INSTALLED_BIN: where the installed binary is looked up after the switch.
+# Full output: target/install.log.
+set -euo pipefail
+
+# Without a terminal or an askpass program nothing below (sudo, ssh, git) can ask for a password:
+# it fails instead.
+if [ -z "${AGENTWM_INSTALL_DETACHED:-}" ]; then
+  exec env -u SUDO_ASKPASS -u NH_SUDO_ASKPASS -u SSH_ASKPASS -u GIT_ASKPASS \
+    AGENTWM_INSTALL_DETACHED=1 GIT_TERMINAL_PROMPT=0 setsid --wait "$0" "$@" < /dev/null
+fi
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+config=${AGENTWM_CONFIG_DIR:-/home/drum3x/Config}
+binary=${AGENTWM_INSTALLED_BIN:-/run/current-system/sw/bin/agentwm}
+log=$repo/target/install.log
+mkdir -p "$repo/target"
+: > "$log"
+
+restore_lock=
+finish() {
+  local status=$?
+  if [ "$status" -ne 0 ]; then
+    # Only this script's own change: the lock was clean when it started.
+    if [ -n "$restore_lock" ]; then
+      git -C "$config" checkout -q -- flake.lock || echo "could not restore $config/flake.lock"
+    fi
+    echo "INSTALL FAILED"
+  fi
+}
+trap finish EXIT
+
+refuse() {
+  echo "$1"
+  exit 1
+}
+
+run() {
+  echo "\$ $*" >> "$log"
+  if ! "$@" >> "$log" 2>&1; then
+    tail -n 30 "$log"
+    refuse "failed: $*"
+  fi
+}
+
+installed() {
+  local path
+  path=$(readlink -e "$binary") || refuse "no installed agentwm at $binary"
+  echo "INSTALLED $path"
+}
+
+cd "$repo"
+changes=$(git status --porcelain --untracked-files=no)
+[ -z "$changes" ] || refuse "refused: tracked files have uncommitted changes"
+run git fetch origin main
+head=$(git rev-parse HEAD)
+[ "$head" = "$(git rev-parse origin/main)" ] || refuse "refused: HEAD is not origin/main (push first)"
+subject=$(git log -1 --format='%h %s')
+
+cd "$config"
+changes=$(git status --porcelain -- flake.lock)
+[ -z "$changes" ] || refuse "refused: $config/flake.lock is already modified"
+restore_lock=1
+run nix flake update agentwm
+locked=$(jq -r '.nodes[.nodes.root.inputs.agentwm].locked.rev' flake.lock)
+[ "$locked" = "$head" ] || refuse "the lock has agentwm $locked, not $head"
+changes=$(git status --porcelain -- flake.lock)
+if [ -z "$changes" ]; then
+  echo "flake.lock already has $subject; nothing to do"
+  installed
+  exit 0
+fi
+
+echo "switching to $subject"
+run just switch
+restore_lock=
+run git commit -m "agentwm: $subject" -- flake.lock
+run git push
+installed

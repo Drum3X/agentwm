@@ -13,7 +13,7 @@ Where things are written (docs are in Turkish, plain language; code, identifiers
 ## How work runs
 
 - Work moves in **cards** from `docs/ROADMAP.md`: one outcome, one commit, about 15-30 minutes. Split a bigger one before starting it.
-- **Main session (orchestrator):** talks with the owner, settles design questions, briefs one worker at a time, runs the full check and the install, looks at the result, updates the docs' state. It does not write code.
+- **Main session (orchestrator):** talks with the owner, settles design questions, briefs one worker at a time, runs the full check (`scripts/check`) and the install (`scripts/install`), looks at the result, updates the docs' state. It does not write code.
 - **Worker (subagent):** does one card. Reads only what the brief names, runs only the tests its change touches, commits, reports, stops. It does not run the full check, install, or start the next card.
 - **Reviewer (fresh subagent, read-only):** for visible changes. Compares screenshots and the diff with `docs/TASARIM.md` and reports only real violations.
 - Workers run one after another; two at once only when they touch different crates and each has its own worktree.
@@ -31,7 +31,7 @@ Where things are written (docs are in Turkish, plain language; code, identifiers
 
 - Everything runs in the dev shell: `nix develop -c <command>`.
 - While working: `cargo test -p <crate> <filter>`; compositor behaviour: `cargo test -p agentwm-compositor --test headless <filter>`.
-- Full check before a push: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `nix build .#default` when dependencies, the flake or new files are involved.
+- Full check before a push: `scripts/check` (formatting, clippy, all tests; logs in `target/check/`), with `--nix` when dependencies, the flake or new files are involved.
 - Every change needs evidence. Layout logic: unit and property tests. Compositor behaviour: an integration test or a nested run, with a screenshot when it is visual. Agent API: MCP tests and a run of the agent task tests. "It compiles" is not evidence.
 - A flaky test is a bug: fix its cause, do not just rerun it.
 

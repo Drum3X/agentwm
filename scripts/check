@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# The full check before a push: formatting, clippy and every test, in the dev shell.
+# Usage: scripts/check [--nix]   (--nix also builds the package)
+#
+# Prints one line per step; each step's full output is in target/check/<step>.log.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+cd "$repo"
+logs=target/check
+
+case "${1:-}" in
+  "" | --nix) ;;
+  *) echo "usage: scripts/check [--nix]" >&2; exit 2 ;;
+esac
+
+if [ "${AGENTWM_CHECK_IN_SHELL:-}" != "$repo" ]; then
+  mkdir -p "$logs"
+  rm -f "$logs"/*
+  status=0
+  AGENTWM_CHECK_IN_SHELL=$repo nix develop "$repo" -c "$repo/scripts/check" "$@" \
+    2> "$logs/shell.log" || status=$?
+  if [ ! -e "$logs/started" ]; then
+    tail -n 30 "$logs/shell.log"
+    echo "CHECK FAILED (dev shell)"
+    exit 1
+  fi
+  exit "$status"
+fi
+touch "$logs/started"
+
+# The names of the failed tests, and the test binaries that failed (one that crashes names no test).
+failed_tests() {
+  awk '
+    /^test .* \.\.\. FAILED$/ { sub(/^test /, "  "); sub(/ \.\.\. FAILED$/, ""); print; next }
+    /^failures:$/ { list = 1; next }
+    list && /^    [^ ]/ { sub(/^    /, "  "); print; next }
+    /^error: .*targets? failed:$/ { targets = 1; list = 0; next }
+    targets && /^    `/ { sub(/^    /, "  in "); print; next }
+    /^test result:/ { list = 0 }
+  ' "$1" | awk '!seen[$0]++'
+}
+
+step() {
+  local name=$1 log="$logs/$1.log" start=$SECONDS names=""
+  shift
+  if "$@" > "$log" 2>&1 < /dev/null; then
+    printf '%-7s ok      %4ds\n' "$name" $((SECONDS - start))
+    return
+  fi
+  printf '%-7s FAILED  %4ds  %s\n' "$name" $((SECONDS - start)) "$log"
+  if [ "$name" = test ]; then
+    names=$(failed_tests "$log")
+  fi
+  if [ -n "$names" ]; then
+    printf '%s\n' "$names"
+  else
+    tail -n 30 "$log"
+  fi
+  echo "CHECK FAILED ($name)"
+  exit 1
+}
+
+step fmt cargo fmt --all --check
+step clippy cargo clippy --workspace --all-targets -- -D warnings
+step test cargo test --workspace --no-fail-fast
+if [ "${1:-}" = --nix ]; then
+  # Without the dev shell's libraries, which are not the ones nix itself was built with.
+  step nix env -u LD_LIBRARY_PATH nix build .#default
+fi
+echo "CHECK PASSED"
