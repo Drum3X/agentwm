@@ -33,7 +33,7 @@ Amaç: her kartın kontrolü hızlı ve güvenilir olsun.
 | A1 ✓ | `scripts/check` ve `scripts/install` | Bitti (2026-12-23). Tam kontrol yaklaşık 4–5 dakika. |
 | A2 ✓ | Titrek testler | Bitti (2026-12-23). Sabit beklemeler gerçek koşullara çevrildi; tam kontrol art arda 5 kez temiz, test adımı 230 sn yerine yaklaşık 100 sn. |
 | A3 ✓ | `headless.rs` konulara bölündü | Bitti (2026-12-23). 17 dosya, en büyüğü 1.422 satır, test sayısı aynı. |
-| A4 | `agentwm-ui`'nin `paint.rs`, `step.rs`, `tests.rs` dosyaları bölünür | Çıkan pikseller aynı, testler aynı. |
+| A4 ✓ | `agentwm-ui` dosyaları konulara bölündü | Bitti (2026-12-23). Her dosya 1.500 satırın altında; testler aynı, galeri görüntüleri eskisiyle ölçüm oynaması dışında aynı. |
 | A5 | Boşa çizilen kareler | Soru ve bildirim açıkken hiçbir şey kıpırdamıyorsa kare çizilmiyor (şimdi saniyede 144). |
 | A6 | Özelliksiz derleme | `--no-default-features` testleri derleniyor ve `scripts/check`'e giriyor. |
 
