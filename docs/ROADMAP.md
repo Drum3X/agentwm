@@ -34,7 +34,7 @@ Amaç: her kartın kontrolü hızlı ve güvenilir olsun.
 | A2 ✓ | Titrek testler | Bitti (2026-12-23). Sabit beklemeler gerçek koşullara çevrildi; tam kontrol art arda 5 kez temiz, test adımı 230 sn yerine yaklaşık 100 sn. |
 | A3 ✓ | `headless.rs` konulara bölündü | Bitti (2026-12-23). 17 dosya, en büyüğü 1.422 satır, test sayısı aynı. |
 | A4 ✓ | `agentwm-ui` dosyaları konulara bölündü | Bitti (2026-12-23). Her dosya 1.500 satırın altında; testler aynı, galeri görüntüleri eskisiyle ölçüm oynaması dışında aynı. |
-| A5 | Boşa çizilen kareler | Boşa çizim yokmuş: saniyede 144, her yenilemede çizen deneme ekranından geliyordu; gerçek ekranın kuralıyla sayı 0. Artık test bunu koruyor (`the_resting_island_draws_no_frames`). |
+| A5 ✓ | Boşa çizilen kareler | Boşa çizim yokmuş: saniyede 144, her yenilemede çizen deneme ekranından geliyordu; gerçek ekranın kuralıyla sayı 0. Artık test bunu koruyor (`the_resting_island_draws_no_frames`). |
 | A6 | Özelliksiz derleme | `--no-default-features` testleri derleniyor ve `scripts/check`'e giriyor. |
 
 ## B. Ada kütüphaneye taşınır
