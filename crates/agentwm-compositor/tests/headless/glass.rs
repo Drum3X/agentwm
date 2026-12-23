@@ -9,7 +9,7 @@ use crate::glass_support::{
     GLASS_CLIENT, SHELL, coordinate_wallpaper, glass_cost_agentwm, glass_counts, keep_shot,
 };
 use crate::measure::wallpaper;
-use crate::support::{Agentwm, Image, NO_ISLAND, PATIENCE, wait_for};
+use crate::support::{Agentwm, Image, NO_ISLAND, PATIENCE, side_by_side, wait_for};
 
 #[test]
 fn glass_turned_off_takes_islands_away_and_refuses_new_ones() {
@@ -210,11 +210,11 @@ fn glass_bends_its_rim_by_the_same_logical_amount_at_scale_one_and_two() {
         let _ = std::fs::remove_file(&wall);
         depths
     };
-    let one = seen(1);
-    let two = seen(2);
+    let both = side_by_side(2, &[1, 2], |scale| seen(*scale));
+    let (one, two) = (&both[0], &both[1]);
     let both: Vec<(f32, f32)> = one
         .iter()
-        .zip(&two)
+        .zip(two)
         .filter_map(|(a, b)| Some(((*a)?, (*b)?)))
         .collect();
     assert!(

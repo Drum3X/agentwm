@@ -822,7 +822,12 @@ impl State {
                 .ok_or_else(|| anyhow!("no screen"))?,
         };
         let (width, height, rgba) = self.capture_output(&output)?;
-        write_png(path, width, height, &rgba, fresh)
+        // Tests take thousands of these: speed counts there, not size.
+        let compression = match self.backend {
+            Backend::Headless(_) => png::Compression::NoCompression,
+            _ => png::Compression::default(),
+        };
+        write_png(path, width, height, &rgba, fresh, compression)
     }
 
     /// Screen `output` as it is shown now, as RGBA rows.
@@ -966,6 +971,7 @@ pub(crate) fn write_png(
     height: u32,
     rgba: &[u8],
     fresh: bool,
+    compression: png::Compression,
 ) -> anyhow::Result<()> {
     let file = if fresh {
         std::fs::File::create_new(path)
@@ -976,6 +982,7 @@ pub(crate) fn write_png(
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(compression);
     let mut writer = encoder.write_header()?;
     writer.write_image_data(rgba)?;
     Ok(())

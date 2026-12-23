@@ -40,7 +40,8 @@ fn frame() -> Duration {
 /// and how long it took with the GPU done (ms), the time the switcher moved by (ms), its scale
 /// and opacity, how many pictures the compositor's own interface has painted so far, and the
 /// animation clock the switcher moved by (ms; read later in the frame than its beginning). With
-/// `AGENTWM_HEADLESS_DUMP` set too, each such frame is also saved there as a PNG.
+/// `AGENTWM_HEADLESS_DUMP` set too, each such frame is also saved there as a PNG: whole, or only
+/// the part `x,y,w,h` when it says so.
 fn trace() -> Option<&'static (std::time::Instant, std::path::PathBuf)> {
     static TRACE: std::sync::OnceLock<Option<(std::time::Instant, std::path::PathBuf)>> =
         std::sync::OnceLock::new();
@@ -51,6 +52,34 @@ fn trace() -> Option<&'static (std::time::Instant, std::path::PathBuf)> {
             Some((std::time::Instant::now(), dir))
         })
         .as_ref()
+}
+
+fn dump_frame(
+    renderer: &mut GlesRenderer,
+    framebuffer: &smithay::backend::renderer::gles::GlesTarget<'_>,
+    size: smithay::utils::Size<i32, smithay::utils::Physical>,
+    path: &std::path::Path,
+) {
+    use smithay::{backend::renderer::ExportMem, utils::Rectangle};
+    let Ok(part) = std::env::var("AGENTWM_HEADLESS_DUMP") else {
+        return;
+    };
+    let part: Vec<i32> = part.split(',').filter_map(|n| n.parse().ok()).collect();
+    let rect = match part[..] {
+        [x, y, w, h] => Rectangle::new((x, y).into(), (w, h).into()),
+        _ => Rectangle::from_size((size.w, size.h).into()),
+    };
+    let saved = renderer
+        .copy_framebuffer(framebuffer, rect, Fourcc::Abgr8888)
+        .map_err(anyhow::Error::from)
+        .and_then(|m| {
+            let bytes = renderer.map_texture(&m)?;
+            let (w, h) = (rect.size.w as u32, rect.size.h as u32);
+            crate::render::write_png(path, w, h, bytes, false, png::Compression::NoCompression)
+        });
+    if let Err(err) = saved {
+        tracing::warn!("{}: {err}", path.display());
+    }
 }
 
 fn hz() -> Option<f64> {
@@ -310,24 +339,9 @@ impl State {
                     let _ = f.write_all(line.as_bytes());
                 }
             }
-            if dump && std::env::var_os("AGENTWM_HEADLESS_DUMP").is_some() {
-                use smithay::backend::renderer::ExportMem;
-                let rect = smithay::utils::Rectangle::from_size((mode.size.w, mode.size.h).into());
-                let bytes = data
-                    .renderer
-                    .copy_framebuffer(&framebuffer, rect, Fourcc::Abgr8888)
-                    .ok()
-                    .and_then(|m| data.renderer.map_texture(&m).ok().map(|b| b.to_vec()));
-                if let Some(bytes) = bytes {
-                    let path = trace.1.join(format!("p{:06}.png", screen.cycle));
-                    let _ = crate::render::write_png(
-                        &path,
-                        mode.size.w as u32,
-                        mode.size.h as u32,
-                        &bytes,
-                        false,
-                    );
-                }
+            if dump {
+                let path = trace.1.join(format!("p{:06}.png", screen.cycle));
+                dump_frame(&mut data.renderer, &framebuffer, mode.size, &path);
             }
         }
         if let Some(trace) = trace() {
@@ -360,26 +374,8 @@ impl State {
                 {
                     let _ = f.write_all(line.as_bytes());
                 }
-                if std::env::var_os("AGENTWM_HEADLESS_DUMP").is_some() {
-                    use smithay::backend::renderer::ExportMem;
-                    let rect =
-                        smithay::utils::Rectangle::from_size((mode.size.w, mode.size.h).into());
-                    let bytes = data
-                        .renderer
-                        .copy_framebuffer(&framebuffer, rect, Fourcc::Abgr8888)
-                        .ok()
-                        .and_then(|m| data.renderer.map_texture(&m).ok().map(|b| b.to_vec()));
-                    if let Some(bytes) = bytes {
-                        let path = trace.1.join(format!("{:06}.png", screen.cycle));
-                        let _ = crate::render::write_png(
-                            &path,
-                            mode.size.w as u32,
-                            mode.size.h as u32,
-                            &bytes,
-                            false,
-                        );
-                    }
-                }
+                let path = trace.1.join(format!("{:06}.png", screen.cycle));
+                dump_frame(&mut data.renderer, &framebuffer, mode.size, &path);
             }
         }
         if self.frames.recording {

@@ -642,7 +642,7 @@ fn a_pressed_dark_glass_button_lights_up_but_its_words_stay_readable() {
         .into_iter()
         .flat_map(|what| THEME_BACKGROUNDS.iter().map(move |bg| (what, *bg)))
         .collect();
-    let seen = side_by_side(4, &scenes, |((what, ([x, y], words)), bg)| {
+    let seen = side_by_side(5, &scenes, |((what, ([x, y], words)), bg)| {
         let name = format!("press-{what}-{bg}");
         let slow = "[animations]\nslowdown = 4.0\n";
         let agentwm = piece_agentwm(&name, "dark", bg, slow, &[]);
@@ -772,7 +772,7 @@ fn the_island_moves_on_every_refresh_and_rests_without_painting() {
                 ("AGENTWM_HEADLESS_HZ", "144"),
                 ("AGENTWM_HEADLESS_STEPPED", "1"),
                 ("AGENTWM_HEADLESS_TRACE", dir.to_str().unwrap()),
-                ("AGENTWM_HEADLESS_DUMP", "1"),
+                ("AGENTWM_HEADLESS_DUMP", "300,0,680,340"),
             ],
         );
         island_rested(&dir);
@@ -927,13 +927,11 @@ fn the_island_moves_on_every_refresh_and_rests_without_painting() {
                 ));
                 // The row that was selected keeps its words, now without the selection under them.
                 let first = answer.iter().find(|f| f.dt > 0.0).unwrap();
-                let shot = image::open(dir.join(format!("p{:06}.png", first.cycle)))
-                    .unwrap()
-                    .to_rgb8();
+                let shot = dumped(&dir, first.cycle).unwrap();
                 let bright = |row: u32| {
                     let y = list_row(first.h as u32 + 8, row);
                     let near = (y - 8..y + 8).flat_map(|y| (455..520).map(move |x| (x, y)));
-                    near.filter(|&(x, y)| luma(shot.get_pixel(x, y).0) > 150.0)
+                    near.filter(|&(x, y)| luma(shot.get_pixel(x - DUMP_X, y).0) > 150.0)
                         .count()
                 };
                 let rows: Vec<usize> = (0..5).map(bright).collect();
@@ -975,15 +973,22 @@ fn the_island_moves_on_every_refresh_and_rests_without_painting() {
     side_by_side(4, &["note", "error", "question", "share"], scene);
 }
 
+/// Where the part of the screen that `AGENTWM_HEADLESS_DUMP` saves begins (set above).
+const DUMP_X: u32 = 300;
+
+/// The dumped frame of refresh `cycle`: the screen from (`DUMP_X`, 0) on.
+fn dumped(dir: &Path, cycle: u64) -> Option<image::RgbImage> {
+    let frame = image::open(dir.join(format!("p{cycle:06}.png"))).ok()?;
+    Some(frame.to_rgb8())
+}
+
 /// The "!" as drawn in `frames`, from where its own glass starts to show to where it is apart (or
 /// back): neither its face nor its rim changes colour at once between two frames.
 fn bang_keeps_its_colour(dir: &Path, what: &str, frames: &[IslandFrame]) {
     let mut last: Option<(u64, [[f64; 3]; 2])> = None;
     let (mut most, mut seen) = ([0.0f64; 2], 0);
     for f in frames.iter().filter(|f| f.left > 0.7) {
-        let shot = image::open(dir.join(format!("p{:06}.png", f.cycle)))
-            .unwrap()
-            .to_rgb8();
+        let shot = dumped(dir, f.cycle).unwrap();
         let (cx, cy) = (640.0 - f.w / 2.0 + 16.0 - 42.0 * f.left, 24.0);
         // The mean of the face around the mark, and of the rim (it grows as it parts).
         let ring = |from: f64, to: f64| {
@@ -992,7 +997,7 @@ fn bang_keeps_its_colour(dir: &Path, what: &str, frames: &[IslandFrame]) {
                 for x in (cx as u32 - 24)..(cx as u32 + 24) {
                     let d = (x as f64 + 0.5 - cx).hypot(y as f64 + 0.5 - cy);
                     if d >= from && d < to {
-                        let p = shot.get_pixel(x, y).0;
+                        let p = shot.get_pixel(x - DUMP_X, y).0;
                         (0..3).for_each(|i| sum[i] += p[i] as f64);
                         n += 1.0;
                     }
@@ -1028,91 +1033,96 @@ fn bang_keeps_its_colour(dir: &Path, what: &str, frames: &[IslandFrame]) {
 /// a whole one.
 #[test]
 fn a_takeover_and_a_lock_let_go_of_the_islands_glass() {
-    let agentwm = piece_agentwm("isl-letgo", "dark", "colourful", "", &[]);
-    let log = |name: &str| agentwm.dir.join(format!("{name}.log"));
-    let read = |name: &str| std::fs::read_to_string(log(name)).unwrap_or_default();
-    agentwm.action(&format!(
-        "spawn {CLIENT} --app-id user --title t --fixed 300x200 --log-input {}",
-        log("user").display()
-    ));
-    agentwm.wait_for_window("user");
-    let _mcp = McpClient::start(&agentwm, "claude");
-    agentwm.send(Request::AgentInput {
-        agent: "claude".into(),
-        event: agentwm_ipc::SeatEvent::Motion { x: 10.0, y: 10.0 },
-    });
-    let button = |pressed| {
-        agentwm.send(Request::PointerButton {
-            button: 0x110,
-            pressed,
-        })
-    };
-    let pill = || {
-        let shot = agentwm.screenshot();
-        (0..14)
-            .flat_map(|y| (560..720).map(move |x| (x, y)))
-            .map(|(x, y)| shot.rgb(x, y))
-            .collect::<Vec<_>>()
-    };
-    let same = |a: &[[u8; 3]], b: &[[u8; 3]]| a.iter().zip(b).all(|(a, b)| close(*a, *b));
-    let settle = || std::thread::sleep(Duration::from_millis(4500));
-    let take_over = || agentwm.action("take-over-agent");
-    let give_back = || agentwm.chord(&[125, 42, 30]);
-    // How the island rests during a takeover (its note gone) and on the user's own desktop.
-    settle();
-    let own = pill();
-    take_over();
-    settle();
-    let taken = pill();
-    give_back();
-    settle();
-    assert!(same(&own, &pill()), "the desktop is back");
+    side_by_side(2, &["takeover", "lock"], |part| {
+        let agentwm = piece_agentwm(&format!("isl-letgo-{part}"), "dark", "colourful", "", &[]);
+        let log = |name: &str| agentwm.dir.join(format!("{name}.log"));
+        let read = |name: &str| std::fs::read_to_string(log(name)).unwrap_or_default();
+        agentwm.action(&format!(
+            "spawn {CLIENT} --app-id user --title t --fixed 300x200 --log-input {}",
+            log("user").display()
+        ));
+        agentwm.wait_for_window("user");
+        let button = |pressed| {
+            agentwm.send(Request::PointerButton {
+                button: 0x110,
+                pressed,
+            })
+        };
+        let pill = || {
+            let shot = agentwm.screenshot();
+            (0..14)
+                .flat_map(|y| (560..720).map(move |x| (x, y)))
+                .map(|(x, y)| shot.rgb(x, y))
+                .collect::<Vec<_>>()
+        };
+        let same = |a: &[[u8; 3]], b: &[[u8; 3]]| a.iter().zip(b).all(|(a, b)| close(*a, *b));
+        let settle = || std::thread::sleep(Duration::from_millis(4500));
+        let take_over = || agentwm.action("take-over-agent");
+        let give_back = || agentwm.chord(&[125, 42, 30]);
+        if *part == "takeover" {
+            let _mcp = McpClient::start(&agentwm, "claude");
+            agentwm.send(Request::AgentInput {
+                agent: "claude".into(),
+                event: agentwm_ipc::SeatEvent::Motion { x: 10.0, y: 10.0 },
+            });
+            // How the island rests during a takeover (its note gone) and on the user's own desktop.
+            settle();
+            let own = pill();
+            take_over();
+            settle();
+            let taken = pill();
+            give_back();
+            settle();
+            assert!(same(&own, &pill()), "the desktop is back");
 
-    let hold = || {
+            let hold = || {
+                agentwm.send(Request::PointerMotion { x: 610.0, y: 20.0 });
+                button(true);
+                std::thread::sleep(Duration::from_millis(500));
+                assert!(!same(&own, &pill()), "the press shows");
+            };
+            hold();
+            take_over();
+            settle();
+            assert!(same(&taken, &pill()), "still lit during the takeover");
+            button(false);
+            give_back();
+            settle();
+            assert!(same(&own, &pill()), "still lit after the takeover");
+            let w = agentwm.window("user");
+            let middle = ((w.x + w.width / 2) as f64, (w.y + w.height / 2) as f64);
+            user_click(&agentwm, middle.0, middle.1);
+            wait_for(PATIENCE, || {
+                read("user").contains("button 272 false").then_some(())
+            })
+            .expect("the window got a whole click");
+            assert_eq!(read("user").matches(" button ").count(), 2);
+            return;
+        }
+
         agentwm.send(Request::PointerMotion { x: 610.0, y: 20.0 });
         button(true);
-        std::thread::sleep(Duration::from_millis(500));
-        assert!(!same(&own, &pill()), "the press shows");
-    };
-    hold();
-    take_over();
-    settle();
-    assert!(same(&taken, &pill()), "still lit during the takeover");
-    button(false);
-    give_back();
-    settle();
-    assert!(same(&own, &pill()), "still lit after the takeover");
-    let w = agentwm.window("user");
-    let middle = ((w.x + w.width / 2) as f64, (w.y + w.height / 2) as f64);
-    user_click(&agentwm, middle.0, middle.1);
-    wait_for(PATIENCE, || {
-        read("user").contains("button 272 false").then_some(())
-    })
-    .expect("the window got a whole click");
-    assert_eq!(read("user").matches(" button ").count(), 2);
-
-    agentwm.send(Request::PointerMotion { x: 610.0, y: 20.0 });
-    button(true);
-    agentwm.action(&format!(
-        "spawn {CLIENT} --app-id locker --log-input {} --lock-session 0000ff",
-        log("locker").display()
-    ));
-    let locker = |line: &str| {
-        wait_for(PATIENCE, || read("locker").contains(line).then_some(()))
-            .unwrap_or_else(|| panic!("never {line}: {}", read("locker")));
-    };
-    locker("session locked");
-    button(false);
-    for pressed in [true, false] {
-        agentwm.key(28, pressed);
-    }
-    locker("session unlocked");
-    settle();
-    // The locker stays as a window with a title of its own: the pointer leaving changes nothing.
-    let unlocked = pill();
-    agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
-    settle();
-    assert!(same(&unlocked, &pill()), "still lit after the lock");
+        agentwm.action(&format!(
+            "spawn {CLIENT} --app-id locker --log-input {} --lock-session 0000ff",
+            log("locker").display()
+        ));
+        let locker = |line: &str| {
+            wait_for(PATIENCE, || read("locker").contains(line).then_some(()))
+                .unwrap_or_else(|| panic!("never {line}: {}", read("locker")));
+        };
+        locker("session locked");
+        button(false);
+        for pressed in [true, false] {
+            agentwm.key(28, pressed);
+        }
+        locker("session unlocked");
+        settle();
+        // The locker stays as a window with a title of its own: the pointer leaving changes nothing.
+        let unlocked = pill();
+        agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
+        settle();
+        assert!(same(&unlocked, &pill()), "still lit after the lock");
+    });
 }
 
 /// Every second of the dumped frames `cycles`, cropped to `region`, in rows of six.
@@ -1121,17 +1131,17 @@ fn piece_sheet(dir: &Path, cycles: &[u64], [x, y, w, h]: [u32; 4], path: &Path) 
     let cols = 6u32;
     let rows = (picked.len() as u32).div_ceil(cols).max(1);
     let (tw, th) = (w / 2, h / 2);
-    let mut sheet = image::RgbaImage::from_pixel(
+    let mut sheet = image::RgbImage::from_pixel(
         cols * (tw + 4),
         rows * (th + 4),
-        image::Rgba([128, 128, 128, 255]),
+        image::Rgb([128, 128, 128]),
     );
     for (i, cycle) in picked.iter().enumerate() {
-        let Ok(full) = image::open(dir.join(format!("p{cycle:06}.png"))) else {
+        let Some(full) = dumped(dir, *cycle) else {
             continue;
         };
         let tile = image::imageops::resize(
-            &image::imageops::crop_imm(&full.to_rgba8(), x, y, w, h).to_image(),
+            &image::imageops::crop_imm(&full, x - DUMP_X, y, w, h).to_image(),
             tw,
             th,
             image::imageops::FilterType::Triangle,

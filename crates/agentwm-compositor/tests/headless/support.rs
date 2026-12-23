@@ -239,13 +239,19 @@ impl Agentwm {
     /// Waits until the screen has refreshed `n` times, and gives how often it did: the
     /// compositor's own time, which slows down with the machine.
     pub(crate) fn refreshes(&self, n: usize) -> usize {
-        let mut seen = 0;
+        // How long one takes: a guess for a fast screen, then as measured.
+        let (mut seen, mut each) = (0, 0.008);
         wait_for(PATIENCE, || {
             self.send(Request::FrameStats { start: true });
+            let since = Instant::now();
             // Never shorter than a refresh, which could then miss them all.
-            let ms = (8 * (n - seen) as u64).clamp(17, 200);
-            std::thread::sleep(Duration::from_millis(ms));
-            seen += self.frames_counted();
+            let wait = (each * (n - seen) as f64).clamp(0.017, 0.2);
+            std::thread::sleep(Duration::from_secs_f64(wait));
+            let new = self.frames_counted();
+            if new > 0 {
+                each = since.elapsed().as_secs_f64() / new as f64;
+            }
+            seen += new;
             (seen >= n).then_some(seen)
         })
         .expect("the screen stopped refreshing")

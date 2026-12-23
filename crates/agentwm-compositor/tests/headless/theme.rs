@@ -112,7 +112,7 @@ fn the_glass_takes_the_theme_tint_and_a_faint_hint_of_what_is_behind_it() {
     ] {
         scenes.push((scene.to_string(), grey, theme));
     }
-    let shots = side_by_side(4, &scenes, |(name, wall, theme)| {
+    let shots = side_by_side(5, &scenes, |(name, wall, theme)| {
         tint_shots(name, *wall, theme)
     });
     let mut hint = Vec::new();
@@ -254,12 +254,19 @@ fn text_on_the_page_and_on_clear_glass_follows_the_page() {
     // In the halved tiles of `theme_page_tiles`: the clock "00:SS", and the "0" button's label.
     let clock = [18, 70, 100, 34];
     let label = [44, 81, 12, 10];
-    for (page, region) in [("slide", clock), ("buttons", label)] {
-        let dark = theme_page_tiles(page, "dark", &["white"]);
+    let scenes = [("slide", clock), ("buttons", label)];
+    let looks: Vec<_> = scenes
+        .into_iter()
+        .flat_map(|(page, _)| [(page, "dark", "white"), (page, "light", "black")])
+        .collect();
+    let tiles = side_by_side(4, &looks, |(page, look, bg)| {
+        theme_page_tiles(page, look, &[*bg])
+    });
+    for ((page, region), both) in scenes.into_iter().zip(tiles.chunks(2)) {
+        let (dark, light) = (&both[0], &both[1]);
         let (lo, _) = theme_extremes(&dark[0], region);
         eprintln!("{page} dark over white: darkest {lo:.0}");
         assert!(lo < 90.0, "{page}: no dark ink on a white page ({lo:.0})");
-        let light = theme_page_tiles(page, "light", &["black"]);
         let (_, hi) = theme_extremes(&light[0], region);
         eprintln!("{page} light over black: lightest {hi:.0}");
         assert!(hi > 170.0, "{page}: no light ink on a black page ({hi:.0})");

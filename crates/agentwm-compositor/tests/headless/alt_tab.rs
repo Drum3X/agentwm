@@ -171,10 +171,11 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
             [0.25f64, 0.5, 0.75].map(|v| ((r.x - r.w * k) as u32, (r.y + r.h * v) as u32))
         })
     };
-    for (tone, colour, rgb) in [
+    let tones = [
         ("light", "e8e8ee", [0xe8, 0xe8, 0xee]),
         ("dark", "1e1e22", [0x1e, 0x1e, 0x22]),
-    ] {
+    ];
+    side_by_side(2, &tones, |&(tone, colour, rgb)| {
         let agentwm = Agentwm::start(
             &format!("l6-alttab-{tone}"),
             &format!("[theme]\nappearance = \"{tone}\"\n[input.keyboard]\nlayout = \"us\"\n"),
@@ -297,7 +298,7 @@ fn alt_tab_opens_moves_its_selection_and_closes_on_the_kits_glass() {
         agentwm.key(ALT, false);
         agentwm.wait_for_pixels(&[((1270, 360), rgb), ((320, 360), rgb), ((960, 360), rgb)]);
         save("closed");
-    }
+    });
 }
 
 /// The switcher over many-coloured windows with its motions slowed down eight times: the
@@ -399,20 +400,20 @@ fn alt_tab_blurs_what_is_behind_it_and_its_motions_show_frame_by_frame() {
         wait(180);
         save(&format!("slide-{i}"));
     }
-    wait(4000);
+    agentwm.still();
     tap(TAB);
-    wait(4000);
+    agentwm.still();
     tap(TAB);
-    wait(4000);
+    agentwm.still();
     save("last");
     tap(TAB);
     for i in 1..=4 {
         wait(220);
         save(&format!("wrap-{i}"));
     }
-    wait(4000);
+    agentwm.still();
     tap(17);
-    wait(4000);
+    agentwm.still();
     save("label");
     tap(ESC);
     agentwm.key(ALT, false);
@@ -420,7 +421,7 @@ fn alt_tab_blurs_what_is_behind_it_and_its_motions_show_frame_by_frame() {
     save("closing-1");
     wait(400);
     save("closing-2");
-    wait(3000);
+    agentwm.still();
     save("closed");
 }
 
@@ -877,7 +878,7 @@ fn alt_tab_is_frosted_glass_whose_rim_draws_no_hooks_over_sharp_lines() {
             }
         }),
     ];
-    for (name, page) in pages {
+    side_by_side(3, &pages, |&(name, page)| {
         let file = wallpaper(&format!("alttab7-{name}"), page);
         let agentwm = Agentwm::start(
             &format!("alttab7-{name}"),
@@ -1014,7 +1015,7 @@ fn alt_tab_is_frosted_glass_whose_rim_draws_no_hooks_over_sharp_lines() {
                     .unwrap();
             }
         }
-    }
+    });
 }
 
 /// The Alt-Tab panel's material comes from `[theme] appearance`, not from the page under it, as
@@ -1079,7 +1080,7 @@ fn alt_tab_panel_material_follows_the_appearance_and_the_page_only_nudges_it() {
         .into_iter()
         .flat_map(|appearance| pages.map(|(name, page)| (appearance, name, page)))
         .collect();
-    let shots = side_by_side(4, &scenes, |(appearance, name, page)| {
+    let shots = side_by_side(5, &scenes, |(appearance, name, page)| {
         let tag = format!("alttab10-{appearance}-{name}");
         let file = wallpaper(&tag, page);
         let agentwm = Agentwm::start_with_env(

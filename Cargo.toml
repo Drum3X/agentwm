@@ -36,3 +36,13 @@ opt-level = 3
 # The interface is painted on the CPU: without this the shell and the paint tests crawl.
 [profile.dev.package.agentwm-ui]
 opt-level = 2
+
+# The tests go over whole pictures pixel by pixel, on both sides; a rebuild takes no longer.
+[profile.dev.package.agentwm-gfx]
+opt-level = 1
+
+[profile.dev.package.agentwm-text]
+opt-level = 2
+
+[profile.dev.package.agentwm-compositor]
+opt-level = 1

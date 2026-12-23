@@ -481,41 +481,50 @@ mod fill_tests {
     #[test]
     fn fills_and_clears_match_the_per_pixel_formula() {
         let (w, h) = (420, 330);
-        for (i, rect) in RECTS.iter().enumerate() {
-            for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
-                for radius in [0.0, 9.5, 40.0, 500.0] {
-                    for alpha in [1.0, 0.43] {
-                        let (lw, lh) = ((w as f32 * scale) as usize, (h as f32 * scale) as usize);
-                        let start = noise(lw * lh, i as u32 + 11);
-                        let colour = [0.2, 0.5, 0.9];
-                        let (mut a, mut b) = (start.clone(), start.clone());
-                        paint_ref::fill_alpha(*rect, radius, colour, alpha, scale, &mut a, lw);
-                        paint::fill_alpha(*rect, radius, colour, alpha, scale, &mut b, lw);
-                        assert!(bits(&a) == bits(&b), "fill {rect:?} {scale} {radius}");
-                        let (mut a, mut b) = (start.clone(), start.clone());
-                        paint_ref::clear_rounded_rect(*rect, radius, alpha, scale, &mut a, lw);
-                        paint::clear_rounded_rect(*rect, radius, alpha, scale, &mut b, lw);
-                        assert!(bits(&a) == bits(&b), "clear {rect:?} {scale} {radius}");
-                        let (mut a, mut b) = (start.clone(), start.clone());
-                        let (base_a, rgb_p) = (0.08 * alpha, 0.031 * alpha);
-                        paint_ref::flat_bed(*rect, base_a, rgb_p, scale, &mut a, lw);
-                        crate::widgets::slide_to_confirm::flat_bed(
-                            *rect, base_a, rgb_p, scale, &mut b, lw,
-                        );
-                        assert!(bits(&a) == bits(&b), "bed {rect:?} {scale}");
-                        let (mut a, mut b) = (start.clone(), start);
-                        let canvas = [400.0, 300.0];
-                        paint_ref::fill_backdrop_outside(
-                            canvas, *rect, radius, alpha, scale, &mut a, lw,
-                        );
-                        paint::fill_backdrop_outside(
-                            canvas, *rect, radius, alpha, scale, &mut b, lw,
-                        );
-                        assert!(bits(&a) == bits(&b), "backdrop {rect:?} {scale} {radius}");
+        // The rectangles on four threads.
+        let check = |part: usize| {
+            for (i, rect) in RECTS.iter().enumerate().filter(|(i, _)| i % 4 == part) {
+                for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+                    let (lw, lh) = ((w as f32 * scale) as usize, (h as f32 * scale) as usize);
+                    let noise = noise(lw * lh, i as u32 + 11);
+                    for radius in [0.0, 9.5, 40.0, 500.0] {
+                        for alpha in [1.0, 0.43] {
+                            let start = noise.clone();
+                            let colour = [0.2, 0.5, 0.9];
+                            let (mut a, mut b) = (start.clone(), start.clone());
+                            paint_ref::fill_alpha(*rect, radius, colour, alpha, scale, &mut a, lw);
+                            paint::fill_alpha(*rect, radius, colour, alpha, scale, &mut b, lw);
+                            assert!(bits(&a) == bits(&b), "fill {rect:?} {scale} {radius}");
+                            let (mut a, mut b) = (start.clone(), start.clone());
+                            paint_ref::clear_rounded_rect(*rect, radius, alpha, scale, &mut a, lw);
+                            paint::clear_rounded_rect(*rect, radius, alpha, scale, &mut b, lw);
+                            assert!(bits(&a) == bits(&b), "clear {rect:?} {scale} {radius}");
+                            let (mut a, mut b) = (start.clone(), start.clone());
+                            let (base_a, rgb_p) = (0.08 * alpha, 0.031 * alpha);
+                            paint_ref::flat_bed(*rect, base_a, rgb_p, scale, &mut a, lw);
+                            crate::widgets::slide_to_confirm::flat_bed(
+                                *rect, base_a, rgb_p, scale, &mut b, lw,
+                            );
+                            assert!(bits(&a) == bits(&b), "bed {rect:?} {scale}");
+                            let (mut a, mut b) = (start.clone(), start);
+                            let canvas = [400.0, 300.0];
+                            paint_ref::fill_backdrop_outside(
+                                canvas, *rect, radius, alpha, scale, &mut a, lw,
+                            );
+                            paint::fill_backdrop_outside(
+                                canvas, *rect, radius, alpha, scale, &mut b, lw,
+                            );
+                            assert!(bits(&a) == bits(&b), "backdrop {rect:?} {scale} {radius}");
+                        }
                     }
                 }
             }
-        }
+        };
+        std::thread::scope(|s| {
+            for part in 0..4 {
+                s.spawn(move || check(part));
+            }
+        });
     }
 }
 
