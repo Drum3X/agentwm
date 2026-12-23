@@ -34,7 +34,7 @@ Amaç: her kartın kontrolü hızlı ve güvenilir olsun.
 | A2 ✓ | Titrek testler | Bitti (2026-12-23). Sabit beklemeler gerçek koşullara çevrildi; tam kontrol art arda 5 kez temiz, test adımı 230 sn yerine yaklaşık 100 sn. |
 | A3 ✓ | `headless.rs` konulara bölündü | Bitti (2026-12-23). 17 dosya, en büyüğü 1.422 satır, test sayısı aynı. |
 | A4 ✓ | `agentwm-ui` dosyaları konulara bölündü | Bitti (2026-12-23). Her dosya 1.500 satırın altında; testler aynı, galeri görüntüleri eskisiyle ölçüm oynaması dışında aynı. |
-| A5 | Boşa çizilen kareler | Soru ve bildirim açıkken hiçbir şey kıpırdamıyorsa kare çizilmiyor (şimdi saniyede 144). |
+| A5 | Boşa çizilen kareler | Boşa çizim yokmuş: saniyede 144, her yenilemede çizen deneme ekranından geliyordu; gerçek ekranın kuralıyla sayı 0. Artık test bunu koruyor (`the_resting_island_draws_no_frames`). |
 | A6 | Özelliksiz derleme | `--no-default-features` testleri derleniyor ve `scripts/check`'e giriyor. |
 
 ## B. Ada kütüphaneye taşınır
@@ -45,7 +45,7 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 |---|---|---|
 | B0 **?** | Kalan görünüm soruları | Durgun adanın camı (berrak ya da buzlu) ve yan adacık boyları sahibiyle kararlaştırıldı. |
 | B1 | Durgun hâl, not ve hata | Üçü kütüphane bileşeniyle; ayrılan "!" ve yeniden açma çalışıyor. |
-| B2 | İzin sorusu ve devredilen adım | Liste kütüphaneden; ajan girdisi testi aynen geçiyor. |
+| B2 | İzin sorusu ve devredilen adım | Liste kütüphaneden; ajan girdisi testi aynen geçiyor. Ajan cevap beklerken de boşa kare yok (MCP her 250 ms soruyor ve her IPC isteği bir kare çizdiriyor: saniyede yaklaşık 4). |
 | B3 | Ekran paylaşımı ve eski kodun silinmesi | Kırmızı noktalı adacık; geçişte boş kare yok; eski çizim kodu yok. |
 
 ## C. Shell parçaları
