@@ -73,6 +73,14 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | S12 ✓ | Yazarken çıkan soru önce ok ya da fare ister | Bitti (bfaf36e). Sahibinin kararı (2026-12-24): yazı yazılırken çıkan ya da üstüne yazı yazılan soruda Enter ve rakamlar, ancak bir ok tuşundan ya da fare satıra geldikten sonra cevaplar. Esc her zaman "Hayır". |
 | B3b ✓ | Adanın eski kodunun silinmesi | Bitti (6108b6b, df94a1e). Kütüphaneye taşınan işin compositor'da kalan kopyası yok; `src/island.rs` ve `tests/headless/island.rs` 1.500 satırın altında; davranış aynı. |
 
+### Sahibinin denemesinden gelenler (2026-12-24), C1'den önce
+
+| Kart | İş | Bitti sayılır |
+|---|---|---|
+| D1 | Adanın arkasındaki pencere etkilenmesin | Fare hareketi, tekerlek ve dokunmatik hareketleri açık adadan arkadaki pencereye geçmiyor. |
+| D2 **?** | Görünüm seçenekleri | Tint, klavye vurgusu, kenar ışığı ve kapanış geçişi için resimli seçenekler; sahibi seçiyor. |
+| D3 | Seçilen görünüm uygulanır | Kütüphanede ve compositor'da aynı; `TASARIM.md` güncel, okunurluk en az 4,5:1. |
+
 ## C. Shell parçaları
 
 Her parça üç adım: tasarımı sahibiyle kararlaştır **?**, eksik bileşeni kütüphaneye ve galeriye ekle, sonra shell'e bağla ve yerini aldığı dış aracı Config'ten çıkar.
