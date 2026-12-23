@@ -770,10 +770,16 @@ fn the_island_moves_on_every_refresh_and_rests_without_painting() {
                 );
                 bang_keeps_its_colour(&dir, "split", &split);
                 check("bang-split", &split, [340, 0, 600, 100]);
+                // It swells under the pointer, a motion of its own that paints nothing: the click is
+                // measured from its rest, or a refresh between the two inputs would count as part of it.
+                let hover = island_motion(&dir, || {
+                    agentwm.send(Request::PointerMotion { x: 564.0, y: 24.0 });
+                });
+                let before = split.last().unwrap().paints;
+                assert!(hover.iter().all(|f| f.paints == before), "hover painted");
                 // Clicked, it melts back as the error opens again.
                 // Held for some refreshes: the press alone paints nothing more.
                 let merge = island_motion(&dir, || {
-                    agentwm.send(Request::PointerMotion { x: 564.0, y: 24.0 });
                     for pressed in [true, false] {
                         agentwm.send(Request::PointerButton {
                             button: 0x110,
