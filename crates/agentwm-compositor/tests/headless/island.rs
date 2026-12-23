@@ -768,6 +768,7 @@ fn the_island_moves_on_every_refresh_and_rests_without_painting() {
                         .any(|w| w[0].left < 0.5 && w[1].left >= 0.5),
                     "it parts over the motion"
                 );
+                bang_keeps_its_colour(&dir, "split", &split);
                 check("bang-split", &split, [340, 0, 600, 100]);
                 // Clicked, it melts back as the error opens again.
                 // Held for some refreshes: the press alone paints nothing more.
@@ -783,6 +784,17 @@ fn the_island_moves_on_every_refresh_and_rests_without_painting() {
                 });
                 assert!(merge.last().unwrap().left < 0.002, "the \"!\" melted in");
                 check("bang-merge", &merge, wide);
+
+                // Closed again, and another error: it melts back without the pointer
+                // swelling or lighting it.
+                agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
+                let _ = island_motion(&dir, || user_tap(&agentwm, 1));
+                let other = format!("{good}\n[layout]\nouter_gap = \"wider\"\n");
+                let merge = island_motion(&dir, || {
+                    std::fs::write(agentwm.dir.join("cfg/agentwm/config.toml"), other).unwrap()
+                });
+                assert!(merge.last().unwrap().left < 0.002, "the \"!\" melted in");
+                bang_keeps_its_colour(&dir, "merge", &merge);
 
                 // Fixed: the error goes and the note that it reloaded comes.
                 let cfg = agentwm.dir.join("cfg/agentwm/config.toml");
@@ -810,6 +822,20 @@ fn the_island_moves_on_every_refresh_and_rests_without_painting() {
                     piece_ask(&agentwm, Some(ticket)),
                     Reply::Error { .. }
                 ));
+                // The row that was selected keeps its words, now without the selection under them.
+                let first = answer.iter().find(|f| f.dt > 0.0).unwrap();
+                let shot = image::open(dir.join(format!("p{:06}.png", first.cycle)))
+                    .unwrap()
+                    .to_rgb8();
+                let bright = |row: u32| {
+                    let y = list_row(first.h as u32 + 8, row);
+                    let near = (y - 8..y + 8).flat_map(|y| (455..520).map(move |x| (x, y)));
+                    near.filter(|&(x, y)| luma(shot.get_pixel(x, y).0) > 150.0)
+                        .count()
+                };
+                let rows: Vec<usize> = (0..5).map(bright).collect();
+                eprintln!("question-close: bright pixels by row {rows:?}");
+                assert!(rows.iter().all(|n| (20..400).contains(n)), "{rows:?}");
                 check("question-close", &answer, [300, 0, 680, 340]);
             }
             _ => {
@@ -844,6 +870,146 @@ fn the_island_moves_on_every_refresh_and_rests_without_painting() {
         let _ = std::fs::remove_dir_all(&dir);
     };
     side_by_side(4, &["note", "error", "question", "share"], scene);
+}
+
+/// The "!" as drawn in `frames`, from where its own glass starts to show to where it is apart (or
+/// back): neither its face nor its rim changes colour at once between two frames.
+fn bang_keeps_its_colour(dir: &Path, what: &str, frames: &[IslandFrame]) {
+    let mut last: Option<(u64, [[f64; 3]; 2])> = None;
+    let (mut most, mut seen) = ([0.0f64; 2], 0);
+    for f in frames.iter().filter(|f| f.left > 0.7) {
+        let shot = image::open(dir.join(format!("p{:06}.png", f.cycle)))
+            .unwrap()
+            .to_rgb8();
+        let (cx, cy) = (640.0 - f.w / 2.0 + 16.0 - 42.0 * f.left, 24.0);
+        // The mean of the face around the mark, and of the rim (it grows as it parts).
+        let ring = |from: f64, to: f64| {
+            let (mut sum, mut n) = ([0.0; 3], 0.0);
+            for y in 0..60 {
+                for x in (cx as u32 - 24)..(cx as u32 + 24) {
+                    let d = (x as f64 + 0.5 - cx).hypot(y as f64 + 0.5 - cy);
+                    if d >= from && d < to {
+                        let p = shot.get_pixel(x, y).0;
+                        (0..3).for_each(|i| sum[i] += p[i] as f64);
+                        n += 1.0;
+                    }
+                }
+            }
+            sum.map(|s| s / n)
+        };
+        let r = 8.0 + 8.0 * f.left.min(1.0);
+        let now = [ring(9.0, r - 3.0), ring(r - 3.0, r - 0.5)];
+        if let Some((cycle, was)) = last
+            && f.cycle == cycle + 1
+        {
+            for (m, (a, b)) in most.iter_mut().zip(now.iter().zip(&was)) {
+                *m = (0..3).fold(*m, |m, i| m.max((a[i] - b[i]).abs()));
+            }
+            seen += 1;
+        }
+        last = Some((f.cycle, now));
+    }
+    eprintln!(
+        "bang {what}: over {seen} frames the face steps by {:.1}, the rim by {:.1}",
+        most[0], most[1]
+    );
+    assert!(seen > 2, "{what}: {seen} frames");
+    assert!(
+        most[0] < 8.0 && most[1] < 12.0,
+        "{what}: a jump of {most:?}"
+    );
+}
+
+/// When the user takes over an agent's screen, or locks theirs, with the pointer on the island
+/// and its button held, the glass lets go; the release then goes nowhere, and the next click is
+/// a whole one.
+#[test]
+fn a_takeover_and_a_lock_let_go_of_the_islands_glass() {
+    let agentwm = piece_agentwm("isl-letgo", "dark", "colourful", "", &[]);
+    let log = |name: &str| agentwm.dir.join(format!("{name}.log"));
+    let read = |name: &str| std::fs::read_to_string(log(name)).unwrap_or_default();
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id user --title t --fixed 300x200 --log-input {}",
+        log("user").display()
+    ));
+    agentwm.wait_for_window("user");
+    let _mcp = McpClient::start(&agentwm, "claude");
+    agentwm.send(Request::AgentInput {
+        agent: "claude".into(),
+        event: agentwm_ipc::SeatEvent::Motion { x: 10.0, y: 10.0 },
+    });
+    let button = |pressed| {
+        agentwm.send(Request::PointerButton {
+            button: 0x110,
+            pressed,
+        })
+    };
+    let pill = || {
+        let shot = agentwm.screenshot();
+        (0..14)
+            .flat_map(|y| (560..720).map(move |x| (x, y)))
+            .map(|(x, y)| shot.rgb(x, y))
+            .collect::<Vec<_>>()
+    };
+    let same = |a: &[[u8; 3]], b: &[[u8; 3]]| a.iter().zip(b).all(|(a, b)| close(*a, *b));
+    let settle = || std::thread::sleep(Duration::from_millis(4500));
+    let take_over = || agentwm.action("take-over-agent");
+    let give_back = || agentwm.chord(&[125, 42, 30]);
+    // How the island rests during a takeover (its note gone) and on the user's own desktop.
+    settle();
+    let own = pill();
+    take_over();
+    settle();
+    let taken = pill();
+    give_back();
+    settle();
+    assert!(same(&own, &pill()), "the desktop is back");
+
+    let hold = || {
+        agentwm.send(Request::PointerMotion { x: 610.0, y: 20.0 });
+        button(true);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!same(&own, &pill()), "the press shows");
+    };
+    hold();
+    take_over();
+    settle();
+    assert!(same(&taken, &pill()), "still lit during the takeover");
+    button(false);
+    give_back();
+    settle();
+    assert!(same(&own, &pill()), "still lit after the takeover");
+    let w = agentwm.window("user");
+    let middle = ((w.x + w.width / 2) as f64, (w.y + w.height / 2) as f64);
+    user_click(&agentwm, middle.0, middle.1);
+    wait_for(PATIENCE, || {
+        read("user").contains("button 272 false").then_some(())
+    })
+    .expect("the window got a whole click");
+    assert_eq!(read("user").matches(" button ").count(), 2);
+
+    agentwm.send(Request::PointerMotion { x: 610.0, y: 20.0 });
+    button(true);
+    agentwm.action(&format!(
+        "spawn {CLIENT} --app-id locker --log-input {} --lock-session 0000ff",
+        log("locker").display()
+    ));
+    let locker = |line: &str| {
+        wait_for(PATIENCE, || read("locker").contains(line).then_some(()))
+            .unwrap_or_else(|| panic!("never {line}: {}", read("locker")));
+    };
+    locker("session locked");
+    button(false);
+    for pressed in [true, false] {
+        agentwm.key(28, pressed);
+    }
+    locker("session unlocked");
+    settle();
+    // The locker stays as a window with a title of its own: the pointer leaving changes nothing.
+    let unlocked = pill();
+    agentwm.send(Request::PointerMotion { x: 5.0, y: 700.0 });
+    settle();
+    assert!(same(&unlocked, &pill()), "still lit after the lock");
 }
 
 /// Every second of the dumped frames `cycles`, cropped to `region`, in rows of six.

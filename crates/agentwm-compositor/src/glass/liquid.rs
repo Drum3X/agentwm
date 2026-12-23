@@ -262,7 +262,7 @@ impl LiquidElement {
 
     /// Faded in by `alpha` as a whole (a lens's own opacity only weakens its frost and bend).
     pub fn faded(mut self, alpha: f32) -> LiquidElement {
-        self.fade = alpha.clamp(0.0, 1.0);
+        self.fade = (self.lens.fade * alpha).clamp(0.0, 1.0);
         self
     }
 
@@ -391,6 +391,7 @@ impl LiquidElement {
             // The kit takes the colour of the page under the glass: white glass on a light
             // one, black on a dark one. Here the page is what is really under it.
             let mut lens = lens.clone();
+            let fade = lens.fade;
             let s = scale as f32;
             snap_to_canvas(&mut lens, canvas.loc, s);
             let mut light = None;
@@ -449,7 +450,7 @@ impl LiquidElement {
                 probe: probe.map(|p| (p, body, radius, scale)),
                 index: i,
                 light,
-                fade: 1.0,
+                fade,
                 tint: [0.0; 3],
                 screen: 0,
                 fresh_backdrop: true,

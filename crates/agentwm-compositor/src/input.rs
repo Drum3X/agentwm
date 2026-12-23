@@ -299,6 +299,18 @@ pub fn may_grant(synthetic: bool, backend: crate::BackendKind) -> bool {
     !synthetic || backend != crate::BackendKind::Tty
 }
 
+/// What the island does with a button event, when the user holds that button on it (`held`):
+/// `Some(true)` lets go, `Some(false)` drops the event, `None` leaves it to the rest. Only input
+/// that `grants` may let go of what the user holds; other input with the same button (over IPC in a
+/// real session) neither ends the press nor reaches a window as half a click.
+fn held_by_island(held: bool, pressed: bool, grants: bool) -> Option<bool> {
+    match (held, pressed, grants) {
+        (true, false, true) => Some(true),
+        (true, _, false) => Some(false),
+        _ => None,
+    }
+}
+
 /// Modifier keys that are physically held, read by their US-layout position. xkb options such as
 /// `grp:alt_shift_toggle` turn Shift (or Alt) into a layout switch while the other is held, so
 /// the xkb modifier state alone would never see Alt+Shift. Right Alt is left out: it is AltGr
@@ -408,28 +420,29 @@ impl State {
 
     pub fn pointer_button(&mut self, button: u32, state: ButtonState, time: InputTime) {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        // The island takes the whole click: the release of a press it took goes nowhere else, also
+        // when the screen was taken over or locked meanwhile.
+        let grants = may_grant(self.synthetic_input, self.backend_kind);
+        let pressed = state == ButtonState::Pressed;
+        match held_by_island(self.island_buttons.contains(&button), pressed, grants) {
+            Some(true) => {
+                self.island_buttons.remove(&button);
+                self.island_release();
+                return;
+            }
+            Some(false) => return,
+            None => {}
+        }
         if self.taken_over().is_some() {
             let pressed = state == ButtonState::Pressed;
             let event = agentwm_ipc::SeatEvent::Button { button, pressed };
             self.takeover_input(event, pointer.current_location());
             return;
         }
-        // The island answers only the user's own pointer, and takes the whole click: the
-        // release of a press it took goes nowhere either.
-        match state {
-            ButtonState::Pressed
-                if may_grant(self.synthetic_input, self.backend_kind)
-                    && !self.locked()
-                    && self.island_click(pointer.current_location()) =>
-            {
-                self.island_buttons.insert(button);
-                return;
-            }
-            ButtonState::Released if self.island_buttons.remove(&button) => {
-                self.island_release();
-                return;
-            }
-            _ => {}
+        // The island answers only the user's own pointer.
+        if pressed && grants && !self.locked() && self.island_click(pointer.current_location()) {
+            self.island_buttons.insert(button);
+            return;
         }
         self.glass_button(button, state == ButtonState::Pressed);
         if self.controls_take_button(state == ButtonState::Pressed) {
@@ -790,6 +803,26 @@ mod tests {
         // Tests drive the nested and headless backends over IPC, standing in for the user.
         assert!(may_grant(true, BackendKind::Headless));
         assert!(may_grant(true, BackendKind::Winit));
+    }
+
+    #[test]
+    fn only_input_that_grants_lets_go_of_what_the_user_holds_on_the_island() {
+        use crate::BackendKind;
+        let release =
+            |synthetic, backend| held_by_island(true, false, may_grant(synthetic, backend));
+        assert_eq!(
+            release(false, BackendKind::Tty),
+            Some(true),
+            "the user's own"
+        );
+        assert_eq!(release(true, BackendKind::Tty), Some(false), "IPC, dropped");
+        assert_eq!(release(true, BackendKind::Headless), Some(true));
+        // A press over IPC with the held button is dropped too, or its release would be missing.
+        assert_eq!(held_by_island(true, true, false), Some(false));
+        // Nothing held: the event goes on to the windows.
+        for (pressed, grants) in [(true, true), (true, false), (false, true), (false, false)] {
+            assert_eq!(held_by_island(false, pressed, grants), None);
+        }
     }
 
     #[test]

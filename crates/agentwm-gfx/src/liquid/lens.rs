@@ -102,6 +102,10 @@ pub struct Lens {
     /// preserves surface fade-in/fade-out on `border_alpha`.
     #[serde(default = "default_one")]
     pub surface_opacity: f32,
+    /// How much of it shows (0..=1, default 1): all of it, light and shadow included, over what
+    /// is behind. Glass that is fading melts into nothing (`cohere`).
+    #[serde(default = "default_one")]
+    pub fade: f32,
     /// A vibrancy material's backdrop range `[floor, cap]` (macOS's lighten/darken tint layer,
     /// see agentwm-compositor's `switcher::Material`): what shows through is clamped to it in
     /// place of the kit's face remap, before the fill (`color` at `refraction.frost`) covers it.
@@ -371,6 +375,7 @@ impl Lens {
             tabs_lens: false,
             fixed_color: false,
             surface_opacity: 1.0,
+            fade: 1.0,
             backdrop_range: None,
             probe_only: false,
         }
@@ -1003,7 +1008,7 @@ pub fn cohere(lenses: &mut [Lens], aims: &[f32]) {
     let pool: Vec<Melt> = lenses
         .iter()
         .enumerate()
-        .filter(|(_, m)| matches!(m.kind, Kind::Button | Kind::Tinted))
+        .filter(|(_, m)| m.fade >= 0.999 && matches!(m.kind, Kind::Button | Kind::Tinted))
         .map(|(index, m)| {
             let radius = m.radius.min(m.hx - 0.5).min(m.hy - 0.5).max(0.0);
             let band = if m.refraction.is_some() {

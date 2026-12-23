@@ -66,5 +66,5 @@ Ekranın üst ortasında, yalnız odaklı ekranda; compositor çizer. Hareketi, 
 - **Devredilen adım:** aynı liste; tıklama ya da Super+Enter / Super+Backspace. Oklar ve Enter pencereye gider.
 - **Ekran paylaşımı:** her zaman sağda, içinde yalnız kırmızı nokta olan yan adacık.
 - **Öncelik:** soru her zaman adayı ilk alır.
-- **Güvenlik:** tıklama, hover, ok, Enter ve Esc yalnız kullanıcının kendi seat'inden (`may_grant`). Gerçek oturumda IPC girdisi sayılmaz. Ajan soruyu cevaplayamaz, vurguyu oynatamaz, hatayı kapatamaz, paylaşımı durduramaz, camı şişiremez, ışıklandıramaz. Testler: `agent_input_cannot_answer_the_island_or_stop_the_share`, `only_the_users_own_pointer_moves_or_lights_the_islands_glass`.
+- **Güvenlik:** tıklama, hover, ok, Enter ve Esc yalnız kullanıcının kendi seat'inden (`may_grant`). Gerçek oturumda IPC girdisi sayılmaz. Ajan soruyu cevaplayamaz, vurguyu oynatamaz, hatayı kapatamaz, paylaşımı durduramaz, camı şişiremez, ışıklandıramaz. Kullanıcının basılı tuttuğu camı yalnız kendi bırakışı bırakır; devralma ve kilit başlayınca cam kendiliğinden bırakır. Testler: `agent_input_cannot_answer_the_island_or_stop_the_share`, `only_the_users_own_pointer_moves_or_lights_the_islands_glass`.
 - **Hareket:** içerik camın o anki gövdesine kırpılır; büyüme yalnız camı ve resimleri oynatır, yeniden boyama yoktur.

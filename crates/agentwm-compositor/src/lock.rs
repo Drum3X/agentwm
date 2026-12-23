@@ -44,6 +44,7 @@ impl SessionLockHandler for State {
         }
         self.preview = None;
         self.drop_questions();
+        self.island_let_go();
         self.lock.locked = true;
         self.lock.surfaces.clear();
         self.needs_relayout = true;

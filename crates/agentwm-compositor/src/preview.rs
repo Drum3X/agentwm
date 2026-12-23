@@ -125,6 +125,7 @@ impl State {
                     agent,
                     taken_over: true,
                 });
+                self.island_let_go();
                 self.release_agent_seat(agent);
                 let name = self.agents[agent].name.clone();
                 self.show_notice(

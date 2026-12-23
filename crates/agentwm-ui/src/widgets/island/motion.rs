@@ -17,6 +17,9 @@ const MAX_RADIUS: f32 = agentwm_gfx::design::LIST_RADIUS;
 const MELT: f32 = 16.0;
 /// How wide a tinted islet's neck is where it thins.
 const NECK: f32 = 10.0;
+/// How far a tinted islet has parted when its own glass starts to show over its droplet, and when
+/// it covers it. (Its neck is thin by the first.)
+const OWN_GLASS: [f32; 2] = [0.8, 0.96];
 /// Room kept around an islet on the lens's canvas.
 const ISLET_ROOM: f32 = 12.0;
 /// The frosted panel's blur once it has grown (agentwm-compositor's `switcher::PANEL_BLUR`).
@@ -360,9 +363,10 @@ impl IslandMotion {
         moving
     }
 
-    /// The glass of `frame` on a page of colour `surface`: the body's lens (`None`), with the
-    /// islets still melted into it, then one for each islet apart. The glass is `material` at
-    /// rest and frosts as it grows.
+    /// The glass of `frame` on a page of colour `surface`, front to back: the body's lens (`None`)
+    /// with the islets still melted into it, and one for each islet apart. A tinted islet's own
+    /// lens fades in over its droplet, before the body's, as it comes apart, so that the two
+    /// looks meet. The glass is `material` at rest and frosts as it grows.
     pub fn lenses(
         &self,
         frame: &IslandFrame,
@@ -382,19 +386,21 @@ impl IslandMotion {
         let centre = [lens.left + lens.cx, lens.top + lens.cy];
         let (l0, t0) = (lens.left, lens.top);
         let (mut x0, mut y0, mut x1, mut y1) = (l0, t0, l0 + lens.width, t0 + lens.height);
-        let mut out = Vec::new();
+        let (mut front, mut out) = (Vec::new(), Vec::new());
         let mut blob_used = false;
         for i in &frame.islets {
-            if i.apart {
+            let own = || {
                 let base = match self.button(Some(i.id)) {
                     Some(b) => b.lens(i.rect(), None, surface),
                     None => resting().lens(i.rect(), None, surface),
                 };
-                let l = match i.tint {
+                match i.tint {
                     Some(fill) => apply_material(base, Material::Tinted { fill, border: None }),
                     None => frosted(apply_material(base, material), grown, dark),
-                };
-                out.push((Some(i.id), l));
+                }
+            };
+            if i.apart {
+                out.push((Some(i.id), own()));
                 continue;
             }
             let ([cx, cy], r) = (i.centre, i.r);
@@ -406,6 +412,17 @@ impl IslandMotion {
             match i.tint {
                 Some(colour) if !blob_used => {
                     blob_used = true;
+                    let fade = smoothstep(OWN_GLASS[0], OWN_GLASS[1], i.part);
+                    if fade > 0.0 {
+                        let mut lens = own();
+                        lens.fade = fade;
+                        front.push((Some(i.id), lens));
+                    }
+                    // Under its own glass the droplet goes, and its shadow with it.
+                    let r = r * (1.0 - smoothstep(OWN_GLASS[1], 0.999, i.part));
+                    if r < 0.5 {
+                        continue;
+                    }
                     let (edge, towards) = match i.side {
                         Side::Left => (body[0], cx + r),
                         Side::Right => (body[0] + body[2], cx - r),
@@ -419,7 +436,7 @@ impl IslandMotion {
                         k,
                         neck: Some([(edge + towards) / 2.0 - centre[0], NECK]),
                         fade: None,
-                        material: Some(tinted_glass(colour)),
+                        material: Some(tinted_glass(colour, i.part)),
                     });
                 }
                 _ => lens.droplets.push([cx - centre[0], cy - centre[1], r, k]),
@@ -431,9 +448,9 @@ impl IslandMotion {
         lens.height = y1 - y0;
         lens.cx += l0 - x0;
         lens.cy += t0 - y0;
-        let mut all = vec![(None, lens)];
-        all.extend(out);
-        all
+        front.push((None, lens));
+        front.extend(out);
+        front
     }
 }
 
@@ -473,10 +490,10 @@ fn frosted(mut lens: Lens, grown: f32, dark: f32) -> Lens {
 }
 
 /// A tinted islet's glass while it is melted into the body: frosted glass wholly in `colour`
-/// (the L6c island's `red_glass`).
-fn tinted_glass(colour: Rgb) -> BlobMaterial {
+/// (the L6c island's `red_glass`), covering more as it parts, up to its own glass's plain colour.
+fn tinted_glass(colour: Rgb, part: f32) -> BlobMaterial {
     BlobMaterial {
-        frost: 0.85,
+        frost: lerp(0.85, 1.0, smoothstep(0.2, OWN_GLASS[1], part)),
         blur: PANEL_BLUR,
         bend_curve: 4.0,
         bend_depth: 1.0,

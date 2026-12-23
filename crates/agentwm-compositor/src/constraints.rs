@@ -61,6 +61,10 @@ impl State {
         let to: Point<f64, Logical> = (x, y).into();
         match hold {
             Hold::Locked => {
+                // A program holds the pointer: the island no longer has it.
+                if crate::input::may_grant(self.synthetic_input, self.backend_kind) {
+                    self.island_let_go();
+                }
                 pointer.frame(self);
                 return;
             }

@@ -890,9 +890,20 @@ impl State {
             }
         }
         let rest = screen.title.as_ref()?.size;
+        // Content that goes now loses its selection, and with it the colour of that row's words:
+        // painted once more, on this frame only, before it fades.
+        let shown = screen.motion.as_ref().and_then(|m| m.fades().content);
+        let going = shown.and_then(|(k, _)| screen.contents.iter_mut().find(|c| c.0 == k));
+        if let Some((_, b)) = going
+            && b.key != key
+            && b.white.is_some()
+            && !settle
+        {
+            let sheet = sheets.main[screen.sheet];
+            *b = build(own, sheet, b.key.clone(), screen_w, scale, None, b.close);
+        }
         let mut content = None;
         if !matches!(key.0, Content::Rest { .. }) {
-            let shown = screen.motion.as_ref().and_then(|m| m.fades().content);
             let same = shown
                 .and_then(|(k, _)| screen.contents.iter().position(|c| c.0 == k))
                 .filter(|&i| screen.contents[i].1.key == key);
@@ -1035,13 +1046,11 @@ impl State {
         };
         let built = shown(fades.content.map(|c| c.0));
         let leaving = shown(fades.leaving.map(|c| c.0));
-        for (b, a) in [
-            (built, alpha),
-            (leaving, fades.leaving.map_or(0.0, |l| l.1)),
-        ] {
-            if let Some(b) = b {
-                pictures.push((b.picture.clone(), place(b), a.clamp(0.0, 1.0), Some(clip)));
-            }
+        if let Some(b) = built {
+            pictures.push((b.picture.clone(), place(b), alpha, Some(clip)));
+        }
+        if let (Some(b), Some((_, a))) = (leaving, fades.leaving) {
+            pictures.push((b.picture.clone(), place(b), a.clamp(0.0, 1.0), Some(clip)));
         }
         let titles = [
             screen.title.as_ref().map(|b| (b, fades.label)),
@@ -1230,6 +1239,15 @@ impl State {
         self.island.held = None;
         self.island.feel();
         self.redraw_requested = true;
+    }
+
+    /// The user's pointer is no longer the island's (their screen is locked, or they work on an
+    /// agent's): no hover and no held press stays on it.
+    pub fn island_let_go(&mut self) {
+        let had = self.island.pointer.take().is_some() | self.island.at.take().is_some();
+        if had || self.island.held.is_some() || self.island.pressed {
+            self.island_release();
+        }
     }
 
     /// The user's Esc while an error is open on the island closes it; true when it did.
