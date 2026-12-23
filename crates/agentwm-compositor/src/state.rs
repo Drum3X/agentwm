@@ -948,6 +948,9 @@ impl State {
         self.refresh_output_management();
         if std::mem::take(&mut self.redraw_requested) {
             self.tty_queue_redraw();
+            if let crate::backend::Backend::Headless(data) = &mut self.backend {
+                data.queued = true;
+            }
         }
         self.tty_render_queued();
         if let Err(e) = self.display_handle.flush_clients() {

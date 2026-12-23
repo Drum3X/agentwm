@@ -971,3 +971,92 @@ fn the_island_page_is_a_button_that_grows_lists_and_buds_islets() {
     std::thread::sleep(Duration::from_millis(1000));
     assert_eq!(page.drawn(), rested, "drawn at rest at the end");
 }
+
+/// A question and a notice open together, and each piece of the island alone, rest without a
+/// frame drawn, on a screen that draws by a real screen's rule. A key, and a note's own
+/// timeout, still draw.
+#[test]
+#[cfg(feature = "glass")]
+fn the_resting_island_draws_no_frames() {
+    let scene = |part: &&str| {
+        let name = format!("isl-idle-{part}");
+        let dir = std::env::temp_dir().join(format!("agentwm-{name}-trace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let agentwm = piece_agentwm(
+            &name,
+            "dark",
+            "colourful",
+            "",
+            &[
+                ("AGENTWM_HEADLESS_DAMAGE", "1"),
+                ("AGENTWM_HEADLESS_HZ", "144"),
+                ("AGENTWM_HEADLESS_ON_DEMAND", "1"),
+                ("AGENTWM_HEADLESS_TRACE", dir.to_str().unwrap()),
+            ],
+        );
+        // One line per frame drawn. Read from the file: a request over IPC draws one itself.
+        let drawn = || {
+            let text = std::fs::read_to_string(dir.join("glass-HEADLESS-1.txt"));
+            text.unwrap_or_default().lines().count()
+        };
+        // Waits until 400 ms pass without a frame, then counts those of the next second.
+        let rest = |what: &str| {
+            wait_for(PATIENCE, || {
+                let before = drawn();
+                std::thread::sleep(Duration::from_millis(400));
+                (drawn() == before).then_some(())
+            })
+            .unwrap_or_else(|| panic!("{what}: never stops drawing"));
+            let before = drawn();
+            std::thread::sleep(Duration::from_secs(1));
+            let frames = drawn() - before;
+            eprintln!("{what}: {frames} frames in a second at rest");
+            assert_eq!(frames, 0, "{what}: drawn at rest");
+        };
+        let until = |what: &str, ok: &dyn Fn(IslandFrame) -> bool| {
+            wait_for(PATIENCE, || ok(*island_frames(&dir).last()?).then_some(()))
+                .unwrap_or_else(|| panic!("{part}: {what}"));
+        };
+        let ask = || {
+            assert!(matches!(piece_ask(&agentwm, None), Reply::Asked { .. }));
+            until("the list never opened", &|f| f.h > 250.0 && f.alpha > 0.99);
+        };
+        match *part {
+            "both" => {
+                drop(island_error(&agentwm));
+                until("the error never opened", &|f| f.w > 250.0);
+                ask();
+                until("the \"!\" never parted", &|f| f.left > 0.99);
+                rest("question and notice");
+                let before = drawn();
+                user_tap(&agentwm, 108);
+                wait_for(PATIENCE, || (drawn() > before).then_some(()))
+                    .expect("a key moved the highlight without a frame");
+                rest("question and notice after a key");
+            }
+            "question" => {
+                ask();
+                rest("question");
+            }
+            "note" => {
+                island_note(&agentwm);
+                until("the note never opened", &|f| f.w > 200.0);
+                rest("note");
+                until("the note never went by itself", &|f| f.w < 110.0);
+                rest("after the note");
+            }
+            "error" => {
+                drop(island_error(&agentwm));
+                until("the error never opened", &|f| f.w > 250.0);
+                rest("error");
+            }
+            _ => {
+                island_cast(&agentwm);
+                until("the share never showed", &|f| f.w > 200.0);
+                rest("share");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    };
+    side_by_side(5, &["both", "question", "note", "error", "share"], scene);
+}

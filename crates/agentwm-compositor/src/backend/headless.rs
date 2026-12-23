@@ -62,8 +62,17 @@ fn hz() -> Option<f64> {
     })
 }
 
+/// With `AGENTWM_HEADLESS_ON_DEMAND` a refresh is drawn only when something asked for it or
+/// moves, by the rule a real screen follows; otherwise every refresh is, also at rest.
+fn on_demand() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("AGENTWM_HEADLESS_ON_DEMAND").is_some())
+}
+
 pub struct HeadlessData {
     pub renderer: GlesRenderer,
+    /// Something asked for a redraw since the last refresh.
+    pub queued: bool,
     screens: HashMap<String, Screen>,
 }
 
@@ -115,6 +124,7 @@ pub fn init(
     }
     state.backend = Backend::Headless(Box::new(HeadlessData {
         renderer,
+        queued: true,
         screens: HashMap::new(),
     }));
     state.needs_relayout = true;
@@ -130,8 +140,13 @@ pub fn init(
             if let Some(now) = &mut state.stepped_clock {
                 *now += frame();
             }
-            for output in state.user_outputs() {
-                state.headless_frame(&output);
+            let draw = !on_demand() || state.headless_wants_frame();
+            for output in state.user_outputs().iter().filter(|_| draw) {
+                state.headless_frame(output);
+            }
+            if draw && on_demand() {
+                // A notice that goes by itself wakes a resting screen.
+                state.schedule_expiry();
             }
             next += frame();
             let now = std::time::Instant::now();
@@ -145,6 +160,15 @@ pub fn init(
 }
 
 impl State {
+    /// Whether a real screen would draw this refresh (`next_frame` in tty.rs).
+    fn headless_wants_frame(&mut self) -> bool {
+        let animating = self.animating();
+        let Backend::Headless(data) = &mut self.backend else {
+            return false;
+        };
+        std::mem::take(&mut data.queued) || animating
+    }
+
     /// One refresh of a screen: draw what changed, then tell the programs shown on it that
     /// their frame is on screen and they may draw the next one.
     fn headless_frame(&mut self, output: &Output) {
