@@ -903,6 +903,20 @@ fn the_island_moves_on_every_refresh_and_rests_without_painting() {
                 });
                 assert!(ask.last().unwrap().h > 250.0, "the list opened");
                 check("question-open", &ask, [300, 0, 680, 340]);
+                // The highlight the pointer leaves fades over 0.15 s, 22 refreshes, painting
+                // nothing; then the island rests. A key brings the selection back.
+                let row = list_row(ask.last().unwrap().h as u32 + 8, 0) as f64;
+                agentwm.send(Request::PointerMotion { x: 640.0, y: row });
+                agentwm.refreshes(4);
+                let fade = island_motion(&dir, || {
+                    agentwm.send(Request::PointerMotion { x: 640.0, y: 700.0 });
+                });
+                eprintln!("highlight-fade: {} frames", fade.len());
+                assert!((20..=24).contains(&fade.len()), "{} frames", fade.len());
+                assert_eq!(fade[0].paints, fade.last().unwrap().paints, "it painted");
+                std::thread::sleep(Duration::from_millis(700));
+                user_tap(&agentwm, 108);
+                agentwm.refreshes(4);
                 let answer = island_motion(&dir, || {
                     std::thread::sleep(Duration::from_millis(700));
                     user_tap(&agentwm, 1);

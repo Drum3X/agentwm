@@ -12,6 +12,8 @@ mod controls;
 mod dialog;
 mod fields;
 mod menus;
+
+pub use menus::highlight_fill;
 mod shapes;
 mod text;
 mod toaster;

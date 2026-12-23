@@ -596,7 +596,7 @@ impl Ui {
 /// own opacity.
 /// Gives the rect, colour and opacity, and whether it is the selection (its words take
 /// `Tokens::selection_text`).
-pub(crate) fn highlight_fill(
+pub fn highlight_fill(
     hl: &agentwm_gfx::design::Highlight,
     row: [f32; 4],
     slot: [f32; 4],

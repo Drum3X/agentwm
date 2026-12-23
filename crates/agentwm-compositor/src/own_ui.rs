@@ -23,7 +23,10 @@ pub mod frosted {
 use std::{collections::HashMap, time::Duration};
 
 use agentwm_gfx::liquid::{Lens, controls::Layer};
-use agentwm_ui::{Fonts, Node, Ui};
+use agentwm_ui::{
+    Fonts, Item, Node, Ui,
+    design::{Highlight, Reached},
+};
 use smithay::{
     backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
     utils::{Buffer, Rectangle, Transform},
@@ -41,6 +44,9 @@ pub struct OwnUi {
     panels: HashMap<(&'static str, u8), (String, MemoryRenderBuffer)>,
     /// Flat icon buttons' hover and press, set by the caller: part of what a sheet shows.
     icon_states: std::collections::BTreeMap<u32, (bool, bool)>,
+    /// The rows selected with the keyboard in select lists whose highlight the caller keeps:
+    /// their words' ink is part of what a sheet shows (the fill is the caller's picture).
+    list_rows: std::collections::BTreeMap<u32, Option<usize>>,
     /// How long each paint took, newest last, for the frame-time bench.
     pub paints: Vec<Duration>,
 }
@@ -79,6 +85,24 @@ impl OwnUi {
         self.ui().set_icon_button_state(id, hovered, pressed);
     }
 
+    /// Sets select list `id`'s highlight, which the compositor moves itself; only its words are
+    /// painted for it.
+    pub fn set_list_highlight(&mut self, id: u32, highlight: Highlight) {
+        let keyed = (highlight.reached == Reached::Keyboard).then_some(highlight.row);
+        self.list_rows.insert(id, keyed.flatten());
+        self.ui().set_list_highlight(id, highlight);
+    }
+
+    /// The places of the rows of the select lists in `node`, from its corner.
+    pub fn list_places(&mut self, node: &Node) -> Vec<[f32; 4]> {
+        let items = self.ui().layout(node, [0.0, 0.0], 0.0);
+        let rows = items.iter().filter_map(|i| match i {
+            Item::SelectList { rows, .. } => Some(rows.iter().map(|r| r.3)),
+            _ => None,
+        });
+        rows.flatten().collect()
+    }
+
     /// How big `node` lays out, logical pixels.
     pub fn measure(&mut self, node: &Node) -> [f32; 2] {
         self.ui().measure(node)
@@ -96,8 +120,8 @@ impl OwnUi {
     ) -> Painted {
         let scale = scale.max(1);
         let key = format!(
-            "{scale} {:.3} {surface:?} {:?} {node:?}",
-            dark, self.icon_states
+            "{scale} {:.3} {surface:?} {:?} {:?} {node:?}",
+            dark, self.icon_states, self.list_rows
         );
         if let Some(sheet) = self.sheets.get(name)
             && sheet.key == key
@@ -170,6 +194,13 @@ impl OwnUi {
         }
         self.paints.push(began.elapsed());
         painted
+    }
+
+    /// Sheet `name` as painted: premultiplied pixels and how many to a row.
+    #[cfg(test)]
+    pub fn pixels(&self, name: &str) -> (&[[f32; 4]], usize) {
+        let canvas = &self.sheets[name].canvas;
+        (&canvas.pixels, canvas.width)
     }
 
     /// Lets a sheet go, as when its piece closes.

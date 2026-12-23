@@ -13,14 +13,14 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use agentwm_gfx::design;
+use agentwm_gfx::design::{self, Highlight, Reached};
 use agentwm_gfx::{
     liquid::{Lens, Pointer, popup::morph},
     theme::Tokens,
 };
 use agentwm_ui::{
-    Align, Colour, IslandFrame, IslandMotion, IsletFrame, IsletWant, Material, Node, Side, Style,
-    text_style, ts,
+    Align, Colour, IslandFrame, IslandMotion, IsletFrame, IsletWant, Material, Node, SelectOption,
+    Side, Style, highlight_fill, select_list, text_style, ts,
 };
 use smithay::{
     backend::renderer::element::memory::MemoryRenderBuffer,
@@ -96,9 +96,6 @@ const ERROR_MAX: f32 = 640.0;
 const LIST_W: f32 = 400.0;
 /// Lines of an error shown at most.
 const MAX_LINES: usize = 10;
-/// A list row's height and the gap between rows (none: hit areas touch).
-const ROW_H: f32 = design::ROW_H;
-const ROW_GAP: f32 = design::ROW_GAP;
 /// The list's inset from the island's edge: where its highlight sits.
 const LIST_PAD: f32 = design::LIST_INSET;
 
@@ -111,6 +108,8 @@ const FADE_OUT: f32 = morph::CLOSE_FADE;
 
 /// The error's close button, a flat icon button of the kit.
 const CLOSE_ID: u32 = 0x4953_0002;
+/// The list of a question or a handed-over step.
+const LIST_ID: u32 = 0x4953_0003;
 
 /// What part of the island a point is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,8 +138,8 @@ struct Built {
     picture: Picture,
     size: [f32; 2],
     hits: Vec<(Hit, [f32; 4])>,
-    /// The list row selected with the keyboard and its words' colour.
-    white: Option<(usize, [f32; 3])>,
+    /// The list row selected with the keyboard: its words are in the selection's ink.
+    keyed: Option<usize>,
     /// The close button's hover and press.
     close: (bool, bool),
 }
@@ -217,10 +216,9 @@ pub struct Island {
     screens: HashMap<String, Screen>,
     /// The error the user closed: it waits as the red "!" until it changes or is fixed.
     pub closed: Option<String>,
-    /// The list row picked, and whether it is a keyboard selection (the start row or one the
-    /// arrow keys moved to): then it is the neutral selection.
-    pub highlight: usize,
-    pub keyed: bool,
+    /// The list's highlight: the row picked, and whether by the keyboard (the start row or one
+    /// the arrow keys moved to) or by the user's own pointer.
+    pub highlight: Highlight,
     /// The row or close button under the user's own pointer (never an agent's, never input
     /// sent over IPC in a real session), and whether its button is held there.
     pub pointer: Option<Hit>,
@@ -478,13 +476,7 @@ fn centred(child: Node, size: [f32; 2], own: &mut OwnUi) -> Node {
 
 /// The node for `content` at most `max_w` wide (the screen's room), with its controls' places
 /// from its corner, and its size.
-/// `white`: the list row selected with the keyboard (the neutral selection) and its words' colour.
-fn node(
-    own: &mut OwnUi,
-    content: &Content,
-    max_w: f32,
-    white: Option<(usize, [f32; 3])>,
-) -> (Node, Hits, [f32; 2]) {
+fn node(own: &mut OwnUi, content: &Content, max_w: f32) -> (Node, Hits, [f32; 2]) {
     let mut hits = Vec::new();
     let node = match content {
         Content::Rest { title: None } => Node::Space {
@@ -550,9 +542,7 @@ fn node(
                 &format!("{agent} ajanı izin istiyor"),
                 &body,
                 &QUESTION_ROWS,
-                white,
                 max_w,
-                &mut hits,
             )
         }
         Content::HandOver { agent, text: t } => list_node(
@@ -560,11 +550,11 @@ fn node(
             &format!("{agent} ajanı bunu senin yapmanı istiyor:"),
             t,
             &HAND_OVER_ROWS,
-            white,
             max_w,
-            &mut hits,
         ),
     };
+    let rows = own.list_places(&node).into_iter().enumerate();
+    hits.extend(rows.map(|(i, r)| (Hit::Row(i), r)));
     let size = own.measure(&node).map(f32::ceil);
     (node, hits, size)
 }
@@ -642,17 +632,9 @@ fn error_node(own: &mut OwnUi, t: &str, max_w: f32, hits: &mut Hits) -> Node {
     }
 }
 
-/// A question's or handed-over step's list as the kit's Select list: its title and words on
-/// top, then a row for each answer with the key that picks it.
-fn list_node(
-    own: &mut OwnUi,
-    title: &str,
-    body: &str,
-    rows: &[(&str, &str)],
-    white: Option<(usize, [f32; 3])>,
-    max_w: f32,
-    hits: &mut Hits,
-) -> Node {
+/// A question or handed-over step: its title and words on top, then the library's select list
+/// with a row for each answer and the key that picks it. The list answers nothing itself.
+fn list_node(own: &mut OwnUi, title: &str, body: &str, rows: &[(&str, &str)], max_w: f32) -> Node {
     let w = LIST_W.min(max_w);
     let inner = w - 2.0 * (LIST_PAD + 8.0);
     let title_style = text_style(ts::BODY, 600);
@@ -673,57 +655,25 @@ fn list_node(
             }),
         });
     }
-    let header = Node::Column {
+    let mut header = Node::Column {
         children: head,
         gap: 2.0,
         pad: [16.0, LIST_PAD + 8.0, 10.0, LIST_PAD + 8.0],
         align: Align::Start,
     };
-    let top = own.measure(&header)[1];
-    let label = text_style(ts::BODY, 500);
-    let key = text_style(ts::SUBHEADLINE, 500);
-    let mut list = Vec::new();
-    for (i, (word, keys)) in rows.iter().enumerate() {
-        let y = top + i as f32 * (ROW_H + ROW_GAP);
-        hits.push((Hit::Row(i), [LIST_PAD, y, w - 2.0 * LIST_PAD, ROW_H]));
-        let ink = match white {
-            Some((row, c)) if row == i => Colour::Fixed(c),
-            _ => Colour::TEXT,
-        };
-        list.push(Node::Row {
-            children: vec![
-                Node::Space { size: [0.0, ROW_H] },
-                Node::Apart {
-                    children: vec![
-                        text(word, label.clone(), ink),
-                        Node::Dim {
-                            alpha: 0.5,
-                            child: Box::new(text(keys, key.clone(), ink)),
-                        },
-                    ],
-                    length: w - 2.0 * (LIST_PAD + design::space::M),
-                    vertical: false,
-                    align: Align::Center,
-                },
-            ],
-            gap: 0.0,
-            pad: [
-                0.0,
-                LIST_PAD + design::space::M,
-                0.0,
-                LIST_PAD + design::space::M,
-            ],
-            align: Align::Center,
-        });
+    // The list starts on a whole pixel, so its words and its highlight's picture agree.
+    let tall = own.measure(&header)[1];
+    if let Node::Column { pad, .. } = &mut header {
+        pad[2] += tall.ceil() - tall;
     }
     Node::Column {
         children: vec![
             Node::Space { size: [w, 0.0] },
             header,
             Node::Column {
-                children: list,
-                gap: ROW_GAP,
-                pad: [0.0, 0.0, LIST_PAD, 0.0],
+                children: vec![answers(rows, w - 2.0 * LIST_PAD)],
+                gap: 0.0,
+                pad: [0.0, LIST_PAD, LIST_PAD, LIST_PAD],
                 align: Align::Start,
             },
         ],
@@ -731,6 +681,16 @@ fn list_node(
         pad: [0.0; 4],
         align: Align::Start,
     }
+}
+
+/// `rows` (an answer and its key each) as the library's list, `width` wide, taking no keys.
+fn answers(rows: &[(&str, &str)], width: f32) -> Node {
+    let options = rows.iter().map(|(word, key)| SelectOption {
+        label: word.to_string(),
+        disabled: false,
+        hint: Some(key.to_string()),
+    });
+    select_list(LIST_ID, options.collect(), width, 0, false)
 }
 
 /// `content` painted into `sheet`, as wide as keeps it centred on whole pixels of a screen
@@ -741,10 +701,14 @@ fn build(
     key: Key,
     screen_w: f32,
     scale: i32,
-    white: Option<(usize, [f32; 3])>,
+    keyed: Option<usize>,
     close: (bool, bool),
 ) -> Built {
-    let (mut node, hits, mut size) = node(own, &key.0, key.2 as f32, white);
+    if key.0.is_list() {
+        let words = keyed.map_or_else(Highlight::default, |r| Highlight::on(Some(r)));
+        own.set_list_highlight(LIST_ID, words);
+    }
+    let (mut node, hits, mut size) = node(own, &key.0, key.2 as f32);
     if (screen_w - size[0]) as i32 % 2 != 0 {
         node = Node::Row {
             children: vec![node],
@@ -761,24 +725,9 @@ fn build(
         picture: painted.buffer,
         size,
         hits,
-        white,
+        keyed,
         close,
     }
-}
-
-/// Where row `row`'s highlight is drawn for a content placed at `at` in an island whose body
-/// is `body`: the row's place, and the part of it that may show (inside that row, and inside
-/// the body LIST_PAD in). None when nothing of it shows.
-pub fn highlight_place(
-    rows: &[[f32; 4]],
-    row: usize,
-    at: [f32; 2],
-    body: [f32; 4],
-) -> Option<([f32; 4], [f32; 4])> {
-    let r = rows.get(row)?;
-    let rect = [at[0] + r[0], at[1] + r[1], r[2], r[3]];
-    let shown = design::clip_highlight(rect, rect, design::inset(body, LIST_PAD))?;
-    Some((rect, shown))
 }
 
 impl State {
@@ -855,23 +804,22 @@ impl State {
         let title = self.island_title(&name);
         let wants = self.island_wants(output, focused);
         let sheets = Sheets::of(&name);
-        let highlight = self.island.highlight;
-        let selection = Tokens::for_dark(tone);
-        // The row the user's own pointer is over, while the keys have not moved the highlight
-        // since; and the close button under it, pressed while the button is held.
+        // The list's row and the close button under the user's own pointer are pressed while
+        // its button is held.
         let pressed = self.island.pressed;
-        let hover = match self.island.pointer {
-            Some(Hit::Row(r)) if !self.island.keyed => Some(r),
-            _ => None,
-        };
+        let on_row = matches!(self.island.pointer, Some(Hit::Row(_)));
+        self.island.highlight.pressed = pressed && on_row;
         let over_close = self.island.pointer == Some(Hit::Close);
         let close = (over_close, over_close && pressed);
         let felt = self.island.felt(&name);
         let own = &mut self.own_ui;
+        let highlight = &mut self.island.highlight;
         let screen = self.island.screens.entry(name).or_default();
         let key: Key = (wants.main, ink, max_w as u32);
-        let white =
-            (self.island.keyed && key.0.is_list()).then_some((highlight, selection.selection_text));
+        let list = key.0.is_list();
+        let keyed = highlight
+            .row
+            .filter(|_| list && highlight.reached == Reached::Keyboard);
         let close = if matches!(key.0, Content::Error { .. }) {
             close
         } else {
@@ -896,7 +844,7 @@ impl State {
         let going = shown.and_then(|(k, _)| screen.contents.iter_mut().find(|c| c.0 == k));
         if let Some((_, b)) = going
             && b.key != key
-            && b.white.is_some()
+            && b.keyed.is_some()
             && !settle
         {
             let sheet = sheets.main[screen.sheet];
@@ -911,7 +859,7 @@ impl State {
             // button, repaint the words in place, without the fade of a new content.
             let stale = same.is_none_or(|i| {
                 let b = &screen.contents[i].1;
-                b.white != white || b.close != close
+                b.keyed != keyed || b.close != close
             });
             if stale {
                 if same.is_none() {
@@ -920,7 +868,7 @@ impl State {
                 }
                 own.set_icon_button(CLOSE_ID, close.0, close.1);
                 let sheet = sheets.main[screen.sheet];
-                let built = build(own, sheet, key, screen_w, scale, white, close);
+                let built = build(own, sheet, key, screen_w, scale, keyed, close);
                 match same {
                     Some(i) => screen.contents[i].1 = built,
                     None => screen.contents.push((screen.next_key, built)),
@@ -979,10 +927,14 @@ impl State {
         motion.want(rest, content, &islets);
         if settle {
             motion.jump();
+            highlight.step(f32::INFINITY);
             screen.old_title = None;
         } else if dt > 0.0 {
             let shown = motion.frame(middle);
             motion.step(&shown, felt, dt);
+            if list {
+                highlight.step(dt);
+            }
             if let Some((_, a)) = &mut screen.old_title {
                 *a -= dt / FADE_OUT;
                 if *a <= 0.0 {
@@ -991,7 +943,12 @@ impl State {
             }
         }
         screen.live = !settle;
-        screen.moving = motion.moving() || screen.old_title.is_some();
+        // (A highlight the pointer left fades out.)
+        let fading = list
+            && highlight.reached == Reached::Pointer
+            && !highlight.hovering()
+            && highlight.shown().is_some();
+        screen.moving = motion.moving() || screen.old_title.is_some() || fading;
         let frame = motion.frame(middle);
         let fades = motion.fades();
         let used = [fades.content, fades.leaving].map(|f| f.map(|f| f.0));
@@ -1069,50 +1026,36 @@ impl State {
         }
         let at = built.map_or([0.0; 2], |b| [place(b)[0], TOP]);
         let own_hits: &[(Hit, [f32; 4])] = built.map_or(&[], |b| &b.hits);
-        let rows: Vec<[f32; 4]> = own_hits
-            .iter()
-            .filter_map(|(h, r)| matches!(h, Hit::Row(_)).then_some(*r))
-            .collect();
-        let shown_row = white.map(|(r, _)| r).or(hover);
-        if let Some(index) = shown_row
-            && let Some(row) = rows.get(index)
+        // The list's one highlight, as the library's lists fill it: it moves to its row at once
+        // and never leaves the body, LIST_PAD in. It is painted once per colour and size (with
+        // the content, not while it grows) and drawn after the words, so it lies under them.
+        if let Some((row, _)) = highlight.shown().filter(|_| list)
+            && let Some((_, [x, y, w, h])) = own_hits.iter().find(|(hit, _)| *hit == Hit::Row(row))
         {
-            // The one highlighted row: the neutral selection where the list starts and where the
-            // keys move it, the hover under the user's pointer (stronger while pressed), gone once
-            // the pointer left. It moves to its row at once and never leaves the body,
-            // LIST_PAD in. It is painted once per colour and size (with the content, not
-            // while it grows) and drawn after the words, so it lies under them.
-            let (colour, opacity) = if white.is_some() {
-                (selection.selection, 1.0)
-            } else {
-                let tokens = Tokens::for_dark(tone);
-                let t = if pressed {
-                    tokens.highlight_pressed()
-                } else {
-                    tokens.highlight
-                };
-                (t.color, t.alpha)
-            };
-            let bits = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u32;
-            let colour_key = (bits(colour[0]) << 16) | (bits(colour[1]) << 8) | bits(colour[2]);
-            let size_key = (colour_key, row[2] as u32, row[3] as u32);
-            if screen
-                .highlight_picture
-                .as_ref()
-                .is_none_or(|(k, _)| *k != size_key)
-            {
-                let fill = Node::Fill {
-                    size: [row[2], row[3]],
-                    radius: design::ROW_RADIUS,
-                    colour,
-                };
-                let painted = own.paint(sheets.highlight, &fill, scale, tone, [0.0; 3]);
-                screen.highlight_picture = Some((size_key, painted.buffer));
+            let place = [at[0] + x, at[1] + y, *w, *h];
+            let inner = design::inset(frame.body, LIST_PAD);
+            // Its colour does not wait for the place to show, so growing paints nothing.
+            let colour = highlight_fill(highlight, place, place, place, tone, 1.0).map(|f| f.1);
+            if let Some(colour) = colour {
+                let bits = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u32;
+                let [r, g, b] = colour.map(bits);
+                let size_key = ((r << 16) | (g << 8) | b, *w as u32, *h as u32);
+                let kept = screen.highlight_picture.as_ref();
+                if kept.is_none_or(|(k, _)| *k != size_key) {
+                    let fill = Node::Fill {
+                        size: [*w, *h],
+                        radius: design::ROW_RADIUS,
+                        colour,
+                    };
+                    let painted = own.paint(sheets.highlight, &fill, scale, tone, [0.0; 3]);
+                    screen.highlight_picture = Some((size_key, painted.buffer));
+                }
             }
-            if let Some((rect, shown)) = highlight_place(&rows, index, at, frame.body)
+            if let Some((shown, _, a, _)) =
+                highlight_fill(highlight, place, place, inner, tone, alpha)
                 && let Some((_, p)) = &screen.highlight_picture
             {
-                pictures.push((p.clone(), rect, alpha * opacity, Some(shown)));
+                pictures.push((p.clone(), place, a, Some(shown)));
             }
         }
         if alpha > 0.5 {
@@ -1177,10 +1120,10 @@ impl State {
             return;
         }
         self.island.pointer = under;
-        if let Some(Hit::Row(r)) = under {
-            self.island.highlight = r;
-            self.island.keyed = false;
-        }
+        self.island.highlight.pointer(match under {
+            Some(Hit::Row(r)) => Some(r),
+            _ => None,
+        });
         self.redraw_requested = true;
     }
 
@@ -1244,7 +1187,11 @@ impl State {
     /// The user's pointer is no longer the island's (their screen is locked, or they work on an
     /// agent's): no hover and no held press stays on it.
     pub fn island_let_go(&mut self) {
-        let had = self.island.pointer.take().is_some() | self.island.at.take().is_some();
+        let over = self.island.pointer.take().is_some();
+        if over {
+            self.island.highlight.pointer(None);
+        }
+        let had = self.island.at.take().is_some() | over;
         if had || self.island.held.is_some() || self.island.pressed {
             self.island_release();
         }
@@ -1344,20 +1291,19 @@ mod tests {
                 title: Some(long.into()),
             },
             1000.0,
-            None,
         );
         assert!(
             size[0] <= TITLE_MAX + 2.0 * TITLE_PAD + 1.0 && size[1] == REST_H,
             "{size:?}"
         );
-        let (_, _, empty) = node(&mut own, &Content::Rest { title: None }, 1000.0, None);
+        let (_, _, empty) = node(&mut own, &Content::Rest { title: None }, 1000.0);
         assert_eq!(empty, [EMPTY_W, REST_H]);
     }
 
     #[test]
     fn the_question_lists_its_answers_as_rows_with_their_keys() {
         let mut own = OwnUi::default();
-        let (_, hits, size) = node(&mut own, &question(), 1000.0, None);
+        let (_, hits, size) = node(&mut own, &question(), 1000.0);
         let rows: Vec<_> = hits
             .iter()
             .filter(|(h, _)| matches!(h, Hit::Row(_)))
@@ -1377,10 +1323,99 @@ mod tests {
 mod design_tests {
     use super::*;
 
+    /// The island's rows (words, with the highlight's own picture under them) are, pixel for
+    /// pixel, what a program's select list of the same options paints in the same place: the
+    /// start row, a hovered and a pressed one, in both appearances.
+    #[test]
+    fn the_answers_are_drawn_as_every_other_select_list() {
+        let step = Content::HandOver {
+            agent: "claude".into(),
+            text: "x".into(),
+        };
+        let cases = [
+            (tests::question(), &QUESTION_ROWS[..], 3),
+            (step, &HAND_OVER_ROWS[..], 1),
+        ];
+        for (content, answers, other) in cases {
+            for (ink, how) in [0, 1]
+                .into_iter()
+                .flat_map(|i| ["keyed", "hover", "press"].map(|h| (i, h)))
+            {
+                let tone = f32::from(ink);
+                let row = if how == "keyed" { 1 } else { other };
+                let mut hl = Highlight::on(Some(row));
+                if how != "keyed" {
+                    hl.pointer(Some(row));
+                    hl.pressed = how == "press";
+                }
+                let mut own = OwnUi::default();
+                let keyed = (how == "keyed").then_some(row);
+                let key = (content.clone(), ink, 1000);
+                let built = build(&mut own, "words", key, 1000.0, 1, keyed, (false, false));
+                let place = |i: usize| built.hits.iter().find(|h| h.0 == Hit::Row(i)).unwrap().1;
+                let rect = place(row);
+                let (shown, colour, alpha, _) =
+                    highlight_fill(&hl, rect, rect, rect, tone, 1.0).unwrap();
+                assert_eq!(shown, rect);
+                let fill = Node::Fill {
+                    size: [rect[2], rect[3]],
+                    radius: design::ROW_RADIUS,
+                    colour,
+                };
+                own.paint("fill", &fill, 1, tone, [0.0; 3]);
+
+                // The library's own, moved by its own pointer.
+                let mut ui = agentwm_ui::Ui::new(agentwm_ui::Fonts::system());
+                let options = answers.iter().map(|(label, hint)| SelectOption {
+                    label: label.to_string(),
+                    disabled: false,
+                    hint: Some(hint.to_string()),
+                });
+                let first = place(0);
+                let list = select_list(9, options.collect(), LIST_W - 2.0 * LIST_PAD, 1, false);
+                let lay = |ui: &mut agentwm_ui::Ui| ui.layout(&list, [first[0], first[1]], tone);
+                if how != "keyed" {
+                    for down in [false, how == "press"] {
+                        let items = lay(&mut ui);
+                        let at = Some([rect[0] + 40.0, rect[1] + 20.0]);
+                        ui.step(&items, Pointer { at, down }, 0.01);
+                    }
+                }
+                let items = lay(&mut ui);
+                let (words, w) = own.pixels("words");
+                let mut want = vec![[0.0; 4]; words.len()];
+                ui.paint(&items, 1.0, &mut want, w);
+
+                let (fill, fill_w) = own.pixels("fill");
+                let corner = [rect[0].round() as usize, rect[1].round() as usize];
+                let (mut most, mut inked) = (0.0f32, 0);
+                for y in first[1] as usize..built.size[1] as usize {
+                    for x in 0..w {
+                        let mut p = words[y * w + x];
+                        let (fx, fy) = (x.wrapping_sub(corner[0]), y.wrapping_sub(corner[1]));
+                        if fx < fill_w && fy < fill.len() / fill_w {
+                            let under = 1.0 - p[3];
+                            let f = fill[fy * fill_w + fx];
+                            (0..4).for_each(|i| p[i] += f[i] * alpha * under);
+                        }
+                        let q = want[y * w + x];
+                        inked += usize::from(q[3] > 0.3);
+                        (0..4).for_each(|i| most = most.max((p[i] - q[i]).abs()));
+                    }
+                }
+                assert!(inked > 200, "{how} {ink}: {inked} pixels inked");
+                assert!(
+                    most < 1.5 / 255.0,
+                    "{how} {ink}: off by {most}, rows at {first:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_list_highlight_stays_in_one_row_and_inside_the_body_as_it_grows() {
         let mut own = OwnUi::default();
-        let (_, hits, size) = node(&mut own, &tests::question(), 1000.0, Some((2, [1.0; 3])));
+        let (_, hits, size) = node(&mut own, &tests::question(), 1000.0);
         let rows: Vec<[f32; 4]> = hits
             .iter()
             .filter_map(|(h, r)| matches!(h, Hit::Row(_)).then_some(*r))
@@ -1406,8 +1441,10 @@ mod design_tests {
             motion.step(&shown, |_| Pointer::default(), 1.0 / 144.0);
             let body = motion.frame(middle).body;
             let inner = design::inset(body, LIST_PAD);
-            for row in 0..rows.len() {
-                let Some((rect, shown)) = highlight_place(&rows, row, at, body) else {
+            for (row, r) in rows.iter().enumerate() {
+                let rect = [at[0] + r[0], at[1] + r[1], r[2], r[3]];
+                let hl = Highlight::on(Some(row));
+                let Some((shown, ..)) = highlight_fill(&hl, rect, rect, inner, 1.0, 1.0) else {
                     continue;
                 };
                 let within = |a: [f32; 4], b: [f32; 4]| {

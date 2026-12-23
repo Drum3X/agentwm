@@ -663,12 +663,20 @@ fn island_grids() {
         "error",
         "bang",
         "question",
+        "question-hover",
+        "question-press",
+        "hand-over",
         "share",
         "share-beside",
     ];
-    for (n, state) in states.iter().enumerate() {
+    // `AGENTWM_GRIDS_STATES=question,hand-over` draws only those.
+    let only = std::env::var("AGENTWM_GRIDS_STATES").unwrap_or_default();
+    let wanted = |s: &str| only.is_empty() || only.split(',').any(|o| o == s);
+    for (n, state) in states.iter().enumerate().filter(|(_, s)| wanted(s)) {
         let region = match *state {
-            "question" | "share-beside" => [300, 0, 680, 340],
+            "question" | "question-hover" | "question-press" | "hand-over" | "share-beside" => {
+                [300, 0, 680, 340]
+            }
             _ => [300, 0, 680, 110],
         };
         let rows: Vec<Vec<_>> = ["dark", "light"]
@@ -709,6 +717,27 @@ fn island_grids() {
                                 user_tap(&agentwm, 1);
                             }
                             "question" => drop(piece_ask(&agentwm, None)),
+                            "question-hover" | "question-press" => {
+                                drop(piece_ask(&agentwm, None));
+                                // The list has places once it is drawn.
+                                agentwm.screenshot();
+                                agentwm.send(Request::PointerMotion { x: 640.0, y: 215.0 });
+                                // (A question ignores a press this early, so it stays up.)
+                                if *state == "question-press" {
+                                    agentwm.send(Request::PointerButton {
+                                        button: 0x110,
+                                        pressed: true,
+                                    });
+                                }
+                            }
+                            "hand-over" => drop(agentwm.send(Request::UserDesktop {
+                                agent: "claude".into(),
+                                op: agentwm_ipc::UserOp::HandOver {
+                                    text: "Parolanı yaz".into(),
+                                },
+                                reason: String::new(),
+                                ticket: None,
+                            })),
                             "share" => island_cast(&agentwm),
                             "share-beside" => {
                                 island_cast(&agentwm);

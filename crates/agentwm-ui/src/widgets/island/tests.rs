@@ -420,6 +420,31 @@ fn the_list_is_the_selects_rows_answering_pointer_and_keys() {
 }
 
 #[test]
+fn a_hosted_list_paints_its_words_and_leaves_the_highlight_to_its_host() {
+    let mut ui = ui();
+    let n = list();
+    let (w, h) = (316, 136);
+    let mut painted = |hl: design::Highlight| {
+        ui.set_list_highlight(530, hl);
+        let items = ui.layout(&n, [0.0, 0.0], 0.0);
+        let mut layer = vec![[0.0f32; 4]; w * h];
+        ui.paint(&items, 1.0, &mut layer, w);
+        assert!(ui.painted_highlights().is_empty());
+        layer
+    };
+    let none = painted(design::Highlight::default());
+    let mut over = design::Highlight::default();
+    over.pointer(Some(1));
+    assert_eq!(painted(over), none, "a hover changes no word");
+    let keyed = painted(design::Highlight::on(Some(1)));
+    let row = |l: &[[f32; 4]], i: usize| l[(8 + i * 40) * w..(48 + i * 40) * w].to_vec();
+    assert_ne!(row(&keyed, 1), row(&none, 1), "the selection's ink");
+    assert_eq!(row(&keyed, 0), row(&none, 0));
+    let corner = row(&keyed, 1)[20 * w + 12];
+    assert_eq!(corner[3], 0.0, "no fill under the words");
+}
+
+#[test]
 fn a_new_content_fades_the_old_out_while_the_island_morphs() {
     let mut ui = ui();
     let a = node(Some(message()), vec![]);

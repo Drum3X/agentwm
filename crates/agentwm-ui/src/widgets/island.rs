@@ -111,6 +111,8 @@ impl IslandState {
 pub(crate) struct ListState {
     pub(crate) hl: agentwm_gfx::design::Highlight,
     pub(crate) selected: Option<usize>,
+    /// Its host sets the highlight and draws the fill ([`Ui::set_list_highlight`]).
+    pub(crate) hosted: bool,
     pressed: Option<usize>,
     last_at: Option<[f32; 2]>,
 }
@@ -609,7 +611,11 @@ impl Ui {
         else {
             return;
         };
-        let hl = self.lists.get(id).map(|s| s.hl).unwrap_or_default();
+        let (hl, hosted) = self
+            .lists
+            .get(id)
+            .map(|s| (s.hl, s.hosted))
+            .unwrap_or_default();
         let all = rows.iter().fold(None::<[f32; 4]>, |acc, r| {
             let r = r.3;
             Some(match acc {
@@ -630,9 +636,13 @@ impl Ui {
             && let Some((_, _, false, rect)) = rows.get(row)
         {
             let rect = *rect;
-            let keyed = self.paint_highlight(
-                *id, &hl, rect, rect, inner, *dark, 1.0, shift, scale, layer, width,
-            );
+            let keyed = if hosted {
+                hl.reached == agentwm_gfx::design::Reached::Keyboard
+            } else {
+                self.paint_highlight(
+                    *id, &hl, rect, rect, inner, *dark, 1.0, shift, scale, layer, width,
+                )
+            };
             if keyed {
                 keyed_row = Some(row);
             }

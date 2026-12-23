@@ -10,6 +10,7 @@ use std::{
 };
 
 use agentwm_agent::permissions::{Access, Answer, Lasts, Permissions, Rule, Status, Target};
+use agentwm_gfx::design::Highlight;
 use agentwm_ipc::{GrantInfo, Reply};
 
 use crate::{island::Content, state::State};
@@ -197,8 +198,7 @@ impl State {
         }
         a.next_hand_over += 1;
         if a.shown.is_none() {
-            self.island.highlight = 0;
-            self.island.keyed = true;
+            self.island.highlight = Highlight::on(Some(0));
             self.island.pointer = None;
         }
         let a = &mut self.asking;
@@ -246,13 +246,12 @@ impl State {
         if same {
             return;
         }
-        self.island.keyed = true;
         self.island.pointer = None;
-        self.island.highlight = if next.is_some() {
+        self.island.highlight = Highlight::on(Some(if next.is_some() {
             crate::island::QUESTION_START
         } else {
             0
-        };
+        }));
         self.asking.shown = next.map(|q| {
             let content = Content::Question {
                 agent: q.rule.agent.clone(),
@@ -277,23 +276,22 @@ impl State {
         if since.elapsed() < SETTLE {
             return true;
         }
+        let at = self.island.highlight.row.unwrap_or(0);
         let row = match code {
             KEY_ESC => 0,
             KEY_1 => 1,
             KEY_2 => 2,
             KEY_3 => 3,
             KEY_4 => 4,
-            KEY_ENTER | KEY_KP_ENTER => self.island.highlight,
+            KEY_ENTER | KEY_KP_ENTER => at,
             KEY_UP | KEY_DOWN => {
                 let last = crate::island::QUESTION_ROWS.len() - 1;
                 self.island.pointer = None;
-                self.island.keyed = true;
-                let h = &mut self.island.highlight;
-                *h = if code == KEY_UP {
-                    h.saturating_sub(1)
+                self.island.highlight.key(Some(if code == KEY_UP {
+                    at.saturating_sub(1)
                 } else {
-                    (*h + 1).min(last)
-                };
+                    (at + 1).min(last)
+                }));
                 self.redraw_requested = true;
                 return true;
             }

@@ -21,6 +21,7 @@ mod tests;
 mod widgets;
 
 pub use builders::*;
+pub use paint::highlight_fill;
 pub(crate) use paint::{blit_transformed, blit_transformed_clipped, fill_alpha};
 use state::*;
 pub use widgets::island::{
@@ -1078,6 +1079,16 @@ impl Ui {
     /// (the compositor's own UI): hovered, pressed.
     pub fn set_icon_button_state(&mut self, id: u32, hovered: bool, pressed: bool) {
         self.icon_buttons.insert(id, (hovered, pressed));
+    }
+
+    /// Sets a [`Node::SelectList`]'s highlight from outside, for a host that tracks the pointer
+    /// and the keys itself (the compositor's own UI) and draws the highlight as a picture of its
+    /// own, where [`highlight_fill`] says: the list paints only its words, the highlighted row's
+    /// in the selection's ink if the keyboard put it there.
+    pub fn set_list_highlight(&mut self, id: u32, highlight: design::Highlight) {
+        let list = self.lists.entry(id).or_default();
+        list.hl = highlight;
+        list.hosted = true;
     }
 
     /// The list highlights painted in the last frame.
