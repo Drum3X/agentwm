@@ -30,5 +30,6 @@ mod support;
 #[cfg(feature = "glass")]
 mod theme;
 mod tickets;
+mod window_only;
 mod windows;
 mod workspaces;

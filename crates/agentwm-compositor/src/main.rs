@@ -47,6 +47,7 @@ mod touch;
 mod typing;
 mod user_a11y;
 mod wallpaper;
+mod window_picture;
 mod wlr_screencopy;
 mod xkb;
 mod xwayland;

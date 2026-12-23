@@ -408,7 +408,7 @@ where
 /// The windows and layer surfaces of `output` (all windows when None) drawn with the output's
 /// top-left corner at `output_loc`; layer surfaces are moved by `layer_offset`.
 #[allow(clippy::too_many_arguments)]
-fn elements_at<R>(
+pub(crate) fn elements_at<R>(
     renderer: &mut R,
     items: &[RenderItem],
     output_loc: Point<i32, Logical>,

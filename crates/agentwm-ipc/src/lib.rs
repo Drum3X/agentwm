@@ -197,8 +197,8 @@ pub enum UserOp {
     /// The user's screens, workspaces and windows (agents' screens left out); replies `desktop`.
     Desktop,
     /// Saves one of the user's screens (the focused one by default) as a PNG file. With
-    /// `window`, the screen that window is shown on, and the reply is `desktop` with that
-    /// screen and window, to cut it out by.
+    /// `window`, only that window, drawn alone at its screen's scale, and the reply is
+    /// `desktop` with that screen and window.
     Screenshot {
         path: PathBuf,
         output: Option<String>,

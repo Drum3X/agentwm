@@ -930,13 +930,6 @@ impl Server {
                 outputs, windows, ..
             } if !windows.is_empty() && !outputs.is_empty() => {
                 let (w, o) = (&windows[0], &outputs[0]);
-                let scale = full.width as f64 / o.width.max(1) as f64;
-                let cut = full.crop(
-                    (w.x as f64 * scale).round() as i64,
-                    (w.y as f64 * scale).round() as i64,
-                    (w.width as f64 * scale).round() as i64,
-                    (w.height as f64 * scale).round() as i64,
-                );
                 let what = format!(
                     "The user's window {} ({}, {:?}), {}x{} logical pixels",
                     w.id,
@@ -945,7 +938,7 @@ impl Server {
                     w.width,
                     w.height
                 );
-                (cut, what, Some(scale))
+                (full, what, Some(o.scale))
             }
             _ => {
                 let what = format!(

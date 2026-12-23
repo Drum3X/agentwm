@@ -762,7 +762,7 @@ impl State {
                     unreachable!("outputs always answer with outputs")
                 };
                 let outputs: Vec<_> = outputs.into_iter().filter(|o| o.name == w.output).collect();
-                match self.screenshot(&path, Some(&w.output), true) {
+                match self.window_picture(&path, agentwm_layout::WindowId(id)) {
                     Ok(()) => Reply::Desktop {
                         outputs,
                         workspaces: Vec::new(),
