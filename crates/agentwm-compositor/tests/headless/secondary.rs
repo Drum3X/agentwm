@@ -9,9 +9,14 @@ use crate::glass_support::{
     SHELL, THEME_BACKGROUNDS, island_error, piece_agentwm, piece_ask, piece_crop, shots_click,
     theme_grid, user_tap,
 };
-use crate::support::{Image, PATIENCE, side_by_side, wait_for};
+use crate::support::{Agentwm, Image, PATIENCE, side_by_side, wait_for};
 
 const OFF: &str = "[animations]\nenabled = false\n";
+
+/// Plain and vivid pages.
+const PAGES: [&str; 7] = [
+    "ffffff", "000000", "ffe000", "e01030", "1030ff", "00d040", "808080",
+];
 
 /// What a kind of secondary text is drawn with.
 #[derive(Clone, Copy)]
@@ -196,9 +201,6 @@ fn secondary_text_stays_readable_and_paler_on_glass_over_any_page() {
 /// a little: light glass is darker over black than over white, dark glass lighter over white.
 #[test]
 fn panels_are_one_glass_whose_text_reads_over_plain_and_vivid_pages() {
-    const PAGES: [&str; 7] = [
-        "ffffff", "000000", "ffe000", "e01030", "1030ff", "00d040", "808080",
-    ];
     let mut scenes = Vec::new();
     for scene in ["question", "alttab"] {
         for look in [Appearance::Dark, Appearance::Light] {
@@ -346,4 +348,73 @@ fn the_highlight_and_its_hints_ink_move_without_painting() {
     );
     assert_eq!(leave(), painted, "moving the highlight painted");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Opens the gallery's popover or dialog and gives its screenshot once the glass in `beside` has
+/// settled (the dialog's caret blinks, so the whole screen never does).
+fn open_card(agentwm: &Agentwm, card: &str, beside: [u32; 4]) -> Image {
+    let before = piece_crop(&agentwm.screenshot(), beside).2;
+    agentwm.action(&format!("spawn {SHELL} --gallery {card} 100,100"));
+    let changed = |shot: &Image, [x, y, w, h]: [u32; 4]| {
+        let mut at = (x..x + w).flat_map(|i| (y..y + h).map(move |j| (i, j)));
+        let first = shot.rgb(x, y)[1];
+        at.any(|(i, j)| shot.rgb(i, j)[1].abs_diff(first) > 60)
+    };
+    agentwm.wait_for(|shot| changed(shot, [115, 110, 100, 36]), "the button");
+    agentwm.send(Request::PointerMotion { x: 160.0, y: 128.0 });
+    shots_click(agentwm);
+    let mut last = before.clone();
+    wait_for(PATIENCE, || {
+        agentwm.refreshes(20);
+        let shot = agentwm.screenshot();
+        let now = piece_crop(&shot, beside).2;
+        let settled = now == last && now != before;
+        last = now;
+        settled.then_some(shot)
+    })
+    .expect("the card never opened and settled")
+}
+
+/// The description in a popover and a dialog reads 4.5:1 over plain and vivid pages, and stays
+/// paler than the title.
+#[test]
+fn descriptions_in_cards_read_over_plain_and_vivid_pages() {
+    let mut scenes = Vec::new();
+    // Glass beside the description's last line.
+    for (card, beside) in [
+        ("popover", [120, 64, 150, 12]),
+        ("dialog", [430, 182, 120, 14]),
+    ] {
+        for look in [Appearance::Dark, Appearance::Light] {
+            scenes.extend(PAGES.map(|page| (card, beside, look, page)));
+        }
+    }
+    let shots = side_by_side(4, &scenes, |&(card, beside, look, page)| {
+        let name = if look == Appearance::Dark {
+            "dark"
+        } else {
+            "light"
+        };
+        let agentwm = piece_agentwm(&format!("card-{card}-{name}-{page}"), name, page, OFF, &[]);
+        open_card(&agentwm, card, beside)
+    });
+    let mut bad = Vec::new();
+    for (&(card, beside, look, page), shot) in scenes.iter().zip(&shots) {
+        // The most the page takes from a program's words.
+        let far = f32::from(look == Appearance::Dark);
+        let text = pick(
+            Tokens::LIGHT.text,
+            Tokens::DARK.text,
+            1.0 - shade(look, Some(far)),
+        );
+        let under = worst(shot, &[beside], text);
+        let ink = std::array::from_fn(|i| under[i] + (text[i] - under[i]) * SECONDARY_DIM);
+        let (own, main) = (contrast(ink, under), contrast(text, under));
+        let line = format!("{card} {look:?} on {page}: {own:.2}, title {main:.2}");
+        eprintln!("{line}");
+        if own < 4.5 || own > main - 0.3 {
+            bad.push(line);
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }

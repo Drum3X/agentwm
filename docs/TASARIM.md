@@ -75,7 +75,7 @@ HIG'in macOS tablosu. Bileşenler `text_style(ts::BODY, 500)` gibi adla seçer, 
 
 - Metin ile zemini arasında en az **4,5:1**; 18 px ve üstü ya da kalın metinde en az **3:1** (`design::contrast`, `contrast_needed`). Açık ve koyu görünüm ayrı ayrı test edilir.
 - **Basılı cam da okunur kalır:** koyu temada berrak düğmenin basma ışığı, altındaki sayfa ne olursa olsun yazıyla kontrast 4,5:1'in altına düşmeyecek kadar açılır; ışık ve şişme yine hissedilir (sahibinin kararı, 2026-12-23).
-- **Yardımcı yazı da okunur:** kısayol ipucu ve açıklama gibi ikincil yazılar (`Tokens.text_secondary`) ana yazıdan soluk kalır ama altındaki camda 4,5:1'in altına düşmez; hover ve basılı satırda da (sahibinin kararı, 2026-12-23). Hover ve basılı satırın ipucu kendi rengini alır (`text_secondary_lit`); soluk açıklamalar `SECONDARY_DIM` ile çizilir.
+- **Yardımcı yazı da okunur:** kısayol ipucu ve açıklama gibi ikincil yazılar (`Tokens.text_secondary`) ana yazıdan soluk kalır ama altındaki camda 4,5:1'in altına düşmez; hover ve basılı satırda da (sahibinin kararı, 2026-12-23). Hover ve basılı satırın ipucu kendi rengini alır (`text_secondary_lit`); soluk açıklamalar (soru, hata, popover, dialog, bildirim, akordeon) `SECONDARY_DIM` (%80) ile, arama sonucunun açıklaması kısayol ipucunun rengiyle çizilir (2026-12-24). Devre dışı satır ve yer tutucu yazı soluk kalabilir.
 - Denetim en az 20×20, tercihen 28×28 (macOS). İsabet alanı görünen şekilden büyük olabilir; komşu satırların isabet alanları bitişik.
 - Çerçeveli denetimlerin çevresinde ~12, çerçevesizlerin görünen kenarında ~24 boşluk.
 
@@ -113,6 +113,6 @@ Sahibinin cevaplarıyla:
 - Klavyeyle seçilen satır (listenin başlangıç satırı dahil) yarı saydam, nötr bir dolgudur (`Tokens.selection`; sahibinin kararı, 2026-12-24: beyaza ya da siyaha yakın opak dolgu garip duruyordu):
   - koyu görünüm: beyaz %20;
   - açık görünüm: siyah %14.
-- Satırın yazısı normal renginde kalır (silme satırı kırmızı kalır); kısayol ipucu tam yazı rengini alır, çünkü ikincil renk bu dolguda 4,5:1'in altına düşüyordu.
+- Satırın yazısı normal yazı renginde (`Tokens.text`, sayfaya göre kaymaz; silme satırı kırmızı kalır); kısayol ipucu da tam yazı rengini alır, çünkü ikincil renk bu dolguda 4,5:1'in altına düşüyordu.
 - Yazı ve ipucu her sayfada en az 4,5:1; dolgu hover'dan açıkça güçlüdür (testle korunur).
 - Duvar kağıdından accent çıkarma kaldırıldı. Kullanıcının `theme.accent`'i yalnız L7'den önceki yerlerinde kalır: odaklı pencerenin çerçevesi, yapışma önizlemesi, camın accent tonu.

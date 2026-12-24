@@ -1,6 +1,7 @@
 //! Paints the Input and the Search.
 
 use super::*;
+use crate::widgets::island::RowInk;
 
 impl Ui {
     pub(super) fn paint_input(
@@ -461,11 +462,21 @@ impl Ui {
                         break;
                     }
                     let row = [sx + inset, ry, (w - 2.0 * inset).max(0.0), SEARCH_ROW_H];
-                    let keyed = shl.shown().is_some_and(|(r, _)| r == idx)
-                        && self.paint_highlight(
-                            *id, &shl, row, row, inner, *dark, list_alpha, [0.0; 2], scale, layer,
-                            width,
-                        );
+                    let ink = if !shl.shown().is_some_and(|(r, _)| r == idx) {
+                        RowInk::Plain
+                    } else if self.paint_highlight(
+                        *id, &shl, row, row, inner, *dark, list_alpha, [0.0; 2], scale, layer,
+                        width,
+                    ) {
+                        RowInk::Selected
+                    } else {
+                        RowInk::Lit
+                    };
+                    let desc_colour = ink.hint(*dark, *text_colour);
+                    let text_colour = match ink {
+                        RowInk::Selected => &desc_colour,
+                        _ => text_colour,
+                    };
                     if ry + (SEARCH_ROW_H + 16.0) / 2.0 <= sy + cur_h - 4.0 {
                         self.icons.paint_alpha(
                             *icon,
@@ -501,8 +512,8 @@ impl Ui {
                             ry + (SEARCH_ROW_H - drun.height()) / 2.0 + drun.ascent,
                             list_clip,
                             scale,
-                            *text_colour,
-                            if keyed { 1.0 } else { 0.5 } * list_alpha,
+                            desc_colour,
+                            list_alpha,
                             layer,
                             width,
                         );

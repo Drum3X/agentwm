@@ -1,6 +1,7 @@
 //! Paints the Popover and the Dialog.
 
 use super::*;
+use agentwm_gfx::theme::SECONDARY_DIM;
 
 impl Ui {
     pub(super) fn paint_popover(
@@ -163,7 +164,7 @@ impl Ui {
                         ty + line.ascent,
                         scale,
                         *text_colour,
-                        op * 0.7,
+                        op * SECONDARY_DIM,
                         dst,
                         w,
                     );
@@ -494,7 +495,7 @@ impl Ui {
                     cur_y + line.ascent,
                     scale,
                     *text_colour,
-                    0.70 * op,
+                    SECONDARY_DIM * op,
                     layer,
                     width,
                 );

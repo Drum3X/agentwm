@@ -1,6 +1,7 @@
 //! Paints the Toaster: its trigger, header and cards.
 
 use super::*;
+use agentwm_gfx::theme::SECONDARY_DIM;
 
 impl Ui {
     pub(super) fn paint_toaster_trigger(
@@ -354,7 +355,7 @@ impl Ui {
                     top_text + trun.height() + 2.0 + drun.ascent,
                     scale,
                     *text_colour,
-                    0.70 * co,
+                    SECONDARY_DIM * co,
                     layer,
                     width,
                 );

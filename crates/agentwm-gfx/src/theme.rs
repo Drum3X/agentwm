@@ -210,7 +210,8 @@ pub struct Shadow {
 }
 
 /// How strongly text that carries meaning but is dimmed (`Node::Dim` over `Tokens::text`: a
-/// question's description, an error's body) is drawn: still 4.5:1 on the glass over any page.
+/// question's description, an error's body, the description in a popover, dialog, toast or
+/// accordion) is drawn: still 4.5:1 on the glass over any page.
 pub const SECONDARY_DIM: f32 = 0.8;
 
 /// Every look of one appearance.
@@ -253,8 +254,8 @@ pub struct Tokens {
     /// Selection and hover highlight in lists and menus.
     pub highlight: Ink,
     /// A list row selected with the keyboard (and a list's initially selected row): a soft
-    /// neutral fill, clearly stronger than `highlight`; never a hue. Its words keep their
-    /// colour, its key hint takes `text`.
+    /// neutral fill, clearly stronger than `highlight`; never a hue. Its words and its key
+    /// hint are in `text`, which the page does not move there.
     pub selection: Ink,
     /// The selected segment of Tabs.
     pub selected_segment: Rgb,

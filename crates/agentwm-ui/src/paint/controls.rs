@@ -1,6 +1,7 @@
 //! Paints the Tabs, the Accordion, the plain button and the badge.
 
 use super::*;
+use agentwm_gfx::theme::SECONDARY_DIM;
 
 impl Ui {
     pub(super) fn paint_tabs(
@@ -174,7 +175,7 @@ impl Ui {
                         body_clip,
                         scale,
                         *text_colour,
-                        0.70 * tile.content_opacity,
+                        SECONDARY_DIM * tile.content_opacity,
                         layer,
                         width,
                     );
