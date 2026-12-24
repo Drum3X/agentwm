@@ -80,7 +80,7 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | D1 ✓ | Adanın arkasındaki pencere etkilenmesin | Bitti (2a84d61). Fare hareketi, tekerlek ve dokunmatik hareketleri açık adadan arkadaki pencereye geçmiyor. |
 | D2 ✓ | Görünüm seçenekleri | Bitti (2026-12-24), sahibi resimlerden seçti: seçilen satır yarı saydam (koyu %20 beyaz, açık %14 siyah); paneller tek cam, %78 dolgu (macOS dosya menüsü gibi); kapanışta başlık küçülmenin son %20'sinde; kenarda alttaki parlama yok, dururken %15 ince ışık, fareyi izleyen %34 parıltı, yakın gölge. |
 | D3a ✓ | Bütün panellere tek cam | Bitti (a94779e). Ada, Alt-Tab, menüler, açılır paneller; yazılar en az 4,5:1. |
-| D3b | Yarı saydam seçim ve kapanış geçişi | Listelerde aynı seçim; soluk açıklamalar da 4,5:1; başlık en son belirir, ada boş kalmaz. |
+| D3b ✓ | Yarı saydam seçim ve kapanış geçişi | Bitti (b6053d7, 616fedc, a144eab). Seçim yumuşak dolgu, soluk açıklamalar en az 4,5:1, başlık küçülmenin sonunda. |
 | D3c | Panel kenarı | Seçilen kenar bütün panellerde; durgunken kare yok; ajanın faresi parıltı üretmez. |
 | D4 | Çalışma alanları geçişte üst üste binmesin | Her alan geçiş boyunca kendi ekranının sınırında kesiliyor; kaydırmayla ve tuşla, iki yönde. |
 
