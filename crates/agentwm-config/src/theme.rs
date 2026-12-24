@@ -39,9 +39,9 @@ pub struct GlassTint {
     pub background: f32,
 }
 
-/// Default amounts: both a hint, not a colour change.
-pub const GLASS_TINT_AMOUNT: f32 = 0.08;
-pub const BACKGROUND_TINT: f32 = 0.05;
+/// Default amounts: no colour of the theme, and a hint of what is behind.
+pub const GLASS_TINT_AMOUNT: f32 = 0.0;
+pub const BACKGROUND_TINT: f32 = 0.16;
 
 /// macOS's accent colours (System Settings > Appearance), as its light-mode system colours.
 pub const ACCENTS: &[(&str, &str)] = &[

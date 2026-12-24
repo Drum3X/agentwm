@@ -3,8 +3,8 @@
 //! nudge it within `PAGE_NUDGE`; it never picks light or dark (docs/LIQUIDGLASS.md §9, L6 Tema).
 //!
 //! The light and dark values are the kit's own (bilalgursen/liquid-glass, its `glassTokens` and
-//! CSS for both `data-glass-tone`s) and the NSVisualEffectView recipe of §9 for the frosted
-//! panel; none are new looks.
+//! CSS for both `data-glass-tone`s) and the one glass of §9 for the frosted
+//! panels, which the owner chose.
 
 use crate::tint::{Rgb, Tint};
 
@@ -101,31 +101,58 @@ pub fn surface(appearance: Appearance, seen: Option<Rgb>) -> Rgb {
     }
 }
 
-/// A vibrancy material, after macOS's NSVisualEffectView (§9): the blurred backdrop more
-/// saturated, clamped to `range` by the tint layer, then a grey `fill` over it at `fill_alpha`.
+/// The one glass of every frosted panel (docs/TASARIM.md §5): what is behind, blurred by
+/// `PANEL_BLUR`, under a grey `fill` at `fill_alpha`, its lightness then held where the text can
+/// be read (`calm`). Close to macOS Tahoe's light File menu; decided by the owner, 2026-12-24.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Material {
     pub saturation: f32,
-    pub range: [f32; 2],
     pub fill: f32,
     pub fill_alpha: f32,
 }
 
-impl Material {
-    /// Dark: the `dark` effect of the DIY NSVisualEffectView (lighten tint white 0.16, fill
-    /// white 0.12), its fill thicker (0.45 there) so the panel stays dark grey over white.
-    pub const DARK: Material = Material {
-        saturation: 1.8,
-        range: [0.16, 1.0],
-        fill: 0.12,
-        fill_alpha: 0.62,
+/// A panel's blur, logical px.
+pub const PANEL_BLUR: f32 = 5.0;
+/// The lightest dark panels get and the darkest light ones do, as luma, over any page.
+pub const CALM_DARK_MOST: f32 = 0.32;
+pub const CALM_LIGHT_LEAST: f32 = 0.77;
+/// How far before its bound the lightness starts to be squeezed.
+pub const CALM_EASE: f32 = 0.03;
+
+/// The panel's lightness step, `dark` of the way from light (0) to dark (1): `glass` past the
+/// bound its text can bear is scaled toward black (dark) or white (light), so its hue stays;
+/// smoothly, and never past the bound. The shader's `calm` is the same.
+pub fn calm(glass: Rgb, dark: f32) -> Rgb {
+    let squeeze = |far: Rgb, most: f32| {
+        let knee = most - CALM_EASE;
+        let l = crate::tint::luma(far);
+        if l <= knee {
+            return far;
+        }
+        let k = (knee + CALM_EASE * (1.0 - (-(l - knee) / CALM_EASE).exp())) / l;
+        far.map(|c| c * k)
     };
-    /// Light: its `light` effect as it is (darken tint white 0.94, fill white 0.97 at 0.70).
+    let night = squeeze(glass, CALM_DARK_MOST);
+    let day = squeeze(glass.map(|c| 1.0 - c), 1.0 - CALM_LIGHT_LEAST).map(|c| 1.0 - c);
+    pick(day, night, dark)
+}
+
+/// How dark a panel is on glass whose lightness is `light` as `shade` gives it: the appearance's
+/// end whatever the page, for the page already shows through the panel; between the two only
+/// while the appearance changes.
+pub fn panel_dark(light: f32) -> f32 {
+    1.0 - ((light - PAGE_NUDGE) / (1.0 - 2.0 * PAGE_NUDGE)).clamp(0.0, 1.0)
+}
+
+impl Material {
+    pub const DARK: Material = Material {
+        saturation: 1.0,
+        fill: 0.16,
+        fill_alpha: 0.78,
+    };
     pub const LIGHT: Material = Material {
-        saturation: 1.8,
-        range: [0.0, 0.94],
-        fill: 0.97,
-        fill_alpha: 0.70,
+        fill: 0.945,
+        ..Material::DARK
     };
 
     pub fn of(appearance: Appearance) -> Material {
@@ -145,21 +172,20 @@ impl Material {
         let mix = |a: f32, b: f32| a + (b - a) * t;
         Material {
             saturation: mix(l.saturation, d.saturation),
-            range: [mix(l.range[0], d.range[0]), mix(l.range[1], d.range[1])],
             fill: mix(l.fill, d.fill),
             fill_alpha: mix(l.fill_alpha, d.fill_alpha),
         }
     }
 
-    /// What it shows over a (blurred) backdrop, before the glass's light: saturation around
-    /// Rec. 709 luma, the tint layer's range, then the fill.
-    pub fn over(&self, backdrop: Rgb) -> Rgb {
-        let luma = 0.2126 * backdrop[0] + 0.7152 * backdrop[1] + 0.0722 * backdrop[2];
-        backdrop.map(|c| {
+    /// What it shows over a (blurred) backdrop, `dark` as `eased` made it, with the tint's
+    /// `shift` in its paint, before the glass's light.
+    pub fn over(&self, backdrop: Rgb, shift: Rgb, dark: f32) -> Rgb {
+        let luma = crate::tint::luma(backdrop);
+        let glass = backdrop.map(|c| {
             let c = (luma + (c - luma) * self.saturation).max(0.0);
-            let c = c.clamp(self.range[0], self.range[1]);
             c + (self.fill - c) * self.fill_alpha
-        })
+        });
+        calm(crate::tint::apply(glass, shift), dark)
     }
 }
 
@@ -547,19 +573,104 @@ mod tests {
     }
 
     #[test]
-    fn the_frosted_panel_stays_its_appearance_over_white_and_black() {
-        for page in [[1.0; 3], [0.0; 3], [0.75; 3], [0.25; 3], [0.9, 0.1, 0.4]] {
-            assert!(luma(Material::DARK.over(page)) < 0.5, "{page:?}");
-            assert!(luma(Material::LIGHT.over(page)) > 0.6, "{page:?}");
+    fn a_panel_stays_its_appearance_and_shows_the_page_a_little() {
+        let dark = |page| Material::DARK.over(page, [0.0; 3], 1.0);
+        let light = |page| Material::LIGHT.over(page, [0.0; 3], 0.0);
+        let (dw, db) = (luma(dark([1.0; 3])), luma(dark([0.0; 3])));
+        assert!(dw > db + 0.15, "dark is lighter over white: {dw} {db}");
+        assert!(dw < 0.5 && db > 0.1, "but dark grey, not black: {dw} {db}");
+        let (lw, lb) = (luma(light([1.0; 3])), luma(light([0.0; 3])));
+        assert!(lb < lw - 0.15, "light is darker over black: {lw} {lb}");
+        assert!(lb > 0.6 && lw < 0.98, "but light, not white: {lw} {lb}");
+        for page in cube() {
+            let (d, l) = (dark(page), light(page));
+            assert!(luma(d) + 0.15 < luma(l), "{page:?}: {d:?} {l:?}");
+            // What shows through is bounded by the fill: a nudge, not a change of tone.
+            for (m, c) in [(Material::DARK, d), (Material::LIGHT, l)] {
+                assert!((luma(c) - m.fill).abs() <= (1.0 - m.fill_alpha) + 1e-4);
+            }
         }
-        // The page nudges it: dark comes out a little lighter over white than over black.
-        assert!(luma(Material::DARK.over([1.0; 3])) > luma(Material::DARK.over([0.0; 3])));
-        assert!(luma(Material::LIGHT.over([0.0; 3])) < luma(Material::LIGHT.over([1.0; 3])));
         assert_eq!(Material::eased(1.0), Material::DARK);
         assert_eq!(Material::eased(0.0), Material::LIGHT);
         let mid = Material::eased(0.5);
         assert!(mid.fill > Material::DARK.fill && mid.fill < Material::LIGHT.fill);
         assert_eq!(Material::of(Appearance::Light), Material::LIGHT);
+    }
+
+    /// Colours over the whole cube.
+    fn cube() -> impl Iterator<Item = Rgb> {
+        let step = |i: u32| i as f32 / 10.0;
+        (0..11 * 11 * 11).map(move |i| [step(i % 11), step(i / 11 % 11), step(i / 121)])
+    }
+
+    #[test]
+    fn the_lightness_step_keeps_the_hue_and_its_bounds() {
+        for c in cube() {
+            let (night, day) = (calm(c, 1.0), calm(c, 0.0));
+            assert!(luma(night) <= CALM_DARK_MOST + 1e-5, "{c:?} {night:?}");
+            assert!(luma(day) >= CALM_LIGHT_LEAST - 1e-5, "{c:?} {day:?}");
+            if luma(c) <= CALM_DARK_MOST - CALM_EASE {
+                // Far from the bound nothing moves.
+                assert!((0..3).all(|i| (night[i] - c[i]).abs() < 1e-6), "{c:?}");
+            }
+            if luma(c) >= CALM_LIGHT_LEAST + CALM_EASE + 1e-5 {
+                assert!((0..3).all(|i| (day[i] - c[i]).abs() < 1e-6), "{c:?}");
+            }
+            // The hue: the channels' distances from each other keep their proportions.
+            let gaps = |c: Rgb| [c[0] - c[1], c[1] - c[2], c[2] - c[0]];
+            for out in [night, day] {
+                assert!(out.iter().all(|v| (-1e-6..=1.0 + 1e-6).contains(v)));
+                let (a, b) = (gaps(c), gaps(out));
+                for i in 0..3 {
+                    let j = (i + 1) % 3;
+                    assert!((a[i] * b[j] - a[j] * b[i]).abs() < 1e-5, "{c:?} {out:?}");
+                    assert!(a[i] * b[i] >= 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_lightness_step_is_smooth_and_never_turns_lightness_round() {
+        const N: usize = 2000;
+        let at = |i: usize, dark: f32| luma(calm([i as f32 / N as f32; 3], dark)) * N as f32;
+        for dark in [0.0, 0.3, 1.0] {
+            let slopes: Vec<f32> = (0..N).map(|i| at(i + 1, dark) - at(i, dark)).collect();
+            assert!(slopes.iter().all(|s| (-1e-2..=1.0 + 1e-2).contains(s)));
+            // No kink: neighbouring slopes differ by no more than the ease's own curve.
+            let most = 1.0 / (CALM_EASE * N as f32) + 2e-2;
+            for w in slopes.windows(2) {
+                assert!((w[1] - w[0]).abs() < most, "{dark}: {w:?}");
+            }
+        }
+    }
+
+    /// The text of either appearance reads 4.5:1 on its panel over every page, before the
+    /// glass's own light.
+    #[test]
+    fn text_on_a_panel_reads_over_every_page() {
+        for (t, dark) in [(Tokens::DARK, 1.0), (Tokens::LIGHT, 0.0)] {
+            for page in cube() {
+                let hint = crate::tint::Tint {
+                    background: 0.16,
+                    ..Default::default()
+                };
+                let glass = t.panel.over(page, hint.shift(Some(page)), dark);
+                for ink in [t.text, t.text_secondary] {
+                    let c = crate::design::contrast(ink, glass);
+                    assert!(c >= 4.5, "{:?} over {page:?}: {c}", t.appearance);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_panel_takes_its_appearances_end_whatever_the_page() {
+        for page in [0.0, 0.3, 1.0] {
+            assert_eq!(panel_dark(shade(Appearance::Dark, Some(page))), 1.0);
+            assert_eq!(panel_dark(shade(Appearance::Light, Some(page))), 0.0);
+        }
+        assert!((panel_dark(0.5) - 0.5).abs() < 1e-6);
     }
 
     #[test]

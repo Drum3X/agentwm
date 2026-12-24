@@ -8,6 +8,7 @@ use super::{
     lens::{Blob, BlobMaterial, Kind, Lens, Refraction, Rgb, Tune, cohesion_softness},
     tokens::{DESIGN_HEIGHT, Motion, Spring, springs},
 };
+use crate::theme::{Appearance, Material, PANEL_BLUR};
 
 /// How the popup surface opens out of its control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -127,11 +128,9 @@ pub mod menu {
 
 /// CARD and LINE constants from `glass-popup.tsx`.
 pub mod surface_style {
+    /// The control's clear glass, before it turns into the panel's (`Lens::as_panel`).
     pub const TINT: f32 = 0.6;
-    pub const BLUR: f32 = 10.25;
-    pub const FROST_MIX: f32 = 0.89;
     pub const FROST_EDGE: f32 = 1.15;
-    pub const SATURATION: f32 = 1.5;
     pub const BEND_CURVE: f32 = 12.0;
     pub const BEND_DEPTH: f32 = 0.7;
     pub const LINE_ALPHA_LIGHT: f32 = 0.08;
@@ -1256,9 +1255,14 @@ impl Popup {
         let body_hy = ((ah / 2.0) * sk + grow * self.sw_y.x) * stretch[1] + hold - 2.0 * rc;
 
         let light_tone = luminance(surface) > 0.5;
+        let panel = Material::of(if light_tone {
+            Appearance::Light
+        } else {
+            Appearance::Dark
+        });
         let surface_mat = BlobMaterial {
-            frost: surface_style::TINT,
-            blur: surface_style::BLUR,
+            frost: panel.fill_alpha,
+            blur: PANEL_BLUR,
             bend_curve: surface_style::BEND_CURVE,
             bend_depth: surface_style::BEND_DEPTH,
             border_alpha: if light_tone {
@@ -1267,10 +1271,11 @@ impl Popup {
                 surface_style::LINE_ALPHA_DARK
             },
             border_width: surface_style::LINE_WIDTH,
-            color: Some(if light_tone { [1.0; 3] } else { [0.0; 3] }),
+            color: Some([panel.fill; 3]),
             fixed_color: false,
-            saturation: Some(surface_style::SATURATION),
+            saturation: Some(panel.saturation),
             border_shade: if light_tone { 0.0 } else { 1.0 },
+            panel: 1.0,
         };
 
         let mut blob = None;
@@ -1905,7 +1910,6 @@ impl Popup {
             lens.tune = Tune {
                 bend_curve: lerp(1.6, surface_style::BEND_CURVE, card),
                 bend_depth: lerp(1.0, surface_style::BEND_DEPTH, card),
-                saturation: lerp(1.0, surface_style::SATURATION, card),
                 frost_edge: surface_style::FROST_EDGE,
                 fresnel: 1.0 - card,
                 ..Tune::default()
@@ -1917,15 +1921,15 @@ impl Popup {
                 blur_center: 0.35,
                 blur_edge: 2.2,
                 frost: surface_style::TINT,
-                blur: surface_style::BLUR * card,
-                blur_mix: surface_style::FROST_MIX,
+                blur: 0.0,
+                blur_mix: 1.0,
                 radial: 0.0,
             });
             if let Some((gx, gy, gr, ga, _, _)) = lit {
                 lens.glow = Some([gx - blob.x, gy - blob.y, gr, ga]);
                 lens.glow_blob = 0.0;
             }
-            return vec![lens];
+            return vec![lens.as_panel(card)];
         }
 
         // Case 2b: Opening::Morph — single lens carrying the control and morphing surface over it.
@@ -1976,7 +1980,6 @@ impl Popup {
             lens.tune = Tune {
                 bend_curve: lerp(1.6, surface_style::BEND_CURVE, card),
                 bend_depth: lerp(1.0, surface_style::BEND_DEPTH, card),
-                saturation: lerp(1.0, surface_style::SATURATION, card),
                 frost_edge: surface_style::FROST_EDGE,
                 fresnel: 1.0 - card,
                 ..Tune::default()
@@ -1988,8 +1991,8 @@ impl Popup {
                 blur_center: 0.35,
                 blur_edge: 2.2,
                 frost: surface_style::TINT,
-                blur: surface_style::BLUR * card,
-                blur_mix: surface_style::FROST_MIX,
+                blur: 0.0,
+                blur_mix: 1.0,
                 radial: 0.0,
             });
             if m.parted {
@@ -2021,7 +2024,7 @@ impl Popup {
                     }
                 }
             }
-            return vec![lens];
+            return vec![lens.as_panel(card)];
         }
 
         // Case 2c: Joined (Stretch) — single lens with control body + melted card blob (no seam).
@@ -2062,7 +2065,7 @@ impl Popup {
                 blur_edge: 2.2,
                 frost: surface_style::TINT,
                 blur: 0.0,
-                blur_mix: surface_style::FROST_MIX,
+                blur_mix: 1.0,
                 radial: 0.0,
             });
             if let Some((gx, gy, gr, ga, on_blob, spill)) = lit {
@@ -2140,7 +2143,6 @@ impl Popup {
         surf.tune = Tune {
             bend_curve: surface_style::BEND_CURVE,
             bend_depth: surface_style::BEND_DEPTH,
-            saturation: surface_style::SATURATION,
             frost_edge: surface_style::FROST_EDGE,
             fresnel: 0.0,
             ..Tune::default()
@@ -2152,8 +2154,8 @@ impl Popup {
             blur_center: 0.35,
             blur_edge: 2.2,
             frost: surface_style::TINT,
-            blur: surface_style::BLUR,
-            blur_mix: surface_style::FROST_MIX,
+            blur: 0.0,
+            blur_mix: 1.0,
             radial: 0.0,
         });
         if let Some((gx, gy, gr, ga, on_blob, spill)) = lit
@@ -2163,7 +2165,7 @@ impl Popup {
             surf.glow_halo = Some([1.0, m.out * spill]);
             surf.glow_blob = 1.0;
         }
-        vec![ctrl, surf]
+        vec![ctrl, surf.as_panel(1.0)]
     }
 }
 

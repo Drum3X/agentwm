@@ -28,8 +28,8 @@ uniform float uOutlineWidth;
 uniform sampler2D uBack, uFront;
 uniform float uTextured, uRefract, uMag, uDisp, uBlurCenter, uBlurEdge, uBlurShift, uFrost, uFrostBlur, uFrostMix;
 uniform float uFrostEdge, uSaturation, uBendCurve, uEdgeBand;
-// A vibrancy material's backdrop range: floor, cap, on (lens.rs `backdrop_range`).
-uniform vec3 uBackdropRange;
+// How much of the glass is the calm panel's (theme.rs `Material`): the body, its blob; how dark.
+uniform vec3 uPanel;
 uniform vec2 uRadial;
 uniform vec4 uBezel;
 uniform float uBezelShine;
@@ -237,6 +237,16 @@ vec3 rgFace(vec3 c) {
   float lo = mix(mix(0.10, 0.62, rgFrosted), mix(0.04, 0.06, rgFrosted), rgDark);
   float hi = mix(1.0, mix(0.92, 0.52, rgFrosted), rgDark);
   return vec3(lo) + c * (hi - lo);
+}
+// The panel's lightness step (theme.rs `calm`; its numbers come from there, mod.rs).
+const vec3 CALM = vec3(CALM_NUMBERS);
+vec3 squeeze(vec3 far, float most) {
+  float knee = most - CALM.z;
+  float l = dot(far, vec3(0.2126, 0.7152, 0.0722));
+  return l > knee ? far * ((knee + CALM.z * (1.0 - exp((knee - l) / CALM.z))) / l) : far;
+}
+vec3 calm(vec3 c, float dark) {
+  return mix(1.0 - squeeze(1.0 - c, 1.0 - CALM.y), squeeze(c, CALM.x), dark);
 }
 // Light on the glass: inner shade and glow, the dark line just inside the outline, the band where
 // the surface curves away, and the specular rim, which starts right on the outline. `sd`: design
@@ -665,12 +675,14 @@ void main() {
   }
 
   // Face (rust-glass): vibrancy and the backdrop's range remapped for light or dark glass.
-  if (uTextured > 0.5 && uBackdropRange.z > 0.5) glass = clamp(glass, vec3(uBackdropRange.x), vec3(uBackdropRange.y));
-  else if (uTextured > 0.5) glass = mix(glass, rgFace(glass), lit);
+  // A panel shows what is behind it as it is.
+  float panel = mix(uPanel.x, uPanel.y, own) * step(0.5, uTextured);
+  if (uTextured > 0.5) glass = mix(glass, rgFace(glass), lit * (1.0 - panel));
   vec3 seenThrough = glass;
 
   // Frosted resting state: a still lens is the flat highlight colour.
   glass = mix(glass, mix(uColor, uBlobLook.rgb, own), frostCover * step(0.5, uTextured));
+  if (panel > 0.0) glass = mix(glass, calm(glass, uPanel.z), panel);
   // Melted into a neighbour (COHESION), the glass turns into that one's tint or colour across the
   // bridge. Clear glass beside tinted turns all the way by the line, for the tinted side cannot
   // draw what lies behind: that one keeps its own look, and the clear side meets it there.

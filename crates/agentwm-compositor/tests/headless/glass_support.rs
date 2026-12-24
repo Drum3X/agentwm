@@ -312,6 +312,10 @@ fn piece_background(name: &str, x: u32, y: u32) -> [u8; 3] {
         "lightgrey" => [200; 3],
         "darkgrey" => [64; 3],
         "black" => [0; 3],
+        hex if u32::from_str_radix(hex, 16).is_ok() => {
+            let [_, rgb @ ..] = u32::from_str_radix(hex, 16).unwrap().to_be_bytes();
+            rgb
+        }
         _ => {
             let h = x as f32 / 1280.0 * 6.0;
             let c = |o: f32| {

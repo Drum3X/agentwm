@@ -4,6 +4,7 @@
 //! at ce60ac1, MIT. Lengths are logical pixels (the kit's CSS px) unless said otherwise.
 
 use super::tokens::{DESIGN_HEIGHT, light, mirror};
+use crate::theme::{Appearance, Material, PANEL_BLUR, panel_dark};
 
 pub type Rgb = [f32; 3];
 
@@ -106,11 +107,13 @@ pub struct Lens {
     /// is behind. Glass that is fading melts into nothing (`cohere`).
     #[serde(default = "default_one")]
     pub fade: f32,
-    /// A vibrancy material's backdrop range `[floor, cap]` (macOS's lighten/darken tint layer,
-    /// see agentwm-compositor's `switcher::Material`): what shows through is clamped to it in
-    /// place of the kit's face remap, before the fill (`color` at `refraction.frost`) covers it.
+    /// How much of it is the frosted panel's one glass (`theme::Material`, 0 to 1): set by
+    /// [`Lens::as_panel`]; `on_page_eased` paints it.
     #[serde(default)]
-    pub backdrop_range: Option<[f32; 2]>,
+    pub panel: f32,
+    /// How dark that panel is (`theme::panel_dark`).
+    #[serde(default)]
+    pub panel_dark: f32,
     /// Draws nothing: only reads the page under its body, so content straight on the page
     /// learns how light it is (agentwm-glass-v1 `lens_light`).
     #[serde(default)]
@@ -161,6 +164,9 @@ pub struct BlobMaterial {
     pub saturation: Option<f32>,
     #[serde(default = "default_one")]
     pub border_shade: f32,
+    /// How much of it is the frosted panel's glass, as [`Lens::panel`].
+    #[serde(default)]
+    pub panel: f32,
 }
 
 /// How many numbers the shader takes for one glass a lens melts into.
@@ -380,7 +386,8 @@ impl Lens {
             fixed_color: false,
             surface_opacity: 1.0,
             fade: 1.0,
-            backdrop_range: None,
+            panel: 0.0,
+            panel_dark: 0.0,
             probe_only: false,
             lit_max: 1.0,
         }
@@ -472,8 +479,7 @@ impl Lens {
             blur_mix: 0.89,
             radial: 0.065,
         });
-        lens.on_page(surface);
-        lens
+        lens.as_panel(1.0)
     }
 
     /// A surface pane of clear glass: the same shape, rim bend and hairline as `surface_pane`,
@@ -484,7 +490,33 @@ impl Lens {
             r.frost = 0.0;
             r.blur = 0.0;
         }
+        lens.panel = 0.0;
+        lens.on_page(surface);
         lens
+    }
+
+    /// Turns it, `share` of the way, into the frosted panel's one glass (docs/TASARIM.md §5): its
+    /// paint, blur and saturation, and the lightness step that keeps its text readable.
+    pub fn as_panel(mut self, share: f32) -> Lens {
+        let share = share.clamp(0.0, 1.0);
+        if share <= 0.0 {
+            return self;
+        }
+        let m = Material::of(if luminance(self.surface) > 0.5 {
+            Appearance::Light
+        } else {
+            Appearance::Dark
+        });
+        let mix = |a: f32, b: f32| a + (b - a) * share;
+        self.panel = share;
+        self.tune.saturation = mix(self.tune.saturation, m.saturation);
+        if let Some(r) = self.refraction.as_mut() {
+            r.frost = mix(r.frost, m.fill_alpha);
+            r.blur = mix(r.blur, PANEL_BLUR);
+            r.blur_mix = mix(r.blur_mix, 1.0);
+        }
+        self.on_page(self.surface);
+        self
     }
 
     /// Fades a surface pane's frost, blur, rim bend, and hairline border by `opacity` (0..=1)
@@ -530,15 +562,18 @@ impl Lens {
         }
         self.surface = surface;
         let t = light.clamp(0.0, 1.0);
+        self.panel_dark = panel_dark(t);
+        let fill = Material::eased(self.panel_dark).fill;
+        let paint = |clear: f32, panel: f32| [clear + (fill - clear) * panel; 3];
         let mix = |a: f32, b: f32| a + (b - a) * t;
         match self.kind {
-            Kind::Button => self.color = [t; 3],
+            Kind::Button => self.color = paint(t, self.panel),
             Kind::Surface => {
                 if !self.fixed_color {
                     self.color = if self.tabs_lens {
                         [mix(64.0 / 255.0, 1.0); 3]
                     } else {
-                        [t; 3]
+                        paint(t, self.panel)
                     };
                 }
                 if self.popup_surface {
@@ -569,7 +604,7 @@ impl Lens {
             && !self.fixed_color
             && !mat.fixed_color
         {
-            mat.color = Some([t; 3]);
+            mat.color = Some(paint(t, mat.panel));
             mat.border_shade = 1.0 - t;
             mat.border_alpha = mix(0.79, 0.08);
         }
@@ -858,10 +893,14 @@ impl Lens {
         u.push(("uColor", F3(self.color)));
         u.push(("uEdgeClear", F1(self.edge_clear)));
         u.push((
-            "uBackdropRange",
-            F3(self
-                .backdrop_range
-                .map_or([0.0, 1.0, 0.0], |[lo, hi]| [lo, hi, 1.0])),
+            "uPanel",
+            F3([
+                self.panel * self.surface_opacity,
+                self.blob
+                    .and_then(|b| b.material)
+                    .map_or(self.panel * self.surface_opacity, |m| m.panel),
+                self.panel_dark,
+            ]),
         ));
         u.push(("uBorder", F3(self.border.unwrap_or(self.color))));
         let outlined = self

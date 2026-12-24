@@ -65,6 +65,7 @@ HIG'in macOS tablosu. Bileşenler `text_style(ts::BODY, 500)` gibi adla seçer, 
 ## 5. Cam katmanları
 
 - Liquid Glass içeriğin üstündeki ayrı bir **işlev katmanı**: bar, ada, açılır panel, dialog, Alt-Tab, düğme grubu kabı. İçerik camdan yapılmaz.
+- **Bütün buzlu paneller tek cam** (sahibinin kararı, 2026-12-24): açık ada, Alt-Tab, menüler, seçim listeleri, popover, dialog. macOS'in Dosya menüsü gibi sakin: %78 dolgu, açıkta 0,945, koyuda 0,16 gri; bulanıklık 5; tema rengi yok, arkadaki ortalama renge hafifçe yaslanır. Okunurluk için yalnız arkadakinin açıklığı kısılır, tonu kalır. Yeni panel kendi sayısını seçmez, `Lens::as_panel` kullanır (`docs/LIQUIDGLASS.md` §9). Berrak cam (durgun ada, düğme, kaydırıcı, yan adacık, Alt-Tab seçicisi) ve kendi rengi olan cam bunun dışında.
 - **Camın içinde cam yok.** Cam bir kabın içindeki denetim (ör. adadaki mesajın × düğmesi) düz bir ikon düğmedir (`icon_button`): durgunken yalnız ikon, üzerine gelince yuvarlak soluk bir dolgu (`Tokens.highlight`), basınca bir basamak koyu (`highlight_pressed`). Cam içindeki vurgu ve seçim de dolgudur, ikinci bir cam değil.
 - Kap kendisi bir düğmeyse (durgun ada), içeriği açıkken kabın kendi düğme hissi (şişme, ışık, basma) kapalı; yalnız içindeki denetimler tepki verir. Durgunken yine düğmedir.
 - Clear (şeffaf) cam yalnız görsel olarak zengin bir arka planda; parlak zeminde okunurluk için koyu katman düşünülür.

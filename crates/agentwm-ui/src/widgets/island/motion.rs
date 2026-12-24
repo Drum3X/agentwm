@@ -5,7 +5,7 @@
 use agentwm_gfx::liquid::{
     Blob, BlobMaterial, Button, Lens, Motion, Pointer, Spring, popup::morph, tokens::springs,
 };
-use agentwm_gfx::theme::Material as Vibrancy;
+use agentwm_gfx::theme::PANEL_BLUR;
 
 use super::{lerp, smoothstep};
 use crate::lenses::{apply_material, resting};
@@ -22,8 +22,6 @@ const NECK: f32 = 10.0;
 const OWN_GLASS: [f32; 2] = [0.8, 0.96];
 /// Room kept around an islet on the lens's canvas.
 const ISLET_ROOM: f32 = 12.0;
-/// The frosted panel's blur once it has grown (agentwm-compositor's `switcher::PANEL_BLUR`).
-const PANEL_BLUR: f32 = 5.0;
 
 /// It grows along its long side with a little bounce and down critically damped (the kit's
 /// `MORPH`), and shrinks without one.
@@ -427,7 +425,6 @@ impl IslandMotion {
         &self,
         frame: &IslandFrame,
         material: Material,
-        dark: f32,
         surface: Rgb,
     ) -> Vec<(Option<u32>, Lens)> {
         let IslandFrame {
@@ -438,7 +435,7 @@ impl IslandMotion {
         } = *frame;
         let corner = (radius < body[3] / 2.0 - 0.01).then_some(radius);
         let base = self.button.lens(body, corner, surface);
-        let mut lens = frosted(apply_material(base, material), grown, dark);
+        let mut lens = apply_material(base, material).as_panel(grown);
         let centre = [lens.left + lens.cx, lens.top + lens.cy];
         let (l0, t0) = (lens.left, lens.top);
         let (mut x0, mut y0, mut x1, mut y1) = (l0, t0, l0 + lens.width, t0 + lens.height);
@@ -452,7 +449,7 @@ impl IslandMotion {
                 };
                 match i.tint {
                     Some(fill) => apply_material(base, Material::Tinted { fill, border: None }),
-                    None => frosted(apply_material(base, material), grown, dark),
+                    None => apply_material(base, material).as_panel(grown),
                 }
             };
             if i.apart {
@@ -537,20 +534,6 @@ fn islet_frame(body: [f32; 4], side: f32, a: &IsletAnim) -> IsletFrame {
     }
 }
 
-/// The theme's frosted panel material over the glass as far as it has grown.
-fn frosted(mut lens: Lens, grown: f32, dark: f32) -> Lens {
-    if grown <= 0.0 {
-        return lens;
-    }
-    let m = Vibrancy::eased(dark);
-    lens.tune.saturation = lerp(lens.tune.saturation, m.saturation, grown);
-    if let Some(r) = lens.refraction.as_mut() {
-        r.frost = lerp(r.frost, r.frost.max(m.fill_alpha), grown);
-        r.blur = lerp(r.blur, r.blur.max(PANEL_BLUR), grown);
-    }
-    lens
-}
-
 /// A tinted islet's glass while it is melted into the body: frosted glass wholly in `colour`
 /// (the L6c island's `red_glass`), covering more as it parts, up to its own glass's plain colour.
 fn tinted_glass(colour: Rgb, part: f32) -> BlobMaterial {
@@ -565,6 +548,7 @@ fn tinted_glass(colour: Rgb, part: f32) -> BlobMaterial {
         fixed_color: true,
         saturation: Some(1.4),
         border_shade: 1.0,
+        panel: 0.0,
     }
 }
 

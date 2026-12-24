@@ -854,35 +854,23 @@ const SURFACE: [f32; 3] = [0.87, 0.875, 0.886];
 /// How far the panel's rim pulls the page in, as a share of the screen (the kit's surface
 /// pane: 0.065), and how sharply that falls off inward (the kit's: 12). Gentle, so a line or
 /// an edge behind the rim bends a little instead of being drawn out into hooks or spikes.
-pub const RIM_RADIAL: f32 = 0.02;
+/// (The blur is whole, so no sharp line hides how far the soft one is pulled.)
+pub const RIM_RADIAL: f32 = 0.006;
 pub const RIM_BEND_CURVE: f32 = 4.0;
 /// How far the rim's own refraction reaches (design units; the kit's surface pane: 44).
 pub const RIM_REFRACT: f32 = 12.0;
-/// The panel's blur and how much of it shows (the kit's surface pane: 10.25 and 0.89): about
-/// half, so shapes behind stay softly recognisable, as macOS Tahoe's Alt-Tab glass.
-pub const PANEL_BLUR: f32 = 5.0;
-pub const PANEL_BLUR_MIX: f32 = 0.7;
 
 /// The frosted liquid glass of a panel over `body` with `corner`, light or dark as `dark`:
-/// the kit's surface pane (blur, frost, hairline rim, its material) with a gentle rim bend,
-/// only for the switcher. On a dark page it is dark grey glass, not black. It fades as a
-/// whole with the switcher (the element's fade), so it leaves no trail.
+/// every panel's glass (`Lens::surface_pane`) with a gentle rim bend, only for the switcher. It
+/// fades as a whole with the switcher (the element's fade), so it leaves no trail.
 pub fn panel_glass(body: [f32; 4], corner: f32, dark: f32) -> agentwm_gfx::liquid::Lens {
     use crate::own_ui::frosted;
     let [x, y, w, h] = body;
     let light = 1.0 - dark.clamp(0.0, 1.0);
-    let m = Material::eased(dark);
     let mut lens = agentwm_gfx::liquid::Lens::surface_pane(x, y, w, h, corner, SURFACE);
     lens.on_page_eased(frosted::fallback(dark), light);
-    lens.color = [m.fill; 3];
-    lens.fixed_color = true;
-    lens.backdrop_range = Some(m.range);
-    lens.tune.saturation = m.saturation;
     lens.tune.bend_curve = RIM_BEND_CURVE;
     if let Some(r) = lens.refraction.as_mut() {
-        r.frost = m.fill_alpha;
-        r.blur = PANEL_BLUR;
-        r.blur_mix = PANEL_BLUR_MIX;
         r.radial = RIM_RADIAL;
         r.refract = RIM_REFRACT;
         r.dispersion = 0.0;
@@ -890,9 +878,6 @@ pub fn panel_glass(body: [f32; 4], corner: f32, dark: f32) -> agentwm_gfx::liqui
     }
     lens
 }
-
-/// The panel's vibrancy material: the theme's (docs/LIQUIDGLASS.md §9).
-pub use agentwm_gfx::theme::Material;
 
 /// The line under the strip, as the kit's text on glass.
 fn label_node(text: &str) -> agentwm_ui::Node {
@@ -911,6 +896,7 @@ fn label_node(text: &str) -> agentwm_ui::Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agentwm_gfx::theme::{Appearance, Material, PANEL_BLUR};
 
     const DT: f32 = 1.0 / 144.0;
 
@@ -1100,18 +1086,19 @@ mod tests {
         let kit =
             agentwm_gfx::liquid::Lens::surface_pane(400.0, 300.0, 480.0, 120.0, 26.0, SURFACE);
         let kr = kit.refraction.unwrap();
-        for dark in [0.0, 0.5, 1.0] {
+        for dark in [0.0, 1.0] {
             let lens = panel_glass(body, panel_radius(64.0, 112.0), dark);
             let r = lens.refraction.unwrap();
-            // Frosted, with about half the kit's blur so shapes behind stay softly
-            // recognisable, and less frost on a light page than on a dark one.
-            assert_eq!((r.blur, r.blur_mix), (PANEL_BLUR, PANEL_BLUR_MIX));
-            assert!(r.blur <= kr.blur / 2.0 && r.blur_mix < kr.blur_mix);
-            assert!(r.blur >= 4.0, "misty");
-            // The appearance's material: its fill, range and saturation.
-            let m = Material::eased(dark);
-            assert_eq!(r.frost, m.fill_alpha);
-            assert_eq!(lens.backdrop_range, Some(m.range));
+            // Every panel's glass, its blur whole.
+            let m = Material::of(if dark > 0.5 {
+                Appearance::Dark
+            } else {
+                Appearance::Light
+            });
+            assert_eq!((lens.panel, lens.panel_dark), (1.0, dark));
+            assert_eq!(lens.color, [m.fill; 3]);
+            assert_eq!((r.frost, kr.frost), (m.fill_alpha, m.fill_alpha));
+            assert_eq!((r.blur, r.blur_mix), (PANEL_BLUR, 1.0));
             assert_eq!(lens.tune.saturation, m.saturation);
             assert!(lens.border.is_some() && lens.border_alpha > 0.0);
             assert_eq!(lens.kind, agentwm_gfx::liquid::Kind::Surface);
@@ -1121,9 +1108,6 @@ mod tests {
             assert!(lens.tune.bend_curve <= 4.0 && lens.tune.bend_curve < kit.tune.bend_curve);
             assert!(r.refract < kr.refract / 3.0);
             assert_eq!((r.dispersion, r.magnify), (0.0, 0.0));
-            // Its own colour, so the probe does not turn it white or black.
-            assert!(lens.fixed_color);
-            assert_eq!(lens.color, [m.fill; 3]);
         }
         // The shell's own surface glass keeps the kit's values.
         assert_eq!((kr.radial, kit.tune.bend_curve), (0.065, 12.0));
@@ -1140,7 +1124,7 @@ mod tests {
         let red = Some([0.9, 0.1, 0.1]);
         let lens = panel_glass([0.0, 0.0, 300.0, 120.0], panel_radius(64.0, 112.0), 0.0);
         let frost = lens.refraction.unwrap().frost;
-        let shift = crate::glass::tint_shift(&lens, &tint, red);
+        let [shift, _] = crate::glass::tint_shift(&lens, &tint, red);
         let whole = tint.shift(red);
         for i in 0..3 {
             assert!((shift[i] - whole[i] * frost).abs() < 1e-5);
@@ -1371,51 +1355,6 @@ mod tests {
         assert!(f.dark > 0.0 && f.dark < 1.0 && look.moving);
         let f = look.step(Some(shown(0, Some("x"))), 0.0, true).unwrap();
         assert_eq!(f.dark, 1.0);
-    }
-
-    fn luma(c: [f32; 3]) -> f32 {
-        0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
-    }
-
-    #[test]
-    fn dark_glass_lightens_over_bright_pages_and_light_glass_darkens_over_dark_ones() {
-        let (white, black) = ([1.0; 3], [0.0; 3]);
-        let d = Material::DARK;
-        let (dw, db) = (luma(d.over(white)), luma(d.over(black)));
-        assert!(dw > db + 0.2, "dark glass is lighter over white: {dw} {db}");
-        assert!(
-            dw < 0.5 && db > 0.1,
-            "but stays dark grey, not black: {dw} {db}"
-        );
-        let l = Material::LIGHT;
-        let (lw, lb) = (luma(l.over(white)), luma(l.over(black)));
-        assert!(lb < lw - 0.2, "light glass is darker over black: {lw} {lb}");
-        assert!(
-            lb > 0.6 && lw < 0.98,
-            "but stays light, not white: {lw} {lb}"
-        );
-        // Over any page the two never meet: dark is always darker than light.
-        let pages = [
-            white,
-            [0.8; 3],
-            [0.25; 3],
-            black,
-            [0.9, 0.2, 0.1],
-            [0.1, 0.4, 0.95],
-            [0.2, 0.85, 0.3],
-        ];
-        for p in pages {
-            let (dc, lc) = (d.over(p), l.over(p));
-            assert!(luma(dc) + 0.15 < luma(lc), "{p:?}: {dc:?} {lc:?}");
-            for c in dc.into_iter().chain(lc) {
-                assert!((0.0..=1.0).contains(&c));
-            }
-            // What shows through is bounded by the fill: a nudge, not a change of tone.
-            assert!((luma(dc) - d.fill).abs() <= (1.0 - d.fill_alpha) + 1e-4);
-            assert!((luma(lc) - l.fill).abs() <= (1.0 - l.fill_alpha) + 1e-4);
-        }
-        assert_eq!(Material::eased(1.0), d);
-        assert_eq!(Material::eased(0.0), l);
     }
 
     /// Not a check: the CPU cost of a switcher frame (the look's step, its lenses and painting

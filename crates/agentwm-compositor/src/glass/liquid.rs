@@ -72,12 +72,14 @@ unsafe fn make(gl: &ffi::Gles2) -> Result<Program, String> {
         let source = liquid::fragment()
             .replacen(
                 rest,
-                &format!("{rest}\n  glass = clamp(glass + uTintShift, 0.0, 1.0);"),
+                &format!(
+                    "{rest}\n  glass = clamp(glass + mix(uTintShift, uBlobShift, own), 0.0, 1.0);"
+                ),
                 1,
             )
             .replacen(
                 "void main() {",
-                "uniform vec3 uTintShift;\nvoid glassMain() {",
+                "uniform vec3 uTintShift, uBlobShift;\nvoid glassMain() {",
                 1,
             )
             + "\nuniform float uFade;\nvoid main() {\n  glassMain();\n  outColor *= uFade;\n}\n";
@@ -223,8 +225,9 @@ pub struct LiquidElement {
     /// How far it has faded in: all of it, light and rim included, is mixed with what is
     /// behind by this much.
     fade: f32,
-    /// Added to the colour of the glass: the theme tint and the hint of what is behind it.
-    tint: [f32; 3],
+    /// Added to the colour of the glass and of its blob: the theme tint and the hint of what is
+    /// behind it.
+    tint: [[f32; 3]; 2],
     /// The screen whose copy it uses, set by `settle`.
     screen: u64,
     /// Set by `settle`: whether a copy taken now may show a changed backdrop.
@@ -288,7 +291,7 @@ impl LiquidElement {
         }
         (self.held.w, self.held.h).hash(&mut h);
         fine(self.fade).hash(&mut h);
-        self.tint.map(fine).hash(&mut h);
+        self.tint.map(|t| t.map(fine)).hash(&mut h);
         self.lens.probe_only.hash(&mut h);
         h.finish()
     }
@@ -456,7 +459,7 @@ impl LiquidElement {
                 index: i,
                 light,
                 fade,
-                tint: [0.0; 3],
+                tint: [[0.0; 3]; 2],
                 screen: 0,
                 fresh_backdrop: true,
             });
@@ -765,7 +768,8 @@ impl<R: AsGles> RenderElement<R> for LiquidElement {
         let mut uniforms = self.lens.uniforms(&self.frame);
         uniforms.push(("uSize", Value::F2([w as f32, h as f32])));
         uniforms.push(("uFade", Value::F1(self.fade)));
-        uniforms.push(("uTintShift", Value::F3(self.tint)));
+        uniforms.push(("uTintShift", Value::F3(self.tint[0])));
+        uniforms.push(("uBlobShift", Value::F3(self.tint[1])));
         uniforms.push(("uFragX", Value::F3(frag_x)));
         uniforms.push(("uFragY", Value::F3(frag_y)));
         uniforms.push(("uBackX", Value::F3(back_x)));
@@ -902,24 +906,30 @@ fn fixed_color_probe_shape(rect: [f32; 4], size: [f32; 2]) -> ([f32; 4], f32) {
     ([rect[0], py, rect[2], size[1].min(4.0)], 0.0)
 }
 
-/// What the theme tint adds to the colour of `lens`, over a page of average colour `behind`.
-/// Glass in a colour of its own (the kit's tinted material) keeps that colour and takes only the
-/// hint of what is behind; other glass takes both as much as its frost covers what is behind, so
-/// clear glass, which shows what is behind as it is, takes none.
+/// What the theme tint adds to the colour of `lens` and of its blob, over a page of average
+/// colour `behind`. Panels take the whole hint of it, other glass its `CLEAR_HINT`. Glass in a
+/// colour of its own (the kit's tinted material) keeps that colour and takes only the hint;
+/// other glass takes both as much as its frost covers what is behind, so clear glass, which
+/// shows what is behind as it is, takes none.
 pub(crate) fn tint_shift(
     lens: &Lens,
     tint: &agentwm_gfx::tint::Tint,
     behind: Option<[f32; 3]>,
-) -> [f32; 3] {
+) -> [[f32; 3]; 2] {
     if lens.kind == agentwm_gfx::liquid::Kind::Tinted {
         let own = agentwm_gfx::tint::Tint {
             amount: 0.0,
-            ..*tint
+            ..tint.on(0.0)
         };
-        return own.shift(behind);
+        return [own.shift(behind); 2];
     }
-    let weight = lens.refraction.map_or(0.0, |r| r.frost.clamp(0.0, 1.0));
-    tint.shift(behind).map(|v| v * weight)
+    let shift = |frost: f32, panel: f32| {
+        let whole = tint.on(panel).shift(behind);
+        whole.map(|v| v * frost.clamp(0.0, 1.0))
+    };
+    let body = shift(lens.refraction.map_or(0.0, |r| r.frost), lens.panel);
+    let blob = lens.blob.and_then(|b| b.material).filter(|m| m.panel > 0.0);
+    [body, blob.map_or(body, |m| shift(m.frost, m.panel))]
 }
 
 /// Applies a probed page colour and eased lightness to `lens`, keeping custom button/surface frost.
@@ -994,17 +1004,18 @@ mod tests {
         let mut lens = Lens::button(0.0, 0.0, 160.0, 40.0, None, [1.0; 3]);
         let r = lens.refraction.as_mut().unwrap();
         r.frost = 0.0;
-        assert_eq!(tint_shift(&lens, &tint, red), [0.0; 3]);
+        assert_eq!(tint_shift(&lens, &tint, red), [[0.0; 3]; 2]);
         lens.refraction.as_mut().unwrap().frost = 0.5;
-        let half = tint_shift(&lens, &tint, red);
-        let whole = tint.shift(red);
+        let [half, blob] = tint_shift(&lens, &tint, red);
+        assert_eq!(half, blob);
+        let whole = tint.on(0.0).shift(red);
         for i in 0..3 {
             assert!((half[i] - 0.5 * whole[i]).abs() < 1e-6);
         }
         lens.kind = agentwm_gfx::liquid::Kind::Tinted;
-        let own = tint_shift(&lens, &tint, red);
+        let [own, _] = tint_shift(&lens, &tint, red);
         assert!(own[0] > 0.0 && own[2] < 0.0, "only the red behind: {own:?}");
-        assert_eq!(tint_shift(&lens, &tint, None), [0.0; 3]);
+        assert_eq!(tint_shift(&lens, &tint, None), [[0.0; 3]; 2]);
     }
 
     /// Every kind of the kit's glass keeps the theme's light or dark over a white page and over a

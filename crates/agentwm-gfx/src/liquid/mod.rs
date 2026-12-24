@@ -89,7 +89,9 @@ out vec4 outColor;";
             "texture(uFront, fragCoord() / uSize)",
         ),
     ];
-    let mut source = FRAGMENT.to_string();
+    use crate::theme::{CALM_DARK_MOST, CALM_EASE, CALM_LIGHT_LEAST};
+    let calm = format!("vec3({CALM_DARK_MOST:?}, {CALM_LIGHT_LEAST:?}, {CALM_EASE:?})");
+    let mut source = FRAGMENT.replacen("vec3(CALM_NUMBERS)", &calm, 1);
     for (from, to) in swaps {
         assert_eq!(
             source.matches(from).count(),
@@ -114,5 +116,6 @@ mod tests {
             "only fragCoord() and the frost picture read it"
         );
         assert!(source.contains("textureLod(uBack, backUv(st)"));
+        assert!(source.contains("const vec3 CALM = vec3(0.32, 0.77, 0.03);"));
     }
 }

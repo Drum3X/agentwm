@@ -680,7 +680,7 @@ fn the_motion_alone_gives_the_nodes_shapes_glass_and_opacities() {
             let node_shown: Vec<f32> = contents.iter().map(|c| c.1).collect();
             assert_eq!(node_shown, shown, "{key} {f}");
             let lenses: Vec<(u32, Lens)> = alone
-                .lenses(&frame, Material::CLEAR, 1.0, [0.5; 3])
+                .lenses(&frame, Material::CLEAR, [0.5; 3])
                 .into_iter()
                 .map(|(part, l)| (part.unwrap_or(ID), l))
                 .collect();

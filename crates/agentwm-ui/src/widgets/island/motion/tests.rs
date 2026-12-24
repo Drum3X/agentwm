@@ -19,7 +19,7 @@ type Seen = (IslandFrame, IslandFades, Vec<(Option<u32>, Lens)>, bool);
 
 fn seen(m: &IslandMotion) -> Seen {
     let frame = m.frame(AT);
-    let lenses = m.lenses(&frame, Material::CLEAR, 1.0, [0.5; 3]);
+    let lenses = m.lenses(&frame, Material::CLEAR, [0.5; 3]);
     (frame, m.fades(), lenses, m.moving())
 }
 
@@ -137,7 +137,7 @@ fn a_tinted_islet_keeps_its_colour_on_every_page_while_melted_in_and_apart() {
     let (mut melted, mut apart) = (0, 0);
     for _ in 0..300 {
         step(&mut m, Pointer::default(), DT);
-        for (part, mut lens) in m.lenses(&m.frame(AT), Material::CLEAR, 1.0, [0.0; 3]) {
+        for (part, mut lens) in m.lenses(&m.frame(AT), Material::CLEAR, [0.0; 3]) {
             lens.on_page_eased([1.0; 3], 1.0);
             if let Some(glass) = lens.blob.and_then(|b| b.material) {
                 assert_eq!(glass.color, BANG.tint);

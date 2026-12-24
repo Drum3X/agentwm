@@ -7,6 +7,10 @@ pub type Rgb = [f32; 3];
 /// Most of a background's own hue the hint may carry: a vivid wall still gives only a hint.
 pub const MAX_BACKGROUND_CHROMA: f32 = 0.35;
 
+/// How much of the theme's hint glass takes that is no panel (buttons, cards, fields): it shows
+/// what is behind it anyway, and stays as faint as before the panels leaned more (0.05).
+pub const CLEAR_HINT: f32 = 0.3125;
+
 /// The theme's tint: its colour, how much of its hue, how much of the background's (0 = off).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tint {
@@ -37,6 +41,15 @@ fn chroma(c: Rgb) -> Rgb {
 }
 
 impl Tint {
+    /// The tint as glass takes it that is `panel` (0 to 1) of the frosted panel's.
+    pub fn on(&self, panel: f32) -> Tint {
+        let share = CLEAR_HINT + (1.0 - CLEAR_HINT) * panel.clamp(0.0, 1.0);
+        Tint {
+            background: self.background * share,
+            ..*self
+        }
+    }
+
     /// What to add to the glass's colour, given the (eased) average colour behind it, if known.
     pub fn shift(&self, behind: Option<Rgb>) -> Rgb {
         let main = chroma(self.color).map(|v| v * self.amount.clamp(0.0, 1.0));

@@ -557,7 +557,7 @@ impl Screen {
         let made = self
             .motion
             .iter()
-            .flat_map(|m| m.lenses(frame, Material::CLEAR, look.dark, page));
+            .flat_map(|m| m.lenses(frame, Material::CLEAR, page));
         made.map(|(part, lens)| (lens, slot(part))).collect()
     }
 }

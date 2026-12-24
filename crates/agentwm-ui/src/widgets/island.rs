@@ -473,10 +473,7 @@ impl Ui {
     /// The lenses of an island: its body (with the islets still melted into it) and each islet
     /// apart.
     pub(crate) fn island_lenses(&self, item: &Item, surface: Rgb) -> Vec<(u32, Lens)> {
-        let Item::Island {
-            id, material, dark, ..
-        } = item
-        else {
+        let Item::Island { id, material, .. } = item else {
             return Vec::new();
         };
         let (Some(frame), Some(state)) = (island_frame(item), self.islands.get(id)) else {
@@ -484,7 +481,7 @@ impl Ui {
         };
         state
             .motion
-            .lenses(&frame, *material, *dark, surface)
+            .lenses(&frame, *material, surface)
             .into_iter()
             .map(|(part, lens)| (part.unwrap_or(*id), lens))
             .collect()

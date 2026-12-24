@@ -2,12 +2,12 @@
 
 use agentwm_gfx::design::contrast;
 use agentwm_gfx::theme::{Appearance, SECONDARY_DIM, Tokens, pick, shade};
-use agentwm_gfx::tint::Rgb;
+use agentwm_gfx::tint::{Rgb, Tint, luma};
 use agentwm_ipc::Request;
 
 use crate::glass_support::{
     SHELL, THEME_BACKGROUNDS, island_error, piece_agentwm, piece_ask, piece_crop, shots_click,
-    theme_grid,
+    theme_grid, user_tap,
 };
 use crate::support::{Image, PATIENCE, side_by_side, wait_for};
 
@@ -188,6 +188,105 @@ fn secondary_text_stays_readable_and_paler_on_glass_over_any_page() {
         }
     }
     assert!(low.is_empty(), "{low:#?}");
+}
+
+/// The open island and Alt-Tab, over plain pages, are the theme's one panel glass as
+/// `Material::over` works it out (so the shader and it agree), their words (the question's title,
+/// description and hints; the line under Alt-Tab's strip) read 4.5:1 on it, and it shows the page
+/// a little: light glass is darker over black than over white, dark glass lighter over white.
+#[test]
+fn panels_are_one_glass_whose_text_reads_over_plain_and_vivid_pages() {
+    const PAGES: [&str; 7] = [
+        "ffffff", "000000", "ffe000", "e01030", "1030ff", "00d040", "808080",
+    ];
+    let mut scenes = Vec::new();
+    for scene in ["question", "alttab"] {
+        for look in [Appearance::Dark, Appearance::Light] {
+            scenes.extend(PAGES.map(|page| (scene, look, page)));
+        }
+    }
+    let shots = side_by_side(4, &scenes, |&(scene, look, page)| {
+        let name = match look {
+            Appearance::Dark => "dark",
+            Appearance::Light => "light",
+        };
+        let extra = format!("{OFF}[decoration.shadow]\noff = true\n");
+        let agentwm = piece_agentwm(
+            &format!("one-{scene}-{name}-{page}"),
+            name,
+            page,
+            &extra,
+            &[],
+        );
+        if scene == "question" {
+            drop(piece_ask(&agentwm, None));
+            agentwm.screenshot();
+            return agentwm.still();
+        }
+        for app in ["one", "two"] {
+            agentwm.spawn_client(app, page);
+            agentwm.wait_for_window(app);
+        }
+        agentwm.still();
+        agentwm.key(56, true);
+        user_tap(&agentwm, 15);
+        // W: only this workspace's windows, which the line under the strip says.
+        user_tap(&agentwm, 17);
+        let shot = agentwm.still();
+        agentwm.key(56, false);
+        shot
+    });
+    let mut bad = Vec::new();
+    let mut seen = std::collections::HashMap::new();
+    for (&(scene, look, page), shot) in scenes.iter().zip(&shots) {
+        let t = Tokens::of(look);
+        let [_, rgb @ ..] = u32::from_str_radix(page, 16).unwrap().to_be_bytes();
+        let behind = rgb.map(|c| c as f32 / 255.0);
+        let hint = Tint {
+            background: agentwm_config::BACKGROUND_TINT,
+            ..Tint::default()
+        };
+        let want = t.panel.over(behind, hint.shift(Some(behind)), look.dark());
+        // Glass with no words on it: beside them, and in the middle, where no rim light is.
+        let (words, middle) = if scene == "question" {
+            let beside = vec![[660, 26, 150, 14], [710, 68, 110, 36], [821, 208, 8, 95]];
+            (beside, [640, 248, 100, 15])
+        } else {
+            (vec![[600, 436, 80, 4]], [562, 312, 36, 6])
+        };
+        let under = worst(shot, &words, t.text);
+        let dimmed = std::array::from_fn(|i| under[i] + (t.text[i] - under[i]) * SECONDARY_DIM);
+        let mut inks = vec![("text", t.text)];
+        if scene == "question" {
+            inks.extend([("hint", t.text_secondary), ("description", dimmed)]);
+        }
+        let name = format!("{scene} {look:?} on {page}");
+        for (what, ink) in inks {
+            let c = contrast(ink, under);
+            eprintln!("{name}: {what} {c:.2}");
+            if c < 4.5 {
+                bad.push(format!("{name}: {what} {c:.2}"));
+            }
+        }
+        let got = worst(shot, &[middle], t.text);
+        let level = |c: Rgb| c.map(|v| (v * 255.0).round() as i32);
+        eprintln!("{name}: {:?}, by the theme {:?}", level(got), level(want));
+        if (0..3).any(|i| (got[i] - want[i]).abs() > 5.0 / 255.0) {
+            bad.push(format!("{name}: {:?}, not {:?}", level(got), level(want)));
+        }
+        seen.insert((scene, look == Appearance::Dark, page), luma(got));
+    }
+    for scene in ["question", "alttab"] {
+        for dark in [true, false] {
+            let [white, black] = ["ffffff", "000000"].map(|page| seen[&(scene, dark, page)]);
+            if white < black + 0.1 {
+                bad.push(format!(
+                    "{scene} dark {dark}: {white} on white, {black} on black"
+                ));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }
 
 /// The first hover paints the list's words once more, in the lit rows' ink; from then on the

@@ -168,11 +168,12 @@ preset = "agentwm"
 # The tint of agentwm's glass (Alt-Tab, the shell's glass). glass_tint: "accent" (the accent
 # above), a colour ("#rrggbb") or one of macOS's accent colours: blue, purple, pink, red,
 # orange, yellow, green, graphite (grey: no hue). glass_tint_amount: how much of its hue the
-# glass takes (0..1). background_tint: how much the glass leans toward the colour behind it,
-# faintly and slowly as macOS's wallpaper tinting does (0..1, 0 = off).
+# glass takes (0..1, 0 = none). background_tint: how much panels (the open island, menus,
+# dialogs, Alt-Tab) lean toward the average colour behind them, faintly and slowly as macOS's
+# wallpaper tinting does (0..1, 0 = off); clear glass and cards take about a third of it.
 glass_tint = "accent"
-glass_tint_amount = 0.08
-background_tint = 0.05
+glass_tint_amount = 0
+background_tint = 0.16
 
 [background]
 # A picture behind the windows on every screen: a PNG, JPEG, WebP or JPEG XL file ("~/" for the home
