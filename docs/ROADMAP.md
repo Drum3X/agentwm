@@ -1,5 +1,7 @@
 # agentwm: plan
 
+> **Askıda (2026-12-24).** Proje baştan ele alınıyor, bu plan artık geçerli değil. Bkz. [YENI-BASLANGIC.md](YENI-BASLANGIC.md).
+
 Bu dosya yalnız **nerede olduğumuzu ve sıradaki işleri** tutar. Mimari ve kalıcı kararlar [MIMARI.md](MIMARI.md)'de, arayüz kuralları [TASARIM.md](TASARIM.md)'de, cam [LIQUIDGLASS.md](LIQUIDGLASS.md)'de, bekleyen elle denemeler [DENEME.md](DENEME.md)'de. Eski plan ve geçmiş [arsiv/](arsiv/) altında.
 
 ## Hedef
