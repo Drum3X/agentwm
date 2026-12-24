@@ -78,7 +78,7 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | Kart | İş | Bitti sayılır |
 |---|---|---|
 | D1 ✓ | Adanın arkasındaki pencere etkilenmesin | Bitti (2a84d61). Fare hareketi, tekerlek ve dokunmatik hareketleri açık adadan arkadaki pencereye geçmiyor. |
-| D2 **?** | Görünüm seçenekleri | Seçilen satır: yarı saydam dolgu (koyu %20 beyaz, açık %14 siyah). Kapanış: başlık küçülmenin son %20'sinde. Tint: arkaplan görünür kalır, camın kendi boyası neredeyse görünmez; resimler yenileniyor. Kenar ışığı tintten sonra (ilk üç seçenek beğenilmedi). |
+| D2 **?** | Görünüm seçenekleri | Seçilen satır: yarı saydam dolgu (koyu %20 beyaz, açık %14 siyah). Kapanış: başlık küçülmenin son %20'sinde. Tint: izin sorusu ve menüler macOS Tahoe'nun açık temadaki dosya menüsü gibi (dolgu fazla, arkadan yalnız iz); koyu temada boya arkadaki ortalama renge hafif kayar. Alt-Tab için uygulama değiştirici gibi çok saydam cam önerildi, resmi gösterilecek. Kenar ışığı tintten sonra (ilk üç seçenek beğenilmedi). |
 | D3 | Seçilen görünüm uygulanır | Kütüphanede ve compositor'da aynı; `TASARIM.md` güncel, okunurluk en az 4,5:1. |
 
 ## C. Shell parçaları
