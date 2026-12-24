@@ -29,6 +29,8 @@ Sahibinin sözleriyle: shell'i ve arayüzü beğenmedi, tasarım tam oturmadı, 
 | Kod | Arayüz sıfırdan yazılacak: cam, `agentwm-gfx`, `agentwm-text`, `agentwm-ui`, `agentwm-shell`, ada ve Alt-Tab'ın görünümü. Eskisi git'te etiketle saklanır. |
 | Compositor | Yalnız hata düzeltilmeyecek, **baştan ele alınacak**. Ne istediğini sahibi ayrıca yazacak. Yazmadan compositor'a dokunulmaz. |
 | Shell aracı | Yine kendi kütüphanemiz. Quickshell önerildi, seçilmedi. |
+| Tasarım dili | **Yeni bir tasarım dili** oluşturulacak ve her yerde o kullanılacak: shell, izin sorusu, Alt-Tab, bildirimler, kilit ekranı, ileride ayarlar uygulaması. Eskisinin devamı değil. |
+| Tasarım yolu | Tasarım **önce webde** yapılır, orada onaylanır, **sonra shell'e geçirilir**. |
 | Çalışma | Yalın: kodu ana oturum yazar, yalnız değişen yerin testi koşar. Alt ajan yalnız **büyük ve birbirinden bağımsız** işlerde. |
 | Sohbet | Yeni bir sohbette, eski bağlam olmadan devam edilecek. |
 
@@ -36,11 +38,11 @@ Sahibinin sözleriyle: shell'i ve arayüzü beğenmedi, tasarım tam oturmadı, 
 
 ## 3. Yeni sohbette sıra
 
-Her adım sahibinin onayıyla biter. 1–4 arasında kod yazılmaz.
+Her adım sahibinin onayıyla biter. 1–4 arasında webdeki tasarım dışında kod yazılmaz.
 
 1. **Compositor'ı dinle.** Sahibi isteklerini ve gördüğü hataları yazar. Eksik kalanlar 5. bölümdeki sorularla tamamlanır.
 2. **İstekleri ele.** 4. bölümdeki listede her satır için: kalsın, değişsin ya da gitsin.
-3. **Tasarımı oturt.** 6. bölümdeki yolla, bütün masaüstünün resmi üstünden.
+3. **Tasarımı webde oturt.** 6. bölümdeki yolla: önce yeni tasarım dili, sonra bütün ekranlar.
 4. **Kuralları ve belgeleri yaz.** 7. ve 8. bölümdeki taslaklardan.
 5. **Eskiyi kaldır.** Önce `eski-arayuz` etiketi, sonra silme. Günlük masaüstü bozulmasın diye kurulu sürüm, yeni hâl kullanılabilir olana kadar değişmez.
 6. **Compositor**, sonra **shell**, parça parça.
@@ -146,14 +148,24 @@ Hepsine şimdi cevap gerekmez. Kalın olanlar mimariyi etkiler, önce onlar soru
 - **Hedef ne: yalnız sahibinin masaüstü mü, başkaları da kullanacak mı?** İkincisi belge, ayar ve kararlılık yükü getirir.
 - Kalıcı ad.
 
-## 6. Tasarım bu kez nasıl yürüyecek (öneri)
+## 6. Tasarım bu kez nasıl yürüyecek
 
-1. Sahibi beğendiği 5–10 gerçek görüntü seçer. Ajan aday bulur.
-2. Bütün masaüstünün taslağı hazırlanır: üst çubuk, başlatıcı, bildirim, hızlı ayarlar, izin sorusu, Alt-Tab, kilit ekranı. **Kod değil, tarayıcıda açılan sade bir sayfa.** Değişiklik saniyeler sürer.
-3. Taslak onaylanınca ölçüler tek yerde sabitlenir: renk, boşluk, köşe, yazı, hareket. Onaydan sonra temel değişmez, yalnız ayar yapılır.
-4. Kütüphaneye yalnız o ekranların kullandığı bileşenler girer. Bileşen, onu kullanan parçayla birlikte yazılır.
-5. Hazır bir kiti birebir taşımak ya da piksel piksel eşleştirmek yok.
-6. Shell oturum kapatmadan yeniden başlatılabilir kalır, görünüm denemek için kurulum gerekmez.
+Kesin olan: yeni tasarım dili, önce web, sonra shell. Adımların ayrıntısı öneridir.
+
+1. **Referans.** Sahibi beğendiği 5–10 gerçek görüntü seçer. Ajan aday bulur.
+2. **Tasarım dili, webde.** Tek sayfada temel: renkler (açık ve koyu), yazı, boşluk, köşe, yüzey ve gölge, simgeler, hareket, durumlar (üstüne gelme, basma, seçili, kapalı). Sahibi önce bunu onaylar.
+3. **Ekranlar, webde.** Aynı dille bütün masaüstü: üst çubuk, başlatıcı, bildirim, hızlı ayarlar, izin sorusu, Alt-Tab, kilit ekranı. Tıklanabilir ve hareketli, gerçek bir duvar kağıdı ve pencerelerin üstünde. Değişiklik saniyeler sürer.
+4. **Sabitleme.** Onaylanan ölçüler tek bir dosyada durur, web de shell de oradan okur. Böylece ikisi ayrışmaz.
+5. **Shell'e geçiş.** Parça parça. Her parça, kullandığı bileşenlerle birlikte yazılır ve webdeki hâliyle yan yana gösterilir.
+
+Kurallar:
+
+- Tasarım değişikliği önce webde yapılır, sonra shell'e geçer. Shell'de ayrıca tasarım yapılmaz.
+- Webde yalnız kendi çizim kodumuzun ucuza yapabileceği şeyler kullanılır. Pahalı ya da belirsiz bir efekt (örneğin canlı cam), onaylanmadan önce shell'de küçük bir denemeyle doğrulanır.
+- Eşleşme ölçülerle sağlanır: aynı renk, boşluk, köşe ve yay değerleri. Tarayıcı ile shell'i piksel piksel karşılaştırmak yok, yazı kenarları zaten farklı çizilir.
+- Hazır bir kiti birebir taşımak yok.
+- Kütüphaneye yalnız onaylı ekranların kullandığı bileşenler girer.
+- Shell oturum kapatmadan yeniden başlatılabilir kalır.
 
 Kendi kütüphanemiz en yavaş kısımdı, bu kurallar onu dizginlemek için. İlk shell parçası bu yolla da uzarsa araç kararı sahibine yeniden sorulur.
 
@@ -179,7 +191,7 @@ Teyit edilecek: istek bitince sormadan kurma kuralı aynen kalsın mı?
 |---|---|---|
 | `AGENTS.md` | Kurallar | 40 satır |
 | `docs/PLAN.md` | Şimdi, sırada, sonra ve hata listesi | 1 sayfa |
-| `docs/TASARIM.md` | Onaylı resimler ve ölçüler | 1–2 sayfa |
+| `docs/TASARIM.md` | Tasarım dilinin kuralları; ölçüler webin ve shell'in okuduğu dosyada | 1–2 sayfa |
 | `docs/MIMARI.md` | Yapı, ajan API'si, güvenlik sınırı | 2 sayfa |
 
 `ROADMAP.md`, `LIQUIDGLASS.md`, `DENEME.md`, `docs/research/` ve `docs/arsiv/` kalkar. Geçmişleri git'te durur.
