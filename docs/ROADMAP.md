@@ -78,8 +78,10 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | Kart | İş | Bitti sayılır |
 |---|---|---|
 | D1 ✓ | Adanın arkasındaki pencere etkilenmesin | Bitti (2a84d61). Fare hareketi, tekerlek ve dokunmatik hareketleri açık adadan arkadaki pencereye geçmiyor. |
-| D2 **?** | Görünüm seçenekleri | Seçilen satır: yarı saydam dolgu (koyu %20 beyaz, açık %14 siyah). Kapanış: başlık küçülmenin son %20'sinde. Tint: izin sorusu ve menüler macOS Tahoe'nun açık temadaki dosya menüsü gibi (dolgu fazla, arkadan yalnız iz); koyu temada boya arkadaki ortalama renge hafif kayar. Alt-Tab için uygulama değiştirici gibi çok saydam cam önerildi, resmi gösterilecek. Kenar ışığı tintten sonra (ilk üç seçenek beğenilmedi). |
-| D3 | Seçilen görünüm uygulanır | Kütüphanede ve compositor'da aynı; `TASARIM.md` güncel, okunurluk en az 4,5:1. |
+| D2 ✓ | Görünüm seçenekleri | Bitti (2026-12-24), sahibi resimlerden seçti: seçilen satır yarı saydam (koyu %20 beyaz, açık %14 siyah); paneller tek cam, %78 dolgu (macOS dosya menüsü gibi); kapanışta başlık küçülmenin son %20'sinde; kenarda alttaki parlama yok, dururken %15 ince ışık, fareyi izleyen %34 parıltı, yakın gölge. |
+| D3a ✓ | Bütün panellere tek cam | Bitti (a94779e). Ada, Alt-Tab, menüler, açılır paneller; yazılar en az 4,5:1. |
+| D3b | Yarı saydam seçim ve kapanış geçişi | Listelerde aynı seçim; soluk açıklamalar da 4,5:1; başlık en son belirir, ada boş kalmaz. |
+| D3c | Panel kenarı | Seçilen kenar bütün panellerde; durgunken kare yok; ajanın faresi parıltı üretmez. |
 
 ## C. Shell parçaları
 
