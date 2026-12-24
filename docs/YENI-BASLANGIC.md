@@ -26,6 +26,8 @@ Sahibinin sözleriyle: shell'i ve arayüzü beğenmedi, tasarım tam oturmadı, 
 
 | Konu | Karar |
 |---|---|
+| **Proje türü** | Artık bir pencere yöneticisi değil, **masaüstü ortamı** (DE). Compositor shell'e bağımlı olacak, tek başına kullanım hedefi kalktı. |
+| Ayarlar | Ayar sistemi masaüstü ortamına göre değişecek. Biçimi henüz seçilmedi (2.1). |
 | Kod | Arayüz sıfırdan yazılacak: cam, `agentwm-gfx`, `agentwm-text`, `agentwm-ui`, `agentwm-shell`, ada ve Alt-Tab'ın görünümü. Eskisi git'te etiketle saklanır. |
 | Compositor | Yalnız hata düzeltilmeyecek, **baştan ele alınacak**. Ne istediğini sahibi ayrıca yazacak. Yazmadan compositor'a dokunulmaz. |
 | Shell aracı | Yine kendi kütüphanemiz. Quickshell önerildi, seçilmedi. |
@@ -36,11 +38,41 @@ Sahibinin sözleriyle: shell'i ve arayüzü beğenmedi, tasarım tam oturmadı, 
 
 "Rebase" burada projeyi baştan ele almak demek. Git geçmişi yeniden yazılmaz, zorla push yapılmaz.
 
+### 2.1 Masaüstü ortamı olunca ne değişir
+
+**Kalkan yükler.** Bunlar yalnız "tek başına da kullanılabilsin" diye vardı:
+
+- Waybar gibi başka panellerle çalışma hedefi. Sıradan programların ihtiyaç duyduğu standart protokoller kalır.
+- Camsız derleme, `glass_off.rs`, camı kapatma ayarı ve her kontrolde bunun derlenmesi.
+- Compositor ile shell arasında herkese açık protokol. İkisi birlikte sürümlenir, aralarındaki dil serbestçe değişebilir.
+- `startup` ve `session_startup` ile parçaları kullanıcının seçmesi. Oturumun parçaları sabit olur.
+
+**Yeni gelen sorumluluklar:** ayarlar uygulaması, kilit ekranı, oturum menüsü, bildirim, yetki penceresi, ekran ve ses yönetimi, varsayılan uygulamalar, güncellenen ayarların taşınması.
+
+**Ayarların bugünkü hâli:** tek bir elle yazılan `config.toml`. Sahibinin sisteminde Nix'in salt okunur deposuna bağlı bir dosya, yani **ayarlar uygulaması onu değiştiremez**. İzinler ayrı dosyada (`permissions.toml`). 20 kadar bölümün çoğu pencere yöneticisi ayarı; shell'in ayar yeri yok.
+
+**Öneri (karar değil):**
+
+- Tek ayar şeması, compositor ve shell ortak kullanır.
+- Üç katman: programın varsayılanı, sistemin varsayılanı (NixOS modülü), kullanıcının değiştirdikleri. Ayarlar uygulaması yalnız sonuncusunu yazar.
+- Değişiklik anında uygulanır, dosya yine okunur biçimde durur ama elle yazmak gerekmez.
+- Az ayar: her şeyi ayarlanabilir yapmak yerine iyi varsayılanlar. Animasyon ve kenar gibi görünüm ayarları tasarım dilinin parçası olur, tek tek ayarlanmaz.
+- İzinler ayrı kalır, ajanın değiştirebileceği bir yolu olmaz.
+
+**Önce cevaplanacak sorular:**
+
+1. **Pencereler varsayılan olarak nasıl açılsın?** Bugünkü gibi döşenmiş mi, Windows ve macOS gibi serbest mi, yoksa seçilebilir mi? Bütün masaüstünün tasarımı buna bağlı.
+2. **Nix ile yönetim sürsün mü?** Öneri: varsayılanlar Nix'ten, günlük değişiklikler ayarlar uygulamasından.
+3. **Shell ayrı program mı, compositor'ın içinde mi?** Öneri: ayrı program. Çökerse pencereler açık kalır ve kendiliğinden yeniden başlar. İçinde olursa geçişler kolaylaşır, ama shell'deki bir hata bütün oturumu kapatır.
+4. **İzin sorusunu kim çizsin?** Öneri: compositor çizmeye devam etsin. Ajanın kendine izin verememesi shell'in sağlamlığına bağlı kalmasın.
+5. **Kendi uygulamalarımız olacak mı** (dosya yöneticisi, terminal)? Öneri: şimdilik hayır, yalnız ayarlar uygulaması. GNOME uygulamaları kullanılmaya devam eder.
+6. **Ajan desteği hâlâ projenin özü mü,** yoksa masaüstünün özelliklerinden biri mi?
+
 ## 3. Yeni sohbette sıra
 
 Her adım sahibinin onayıyla biter. 1–4 arasında webdeki tasarım dışında kod yazılmaz.
 
-1. **Compositor'ı dinle.** Sahibi isteklerini ve gördüğü hataları yazar. Eksik kalanlar 5. bölümdeki sorularla tamamlanır.
+1. **Masaüstünü ve compositor'ı dinle.** Önce 2.1'deki altı soru, sonra compositor. Sahibi isteklerini ve gördüğü hataları yazar. Eksik kalanlar 5. bölümdeki sorularla tamamlanır.
 2. **İstekleri ele.** 4. bölümdeki listede her satır için: kalsın, değişsin ya da gitsin.
 3. **Tasarımı webde oturt.** 6. bölümdeki yolla: önce yeni tasarım dili, sonra bütün ekranlar.
 4. **Kuralları ve belgeleri yaz.** 7. ve 8. bölümdeki taslaklardan.
@@ -101,7 +133,7 @@ Hepsi yeniden değerlendirilecek. "Durum" bugünkü kodu anlatır.
 | Kilit ekranı, boşta kalma, oturum menüsü | Yok, hyprlock ve hypridle kullanılıyor |
 | Yetki (polkit) penceresi | Yok, dış araç kullanılıyor |
 | Açık ve koyu tema, okunur yazı (en az 4,5:1) | Var |
-| Ayarlar uygulaması | Yok |
+| Ayarlar uygulaması | Yok, masaüstü ortamı için artık gerekli |
 
 ### Sahibinin tasarımda söyledikleri
 
@@ -146,7 +178,7 @@ Hepsine şimdi cevap gerekmez. Kalın olanlar mimariyi etkiler, önce onlar soru
 **Proje**
 
 - **Hedef ne: yalnız sahibinin masaüstü mü, başkaları da kullanacak mı?** İkincisi belge, ayar ve kararlılık yükü getirir.
-- Kalıcı ad.
+- Kalıcı ad. "agentwm" bir pencere yöneticisi adı, masaüstü ortamına uymuyor.
 
 ## 6. Tasarım bu kez nasıl yürüyecek
 

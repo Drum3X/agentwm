@@ -2,6 +2,8 @@
 
 Bugün geçerli olan yapı ve kararlar. Ne yapılacağı [ROADMAP.md](ROADMAP.md)'de, arayüz kuralları [TASARIM.md](TASARIM.md)'de, camın teknik ayrıntısı [LIQUIDGLASS.md](LIQUIDGLASS.md)'de.
 
+> **Değişiyor (2026-12-24).** Proje artık shell'ine bağımlı bir masaüstü ortamı. Aşağıdaki "Masaüstü ortamı", "Kullanım şekli" ve "Değişmeyenler" (config) satırları geçerli değil. Bkz. [YENI-BASLANGIC.md](YENI-BASLANGIC.md) §2.1.
+
 ## 1. Kararlar
 
 | Konu | Karar |
