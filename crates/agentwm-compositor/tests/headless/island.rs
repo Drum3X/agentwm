@@ -897,12 +897,41 @@ fn the_island_moves_on_every_refresh_and_rests_without_painting() {
                 eprintln!("question-close: bright pixels by row {rows:?}");
                 assert!(rows.iter().all(|n| (20..400).contains(n)), "{rows:?}");
                 check("question-close", &answer, [300, 0, 680, 340]);
+                title_comes_late(&answer);
             }
             other => unreachable!("{other}"),
         }
         let _ = std::fs::remove_dir_all(&dir);
     };
     side_by_side(3, &["note", "error", "question"], scene);
+}
+
+/// The closing of a question: its words stay whole for the first 60% of the way to the pill, the
+/// title (`alpha`, once the content is let go) comes from 80% on and is in at 98%, and the glass
+/// is never empty.
+fn title_comes_late(frames: &[IslandFrame]) {
+    let (from, rest) = (&frames[0], frames.last().unwrap());
+    let left = |f: &IslandFrame| {
+        let of = |now: f64, from: f64, rest: f64| (now - rest) / (from - rest);
+        of(f.w, from.w, rest.w).max(of(f.h, from.h, rest.h))
+    };
+    let mut seen = [0; 3];
+    for f in frames.iter().filter(|f| f.dt > 0.0) {
+        let way = 1.0 - left(f);
+        assert!(f.shown > 0.1, "empty at {way:.2}: {f:?}");
+        if way < 0.58 {
+            assert!(f.alpha < 0.001 && f.shown > 0.999, "{way:.2}: {f:?}");
+            seen[0] += 1;
+        } else if way < 0.78 {
+            assert!(f.alpha < 0.001, "the title at {way:.2}: {f:?}");
+            seen[1] += 1;
+        } else if way > 0.99 {
+            assert!(f.alpha > 0.999, "no title at {way:.2}: {f:?}");
+            seen[2] += 1;
+        }
+    }
+    eprintln!("question-close: {seen:?} frames before 58%, to 78%, past 99%");
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
 
 /// Where the part of the screen that `AGENTWM_HEADLESS_DUMP` saves begins (set above).

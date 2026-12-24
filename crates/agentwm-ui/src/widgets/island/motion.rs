@@ -50,6 +50,17 @@ fn part(on: bool) -> Motion {
 
 /// How long one content takes to give way to the next, seconds.
 const CROSSFADE: f32 = morph::CLOSE_FADE;
+/// As it closes to its pill the texts follow its size instead: the content fades out and the label
+/// in over these parts of the way there (the owner's choice, 2026-12-24).
+const CLOSING_CONTENT: [f32; 2] = [0.60, 0.95];
+const CLOSING_LABEL: [f32; 2] = [0.80, 0.98];
+/// A content this near the pill's size, px, just crossfades: there is no way to follow.
+const CLOSING_LEAST: f32 = 8.0;
+
+/// How far `x` is through `part`, 0 to 1.
+fn through(part: [f32; 2], x: f32) -> f32 {
+    ((x - part[0]) / (part[1] - part[0])).clamp(0.0, 1.0)
+}
 
 /// The opacity of a text `share` of the way in. The shares of the two that change add up to 1:
 /// where they meet both are at 0.4, and little before and after one clearly leads.
@@ -135,6 +146,8 @@ pub struct IslandMotion {
     content: Option<u64>,
     /// How far in each text is, 0 to 1 (see [`opacity`]).
     shares: IslandFades,
+    /// The size it closes from, until the label is in.
+    closing: Option<[f32; 2]>,
     islets: Vec<IsletAnim>,
     button: Button,
     /// The pointers of the last step, by part.
@@ -160,6 +173,7 @@ impl IslandMotion {
                 content: None,
                 leaving: None,
             },
+            closing: None,
             islets: Vec::new(),
             button: resting(),
             pointers: Vec::new(),
@@ -192,6 +206,11 @@ impl IslandMotion {
             }
             self.content = key;
             self.moving = true;
+            // One that was hardly in just gives way again.
+            let most = shares.leaving.is_some_and(|l| l.1 >= 0.5);
+            let far = (self.w.x - rest[0]).abs().max((self.h.x - rest[1]).abs());
+            let closes = key.is_none() && most && far >= CLOSING_LEAST;
+            self.closing = closes.then_some([self.w.x, self.h.x]);
         }
         for a in &mut self.islets {
             let present = islets.iter().any(|i| i.id == a.want.id);
@@ -229,6 +248,7 @@ impl IslandMotion {
         }
         self.shares.old_label = old;
         self.shares.label = 0.0;
+        self.closing = None;
         self.moving = true;
         true
     }
@@ -250,6 +270,7 @@ impl IslandMotion {
             content: self.content.map(|k| (k, 1.0)),
             leaving: None,
         };
+        self.closing = None;
         self.islets.retain(|a| a.present);
         for a in &mut self.islets {
             a.part = Spring::at(1.0);
@@ -389,9 +410,14 @@ impl IslandMotion {
 
     /// What is wanted comes in at its own pace, and the strongest of the rest gives way by just
     /// as much, so the body is never empty, whenever the change came. Any other fades by itself.
+    /// While it closes they follow its size (see [`IslandMotion::step_closing`]).
     fn step_shares(&mut self, dt: f32) -> bool {
-        let before = self.shares;
         let step = dt / CROSSFADE;
+        if let Some(from) = self.closing {
+            self.step_closing(from, step);
+            return true;
+        }
+        let before = self.shares;
         let s = &mut self.shares;
         let resting = self.content.is_none();
         let wanted = match &mut s.content {
@@ -415,6 +441,30 @@ impl IslandMotion {
         }
         s.leaving = s.leaving.filter(|l| l.1 > 0.0);
         self.shares != before
+    }
+
+    /// The old content goes and the label comes as the body shrinks from size `from` to its pill;
+    /// neither ever turns back.
+    fn step_closing(&mut self, from: [f32; 2], step: f32) {
+        let left = |x: f32, from: f32, rest: f32| {
+            let way = (from - rest).abs();
+            if way < 1.0 {
+                0.0
+            } else {
+                (x - rest).abs() / way
+            }
+        };
+        let left_w = left(self.w.x, from[0], self.rest[0]);
+        let way = 1.0 - left_w.max(left(self.h.x, from[1], self.rest[1]));
+        let s = &mut self.shares;
+        s.label = s.label.max(through(CLOSING_LABEL, way));
+        s.old_label = (s.old_label - step).max(0.0);
+        let most = 1.0 - through(CLOSING_CONTENT, way);
+        s.leaving = s.leaving.map(|l| (l.0, l.1.min(most)));
+        s.leaving = s.leaving.filter(|l| l.1 > 0.0);
+        if s.label >= 1.0 {
+            self.closing = None;
+        }
     }
 
     /// The glass of `frame` on a page of colour `surface`, front to back: the body's lens (`None`)

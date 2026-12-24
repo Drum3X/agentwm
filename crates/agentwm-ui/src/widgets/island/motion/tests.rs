@@ -176,10 +176,14 @@ fn strongest(m: &IslandMotion) -> [f32; 2] {
 
 /// Whatever the island is asked to show, and however soon it changes its mind, one text is
 /// always at least at 0.39 and no second one above 0.4; the glass neither jumps nor flickers.
+/// Closing is the exception (the owner's choice): between the content and the title the glass is
+/// faint, but never for longer than `FAINT` seconds and never empty.
 #[test]
 fn the_body_is_never_empty_and_never_shows_two_texts_alike() {
     const LEAST: f32 = 0.39;
     const MOST_SECOND: f32 = 0.4;
+    const FAINT: f32 = 0.1;
+    const FAINTEST: f32 = 0.1;
     let other: Option<(u64, [f32; 2])> = Some((2, [300.0, 60.0]));
     let low: Option<(u64, [f32; 2])> = Some((3, [260.0, REST[1]]));
     let long = 2.0;
@@ -204,16 +208,20 @@ fn the_body_is_never_empty_and_never_shows_two_texts_alike() {
         stories.push(vec![(None, soon), (None, soon), (BIG, soon), (None, long)]);
     }
     let (mut least, mut second, mut sum) = (1.0f32, 0.0f32, [1.0f32, 1.0]);
+    let (mut faintest, mut longest) = (1.0f32, 0.0f32);
     for hz in [60.0, 144.0, 240.0] {
         for (n, story) in stories.iter().enumerate() {
             let mut m = IslandMotion::new(REST, None, &[]);
             let mut last: Option<(u64, [f32; 2])> = None;
+            // Since it began to close, until a text leads again.
+            let (mut closing, mut faint) = (false, 0.0);
             for (k, &(content, time)) in story.iter().enumerate() {
                 if content.is_none() && last.is_none() {
                     m.relabel();
                 }
                 // A key is used once.
                 let content = content.map(|(key, size)| (key + 10 * k as u64, size));
+                closing |= content.is_none() && last.is_some();
                 last = content;
                 let quick = time < long || story.iter().any(|s| s.1 < long);
                 let mut grown = m.frame(AT).grown;
@@ -223,9 +231,16 @@ fn the_body_is_never_empty_and_never_shows_two_texts_alike() {
                     step(&mut m, Pointer::default(), 1.0 / hz);
                     let [a, b] = strongest(&m);
                     let at = format!("{hz} Hz, story {n}, part {k}: {a} {b}");
-                    assert!(a >= LEAST, "{at}");
+                    if closing {
+                        faint = if a < LEAST { faint + 1.0 / hz } else { 0.0 };
+                        (faintest, longest) = (faintest.min(a), longest.max(faint));
+                        assert!(a >= FAINTEST && faint <= FAINT, "{at}, faint for {faint} s");
+                        closing = a < 1.0 || content.is_none() && m.moving();
+                    } else {
+                        assert!(a >= LEAST, "{at}");
+                        least = least.min(a);
+                    }
                     assert!(b <= MOST_SECOND, "{at}");
-                    least = least.min(a);
                     second = second.max(b);
                     sum = [sum[0].min(a + b), sum[1].max(a + b)];
                     let now = m.frame(AT).grown;
@@ -244,4 +259,78 @@ fn the_body_is_never_empty_and_never_shows_two_texts_alike() {
         }
     }
     eprintln!("strongest >= {least}, second <= {second}, sum {sum:?}");
+    eprintln!("closing: strongest >= {faintest}, under {LEAST} for {longest} s at most");
+}
+
+/// How far the body is from `BIG` to its pill, by the side that has further to go.
+fn way(m: &IslandMotion) -> f32 {
+    let [w, h] = m.size();
+    let big = BIG.unwrap().1;
+    1.0 - ((w - REST[0]) / (big[0] - REST[0])).max((h - REST[1]) / (big[1] - REST[1]))
+}
+
+#[test]
+fn the_title_comes_as_the_island_has_nearly_shrunk() {
+    for hz in [60.0, 144.0, 240.0] {
+        let mut m = IslandMotion::new(REST, BIG, &[]);
+        m.want(REST, None, &[]);
+        let mut last = m.fades();
+        let (mut full, mut between, mut titled) = (0, 0, 0);
+        while step(&mut m, Pointer::default(), 1.0 / hz) {
+            let (now, way) = (m.fades(), way(&m));
+            let old = now.leaving.map_or(0.0, |l| l.1);
+            let at = format!("{hz} Hz, {way}: {now:?}");
+            if way < 0.59 {
+                assert_eq!((old, now.label), (1.0, 0.0), "{at}");
+                full += 1;
+            } else if way < 0.79 {
+                assert!(old > 0.1 && now.label == 0.0, "{at}");
+                between += 1;
+            } else if way > 0.99 {
+                assert_eq!((old, now.label), (0.0, 1.0), "{at}");
+                titled += 1;
+            }
+            assert!(now.label >= last.label, "{at}");
+            assert!(old <= last.leaving.map_or(0.0, |l| l.1), "{at}");
+            last = now;
+        }
+        assert!(
+            full > 1 && between > 0 && titled > 0,
+            "{full} {between} {titled}"
+        );
+        assert_eq!((last.label, last.leaving), (1.0, None));
+    }
+}
+
+/// Opened again at any moment of its closing, no text jumps, and it ends fully open; closed
+/// again before it had opened, it ends at the title.
+#[test]
+fn a_closing_turned_round_goes_on_from_where_it_is() {
+    const FRAME: f32 = 1.0 / 240.0;
+    let of = |m: &IslandMotion| {
+        let (f, share) = (m.fades(), |c: Option<(u64, f32)>| c.map_or(0.0, |c| c.1));
+        [f.label, share(f.content), share(f.leaving)]
+    };
+    for turn in 0..60 {
+        let mut m = IslandMotion::new(REST, BIG, &[]);
+        let again = Some((2, BIG.unwrap().1));
+        for (content, frames) in [(None, turn), (again, turn), (None, turn), (again, 600)] {
+            let before = of(&m);
+            m.want(REST, content, &[]);
+            let now = of(&m);
+            // The content now on its way out is the one that was in, or was already going.
+            assert_eq!(now[0], before[0], "turn {turn}");
+            for _ in 0..frames {
+                let last = of(&m);
+                step(&mut m, Pointer::default(), FRAME);
+                for (a, b) in last.iter().zip(of(&m)) {
+                    assert!((a - b).abs() < 0.2, "turn {turn}: from {a} to {b}");
+                }
+            }
+        }
+        assert_eq!(of(&m), [0.0, 1.0, 0.0], "turn {turn}");
+        m.want(REST, None, &[]);
+        while step(&mut m, Pointer::default(), FRAME) {}
+        assert_eq!(of(&m), [1.0, 0.0, 0.0], "turn {turn}");
+    }
 }

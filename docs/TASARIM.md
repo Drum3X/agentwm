@@ -83,6 +83,7 @@ HIG'in macOS tablosu. Bileşenler `text_style(ts::BODY, 500)` gibi adla seçer, 
 
 - Hover ve basma geri bildirimi kısa (0,1–0,2 sn); vurgunun sönmesi 0,15 sn.
 - Panellerin açılıp kapanması kitin yaylarıyla (`docs/LIQUIDGLASS.md`); vurgu bu yaylarla taşınmaz.
+- Ada kapanırken pencere başlığı, ada neredeyse küçülmüşken gelir (yolun %80–98'i; `docs/LIQUIDGLASS.md` §11; 2026-12-24).
 - Animasyonlar kapalıyken her şey hemen yerine oturur.
 
 ## 8. Yeni bileşen için kontrol listesi
