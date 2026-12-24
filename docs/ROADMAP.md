@@ -12,7 +12,7 @@ Bu dosya yalnız **nerede olduğumuzu ve sıradaki işleri** tutar. Mimari ve ka
 
 - **Bitti ve onaylandı:** Aşama 0–6 (pencere yöneticisi, ajan API'si, izinler, gerçek oturum, ajan araçları).
 - **Aşama 7 (kendi shell'imiz) sürüyor.** Cam motoru, metin, shell protokolü, bileşen kütüphanesi (Button'dan Sweep'e ve Island'a), tek tema sistemi, camlı Alt-Tab, compositor adası ve tasarım rehberi (L7c) bitti; L7c sahibinin denemesini bekliyor.
-- **Kalan:** aşağıdaki A, B ve C bölümleri.
+- **Kalan:** C bölümü, C1'den başlayarak (A, B, S ve D kartları bitti).
 
 ## Nasıl çalışıyoruz
 
@@ -81,8 +81,8 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | D2 ✓ | Görünüm seçenekleri | Bitti (2026-12-24), sahibi resimlerden seçti: seçilen satır yarı saydam (koyu %20 beyaz, açık %14 siyah); paneller tek cam, %78 dolgu (macOS dosya menüsü gibi); kapanışta başlık küçülmenin son %20'sinde; kenarda alttaki parlama yok, dururken %15 ince ışık, fareyi izleyen %34 parıltı, yakın gölge. |
 | D3a ✓ | Bütün panellere tek cam | Bitti (a94779e). Ada, Alt-Tab, menüler, açılır paneller; yazılar en az 4,5:1. |
 | D3b ✓ | Yarı saydam seçim ve kapanış geçişi | Bitti (b6053d7, 616fedc, a144eab). Seçim yumuşak dolgu, soluk açıklamalar en az 4,5:1, başlık küçülmenin sonunda. |
-| D3c | Panel kenarı | Seçilen kenar bütün panellerde; durgunken kare yok; ajanın faresi parıltı üretmez. |
-| D4 | Çalışma alanları geçişte üst üste binmesin | Her alan geçiş boyunca kendi ekranının sınırında kesiliyor; kaydırmayla ve tuşla, iki yönde. |
+| D3c ✓ | Panel kenarı | Bitti (f5a097e, 5f1d029). Seçilen kenar bütün panellerde; durgunken kare yok; ajanın faresi parıltı üretmez. Bağımsız denetimin üç bulgusu (paylaşırken titreyen parıltı, geç duran cam, iki şeritli gölge) kapandı. |
+| D4 ✓ | Çalışma alanları geçişte üst üste binmesin | Bitti (067a1fd). Her alan geçiş boyunca kendi ekranının sınırında kesiliyor; kaydırmayla ve tuşla, iki yönde. |
 
 ## C. Shell parçaları
 
