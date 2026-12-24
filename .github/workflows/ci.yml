@@ -1,6 +1,6 @@
 name: CI
 
-# Runs only when a whole stage of docs/ROADMAP.md is finished: push a tag such as `stage-1`,
+# Runs only for a tag such as `stage-1`,
 # or start it by hand from the Actions tab.
 on:
   push:

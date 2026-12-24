@@ -1,8 +1,8 @@
 # agentwm
 
-Rust ve Smithay ile yazılan, hiçbir masaüstü ortamına bağlı olmayan bir Wayland compositor. İki hedefi var: kaydırmalı, dikey şerit, master-stack, dwindle, monocle ve floating düzenleriyle günlük kullanılacak bir tiling pencere yöneticisi olmak ve ajanların kendi MCP sunucusu üzerinden kullanabildiği bir masaüstü olmak. Ajanlar pencereleri yapısal olarak görüyor, kendi sanal ekranlarında çalışıyor, kullanıcının pencerelerine yalnızca izinle giriyor.
+Kendi compositor'ı (Rust, Smithay) ve kendi shell'i olan, yapay zeka ajanlarının da izinle kullanabildiği bir masaüstü ortamı.
 
-Durum: günlük kullanımda. Sırada kendi shell'imiz var. Plan: [docs/ROADMAP.md](docs/ROADMAP.md), mimari: [docs/MIMARI.md](docs/MIMARI.md).
+Durum: baştan ele alınıyor. Kesinleşenler ve konuşulanlar: [docs/YENI-BASLANGIC.md](docs/YENI-BASLANGIC.md), bugünkü kodun yapısı: [docs/MIMARI.md](docs/MIMARI.md).
 
 Mimarinin bir kısmı [kwm](https://github.com/Drum3X/kwm) projesinden geliyor. `agentwm` geçici bir ad.
 
@@ -16,7 +16,7 @@ Kod yalnızca dev shell'de derleniyor (`nix develop`). İç içe, yani mevcut ot
 scripts/run --config docs/ic-ice.toml
 ```
 
-İç içe çalışırken `Mod` tuşu Alt. Kısayolların hepsi `crates/agentwm-config/src/default.toml` dosyasında açıklamalarıyla yazıyor; elle denenecekler [docs/DENEME.md](docs/DENEME.md)'de.
+İç içe çalışırken `Mod` tuşu Alt. Kısayolların hepsi `crates/agentwm-config/src/default.toml` dosyasında açıklamalarıyla yazıyor.
 
 ## Ajanlar
 

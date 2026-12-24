@@ -1,29 +1,8 @@
-# agentwm: mimari ve kalıcı kararlar
+# agentwm: bugünkü kodun yapısı
 
-Bugün geçerli olan yapı ve kararlar. Ne yapılacağı [ROADMAP.md](ROADMAP.md)'de, arayüz kuralları [TASARIM.md](TASARIM.md)'de, camın teknik ayrıntısı [LIQUIDGLASS.md](LIQUIDGLASS.md)'de.
+Bugün ne olduğunu anlatır, ne olacağını değil. Yeni kararlar [YENI-BASLANGIC.md](YENI-BASLANGIC.md)'de. Arayüz crate'leri (`gfx`, `text`, `ui`, `shell`) sıfırdan yazılacak.
 
-> **Değişiyor (2026-12-24).** Proje artık shell'ine bağımlı bir masaüstü ortamı. Aşağıdaki "Masaüstü ortamı", "Kullanım şekli" ve "Değişmeyenler" (config) satırları geçerli değil. Bkz. [YENI-BASLANGIC.md](YENI-BASLANGIC.md) §2.1.
-
-## 1. Kararlar
-
-| Konu | Karar |
-|---|---|
-| kwm ile ilişki | Ayrı proje. kwm KDE'ye fazla bağlı olduğu için bırakıldı. Rust mimarisi devam ediyor: KDE'ye bağlı olmayan crate'ler gözden geçirilip temiz bir repoya kopyalanıyor, `kwm-kde` ve Plasma kodu alınmıyor. |
-| Masaüstü ortamı | Hiçbirine bağlı değil. KDE uygulamaları (Konsole, Dolphin, Kate) kullanılmaya devam ediyor, Plasma'nın kendisi değil. |
-| Layout'lar | `scrolling`, `strip`, `master`, `dwindle`, `monocle` (kwm'den) ve yeni olarak tam bir `floating` düzeni. Her çalışma alanının kendi düzeni var, anında değişiyor. |
-| Çalışma alanları | Ekran başına ve dinamik (niri gibi): her ekranın kendi listesi, boşalan kapanıyor, gerekince yenisi açılıyor. |
-| Shell | Bütün parçalar projenin kendi kodu ve tek tasarım dili. Hazır araçlardan kalanlar (swaync, hypridle, polkit ajanı) yerlerine kendi parçamız gelene kadar duruyor. |
-| Ajan istemcileri | Her MCP istemcisi: Claude Code, Codex, Hermes, yerel modeller. |
-| Ajanın alanı | Her ajanın kendi görünmez sanal ekranı ve kendi seat'i (imleç ve klavye odağı) var. Kullanıcı isterse önizlemeyi izliyor ya da o ekrana geçip kontrolü alıyor. |
-| Kullanıcının pencereleri | Ajan ancak izinle giriyor. İzin ekranda soruluyor: bir kez, 10 dakika, bu oturum, her zaman ya da reddet. Verilen izinler listelenip geri alınabiliyor. "Her zaman" cevapları dosyaya yazılıyor. |
-| Algılama | Pencere başına ekran görüntüsü ve AT-SPI erişilebilirlik ağacı birlikte. |
-| Öncelik | Önce iç içe çalışan compositor ve ajan API'si (bitti), sonra Plasma'sız günlük oturum (bitti). 2026-12-12 kararı: görsellik en önemli kısım; agentwm'in görsel olarak diğer pencere yöneticilerinden üstün olması hedefleniyor. |
-| Kullanım şekli | agentwm tek başına bir pencere yöneticisi olarak kullanılabilir (standart protokoller korunuyor, başka paneller çalışıyor); kendi shell'imizle birlikte de tam bir masaüstü ortamı. Shell ayrı bir bileşen. |
-| Denemeler | Uzun deneme dönemleri (örneğin bir hafta günlük kullanım) yapılmıyor; kabul listeleri kısa, hatalar kullanırken düzeltiliyor (2026-12-12). |
-| Repo | Public, GPL-3.0-or-later (kwm ve niri'den uyarlanan kodla uyumlu). Tek dal `main`; commit ve push sormadan. |
-| Değişmeyenler | Config TOML ve hot reload, X11 için xwayland-satellite (dahili Xwayland Aşama 10'da performans karşılaştırmasıyla değerlendirilecek), animasyon baştan zorunlu, Nix flake ve NixOS modülü. |
-
-## 2. Crate'ler
+## 1. Crate'ler
 
 | Crate | İşi |
 |---|---|
@@ -40,26 +19,7 @@ Bugün geçerli olan yapı ve kararlar. Ne yapılacağı [ROADMAP.md](ROADMAP.md
 | `agentwm-shell` | Shell programı ve bileşen galerisi (`--gallery`). |
 | `agentwm-compositor` | `agentwm` programı (Smithay): donanım, çizim, girdi, protokoller, ajan ekranları. |
 
-## 3. Layout ve çalışma alanları
-
-kwm'deki yapı korunuyor: her çalışma alanı layout'tan bağımsız bir pencere listesi (sıra, odak geçmişi) ve etkin layout'un kendi durumunu tutuyor. Layout değişince sıra ve odak korunuyor, eski layout'un durumu saklanıyor.
-
-| Layout | Davranış | Referans |
-|---|---|---|
-| `scrolling` | Sonsuz yatay şerit, sütunlar | niri |
-| `strip` | Sonsuz dikey şerit, satırlar | oz-wm |
-| `master` | Ana alan ve yığın | dwm, Hyprland |
-| `dwindle` | İkili ağaç, odaktaki alanı bölüyor | bspwm, Hyprland |
-| `monocle` | Tek pencere tam alan | dwm |
-| `floating` | Yeni. Serbest pencereler, sürükle-bırak, kenara ve köşeye yapıştırma, ilk açılışta akıllı yerleşim | Windows, KWin |
-
-Diğer layout'larda kayan pencere katmanı kwm'deki gibi duruyor.
-
-Çalışma alanları ekran başına ve dinamik: her ekranın kendi listesi var, listenin sonunda hep bir boş alan duruyor, boşalan alan kendiliğinden kapanıyor. Çalışma alanı başka bir ekrana taşınabiliyor. Ekran çıkarılınca çalışma alanları kalan ekrana geçiyor, ekran geri takılınca yerlerine dönüyor.
-
-## 4. Ajan API'si
-
-Projenin özü bu bölüm.
+## 2. Ajan API'si
 
 **Kavramlar**
 
@@ -103,29 +63,10 @@ Ekran görüntüsü her uygulamada çalışıyor ama tıklama yerini tahmin etme
 - AT-SPI ağacı olmayan ya da eksik olan uygulamalarda (oyunlar, bazı Electron uygulamaları) yalnızca ekran görüntüsü kalıyor.
 - AT-SPI çağrıları compositor'da değil, `agentwm mcp` sürecinde yapılıyor: donmuş bir uygulama compositor'ı bekletmemeli.
 
-## 5. Hedef donanım
+## 3. Hedef donanım
 
 Geliştirme ve test makinesi `nitro`, kwm ile aynı:
 
 - Intel Raptor Lake iGPU (UHD) ve NVIDIA RTX 4050 Mobile. Render iGPU'da.
 - Dahili ekran (eDP-1), DP ve HDMI-A-1 Intel kartında. HDMI-A-2 NVIDIA kartında, oraya bağlanan ekran için multi-GPU kopyalama gerekiyor.
 - NixOS (unstable), Secure Boot açık. Sistem yapılandırması Config reposunda.
-
-## 6. Kapsam dışı ve riskler
-
-- Plasma ya da GNOME ile uyumluluk (KDE uygulamalarının çalışması dışında).
-- Ajanların ağ üzerinden, başka bir bilgisayardan bağlanması. MCP yalnızca bu makinedeki istemcilere açık.
-- Kötü niyetli yerel programlara karşı koruma (4. bölüm, güvenlik sınırı).
-
-### Riskler
-
-| Risk | Etki | Önlem |
-|---|---|---|
-| Uygulamaların ikinci seat desteği eksik olabilir (özellikle tarayıcılar ve Electron). | Ajan, kullanıcının odağını bozmadan girdi gönderemeyebilir. | Aşama 1.5'te ölçüldü: tarayıcılardan yalnızca Chrome ve Electron (Wayland'de) ikinci seat'i kullanmıyor; ajanın kendi açtığı Chrome'a ajan seat'ini tek seat olarak göstermek bunu çözüyor ([research/01](research/01-ikinci-seat.md)). Kullanıcının kendi Chrome'u için yedek yol: ajanın ekranındaki pencereler kullanıcıya görünmediği için tek seat'te odak kısa süreliğine ajana geçiyor; kullanıcının penceresinde ise girdi yalnızca izinle ve görünür şekilde gönderiliyor. |
-| AT-SPI kapsamı uygulamaya göre değişiyor; Wayland'de pencereyle eşleştirmek zor. | Bazı uygulamalarda ajan yalnızca görüntüye güvenebiliyor. | Ekran görüntüsü her zaman yedek; görev testleri hangi uygulamada neyin çalıştığını sayılarla gösteriyor. |
-| Ajan ekranda gördüğü bir metinle kandırılabilir (prompt injection). | Ajan istenmeyen bir işlem yapabilir. | İzinler compositor'da ve ajanın erişemediği bir pencerede; görünür gösterge, durdurma tuşu ve işlem kaydı. |
-| Sanal ekranlar GPU ve bellek kullanıyor. | Pil ömrü ve akıcılık düşebilir. | Ajan ekranı yalnızca içinde değişiklik olunca ya da ajan istediğinde çiziliyor; ajan yokken hiç yok. |
-| Plasma'nın sağladığı küçük şeylerin eksikliği (sistem tepsisi, polkit, otomatik bağlama, dosya ilişkilendirme). | Günlük kullanımda beklenmedik eksikler çıkabilir. | Plasma kaldırıldı, yedek oturum GNOME; eksikler kullanırken bulunup düzeltiliyor, Aşama 7'de kendi shell'imiz kapatıyor. |
-| MCP ve istemciler hızla değişiyor. | Bir istemcide araçlar farklı davranabilir. | Kioku'daki gibi protokol sürümü pazarlığı; testler birden fazla istemciyle. |
-| Kapsam çok büyük (pencere yöneticisinden masaüstü ortamına). | Proje kullanılabilir hale gelmeden yorabilir. | Her aşama tek başına işe yarıyor: Aşama 2'de ajanlar iç içe çalışıyor, Aşama 5'te Plasma bırakılabiliyor. Sonrası bunun üstüne ekleniyor. |
-

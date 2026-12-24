@@ -6,7 +6,7 @@
 //! `agentwm mcp` runs under (so the shell commands of that client count too), or when it
 //! carries `AGENTWM_AGENT` in its environment. This holds against an agent that errs or is
 //! talked into something; a program written to escape it is outside what agentwm guards
-//! against (docs/ROADMAP.md 3.3).
+//! against (docs/MIMARI.md).
 
 use std::os::unix::{io::AsRawFd, net::UnixStream};
 
