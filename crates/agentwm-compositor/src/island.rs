@@ -151,6 +151,9 @@ pub struct Island {
     /// corner), and the part of the glass its press holds: the resting body or a side island.
     at: Option<(String, [f32; 2])>,
     held: Option<Option<u32>>,
+    /// Where that same pointer is on any screen (global logical), for the glint of the panels'
+    /// edges; None while it is not the desktop's (locked, or on an agent's screen).
+    users_at: Option<Point<f64, Logical>>,
     /// Whether it keeps the user's pointer from what is under it, as the windows know it
     /// (`under.rs`).
     pub covering: bool,
@@ -358,6 +361,22 @@ impl State {
         self.redraw_requested = true;
     }
 
+    /// The pointer moved to `at`: only the user's own (`grants`) moves the panels' glint.
+    pub fn glint_pointer(&mut self, at: Point<f64, Logical>, grants: bool) {
+        let to = lit_from(self.island.users_at, at, grants);
+        self.redraw_requested |= to != self.island.users_at;
+        self.island.users_at = to;
+    }
+
+    /// The user's own pointer on `output`, logical from its corner; None when it is elsewhere.
+    pub fn users_pointer_on(&self, output: &str) -> Option<[f32; 2]> {
+        let at = self.island.users_at?;
+        let output = self.space.outputs().find(|o| o.name() == output)?;
+        let area = self.space.output_geometry(output)?.to_f64();
+        area.contains(at)
+            .then_some([(at.x - area.loc.x) as f32, (at.y - area.loc.y) as f32])
+    }
+
     /// Which of the user's screens `at` (global logical) is on, where on it, and what of its
     /// island is there.
     fn island_at(&self, at: Point<f64, Logical>) -> Option<(String, [f32; 2], Option<Hit>)> {
@@ -422,6 +441,7 @@ impl State {
     /// The user's pointer is no longer the island's (their screen is locked, or they work on an
     /// agent's): no hover and no held press stays on it.
     pub fn island_let_go(&mut self) {
+        self.redraw_requested |= self.island.users_at.take().is_some();
         let over = self.island.pointer.take().is_some();
         if over {
             self.island.highlight.pointer(None);
@@ -449,5 +469,16 @@ impl State {
         true
     }
 }
+
+/// Where the panels' glint follows the pointer to, from `was`, when a pointer moved to `at`: input
+/// that is not the user's own (`grants`, see `may_grant`) leaves it where it is.
+fn lit_from(
+    was: Option<Point<f64, Logical>>,
+    at: Point<f64, Logical>,
+    grants: bool,
+) -> Option<Point<f64, Logical>> {
+    if grants { Some(at) } else { was }
+}
+
 #[cfg(test)]
 mod tests;

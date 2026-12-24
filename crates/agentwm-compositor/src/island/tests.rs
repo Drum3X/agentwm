@@ -247,3 +247,18 @@ fn the_list_highlight_stays_in_one_row_and_inside_the_body_as_it_grows() {
         }
     }
 }
+
+/// Only the user's own pointer moves the panels' glint: input sent over IPC in a real session leaves
+/// it where the user's is, or unlit.
+#[test]
+fn synthetic_input_in_a_real_session_moves_no_glint() {
+    use crate::{BackendKind, input::may_grant};
+    let (users, sent) = (Some(Point::from((10.0, 20.0))), Point::from((300.0, 40.0)));
+    for was in [None, users] {
+        let after = |synthetic, backend| lit_from(was, sent, may_grant(synthetic, backend));
+        assert_eq!(after(true, BackendKind::Tty), was);
+        assert_eq!(after(false, BackendKind::Tty), Some(sent));
+        // The nested and headless backends, where tests stand in for the user.
+        assert_eq!(after(true, BackendKind::Headless), Some(sent));
+    }
+}

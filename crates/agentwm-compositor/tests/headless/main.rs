@@ -12,6 +12,8 @@ mod config;
 #[cfg(feature = "glass")]
 mod glass;
 #[cfg(feature = "glass")]
+mod glass_edge;
+#[cfg(feature = "glass")]
 mod glass_support;
 mod input;
 #[cfg(feature = "glass")]

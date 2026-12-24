@@ -78,9 +78,9 @@ pub(crate) fn appearance() -> agentwm_gfx::theme::Appearance {
 }
 pub use sweep::SweepElement;
 
-pub use liquid::LiquidElement;
 #[cfg(test)]
 pub(crate) use liquid::tint_shift;
+pub use liquid::{Glints, LiquidElement};
 
 /// The liquid glass of a screen, one lens for each shape.
 pub type Lenses = Vec<(agentwm_gfx::liquid::Lens, [f32; 2])>;

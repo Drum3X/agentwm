@@ -813,6 +813,28 @@ fn glass_cost() {
     );
     agentwm.action("close-window");
     stats(&agentwm, "question and notice resting, nothing moving");
+    // The user's pointer going up and down the question's right edge, and over its middle.
+    for (what, x) in [
+        ("along the open panel's edge", 838.0),
+        ("over its middle", 640.0),
+    ] {
+        for run in 1..=3 {
+            let done = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    let mut i = 0;
+                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        let y = 140.0 + f64::from((i % 120i32 - 60).abs());
+                        agentwm.send(Request::PointerMotion { x, y });
+                        std::thread::sleep(Duration::from_millis(5));
+                        i += 1;
+                    }
+                });
+                stats(&agentwm, &format!("pointer moving {what}, run {run}"));
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+        }
+    }
     drop(agentwm);
     let shell = glass_cost_agentwm("glass-cost-shell", &dir, false, true);
     shell.action(&format!("spawn {SHELL} --clock"));
@@ -983,7 +1005,7 @@ fn island_lib_frames() {
 
 /// Where a grid test saves its sheets: target/karsilastirma/`default`, or under
 /// `AGENTWM_GRIDS_DIR` (by the last part of `default`) to keep earlier sheets for comparison.
-fn grids_dir(default: &str) -> PathBuf {
+pub(crate) fn grids_dir(default: &str) -> PathBuf {
     match std::env::var_os("AGENTWM_GRIDS_DIR") {
         Some(d) => PathBuf::from(d).join(Path::new(default).file_name().unwrap()),
         None => Path::new(env!("CARGO_MANIFEST_DIR"))

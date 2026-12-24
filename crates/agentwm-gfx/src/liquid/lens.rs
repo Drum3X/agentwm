@@ -114,6 +114,10 @@ pub struct Lens {
     /// How dark that panel is (`theme::panel_dark`).
     #[serde(default)]
     pub panel_dark: f32,
+    /// Keeps a button's light on its edge whatever share of a panel it is (the open island's
+    /// side islets), instead of the panel's quiet edge (`edge`).
+    #[serde(default)]
+    pub keeps_light: bool,
     /// Draws nothing: only reads the page under its body, so content straight on the page
     /// learns how light it is (agentwm-glass-v1 `lens_light`).
     #[serde(default)]
@@ -388,6 +392,7 @@ impl Lens {
             fade: 1.0,
             panel: 0.0,
             panel_dark: 0.0,
+            keeps_light: false,
             probe_only: false,
             lit_max: 1.0,
         }
@@ -517,6 +522,50 @@ impl Lens {
         }
         self.on_page(self.surface);
         self
+    }
+
+    /// Leaves its edge a button's, whatever share of a panel it is.
+    pub fn keeping_its_light(mut self) -> Lens {
+        self.keeps_light = true;
+        self
+    }
+
+    /// How much of its edge is the panel's quiet one (`edge`): the body's, and its blob's.
+    pub fn quiet_edge(&self) -> [f32; 2] {
+        if self.keeps_light || self.probe_only {
+            return [0.0; 2];
+        }
+        let blob = self.blob.and_then(|b| b.material).map(|m| m.panel);
+        [self.panel, blob.unwrap_or(self.panel)].map(|p| clamp01(p * self.surface_opacity))
+    }
+
+    /// How far `p`, from the lens's centre, is outside the outline of its panel (inside it, less
+    /// than 0): of its body and its blob, or of a blob alone where only that is a panel.
+    pub fn edge_distance(&self, p: [f32; 2]) -> f32 {
+        let boxed = |x: f32, y: f32, hx: f32, hy: f32, r: f32| {
+            let r = r.min(hx).min(hy).max(0.0);
+            let (qx, qy) = (x.abs() - hx + r, y.abs() - hy + r);
+            qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+        };
+        let (x, y) = (p[0] - self.body_x, p[1]);
+        let corner =
+            self.corners
+                .map_or(self.radius, |[tl, tr, br, bl]| match (x < 0.0, y < 0.0) {
+                    (true, true) => tl,
+                    (false, true) => tr,
+                    (false, false) => br,
+                    (true, false) => bl,
+                });
+        let body = boxed(x, y, self.hx, self.hy, corner);
+        let Some(b) = self.blob else {
+            return body;
+        };
+        let blob = boxed(p[0] - b.x, p[1] - b.y, b.hx, b.hy, b.r);
+        if self.quiet_edge()[0] <= 0.0 {
+            blob
+        } else {
+            body.min(blob)
+        }
     }
 
     /// Fades a surface pane's frost, blur, rim bend, and hairline border by `opacity` (0..=1)
@@ -652,7 +701,8 @@ impl Lens {
         let clear = self
             .refraction
             .map_or(0.0, |r| clamp01((1.0 - r.frost) / 0.4));
-        let mirror = self.strength * self.tune.mirror.max(0.0) * clear;
+        let mirror =
+            self.strength * self.tune.mirror.max(0.0) * clear * (1.0 - self.quiet_edge()[0]);
         match self.reflection {
             Some(h) if mirror > 1e-3 => {
                 (h * mirror::REACH).clamp(mirror::REACH_MIN, mirror::REACH_MAX)
@@ -681,7 +731,8 @@ impl Lens {
         let mut u: Vec<(&'static str, Value)> = Vec::with_capacity(96);
 
         let clear = r.map_or(0.0, |r| clamp01((1.0 - r.frost) / 0.4));
-        let mirror = self.strength * k.mirror.max(0.0) * clear;
+        let quiet = self.quiet_edge();
+        let mirror = self.strength * k.mirror.max(0.0) * clear * (1.0 - quiet[0]);
         let reflected = self.reflection.filter(|_| mirror > 1e-3);
         match reflected {
             Some(height) => {
@@ -902,6 +953,7 @@ impl Lens {
                 self.panel_dark,
             ]),
         ));
+        u.push(("uEdge", F2(quiet)));
         u.push(("uBorder", F3(self.border.unwrap_or(self.color))));
         let outlined = self
             .outline
@@ -928,7 +980,8 @@ impl Lens {
         ));
         u.push(("uOutlineWidth", F1(outlined / unit)));
         u.push(("uBorderAlpha", F1(clamp01(self.border_alpha))));
-        let mix = if self.cursor_light {
+        // (The quiet edge has no light that turns.)
+        let mix = if self.cursor_light && quiet[0] < 1.0 {
             frame.aim_mix
         } else {
             0.0

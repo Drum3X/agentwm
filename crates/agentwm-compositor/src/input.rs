@@ -430,7 +430,9 @@ impl State {
         }
         // Hover on the island follows only the user's own pointer: never an agent's (agents
         // have seats of their own) and, in a real session, never input sent over IPC.
-        if may_grant(self.synthetic_input, self.backend_kind) && !self.locked() {
+        let grants = may_grant(self.synthetic_input, self.backend_kind) && !self.locked();
+        self.glint_pointer(pos, grants);
+        if grants {
             self.island_pointer(pos);
             self.question_pointer();
         }

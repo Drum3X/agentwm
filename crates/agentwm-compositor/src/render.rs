@@ -78,6 +78,10 @@ pub struct Overlay {
     pub controls: Vec<crate::glass::ControlView>,
     /// The pointer on this screen, logical from its corner, for the rim light of glass.
     pub pointer: Option<[f32; 2]>,
+    /// The user's own pointer on this screen, for the glint of the panels' edge, and the
+    /// animation clock it eases by (None: animations are off).
+    pub users_pointer: Option<[f32; 2]>,
+    pub glint_clock: Option<std::time::Duration>,
 }
 
 /// When glass is drawn: the pointer on the screen, the screen's size as drawn and whether it
@@ -278,12 +282,20 @@ where
         o.name().hash(&mut h);
         h.finish()
     });
-    for e in &mut out {
-        if let OutputElement::Liquid(glass) = e {
+    // Each panel's glint lies right over its glass, so that it moves without the glass or what is
+    // behind it changing.
+    let mut whole = Vec::with_capacity(out.len() + 4);
+    let mut glints = crate::glass::Glints::new(screen_key, overlay.glint_clock);
+    for mut e in out {
+        if let OutputElement::Liquid(glass) = &mut e {
             glass.settle(screen_key);
+            let glint = glints.of(glass, overlay.users_pointer);
+            whole.extend(glint.map(OutputElement::Liquid));
         }
+        whole.push(e);
     }
-    out
+    glints.done();
+    whole
 }
 
 /// An agent's screen drawn into the user's at the preview's place and size, cut to it, framed,
@@ -777,6 +789,8 @@ impl State {
                 liquid: Vec::new(),
                 controls: Vec::new(),
                 pointer: None,
+                users_pointer: None,
+                glint_clock: None,
             };
         }
         let glass_ui = cfg!(feature = "glass") && self.config.glass.enabled;
@@ -800,6 +814,8 @@ impl State {
         let now = self.anim_now();
         let pointer = self.pointer_on(&output.name());
         let pointer = pointer.filter(|_| !self.island.covering);
+        let users_pointer = self.users_pointer_on(&output.name());
+        let glint_clock = self.config.animations.enabled.then_some(now);
         let controls = self.controls_views(
             &output.name(),
             now,
@@ -824,6 +840,8 @@ impl State {
                 liquid,
                 controls,
                 pointer,
+                users_pointer,
+                glint_clock,
             };
         };
         let mut frames = Vec::new();
@@ -855,6 +873,8 @@ impl State {
             liquid,
             controls,
             pointer,
+            users_pointer,
+            glint_clock,
         }
     }
 

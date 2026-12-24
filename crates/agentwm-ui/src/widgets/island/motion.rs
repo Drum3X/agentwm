@@ -499,7 +499,9 @@ impl IslandMotion {
                 };
                 match i.tint {
                     Some(fill) => apply_material(base, Material::Tinted { fill, border: None }),
-                    None => apply_material(base, material).as_panel(grown),
+                    None => apply_material(base, material)
+                        .as_panel(grown)
+                        .keeping_its_light(),
                 }
             };
             if i.apart {

@@ -37,6 +37,18 @@ impl GlassElement {
 pub type Lenses = Vec<()>;
 pub enum LiquidElement {}
 pub enum ControlElement {}
+
+pub struct Glints;
+
+impl Glints {
+    pub fn new(_screen: u64, _now: Option<Duration>) -> Glints {
+        Glints
+    }
+    pub fn of(&mut self, glass: &LiquidElement, _at: Option<[f32; 2]>) -> Option<LiquidElement> {
+        match *glass {}
+    }
+    pub fn done(self) {}
+}
 pub enum SweepElement {}
 
 pub fn sweep_on<R: AsGles>(

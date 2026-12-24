@@ -3,15 +3,15 @@
 //! smithay's texture shaders give. What is on screen under the glass's canvas is copied, its
 //! mipmaps made, and the shader drawn over the canvas.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
-use agentwm_gfx::liquid::{self, Frame, Lens, Value};
+use agentwm_gfx::liquid::{self, Frame, Lens, Value, edge::Glint};
 use smithay::{
     backend::renderer::{
         Frame as _,
         element::{Element, Id, Kind, RenderElement, UnderlyingStorage},
         gles::{GlesRenderer, ffi},
-        utils::{CommitCounter, OpaqueRegions},
+        utils::{CommitCounter, DamageBag, DamageSet, DamageSnapshot, OpaqueRegions},
     },
     utils::{Buffer, Physical, Point, Rectangle, Scale, Size},
 };
@@ -232,6 +232,122 @@ pub struct LiquidElement {
     screen: u64,
     /// Set by `settle`: whether a copy taken now may show a changed backdrop.
     fresh_backdrop: bool,
+    /// Set on the element that draws only the glint of this glass's edge, over the glass.
+    glint: Option<GlintDraw>,
+}
+
+/// A glint as one frame draws it, and where it changed since the frames before.
+#[derive(Debug, Clone)]
+struct GlintDraw {
+    glint: Glint,
+    damage: DamageSnapshot<i32, Physical>,
+}
+
+/// One panel's glint between frames.
+struct GlintState {
+    glint: Glint,
+    last: Duration,
+    places: Vec<Rectangle<i32, Physical>>,
+    damage: DamageBag<i32, Physical>,
+    seen: bool,
+}
+
+/// The glints of one screen's panels, stepped once for a frame. Each is an element of its own that
+/// stays as long as its panel does, also unlit: one that came and went would have every glass on
+/// the screen copy what is behind it again.
+pub struct Glints {
+    screen: u64,
+    now: Option<Duration>,
+}
+
+impl Glints {
+    /// For the screen `screen`, at `now` on the animation clock (None: animations are off).
+    pub fn new(screen: u64, now: Option<Duration>) -> Glints {
+        Glints { screen, now }
+    }
+
+    /// The glint over `glass` with the user's pointer at `pointer`, logical from the screen's
+    /// corner; None for glass without a panel's edge.
+    pub fn of(
+        &mut self,
+        glass: &LiquidElement,
+        pointer: Option<[f32; 2]>,
+    ) -> Option<LiquidElement> {
+        let lens = &glass.lens;
+        if lens.quiet_edge().iter().all(|q| *q <= 0.0) {
+            return None;
+        }
+        let scale = glass.frame.scale as f64;
+        GLINTS.with(|all| {
+            let mut all = all.borrow_mut();
+            let state = all
+                .entry((self.screen, glass.slot))
+                .or_insert_with(|| GlintState {
+                    glint: Glint::default(),
+                    last: self.now.unwrap_or_default(),
+                    places: Vec::new(),
+                    damage: DamageBag::default(),
+                    seen: true,
+                });
+            state.seen = true;
+            let was = state.glint;
+            let dt = self
+                .now
+                .map(|now| now.saturating_sub(state.last).as_secs_f32());
+            state.last = self.now.unwrap_or(state.last);
+            if state.glint.step(lens, pointer, dt) {
+                super::probe::SETTLING.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            // Only what it lights now and lit before is drawn; when the glass itself changed,
+            // that draws all of it anyway.
+            let lit = was.strength() > 0.0 || state.glint.strength() > 0.0;
+            if lit && was != state.glint {
+                let places: Vec<_> = state
+                    .glint
+                    .places(lens)
+                    .into_iter()
+                    .map(|[x, y, w, h]| {
+                        let at = |v: f32| v as f64 * scale;
+                        let (x0, y0) = (at(x).floor() as i32, at(y).floor() as i32);
+                        let (x1, y1) = (at(x + w).ceil() as i32, at(y + h).ceil() as i32);
+                        Rectangle::new(
+                            glass.canvas.loc - glass.area.loc + Point::from((x0, y0)),
+                            Size::from((x1 - x0, y1 - y0)),
+                        )
+                    })
+                    .collect();
+                let before = std::mem::replace(&mut state.places, places);
+                state
+                    .damage
+                    .add(before.into_iter().chain(state.places.iter().copied()));
+            }
+            Some(LiquidElement {
+                id: glint_id(glass.slot),
+                glint: Some(GlintDraw {
+                    glint: state.glint,
+                    damage: state.damage.snapshot(),
+                }),
+                probe: None,
+                ..glass.clone()
+            })
+        })
+    }
+
+    /// Lets go of the glints of panels that are gone.
+    pub fn done(self) {
+        GLINTS.with(|all| {
+            all.borrow_mut()
+                .retain(|(screen, _), g| *screen != self.screen || std::mem::take(&mut g.seen));
+        });
+    }
+}
+
+/// The id of the glint over the glass drawn from copy `slot`.
+fn glint_id(slot: usize) -> Id {
+    thread_local! {
+        static IDS: RefCell<HashMap<usize, Id>> = RefCell::default();
+    }
+    IDS.with(|ids| ids.borrow_mut().entry(slot).or_insert_with(Id::new).clone())
 }
 
 /// A value as the key holds it: rounded to 1/4096, far below what a frame can show, so that a
@@ -249,6 +365,7 @@ pub static COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsi
 type Settled = HashMap<(u64, usize), (u64, u64, CommitCounter, bool)>;
 
 thread_local! {
+    static GLINTS: RefCell<HashMap<(u64, usize), GlintState>> = RefCell::default();
     static SETTLED: RefCell<Settled> =
         RefCell::new(HashMap::new());
 }
@@ -462,6 +579,7 @@ impl LiquidElement {
                 tint: [[0.0; 3]; 2],
                 screen: 0,
                 fresh_backdrop: true,
+                glint: None,
             });
         }
         // Lenses that inherit another lens's tone (e.g. a detached popup surface taking its
@@ -513,17 +631,37 @@ impl Element for LiquidElement {
         &self.id
     }
     fn current_commit(&self) -> CommitCounter {
-        self.commit
+        match &self.glint {
+            Some(g) => g.damage.current_commit(),
+            None => self.commit,
+        }
     }
     fn src(&self) -> Rectangle<f64, Buffer> {
         Rectangle::from_size((self.held.w as f64, self.held.h as f64).into())
     }
     fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
-        // All it reads: the damage tracker copies it again when anything under it changed.
-        self.copy
+        // All it reads: the damage tracker copies it again when anything under it changed. (Its
+        // glint reads nothing.)
+        if self.glint.is_some() {
+            self.area
+        } else {
+            self.copy
+        }
     }
     fn is_framebuffer_effect(&self) -> bool {
-        true
+        self.glint.is_none()
+    }
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        let whole = || DamageSet::from_slice(&[Rectangle::from_size(self.geometry(scale).size)]);
+        match &self.glint {
+            Some(g) => g.damage.damage_since(commit).unwrap_or_else(whole),
+            None if commit == Some(self.commit) => DamageSet::default(),
+            None => whole(),
+        }
     }
     fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
         OpaqueRegions::default()
@@ -705,6 +843,11 @@ impl<R: AsGles> RenderElement<R> for LiquidElement {
         _opaque_regions: &[Rectangle<i32, Physical>],
         _cache: Option<&smithay::utils::user_data::UserDataMap>,
     ) -> Result<(), R::Error> {
+        // A glint that is out has nothing to draw.
+        let glint = self.glint.as_ref().map(|g| g.glint);
+        if glint.is_some_and(|g| g.strength() <= 0.0) {
+            return Ok(());
+        }
         let frame_gl = R::gles_frame(frame);
         let turn = frame_gl.transformation();
         let screen = frame_gl.output_size();
@@ -768,6 +911,17 @@ impl<R: AsGles> RenderElement<R> for LiquidElement {
         let mut uniforms = self.lens.uniforms(&self.frame);
         uniforms.push(("uSize", Value::F2([w as f32, h as f32])));
         uniforms.push(("uFade", Value::F1(self.fade)));
+        uniforms.push((
+            "uGlintPass",
+            Value::F1(if glint.is_some() { 1.0 } else { 0.0 }),
+        ));
+        if let Some(g) = glint {
+            let unit = self.lens.unit;
+            uniforms.push((
+                "uGlint",
+                Value::F4([g.at[0] / unit, g.at[1] / unit, g.far / unit, g.strength()]),
+            ));
+        }
         uniforms.push(("uTintShift", Value::F3(self.tint[0])));
         uniforms.push(("uBlobShift", Value::F3(self.tint[1])));
         uniforms.push(("uFragX", Value::F3(frag_x)));

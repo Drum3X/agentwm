@@ -30,6 +30,13 @@ uniform float uTextured, uRefract, uMag, uDisp, uBlurCenter, uBlurEdge, uBlurShi
 uniform float uFrostEdge, uSaturation, uBendCurve, uEdgeBand;
 // How much of the glass is the calm panel's (theme.rs `Material`): the body, its blob; how dark.
 uniform vec3 uPanel;
+// How much of the edge is the panel's quiet one (edge.rs): the body's, its blob's. uGlint, for the
+// pass that draws only that edge's glint: the pointer from the lens centre, how far it is from the
+// outline (all design units), and the glint's strength; uGlintPass = 1 in that pass.
+uniform vec2 uEdge;
+uniform vec4 uGlint;
+uniform float uGlintPass;
+// EDGE_NUMBERS
 uniform vec2 uRadial;
 uniform vec4 uBezel;
 uniform float uBezelShine;
@@ -288,6 +295,29 @@ vec4 rgLight(vec3 c, float sd, vec2 n, vec2 light, float halfMin, vec3 bodyC, fl
   float rimA = clamp(rim * (key * profile + dir * halo), 0.0, 1.0) * op;
   return vec4(mix(c, rimRgb, rimA), profile);
 }
+// How much of the light is the body's, not its melted blob's (see lit in main).
+float bodyLit(vec2 p) {
+  if (uBlobShape.y <= 0.0) return 1.0;
+  return 1.0 - smoothstep(-2.0, 8.0, bodyRect(p - vec2(uBodyX, 0.0), uCorners));
+}
+float quietEdge(float lit) { return mix(uEdge.x, uEdge.y, (1.0 - lit) * uBlobLine.z); }
+// The quiet edge's line: the outermost logical pixel. d: logical px outside the outline.
+float edgeLine(float d) { return 1.0 - smoothstep(0.5, 1.5, -d); }
+// Its glint at p, laid over that line: how white, so that line and glint together come to at
+// most EDGE_PEAK (edge.rs `along` is the same fade).
+float edgeGlint(vec2 p, float d) {
+  vec2 a = p - uGlint.xy;
+  float spread = EDGE_SPREAD * uCssPx;
+  float x = max(dot(a, a) - uGlint.z * uGlint.z, 0.0) / (spread * spread);
+  float end = exp(-EDGE_END * EDGE_END);
+  float glint = uGlint.w * max(exp(-x) - end, 0.0) / (1.0 - end);
+  float line = edgeLine(d);
+  float deep = max(-d, 0.0);
+  float soft = exp(-deep / EDGE_SOFT_FADE) * (1.0 - smoothstep(0.5 * EDGE_SOFT_END, EDGE_SOFT_END, deep));
+  float rest = EDGE_LINE * line;
+  float much = max(rest + (EDGE_PEAK - EDGE_LINE) * glint * line, EDGE_SOFT * EDGE_PEAK * glint * soft);
+  return 1.0 - (1.0 - much) / (1.0 - rest);
+}
 float height(vec2 p, float bevel) {
   float t = pow(clamp(-shape(p) / bevel, 0.0, 1.0), 1.0 / 1.4);
   return sqrt(1.0 - (1.0 - t) * (1.0 - t));
@@ -343,6 +373,12 @@ void main() {
   vec2 px = vec2(fc.x, uSize.y - fc.y);
   vec2 local = px / uUnit - uCenter;
   float dist = shape(local);
+  if (uGlintPass > 0.5) {
+    float soften = max(fwidth(dist), 1e-4);
+    float white = edgeGlint(local, dist / uCssPx) * quietEdge(bodyLit(local)) * (1.0 - smoothstep(-soften, soften, dist));
+    outColor = vec4(max(white, 0.0));
+    return;
+  }
 
   // Melted into other glass (COHESION), both canvases draw one body: each its own side of the line
   // where the two glasses are as near (side: how much nearer the nearest neighbour is here). What
@@ -486,6 +522,12 @@ void main() {
     }
   }
   vec4 outsideCol = vec4(0.0, 0.0, 0.0, 1.0 - dim(1.0 - sh));
+  // The quiet edge's close shadow, on top of the wide one.
+  float lit = bodyLit(local);
+  float quiet = quietEdge(lit);
+  float off = max(dist / uCssPx, 0.0);
+  float close = EDGE_SHADOW * exp(-2.0 * off / EDGE_SHADOW_END) * (1.0 - smoothstep(0.4 * EDGE_SHADOW_END, EDGE_SHADOW_END, off));
+  outsideCol.a = 1.0 - (1.0 - outsideCol.a) * (1.0 - close * quiet);
 
   // Glow (see below): its strength here. It stays inside the glass unless a halo is asked for
   // (uGlowHalo: 1 = around the body, 2 = around the blob; and how much).
@@ -537,8 +579,7 @@ void main() {
 
   // The lighting belongs to the body. A melted blob takes none of it (no reflection, inner
   // shading, rim light or caustic): its face stays flat, and the light fades out where it begins.
-  float lit = 1.0;
-  if (uBlobShape.y > 0.0) lit = 1.0 - smoothstep(-2.0, 8.0, bodyRect(local - vec2(uBodyX, 0.0), uCorners));
+  // (lit, above; a quiet edge has none of it either.)
   // A blob with a glass of its own: its tint, frost and bend take over where the light leaves.
   float own = (1.0 - lit) * uBlobLine.z;
   float frostCover = mix(uFrost, uBlobMat.x, own);
@@ -718,10 +759,10 @@ void main() {
   vec2 bodyAt = mix(local - dir * halfMin, vec2(uBodyX, 0.0), 0.8);
   vec3 bodyC = rgVibrance(backdrop(toUv(uCenter + bodyAt), log2(1.0 + max(halfMin * 0.85, 6.0) * 0.75 * uUnit)), 10.0);
   if (uTextured < 0.5) bodyC = glass;
-  vec4 lightOut = rgLight(glass, -dist / scale, dir, lightV, halfMin / scale, bodyC, uRim / 0.55, uInner / 0.1, uDevicePx / scale, lit);
+  vec4 lightOut = rgLight(glass, -dist / scale, dir, lightV, halfMin / scale, bodyC, uRim / 0.55, uInner / 0.1, uDevicePx / scale, lit * (1.0 - quiet));
   glass = lightOut.rgb;
   float rimW = max(uDevicePx * 1.1, scale) * uRimWidth;
-  float rimLine = lightOut.w;
+  float rimLine = lightOut.w * (1.0 - quiet);
   // What this point of the glass mirrors. The bevel is a curved mirror: its very edge looks far
   // out, the way the rim faces there, and the look shortens with depth, down to nothing at the
   // band's inner end (uMirror.z). So a neighbour's picture is squeezed into the rim, deepest
@@ -765,7 +806,7 @@ void main() {
   much = min(much, 1.0);
   // On the rim it is the rim light's own line, no thicker; the band begins inside that line.
   float band = pow(1.0 - into, uFall) * uMirror.y * smoothstep(0.0, rimW * 1.8, -dist);
-  float mirror = min(lit * max(rimLine * uMirror.x, band), 1.0) * much * mirrorShare;
+  float mirror = (1.0 - quiet) * min(lit * max(rimLine * uMirror.x, band), 1.0) * much * mirrorShare;
   // What it lacks of the colour under the glass is taken out of the glass; then the glass is
   // lifted towards the neighbour's colour: dark glass mirrors it on any page.
   glass *= 1.0 - max(-hue, 0.0) * mirror * uMirror.w;
@@ -804,11 +845,13 @@ void main() {
   }
 
   // Bordered body (outline buttons): a flat line just inside the edge.
-  glass = mix(glass, lineColor, smoothstep(-lineWidth - aa, -lineWidth + aa, dist) * lineAlpha);
+  glass = mix(glass, lineColor, smoothstep(-lineWidth - aa, -lineWidth + aa, dist) * lineAlpha * (1.0 - quiet));
   // An outline on the very edge, over that line: what is left of the line shows just inside it.
-  if (uOutlineWidth > 0.0) glass = mix(glass, uOutline.rgb, smoothstep(-uOutlineWidth - aa, -uOutlineWidth + aa, dist) * uOutline.a);
+  if (uOutlineWidth > 0.0) glass = mix(glass, uOutline.rgb, smoothstep(-uOutlineWidth - aa, -uOutlineWidth + aa, dist) * uOutline.a * (1.0 - quiet));
   // ...and the line of a blob with its own glass, in its own shade.
-  glass = mix(glass, vec3(uBlobLine.w), smoothstep(-uBlobLine.x - aa, -uBlobLine.x + aa, dist) * uBlobLine.y * own);
+  glass = mix(glass, vec3(uBlobLine.w), smoothstep(-uBlobLine.x - aa, -uBlobLine.x + aa, dist) * uBlobLine.y * own * (1.0 - quiet));
+  // The quiet edge: an even line on the outermost pixel, nothing between it and the outline.
+  glass = mix(glass, vec3(1.0), EDGE_LINE * edgeLine(dist / uCssPx) * quiet);
   vec4 col = mix(outsideCol, vec4(clamp(glass, 0.0, 1.0), 1.0), mask * cover);
   // Front layer (selected labels) sits on the frosted pill and fades as the lens clears.
   vec4 fg = texture(uFront, gl_FragCoord.xy / uSize) * mask * cover * uFrost * step(0.5, uTextured);
