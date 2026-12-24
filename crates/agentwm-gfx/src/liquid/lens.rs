@@ -524,6 +524,32 @@ impl Lens {
         self
     }
 
+    /// Turns its shadow, `share` of the way, into a panel's wide one (`edge`), with the room its
+    /// canvas needs for it. For glass without a blob or droplets yet.
+    pub fn with_panel_shadow(mut self, share: f32) -> Lens {
+        use super::edge::{WIDE_DOWN, WIDE_SOFT};
+        let share = share.clamp(0.0, 1.0);
+        if share <= 0.0 {
+            return self;
+        }
+        let mix = |a: f32, b: f32| a + (b - a) * share;
+        self.shadow_softness = mix(self.shadow_softness, WIDE_SOFT / self.unit);
+        self.shadow_offset = mix(self.shadow_offset, WIDE_DOWN / self.unit);
+        // (The shader fades it out over the canvas's last 14 px.)
+        let (side, down) = (1.5 * WIDE_SOFT + 14.0, 1.6 * WIDE_DOWN);
+        let [left, above] = [self.cx - self.hx, self.cy - self.hy];
+        let right = self.width - self.cx - self.hx;
+        let below = self.height - self.cy - self.hy;
+        let more = [mix(left, side) - left, mix(above, side) - above];
+        self.left -= more[0];
+        self.top -= more[1];
+        self.cx += more[0];
+        self.cy += more[1];
+        self.width += more[0] + mix(right, side) - right;
+        self.height += more[1] + mix(below, side + down) - below;
+        self
+    }
+
     /// Leaves its edge a button's, whatever share of a panel it is.
     pub fn keeping_its_light(mut self) -> Lens {
         self.keeps_light = true;

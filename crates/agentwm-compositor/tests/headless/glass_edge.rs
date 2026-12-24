@@ -10,6 +10,7 @@ use crate::glass_support::{
     SHELL, frames_drawn, glass_counts, piece_agentwm, piece_ask, piece_crop, shots_click,
     theme_grid, trace_dir, user_tap,
 };
+use crate::island::island_motion;
 use crate::support::{Agentwm, Image, side_by_side, wait_for};
 
 const OFF: &str = "[animations]\nenabled = false\n";
@@ -227,6 +228,129 @@ fn the_glint_moves_without_copying_what_is_behind() {
         .count();
     assert_eq!(off, 0, "the glint left traces");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Going away from the open island in any direction the page only gets lighter: its close and its
+/// wide shadow are one, with no bright strip between them and no straight cut.
+#[test]
+fn the_shadow_only_fades_away_from_the_panel() {
+    for look in ["dark", "light"] {
+        let agentwm = question(&format!("edge-fade-{look}"), look, "white", OFF, &[]);
+        let shot = agentwm.still();
+        let mut ways: Vec<(String, Vec<f64>)> = Vec::new();
+        for y in [60, 120, 200, 280, 310] {
+            let side = |x: &dyn Fn(u32) -> u32| (0..80).map(|i| luma(&shot, x(i), y)).collect();
+            ways.push((format!("left at {y}"), side(&|i| 438 - i)));
+            ways.push((format!("right at {y}"), side(&|i| 841 + i)));
+        }
+        for x in [470, 560, 640, 720, 810] {
+            let below = (0..90).map(|i| luma(&shot, x, 324 + i)).collect();
+            ways.push((format!("below at {x}"), below));
+            ways.push((
+                format!("above at {x}"),
+                (0..7).map(|i| luma(&shot, x, 6 - i)).collect(),
+            ));
+        }
+        for (way, v) in &ways {
+            if way.ends_with("200") || way.ends_with("640") {
+                eprintln!("{look}, {way}: {v:.0?}");
+            }
+            for (i, pair) in v.windows(2).enumerate() {
+                // (A level either way is rounding; a straight cut is a step far from the panel.)
+                assert!(pair[1] >= pair[0] - 1.0, "{look}, {way}, {i} px: {v:.0?}");
+                assert!(
+                    i < 8 || pair[1] - pair[0] < 5.0,
+                    "{look}, {way}, {i} px: {v:.0?}"
+                );
+            }
+            assert!(v[0] < 235.0, "{look}, {way}: no shadow: {v:.0?}");
+            assert!(
+                way.starts_with("above") || *v.last().unwrap() > 254.0,
+                "{look}, {way}: {v:.0?}"
+            );
+        }
+    }
+}
+
+/// Pictures taken for programs between the screen's frames (a shared screen, grim), which leave
+/// the island out, neither put its glint out nor have it drawn anew.
+#[test]
+fn pictures_for_programs_leave_the_glint_alone() {
+    let dir = trace_dir("edge-grim");
+    // (Not AGENTWM_HEADLESS_DAMAGE: a picture is then read from the screen, never drawn.)
+    let env = [
+        ("AGENTWM_HEADLESS_ON_DEMAND", "1"),
+        ("AGENTWM_HEADLESS_TRACE", dir.to_str().unwrap()),
+    ];
+    let agentwm = piece_agentwm("edge-grim", "dark", "black", "", &env);
+    let _ = piece_ask(&agentwm, None);
+    std::thread::sleep(Duration::from_millis(1500));
+    let edge = |shot: &Image| luma(shot, 839, 160);
+    // Twenty pictures: the edge right after the last one (a glint that starts again needs a while
+    // to come back) and how many frames the screen drew.
+    let pictures = |run: &str| {
+        let was = edge(&agentwm.screenshot());
+        let (out, frames) = (agentwm.dir.join(run), frames_drawn(&dir));
+        agentwm.action(&format!(
+            "spawn sh -c 'for i in $(seq 20); do grim -t ppm {0}.ppm; sleep 0.05; done; touch {0}'",
+            out.display()
+        ));
+        wait_for(PATIENCE, || out.exists().then_some(())).expect("the loop ran");
+        assert!(out.with_extension("ppm").exists(), "grim took nothing");
+        let now = edge(&agentwm.screenshot());
+        assert!((now - was).abs() < 1.5, "{run}: {now}, was {was}");
+        std::thread::sleep(Duration::from_millis(700));
+        (was, frames_drawn(&dir) - frames)
+    };
+    let (unlit, plain) = pictures("unlit");
+    point(&agentwm, [838.0, 170.0]);
+    std::thread::sleep(Duration::from_millis(1500));
+    let (lit, frames) = pictures("lit");
+    eprintln!("edge {unlit:.0}, lit {lit:.0}; {plain} frames, {frames} with the glint");
+    assert!(lit > unlit + 25.0, "no glint");
+    // (Every program that connects has a few frames drawn.)
+    assert!(
+        frames <= plain + plain / 4 + 5,
+        "{frames} frames against {plain}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The open question over a white page and its closing at seven moments of a stepped clock, as raw
+/// pictures in the directory `AGENTWM_FIX_DIR`.
+#[test]
+#[ignore]
+fn closing_pictures() {
+    let out = std::path::PathBuf::from(std::env::var_os("AGENTWM_FIX_DIR").unwrap());
+    std::fs::create_dir_all(&out).unwrap();
+    let looks = [("dark", "colourful"), ("dark", "white"), ("light", "white")];
+    side_by_side(3, &looks, |(look, bg)| {
+        let name = format!("fix-{look}-{bg}");
+        let dir = trace_dir(&name);
+        let env = [
+            ("AGENTWM_HEADLESS_HZ", "144"),
+            ("AGENTWM_HEADLESS_STEPPED", "1"),
+            ("AGENTWM_HEADLESS_TRACE", dir.to_str().unwrap()),
+            ("AGENTWM_HEADLESS_DUMP", "400,0,480,400"),
+        ];
+        let agentwm = piece_agentwm(&name, look, bg, "", &env);
+        agentwm.spawn_client("w", if *bg == "white" { "ffffff" } else { "306050" });
+        agentwm.wait_for_window("w");
+        crate::support::island_rested(&dir);
+        island_motion(&dir, || drop(piece_ask(&agentwm, None)));
+        std::thread::sleep(Duration::from_millis(700));
+        theme_grid(
+            &out.join(format!("{look}-{bg}-open.png")),
+            &[vec![piece_crop(&agentwm.screenshot(), [400, 0, 480, 400])]],
+        );
+        let frames = island_motion(&dir, || user_tap(&agentwm, 1));
+        for (i, n) in [6, 21, 30, 45, 80, 92, 120].into_iter().enumerate() {
+            let cycle = frames[n.min(frames.len() - 1)].cycle;
+            let to = out.join(format!("{look}-{bg}-{i}.png"));
+            std::fs::copy(dir.join(format!("p{cycle:06}.png")), to).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    });
 }
 
 /// `scene` over the page `bg` in `look`, the pointer on the island's right edge, else far away.

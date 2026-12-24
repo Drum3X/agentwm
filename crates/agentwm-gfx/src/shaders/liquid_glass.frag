@@ -489,7 +489,10 @@ void main() {
   // Drop shadow: tight + ambient, kept near the glass, faded before the canvas edge.
   float vFade = smoothstep(-0.1, 0.9, ny) * 0.92 + 0.08;
   // (uShadowFlush: the shadow is whole from the edge on, with no lighter band between it and the glass.)
-  float outside = mix(smoothstep(-4.0 * scale, 14.0 * scale, dist), 1.0, uShadowFlush);
+  // (So is a panel's: beside its close shadow that band would show as a bright strip.)
+  float lit = bodyLit(local);
+  float quiet = quietEdge(lit);
+  float outside = mix(smoothstep(-4.0 * scale, 14.0 * scale, dist), 1.0, max(uShadowFlush, quiet));
   float near = 1.0 - smoothstep(-6.0 * scale, shadowSoft, caster(local - vec2(0.0, shadowOffset)));
   float far = 1.0 - smoothstep(-10.0 * scale, shadowSoft * 1.5, caster(local - vec2(0.0, shadowOffset * 1.6)));
   // (uRoom: what the canvas keeps at its sides and top for the glass alone. The shadow ends before it.)
@@ -523,8 +526,6 @@ void main() {
   }
   vec4 outsideCol = vec4(0.0, 0.0, 0.0, 1.0 - dim(1.0 - sh));
   // The quiet edge's close shadow, on top of the wide one.
-  float lit = bodyLit(local);
-  float quiet = quietEdge(lit);
   float off = max(dist / uCssPx, 0.0);
   float close = EDGE_SHADOW * exp(-2.0 * off / EDGE_SHADOW_END) * (1.0 - smoothstep(0.4 * EDGE_SHADOW_END, EDGE_SHADOW_END, off));
   outsideCol.a = 1.0 - (1.0 - outsideCol.a) * (1.0 - close * quiet);

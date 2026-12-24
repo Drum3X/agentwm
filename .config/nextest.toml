@@ -54,6 +54,7 @@ not (
   | test(=glass::moving_glass_over_lines_of_text_keeps_its_tint_instead_of_flickering)
   | test(=glass::moving_islands_reach_for_each_other_and_let_go_once_they_settle)
   | test(=glass_edge::the_glint_moves_without_copying_what_is_behind)
+  | test(=glass_edge::pictures_for_programs_leave_the_glint_alone)
   | test(=island::a_pressed_dark_glass_button_lights_up_but_its_words_stay_readable)
   | test(=island::a_takeover_and_a_lock_let_go_of_the_islands_glass)
   | test(=island::an_agent_waiting_for_an_answer_draws_no_frames)

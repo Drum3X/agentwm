@@ -22,6 +22,11 @@ const SOFT_END: f32 = 20.0;
 /// The close shadow: how dark at the outline, and where it is gone.
 pub const SHADOW: f32 = 0.20;
 pub const SHADOW_END: f32 = 8.0;
+/// The wide shadow of a panel that casts it itself (the island; a menu's is painted): how far its
+/// darker part reaches (the paler one half as far again), and how far down it lies. Whole from the
+/// outline on, and all of it in the canvas, so that the page only gets lighter away from the panel.
+pub const WIDE_SOFT: f32 = 28.0;
+pub const WIDE_DOWN: f32 = 10.0;
 /// How it comes and goes, as long as the light of a press on a button (without its bounce).
 const RISE: Motion = Motion {
     omega: 2.0 * std::f32::consts::PI / 0.24,

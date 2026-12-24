@@ -85,14 +85,14 @@ pub(crate) fn island_width(shot: &Image, bg: [u8; 3]) -> u32 {
         .map_or(0, |(a, b)| b - a + 1)
 }
 
-/// How far down the island reaches at `x`, over a page `bg`.
+/// How far down the island reaches at `x`, over a page `bg` (its soft wide shadow left out).
 pub(crate) fn island_bottom(shot: &Image, x: u32, bg: [u8; 3]) -> u32 {
     (40..700)
         .find(|y| {
             shot.rgb(x, *y)
                 .iter()
                 .zip(bg)
-                .all(|(a, b)| a.abs_diff(b) <= 6)
+                .all(|(a, b)| a.abs_diff(b) <= 14)
         })
         .unwrap_or(0)
 }

@@ -41,7 +41,7 @@ pub enum ControlElement {}
 pub struct Glints;
 
 impl Glints {
-    pub fn new(_screen: u64, _now: Option<Duration>) -> Glints {
+    pub fn new(_screen: u64, _now: Option<Duration>, _held: bool) -> Glints {
         Glints
     }
     pub fn of(&mut self, glass: &LiquidElement, _at: Option<[f32; 2]>) -> Option<LiquidElement> {

@@ -334,3 +334,65 @@ fn a_closing_turned_round_goes_on_from_where_it_is() {
         assert_eq!(of(&m), [1.0, 0.0, 0.0], "turn {turn}");
     }
 }
+
+/// How much of the body's glass and edge is the panel's.
+fn glass(m: &IslandMotion) -> f32 {
+    let (_, _, lenses, _) = seen(m);
+    let body = lenses.iter().find(|l| l.0.is_none()).unwrap();
+    assert_eq!(body.1.quiet_edge()[0], body.1.panel);
+    body.1.panel
+}
+
+/// Closing, the glass and its edge only ever turn towards the pill's, a little each frame, and are
+/// the pill's by the time the size is.
+#[test]
+fn the_closing_glass_settles_with_its_shape() {
+    for size in [[360.0, 180.0], [400.0, 314.0], [300.0, 44.0], [220.0, 32.0]] {
+        let mut m = IslandMotion::new(REST, Some((1, size)), &[]);
+        assert_eq!(glass(&m), 1.0, "{size:?}");
+        m.want(REST, None, &[]);
+        assert_eq!(glass(&m), 1.0, "{size:?}: it jumps as it starts");
+        let (mut last, mut settled) = (1.0, false);
+        while step(&mut m, Pointer::default(), DT) {
+            let (now, [w, h]) = (glass(&m), m.size());
+            let at = format!("{size:?} at {w} x {h}: from {last} to {now}");
+            assert!(now <= last + 1e-6 && last - now < 0.16, "{at}");
+            let there = (w - REST[0]).abs().max((h - REST[1]).abs()) <= 1.0;
+            if there && size[1] > REST[1] + CLOSING_LEAST {
+                assert_eq!(now, 0.0, "{at}");
+                settled = true;
+            }
+            last = now;
+        }
+        assert_eq!(last, 0.0);
+        assert!(settled || size[1] <= REST[1] + CLOSING_LEAST);
+    }
+}
+
+/// Turned round at any moment, by the same content or a lower one, it goes on from where it is.
+#[test]
+fn the_glass_turned_round_goes_on_from_where_it_is() {
+    for size in [BIG.unwrap().1, [300.0, 44.0]] {
+        for turn in 0..90 {
+            let mut m = IslandMotion::new(REST, BIG, &[]);
+            for (content, frames) in [(None, turn), (Some((2, size)), 200)] {
+                let before = glass(&m);
+                m.want(REST, content, &[]);
+                assert!(
+                    (glass(&m) - before).abs() < 0.02,
+                    "turn {turn}: at the turn"
+                );
+                for _ in 0..frames {
+                    let last = glass(&m);
+                    step(&mut m, Pointer::default(), DT);
+                    let now = glass(&m);
+                    assert!(
+                        (now - last).abs() < 0.25,
+                        "turn {turn}: from {last} to {now}"
+                    );
+                }
+            }
+            assert_eq!(glass(&m), 1.0, "turn {turn}");
+        }
+    }
+}

@@ -68,6 +68,11 @@ fn opacity(share: f32) -> f32 {
     smoothstep(0.0, 1.0, share).powf(4.0 / 3.0)
 }
 
+/// The glass is wholly a panel's once the body is this much higher than its pill, px, and the
+/// pill's own once it is within `GLASS_NEAR`: the way up and down alike.
+const GLASS_FULL: f32 = 24.0;
+const GLASS_NEAR: f32 = 1.0;
+
 /// An islet the host wants beside the island: [`Islet`] without its mark.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct IsletWant {
@@ -146,6 +151,10 @@ pub struct IslandMotion {
     content: Option<u64>,
     /// How far in each text is, 0 to 1 (see [`opacity`]).
     shares: IslandFades,
+    /// How much higher than its pill the body is a panel: `GLASS_FULL`, or all of a lower
+    /// content's height. It stays as it is until the body is its pill again, so that turning round
+    /// or back changes no glass.
+    span: f32,
     /// The size it closes from, until the label is in.
     closing: Option<[f32; 2]>,
     islets: Vec<IsletAnim>,
@@ -173,6 +182,7 @@ impl IslandMotion {
                 content: None,
                 leaving: None,
             },
+            span: GLASS_FULL,
             closing: None,
             islets: Vec::new(),
             button: resting(),
@@ -191,6 +201,9 @@ impl IslandMotion {
         self.moving |= (self.rest, self.target) != (rest, target);
         self.rest = rest;
         self.target = target;
+        if self.h.x - rest[1] <= GLASS_NEAR && target[1] - rest[1] > GLASS_NEAR {
+            self.span = (target[1] - rest[1]).min(GLASS_FULL);
+        }
         let key = content.map(|c| c.0);
         if self.content != key {
             let shares = &mut self.shares;
@@ -319,9 +332,7 @@ impl IslandMotion {
         let [w, h] = self.size();
         let rest_h = self.rest[1];
         let body = [at[0] - w / 2.0, at[1], w, h];
-        let grown = ((h - rest_h) / (self.target[1].max(rest_h + 1.0) - rest_h))
-            .clamp(0.0, 1.0)
-            .max(((h - rest_h) / 24.0).clamp(0.0, 1.0));
+        let grown = through([GLASS_NEAR, self.span.max(2.0 * GLASS_NEAR)], h - rest_h);
         // Content no higher than the resting pill frosts it too, as it takes over from the label;
         // one content giving way to another leaves the frost alone.
         let share = |c: Option<(u64, f32)>| c.map_or(0.0, |c| c.1);
@@ -485,7 +496,9 @@ impl IslandMotion {
         } = *frame;
         let corner = (radius < body[3] / 2.0 - 0.01).then_some(radius);
         let base = self.button.lens(body, corner, surface);
-        let mut lens = apply_material(base, material).as_panel(grown);
+        let mut lens = apply_material(base, material)
+            .as_panel(grown)
+            .with_panel_shadow(grown);
         let centre = [lens.left + lens.cx, lens.top + lens.cy];
         let (l0, t0) = (lens.left, lens.top);
         let (mut x0, mut y0, mut x1, mut y1) = (l0, t0, l0 + lens.width, t0 + lens.height);

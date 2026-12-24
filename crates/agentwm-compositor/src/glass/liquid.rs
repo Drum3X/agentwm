@@ -258,12 +258,15 @@ struct GlintState {
 pub struct Glints {
     screen: u64,
     now: Option<Duration>,
+    held: bool,
 }
 
 impl Glints {
     /// For the screen `screen`, at `now` on the animation clock (None: animations are off).
-    pub fn new(screen: u64, now: Option<Duration>) -> Glints {
-        Glints { screen, now }
+    /// `held`: a picture for a program, which leaves panels out and is not a frame of the screen: it
+    /// shows the glints as they are, and neither moves them nor lets any go.
+    pub fn new(screen: u64, now: Option<Duration>, held: bool) -> Glints {
+        Glints { screen, now, held }
     }
 
     /// The glint over `glass` with the user's pointer at `pointer`, logical from the screen's
@@ -280,6 +283,11 @@ impl Glints {
         let scale = glass.frame.scale as f64;
         GLINTS.with(|all| {
             let mut all = all.borrow_mut();
+            if self.held {
+                return all
+                    .get(&(self.screen, glass.slot))
+                    .map(|state| over(glass, state));
+            }
             let state = all
                 .entry((self.screen, glass.slot))
                 .or_insert_with(|| GlintState {
@@ -321,24 +329,32 @@ impl Glints {
                     .damage
                     .add(before.into_iter().chain(state.places.iter().copied()));
             }
-            Some(LiquidElement {
-                id: glint_id(glass.slot),
-                glint: Some(GlintDraw {
-                    glint: state.glint,
-                    damage: state.damage.snapshot(),
-                }),
-                probe: None,
-                ..glass.clone()
-            })
+            Some(over(glass, state))
         })
     }
 
     /// Lets go of the glints of panels that are gone.
     pub fn done(self) {
+        if self.held {
+            return;
+        }
         GLINTS.with(|all| {
             all.borrow_mut()
                 .retain(|(screen, _), g| *screen != self.screen || std::mem::take(&mut g.seen));
         });
+    }
+}
+
+/// The element that draws the glint `state` over `glass`.
+fn over(glass: &LiquidElement, state: &GlintState) -> LiquidElement {
+    LiquidElement {
+        id: glint_id(glass.slot),
+        glint: Some(GlintDraw {
+            glint: state.glint,
+            damage: state.damage.snapshot(),
+        }),
+        probe: None,
+        ..glass.clone()
     }
 }
 
