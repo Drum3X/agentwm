@@ -738,13 +738,13 @@ impl RowInk {
                     ink.max(text[i])
                 }
             }),
-            RowInk::Selected => tokens.selection_text,
+            RowInk::Selected => tokens.text,
         }
     }
 }
 
-/// One of a Select's rows: its word and its key hint at the end; on the keyboard selection, in
-/// `Tokens::selection_text`.
+/// One of a Select's rows: its word and its key hint at the end; on the keyboard selection
+/// both in the full text colour, which the page does not move: the fill leaves nothing to spare.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_option_row(
     fonts: &mut agentwm_text::Fonts,
@@ -761,7 +761,7 @@ pub(crate) fn paint_option_row(
 ) {
     let hint_colour = ink.hint(dark, text_colour);
     let text_colour = if ink == RowInk::Selected {
-        Tokens::for_dark(dark).selection_text
+        hint_colour
     } else {
         text_colour
     };

@@ -466,8 +466,6 @@ impl Ui {
                             *id, &shl, row, row, inner, *dark, list_alpha, [0.0; 2], scale, layer,
                             width,
                         );
-                    let ink = Tokens::for_dark(*dark).selection_text;
-                    let text_colour = &if keyed { ink } else { *text_colour };
                     if ry + (SEARCH_ROW_H + 16.0) / 2.0 <= sy + cur_h - 4.0 {
                         self.icons.paint_alpha(
                             *icon,
@@ -504,7 +502,7 @@ impl Ui {
                             list_clip,
                             scale,
                             *text_colour,
-                            0.5 * list_alpha,
+                            if keyed { 1.0 } else { 0.5 } * list_alpha,
                             layer,
                             width,
                         );

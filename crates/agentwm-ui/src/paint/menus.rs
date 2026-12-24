@@ -130,10 +130,9 @@ impl Ui {
             let hl = self.selects.get(id).map(|s| s.hl).unwrap_or_default();
             let mut ink = RowInk::Plain;
             if hl.shown().is_some_and(|(r, _)| r == idx) && !*disabled {
-                ink = RowInk::Lit;
                 let ride = |r: [f32; 4], y: f32| [r[0], r[1] + y, r[2], r[3]];
                 let inner = ride(agentwm_gfx::design::inset(*panel, SELECT_PANEL_PAD), ride_y);
-                self.paint_highlight(
+                let keyed = self.paint_highlight(
                     *id,
                     &hl,
                     ride(rect, oy),
@@ -146,14 +145,19 @@ impl Ui {
                     layer,
                     width,
                 );
+                ink = if keyed { RowInk::Selected } else { RowInk::Lit };
             }
+            let word = match ink {
+                RowInk::Selected => Tokens::for_dark(*dark).text,
+                _ => *text_colour,
+            };
             let baseline = rect[1] - shift[1] + oy + (rect[3] - run.height()) / 2.0 + run.ascent;
             self.fonts.paint(
                 run,
                 rect[0] - shift[0] + SELECT_OPTION_PAD_X,
                 baseline,
                 scale,
-                *text_colour,
+                word,
                 alpha,
                 layer,
                 width,
@@ -298,13 +302,13 @@ impl Ui {
                     disabled,
                     rect,
                 } => {
-                    let col = if *destructive { red } else { *text_colour };
+                    let mut col = if *destructive { red } else { *text_colour };
                     let hl = self.menus.get(id).map(|s| s.hl).unwrap_or_default();
                     if hl.shown().is_some_and(|(r, _)| r == idx) && !*disabled {
                         let ride = |r: [f32; 4], y: f32| [r[0], r[1] + y, r[2], r[3]];
                         let inner =
                             ride(agentwm_gfx::design::inset(*panel, SELECT_PANEL_PAD), ride_y);
-                        self.paint_highlight(
+                        let keyed = self.paint_highlight(
                             *id,
                             &hl,
                             ride(*rect, oy),
@@ -317,6 +321,9 @@ impl Ui {
                             layer,
                             width,
                         );
+                        if keyed && !*destructive {
+                            col = Tokens::for_dark(*dark).text;
+                        }
                     }
                     let alpha = if *disabled { op * 0.4 } else { op };
                     let mut tx = rect[0] - shift[0] + SELECT_OPTION_PAD_X;
@@ -461,7 +468,7 @@ impl Ui {
         if cv.opacity > 0.004 {
             let red = Colour::DESTRUCTIVE.pick(*dark);
             let grow_hl = self.grow_menus.get(id).map(|s| s.hl).unwrap_or_default();
-            let on_selection = Tokens::for_dark(*dark).selection_text;
+            let picked = Tokens::for_dark(*dark).text;
             let paint_rows = |fonts: &mut Fonts,
                               icons: &mut Icons,
                               origin: [f32; 2],
@@ -499,8 +506,8 @@ impl Ui {
                                         dst,
                                         w,
                                     );
-                                    if keyed {
-                                        col = on_selection;
+                                    if keyed && !*destructive {
+                                        col = picked;
                                     }
                                 }
                             }
@@ -597,8 +604,8 @@ impl Ui {
 /// `slot` and the container's inset rect `inner`; the neutral selection when the keyboard put
 /// it there, a stronger neutral when pressed, else the neutral highlight. `fade` is the row's
 /// own opacity.
-/// Gives the rect, colour and opacity, and whether it is the selection (its words take
-/// `Tokens::selection_text`).
+/// Gives the rect, colour and opacity, and whether it is the selection (its words
+/// take `Tokens::text`).
 pub fn highlight_fill(
     hl: &agentwm_gfx::design::Highlight,
     row: [f32; 4],
@@ -611,7 +618,7 @@ pub fn highlight_fill(
     let tokens = Tokens::for_dark(dark);
     let keyed = hl.reached == agentwm_gfx::design::Reached::Keyboard;
     let (colour, alpha) = if keyed {
-        (tokens.selection, 1.0)
+        (tokens.selection.color, tokens.selection.alpha)
     } else if hl.pressed {
         let ink = tokens.highlight_pressed();
         (ink.color, ink.alpha)

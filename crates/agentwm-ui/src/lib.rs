@@ -1084,7 +1084,7 @@ impl Ui {
     /// Sets a [`Node::SelectList`]'s highlight from outside, for a host that tracks the pointer
     /// and the keys itself (the compositor's own UI) and draws the highlight as a picture of its
     /// own, where [`highlight_fill`] says: the list paints only its words, the highlighted row's
-    /// in the selection's ink if the keyboard put it there. With `lit` every row's hint is in
+    /// hint in the full text colour if the keyboard put it there. With `lit` every row's hint is in
     /// the ink of a hovered or pressed row, for the host to show where the highlight lies.
     pub fn set_list_highlight(&mut self, id: u32, highlight: design::Highlight, lit: bool) {
         let list = self.lists.entry(id).or_default();

@@ -552,7 +552,8 @@ fn the_highlight_lies_inside_the_body_on_one_row_while_it_opens_moves_and_crossf
 #[test]
 fn the_highlight_fades_when_the_pointer_leaves_and_comes_back_on_a_key() {
     let mut ui = ui();
-    let selections = [Tokens::DARK.selection, Tokens::LIGHT.selection];
+    let selection = Tokens::DARK.selection;
+    let hover = Tokens::DARK.highlight;
     let n = node(Some(list()), vec![]);
     run(&mut ui, &n, Pointer::default(), 400);
     let rows = rows_of(&ui.layout(&n, [0.0, 0.0], 1.0));
@@ -567,10 +568,7 @@ fn the_highlight_fades_when_the_pointer_leaves_and_comes_back_on_a_key() {
     };
     let on = paint(&mut ui);
     assert_eq!(on.len(), 1);
-    assert!(
-        !selections.contains(&on[0].colour),
-        "the pointer's is the hover"
-    );
+    assert_eq!(on[0].alpha, hover.alpha, "the pointer's is the hover");
     // Off the list: it fades out within the fade time.
     let away = at([5.0, 200.0], false);
     run(&mut ui, &n, away, 3);
@@ -583,13 +581,17 @@ fn the_highlight_fades_when_the_pointer_leaves_and_comes_back_on_a_key() {
         !run(&mut ui, &n, away, 2),
         "nothing moves once it has faded"
     );
-    // An arrow brings it back on its row, as the neutral selection, opaque and with no hue.
+    // An arrow brings it back on its row, as the soft neutral selection, stronger than hover.
     let items = ui.layout(&n, [0.0, 0.0], 1.0);
     assert!(ui.key(&items, Key::Down));
     assert_eq!(ui.list_highlighted(530), Some(2));
     let back = paint(&mut ui);
     assert_eq!(back.len(), 1);
-    assert!(selections.contains(&back[0].colour) && back[0].alpha > on[0].alpha);
+    assert_eq!(
+        (back[0].colour, back[0].alpha),
+        (selection.color, selection.alpha)
+    );
+    assert!(back[0].alpha > on[0].alpha * 1.5);
     let [r, g, b] = back[0].colour;
     assert!(r == g && g == b);
     assert_eq!(back[0].slot, rows[2]);

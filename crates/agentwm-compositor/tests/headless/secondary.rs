@@ -192,7 +192,7 @@ fn secondary_text_stays_readable_and_paler_on_glass_over_any_page() {
 
 /// The open island and Alt-Tab, over plain pages, are the theme's one panel glass as
 /// `Material::over` works it out (so the shader and it agree), their words (the question's title,
-/// description and hints; the line under Alt-Tab's strip) read 4.5:1 on it, and it shows the page
+/// description and hints, the picked row's too; the line under Alt-Tab's strip) read 4.5:1 on it, and it shows the page
 /// a little: light glass is darker over black than over white, dark glass lighter over white.
 #[test]
 fn panels_are_one_glass_whose_text_reads_over_plain_and_vivid_pages() {
@@ -260,8 +260,14 @@ fn panels_are_one_glass_whose_text_reads_over_plain_and_vivid_pages() {
         if scene == "question" {
             inks.extend([("hint", t.text_secondary), ("description", dimmed)]);
         }
+        let mut inks: Vec<_> = inks.into_iter().map(|(w, ink)| (w, ink, under)).collect();
+        if scene == "question" {
+            // Bir kez is picked: its word and its hint are both in the text's colour.
+            let row = worst(shot, &[[780, 168, 16, 15], [821, 168, 8, 15]], t.text);
+            inks.push(("picked row", t.text, row));
+        }
         let name = format!("{scene} {look:?} on {page}");
-        for (what, ink) in inks {
+        for (what, ink, under) in inks {
             let c = contrast(ink, under);
             eprintln!("{name}: {what} {c:.2}");
             if c < 4.5 {
