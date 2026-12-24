@@ -82,6 +82,7 @@ Compositor'ın elle çizilmiş adası (`island.rs`) kalkar, yerine `agentwm-ui`'
 | D3a ✓ | Bütün panellere tek cam | Bitti (a94779e). Ada, Alt-Tab, menüler, açılır paneller; yazılar en az 4,5:1. |
 | D3b | Yarı saydam seçim ve kapanış geçişi | Listelerde aynı seçim; soluk açıklamalar da 4,5:1; başlık en son belirir, ada boş kalmaz. |
 | D3c | Panel kenarı | Seçilen kenar bütün panellerde; durgunken kare yok; ajanın faresi parıltı üretmez. |
+| D4 | Çalışma alanları geçişte üst üste binmesin | Her alan geçiş boyunca kendi ekranının sınırında kesiliyor; kaydırmayla ve tuşla, iki yönde. |
 
 ## C. Shell parçaları
 
