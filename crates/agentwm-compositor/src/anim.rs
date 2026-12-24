@@ -69,11 +69,19 @@ pub struct RenderItem {
     pub output: Option<String>,
     /// A tiled window larger than its place, because it cannot get smaller, is cut to it.
     pub clip: Option<[f64; 4]>,
+    /// While workspaces slide, everything drawn for the item (popups, ring and shadow too) is
+    /// cut to its workspace's own screen area, which slides along: what is scrolled out of view
+    /// there stays out of view.
+    pub cut: Option<[f64; 4]>,
     /// Rounded corners, ring and shadow; None draws the window as it is.
     pub deco: Option<crate::effects::Deco>,
     /// A shader effect the window opens or closes through, and how far it is.
     pub effect: Option<(agentwm_config::EffectShader, f32)>,
 }
+
+/// How a workspace is drawn while the screen switches: its shift, its opacity, and the area its
+/// windows are cut to ([`RenderItem::cut`]).
+type Look = ((f64, f64), f32, Option<[f64; 4]>);
 
 impl State {
     /// The animation clock; `slowdown` stretches it. It runs on from where it was when the
@@ -262,18 +270,18 @@ impl State {
         self.closing.retain(|c| !c.progress.is_done(now));
 
         // How the workspace being left (old) and the one arriving are drawn on the given screen:
-        // shift and opacity. Only the switching screen moves, by its own size.
+        // shift, opacity and cut. Only the switching screen moves, by its own size.
         let switch = self.workspace_switch.as_ref().and_then(|s| {
             let p = (s.progress.value(now) / FULL).clamp(0.0, 1.0);
             let area = self.screen_area(&s.screen)?;
             Some((s.from, p, s.dir, s.style, s.screen.clone(), area))
         });
-        let look = |screen: Option<&str>, old: bool| -> ((f64, f64), f32) {
+        let look = |screen: Option<&str>, old: bool| -> Look {
             let Some((_, p, dir, style, _, area)) = switch
                 .as_ref()
                 .filter(|(.., s, _)| screen == Some(s.as_str()))
             else {
-                return ((0.0, 0.0), 1.0);
+                return ((0.0, 0.0), 1.0, None);
             };
             let (p, dir, style, area) = (*p, *dir, *style, *area);
             let (shift, alpha) = match (style, old) {
@@ -284,7 +292,13 @@ impl State {
                 (_, false) => ((dir * area.w * (1.0 - p), 0.0), 1.0),
                 (_, true) => ((-dir * area.w * p, 0.0), 1.0),
             };
-            (shift, alpha)
+            let cut = (style != Style::Fade).then_some([
+                area.x + shift.0,
+                area.y + shift.1,
+                area.w,
+                area.h,
+            ]);
+            (shift, alpha, cut)
         };
         let switching = switch.is_some();
         let shifted = |mut r: [f64; 4], (dx, dy): (f64, f64)| {
@@ -306,13 +320,14 @@ impl State {
                 if let (Some(window), Some(anim)) = (self.windows.get(&id), self.anims.get(&id))
                     && anim.shown
                 {
-                    let (shift, alpha) = look(self.workspaces.screen_of(id), true);
+                    let (shift, alpha, cut) = look(self.workspaces.screen_of(id), true);
                     items.push(RenderItem {
                         source: Source::Window(window.clone()),
                         rect: shifted(anim.rect.value(now), shift),
                         alpha,
                         output: screen_of(id),
                         clip: None,
+                        cut,
                         deco: self.deco_of(id, window),
                         effect: None,
                     });
@@ -329,13 +344,14 @@ impl State {
             if let (Some(window), Some(anim)) = (self.windows.get(&p.id), self.anims.get(&p.id))
                 && !anim.rect.is_done(now)
             {
-                let (shift, alpha) = look(self.workspaces.screen_of(p.id), false);
+                let (shift, alpha, cut) = look(self.workspaces.screen_of(p.id), false);
                 items.push(RenderItem {
                     source: Source::Window(window.clone()),
                     rect: shifted(anim.rect.value(now), shift),
                     alpha,
                     output: screen_of(p.id),
                     clip: None,
+                    cut,
                     deco: self.deco_of(p.id, window),
                     effect: None,
                 });
@@ -401,7 +417,7 @@ impl State {
                     )
                 }
             };
-            let (shift, switch_alpha) =
+            let (shift, switch_alpha, cut) =
                 look(id.and_then(|id| self.workspaces.screen_of(id)), false);
             let output = match id {
                 Some(id) if Some(id) != dragged => screen_of(id),
@@ -420,6 +436,7 @@ impl State {
                     alpha: 1.0,
                     output: Some(screen.clone()),
                     clip: None,
+                    cut: None,
                     deco: None,
                     effect: None,
                 });
@@ -431,6 +448,8 @@ impl State {
                 alpha: alpha * switch_alpha,
                 output,
                 clip: clip.map(|c| shifted(c, shift)),
+                // A window in the user's hand belongs to no place yet.
+                cut: cut.filter(|_| id.is_none() || (id != dragged && id != snapping)),
                 deco,
                 effect,
             });
@@ -447,12 +466,7 @@ impl State {
         items
     }
 
-    fn closing_item(
-        &self,
-        c: &Closing,
-        now: Duration,
-        ((dx, dy), alpha): ((f64, f64), f32),
-    ) -> RenderItem {
+    fn closing_item(&self, c: &Closing, now: Duration, ((dx, dy), alpha, cut): Look) -> RenderItem {
         let area = c.screen.as_ref().map(|s| s.1);
         let (mut rect, a) = self.styled(c.rect, c.progress.value(now) / FULL, &c.anim, area);
         rect[0] += dx;
@@ -463,6 +477,7 @@ impl State {
             alpha: a * alpha,
             output: c.screen.as_ref().map(|s| s.0.clone()),
             clip: None,
+            cut,
             deco: c.deco,
             effect: (c.anim.style == agentwm_config::Style::Shader)
                 .then(|| self.config.animations.close_shader.clone())

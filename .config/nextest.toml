@@ -64,5 +64,7 @@ not (
   | test(=share::the_share_dot_parts_and_melts_and_the_island_keeps_its_content)
   | test(=theme::the_appearance_not_the_page_picks_light_or_dark)
   | test(=theme::the_glass_takes_the_theme_tint_and_a_faint_hint_of_what_is_behind_it)
+  | test(=workspaces::a_swiped_workspace_stays_within_its_own_screen)
+  | test(=workspaces::a_workspace_switched_by_key_stays_within_its_own_screen)
 )
 '''

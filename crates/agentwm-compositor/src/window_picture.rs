@@ -46,6 +46,7 @@ impl State {
             alpha: 1.0,
             output: None,
             clip: None,
+            cut: None,
             deco: None,
             effect: None,
         };

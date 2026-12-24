@@ -99,6 +99,7 @@ render_elements! {
     Snapshot=RescaleRenderElement<TextureRenderElement<<R as smithay::backend::renderer::RendererSuper>::TextureId>>,
     Surface=WaylandSurfaceRenderElement<R>,
     Fill=SolidColorRenderElement,
+    // The Preview kinds are also windows cut to their workspace while it slides.
     PreviewWindow=CropRenderElement<RescaleRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>,
     PreviewSnapshot=CropRenderElement<RescaleRenderElement<RescaleRenderElement<TextureRenderElement<<R as smithay::backend::renderer::RendererSuper>::TextureId>>>>,
     // A window cut to its place, or a layer surface cut to the preview.
@@ -318,7 +319,51 @@ where
         None,
     )
     .into_iter()
-    .filter_map(|e| match e {
+    .filter_map(|e| cropped(e, corner, shrink, scale, frame))
+    .collect();
+    let [background, border, dim] = preview_ids().clone();
+    let fill = |id, rect, color| {
+        OutputElement::Fill(SolidColorRenderElement::new(
+            id,
+            rect,
+            0,
+            color,
+            Kind::Unspecified,
+        ))
+    };
+    out.push(fill(background, frame, overlay.background));
+    let b = (2.0 * output_scale).round() as i32;
+    let framed = Rectangle::new(
+        corner - Point::from((b, b)),
+        size + Size::from((2 * b, 2 * b)),
+    );
+    out.push(fill(border, framed, overlay.agent));
+    if view.taken_over {
+        let screen = Size::<f64, Logical>::from((view.screen[0], view.screen[1]))
+            .to_physical_precise_round(scale);
+        out.push(fill(
+            dim,
+            Rectangle::new(Point::default(), screen),
+            [0.0, 0.0, 0.0, 0.8],
+        ));
+    }
+    out
+}
+
+/// An element of [`elements_at`] shrunk around `corner` and cut to `frame`; None when nothing of
+/// it is left.
+fn cropped<R>(
+    e: OutputElement<R>,
+    corner: Point<i32, Physical>,
+    shrink: f64,
+    scale: Scale<f64>,
+    frame: Rectangle<i32, Physical>,
+) -> Option<OutputElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem + AsGles,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    match e {
         OutputElement::Window(e) => CropRenderElement::from_element(
             RescaleRenderElement::from_element(e, corner, shrink),
             scale,
@@ -374,35 +419,34 @@ where
         )
         .map(OutputElement::PreviewRoundedSnapshot),
         _ => None,
-    })
-    .collect();
-    let [background, border, dim] = preview_ids().clone();
-    let fill = |id, rect, color| {
-        OutputElement::Fill(SolidColorRenderElement::new(
-            id,
-            rect,
-            0,
-            color,
-            Kind::Unspecified,
-        ))
-    };
-    out.push(fill(background, frame, overlay.background));
-    let b = (2.0 * output_scale).round() as i32;
-    let framed = Rectangle::new(
-        corner - Point::from((b, b)),
-        size + Size::from((2 * b, 2 * b)),
-    );
-    out.push(fill(border, framed, overlay.agent));
-    if view.taken_over {
-        let screen = Size::<f64, Logical>::from((view.screen[0], view.screen[1]))
-            .to_physical_precise_round(scale);
-        out.push(fill(
-            dim,
-            Rectangle::new(Point::default(), screen),
-            [0.0, 0.0, 0.0, 0.8],
-        ));
     }
-    out
+}
+
+/// Cuts the elements each item added to `list`: `cuts` has, item by item, where its elements
+/// begin and what they are cut to.
+fn cut_items<R>(
+    list: Vec<OutputElement<R>>,
+    cuts: impl Iterator<Item = (usize, Option<Rectangle<i32, Physical>>)>,
+    scale: Scale<f64>,
+) -> Vec<OutputElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem + AsGles,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let mut cuts = cuts.peekable();
+    let mut cut = None;
+    list.into_iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            while let Some((_, next)) = cuts.next_if(|(start, _)| *start <= i) {
+                cut = next;
+            }
+            match cut {
+                Some(frame) => cropped(e, Point::default(), 1.0, scale, frame),
+                None => Some(e),
+            }
+        })
+        .collect()
 }
 
 /// The windows and layer surfaces of `output` (all windows when None) drawn with the output's
@@ -430,12 +474,24 @@ where
     let mut popups = Vec::new();
     let mut windows = Vec::new();
     let mut shadows = Vec::new();
+    let on_output = |[x, y, w, h]: [f64; 4]| {
+        let at = Point::<f64, Logical>::from((x - output_loc.x as f64, y - output_loc.y as f64));
+        Rectangle::<i32, Physical>::new(
+            at.to_physical_precise_round(scale),
+            Size::<f64, Logical>::from((w, h)).to_physical_precise_round(scale),
+        )
+    };
+    let mut cuts = Vec::new();
     for item in items.iter().rev() {
         if let (Some(only), Some(name)) = (&item.output, output_name)
             && only != name
         {
             continue;
         }
+        cuts.push((
+            [popups.len(), windows.len(), shadows.len()],
+            item.cut.map(on_output),
+        ));
         let [x, y, w, h] = item.rect;
         let at: Point<f64, Logical> = (x - output_loc.x as f64, y - output_loc.y as f64).into();
         let origin = at.to_physical_precise_round(scale);
@@ -527,14 +583,7 @@ where
                 }),
             );
         }
-        let clip = item.clip.map(|[cx, cy, cw, ch]| {
-            let at =
-                Point::<f64, Logical>::from((cx - output_loc.x as f64, cy - output_loc.y as f64));
-            Rectangle::new(
-                at.to_physical_precise_round(scale),
-                Size::<f64, Logical>::from((cw, ch)).to_physical_precise_round(scale),
-            )
-        });
+        let clip = item.clip.map(on_output);
         let deco = item
             .deco
             .or_else(|| item.effect.as_ref().map(|_| crate::effects::Deco::plain()))
@@ -662,6 +711,12 @@ where
                 },
             )));
         }
+    }
+    if cuts.iter().any(|(_, cut)| cut.is_some()) {
+        let of = |list: usize| cuts.iter().map(move |(starts, cut)| (starts[list], *cut));
+        popups = cut_items(popups, of(0), scale);
+        windows = cut_items(windows, of(1), scale);
+        shadows = cut_items(shadows, of(2), scale);
     }
     if let Some(output) = output {
         popups.extend(layer_elements(
